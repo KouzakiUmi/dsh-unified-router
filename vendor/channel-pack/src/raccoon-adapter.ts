@@ -749,6 +749,6 @@ function resolveChunkTimeoutMs(): number {
 export function registerRaccoonLlm(ctx: Context, options: RaccoonAdapterOptions): RaccoonAdapter {
   const product = options.product ?? RACCOON
   const adapter = withQueueAccountRotation(product.id, options, scoped => new RaccoonAdapter(scoped))
-  registerAdapterIdempotent(ctx.llm, [product.id], adapter)
+  registerAdapterIdempotent(ctx.llm, [product.id], adapter, undefined, options.accountPool && (() => options.accountPool!.isProviderEnabled(product.id)))
   return adapter
 }

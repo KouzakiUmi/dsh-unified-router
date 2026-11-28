@@ -928,7 +928,8 @@ export class QoderAdapter extends LlmAdapter {
         metadata: { ...this.product.clientMetadata },
         host: this.product.encryptedInferBase,
       })
-      return client.prepareInfer({
+      try {
+        return client.prepareInfer({
         modelKey: options.model,
         userText,
         ...(systemText !== undefined ? { systemText } : {}),
@@ -962,7 +963,10 @@ export class QoderAdapter extends LlmAdapter {
         // 源码依据：`MPi(A) { return A === 'sec_scan' ? 'security' : 'default' }`
         // —— 服务端按 `business.type` 选路由池，缺字段会走异常分支。
         business: { type: 'agent' },
-      })
+        })
+      } finally {
+        client.dispose()
+      }
     }
 
     // 3. 发送（⚠️ 头必须原样透传：Authorization 是 WASM 生成的
@@ -1575,7 +1579,7 @@ export function qoderRateBadge(model: QoderFallbackModel, now: Date = new Date()
 export function registerQoderLlm(ctx: Context, options: QoderAdapterOptions): QoderAdapter {
   const product = options.product ?? QODER
   const adapter = new QoderAdapter(options)
-  registerAdapterIdempotent(ctx.llm, [product.id], adapter)
+  registerAdapterIdempotent(ctx.llm, [product.id], adapter, undefined, options.accountPool && (() => options.accountPool!.isProviderEnabled(product.id)))
   // 返回实例：Channel Pack「显示列表」需要 `listAllModels()`（不受黑名单影响、
   // 带最终展示名/倍率）。`ctx.llm` 不透传自定义方法，须由调用方持有引用。
   return adapter

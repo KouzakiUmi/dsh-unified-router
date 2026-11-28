@@ -15,8 +15,7 @@ export const workbuddy = {
   id: 'workbuddy',
   title: 'WorkBuddy',
   caps: {
-    // 有每日签到与「一键领取」的只有账号池渠道；WorkBuddy 是自管单账号形态，
-    // 签到走 `workbuddy.checkin`。共享层读这个声明，不再比对渠道 id。
+    // WorkBuddy 的签到走 `workbuddy.checkin`，共享层只读能力声明。
     autoCheckin: true,
     // 它的积分单位需要归一（上游给 credits / 点数等原始文本）。
     quotaWindow: { creditUnit: true },
@@ -45,6 +44,7 @@ export const workbuddy = {
       if (!usage && !models?.value) return {}
       return {
         workbuddy: workbuddySnapshotFrom({
+          enabled: usage?.value?.enabled,
           accounts: usage?.value?.accounts ?? state.workbuddy.accounts,
           models: models?.value?.models,
           modelSource: models?.value?.source,
@@ -57,13 +57,14 @@ export const workbuddy = {
     },
   },
   statusFrom(state) {
-    const { accounts, models } = state.workbuddy
+    const { accounts, models, enabled } = state.workbuddy
     if (!state.workbuddyReady && !accounts.length) return null
     const signedIn = accounts.filter(account => account.signedIn).length
+    const closed = enabled !== true
     return {
-      closed: false, accounts: accounts.length, models: models.length,
-      label: signedIn ? 'WorkBuddy 已连接' : '待连接',
-      tone: signedIn && !accounts.some(account => account.error) ? 'success' : 'warn',
+      closed, accounts: accounts.length, models: models.length,
+      label: closed ? '渠道已关闭' : signedIn ? 'WorkBuddy 已连接' : '待连接',
+      tone: !closed && signedIn && !accounts.some(account => account.error) ? 'success' : 'warn',
     }
   },
   accounts(state) {
@@ -142,13 +143,19 @@ export const workbuddy = {
     }] }
   },
   channel(state) {
-    const connected = state.workbuddy.accounts.some(account => account.signedIn)
-    return [{ id: 'login', name: '浏览器授权', tags: [[connected ? '已连接' : '待连接', connected ? 'success' : undefined]],
-      actions: [{ label: '管理账号', panel: 'accounts' }] }]
+    const { enabled, accounts } = state.workbuddy
+    const connected = accounts.some(account => account.signedIn)
+    return [
+      { id: 'models', name: '模型提供方', providerSwitch: true,
+        enabled: state.workbuddyReady ? enabled === true : undefined,
+        toggle: ['workbuddySetEnabled', enabled !== true] },
+      { id: 'login', name: '浏览器授权', tags: [[connected ? '已连接' : '待连接', connected ? 'success' : undefined]],
+        actions: [{ label: '管理账号', panel: 'accounts' }] },
+    ]
   },
 }
 
-function createWorkBuddyActions({ getState, isDisposed, hasSnapshots, request, publish, mutate, loadManaged, loginUrlTimers }) {
+function createWorkBuddyActions({ getState, isDisposed, hasSnapshots, request, publish, mutate, loadManaged, loginUrlTimers, persistCards }) {
   let activeLogin = null
   const saveModels = (method, payload, message) => mutate(method, payload, { refresh: false, message, result(value) {
     const state = getState()
@@ -157,6 +164,19 @@ function createWorkBuddyActions({ getState, isDisposed, hasSnapshots, request, p
     }
   } })
   return {
+    workbuddySetEnabled(enabled) {
+      if (typeof enabled !== 'boolean') return Promise.resolve(false)
+      return mutate('workbuddy.setEnabled', { provider: workbuddy.id, enabled }, {
+        refresh: false,
+        progress: enabled ? '正在启用 WorkBuddy…' : '正在关闭 WorkBuddy…',
+        message: enabled ? 'WorkBuddy 模型提供方已启用。' : 'WorkBuddy 模型提供方已关闭。',
+        result(value) {
+          if (isDisposed() || typeof value?.enabled !== 'boolean') return
+          publish({ workbuddy: { ...getState().workbuddy, enabled: value.enabled } })
+          persistCards?.()
+        },
+      })
+    },
     workbuddySetModelEnabled(modelId, enabled) {
       return saveModels('workbuddy.setModelEnabled', { modelId, enabled }, '模型开关已保存。')
     },

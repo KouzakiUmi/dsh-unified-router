@@ -691,8 +691,8 @@ export class RaccoonAuth extends Service {
   }
 
   /** 查询积分余额（供 Channel Pack 账号卡片）。 */
-  async fetchCreditBalance(credential: RaccoonCredential): Promise<CreditBalance | null> {
-    return fetchRaccoonCreditBalance(this.product, credential, this.fetchImpl)
+  async fetchCreditBalance(credential: RaccoonCredential, signal?: AbortSignal): Promise<CreditBalance | null> {
+    return fetchRaccoonCreditBalance(this.product, credential, this.fetchImpl, signal)
   }
 
   /** 领取一次性登录奖励。 */

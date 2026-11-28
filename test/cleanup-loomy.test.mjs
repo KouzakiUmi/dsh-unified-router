@@ -55,7 +55,7 @@ function fixture() {
   return home
 }
 
-const run = (home, args = []) => execFileSync(process.execPath, [script, ...args], {
+const run = (home, args = []) => execFileSync(process.execPath, [script, '--legacy-retired-home', ...args], {
   env: { ...process.env, DSH_HOME: home },
   encoding: 'utf8',
 })
@@ -99,6 +99,19 @@ test('清理 Loomy 数据：只删 Loomy，其它渠道原样保留，备份先�
     assert.match(entry, /^loomy-removal-/)
     const backedUp = JSON.parse(readFileSync(join(backupRoot, entry, 'channel-pack_state.json'), 'utf8'))
     assert.equal(backedUp.accounts.filter(account => account.provider === 'loomy').length, 2, '备份里仍有被删的 Loomy 账号')
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
+test('检测到当前 Loomy 设置时，旧清理入口拒绝写入', () => {
+  const home = fixture()
+  try {
+    const state = join(home, 'state/desktop/dsh-unified-router/loomy-state.json')
+    writeFileSync(state, '{"enabled":false}')
+    assert.throws(() => execFileSync(process.execPath, [script, '--legacy-retired-home'], {
+      env: { ...process.env, DSH_HOME: home }, stdio: 'pipe', encoding: 'utf8',
+    }), /已停止旧版清理/)
+    assert.equal(existsSync(join(home, 'backups')), false)
+    assert.equal(existsSync(join(home, 'state/desktop/dsh-unified-router/loomy-catalog.json')), true)
   } finally { rmSync(home, { recursive: true, force: true }) }
 })
 

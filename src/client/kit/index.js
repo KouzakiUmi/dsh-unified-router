@@ -24,9 +24,9 @@ export const Section = ({ title, summary, actions, children }) => h('section', {
 export const ListBox = ({ children }) => h('div', { className: 'eac-list-box' }, children)
 
 /** 开关（role=switch，键盘可用）。 */
-export const Switch = ({ checked, disabled, label, onChange }) => h('button', {
+export const Switch = ({ checked, disabled, label, describedBy, onChange }) => h('button', {
   type: 'button', className: 'eac-switch', role: 'switch', disabled,
-  'aria-checked': checked, 'aria-label': label, onClick: onChange,
+  'aria-checked': checked, 'aria-label': label, 'aria-describedby': describedBy, onClick: onChange,
 }, h('span', { className: 'eac-switch-knob', 'aria-hidden': 'true' }))
 
 /**

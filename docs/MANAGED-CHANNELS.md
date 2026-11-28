@@ -1,6 +1,6 @@
 # 自管多账号渠道契约与实测边界
 
-> 覆盖 AStudio 与 CodeArts（华为云码道），共用 `lib/managed-channel.js` / `lib/managed-models.js` / `lib/managed-llm.js` 与 `src/client/providers/managed.js`。
+> 覆盖 AStudio、CodeArts（华为云码道）、Loomy（科大讯飞）和千问办公（QwenWork），共用 `lib/managed-channel.js` / `lib/managed-models.js` / `lib/managed-llm.js` 与 `src/client/providers/managed.js`。
 >
 > 历史说明：AStudio 曾于 2026-11-24 因上游积分回报异常短暂停用，现已恢复；其积分读取限制（只认 `ssoSessionId`）见下表。
 
@@ -22,6 +22,8 @@
 | **AStudio** (`astudio`) | 本机导入（读取 `astron-session.json` / `config.toml`）、微信扫码 SSO、粘贴 JWT/JSON | 目录 `GET .../api/v1/model-manager/models`（自动补位 `xdeepseek-flash-in`）；推理走 `POST .../model-gateway/v1/responses`（`store:false`，关闭思考发 `reasoning.effort:"none"`） | 余额 `points/balance` + `membership/me`（字段 `totalBalance` / `activityTotal+activityBalance` / `memberTotal+memberBalance` / `buyTotal+buyBalance` / `sparkTotalBalance`，实测口径 `totalBalance` = 各分项余额之和）；每日签到（先查北京时间 `points/details` GRANT 流水零写判重，无则 `init-app` + 关闭 `DAILY_REWARD_DIALOG`）；`claimRewards` 领取新人弹窗 | **积分只认 `ssoSessionId`**：实测 `points/balance` 单独带 `account_id`、单独带 `token`、或两者同带都回 `code 80000`，只有 `ssoSessionId` 能通。故仅粘贴 `modelBearerToken` 的账号读不到积分，报 `no_web_session`（界面显示「仅推理 Token · 不读积分」），不再显示「额度待更新」或误判登录失效 |
 | **CodeArts** (`codearts`) | 本机导入（Windows 同用户 DPAPI + AES-256-GCM 解密 `%APPDATA%\codearts\secretStorage`，兼容 JSON 字符串形态的 DPoP JWK；导入与推理按账号单飞自动刷新）、浏览器 OAuth（PKCE 128-hex + ES256 DPoP，`127.0.0.1:>=10000/oauth/callback`，同时兼容 `code` 与 `secret` ticket 回调）、粘贴 JSON 凭据 | `GET /v1/model/builtin` + 免费权益 `opengw.../gateway/config`（`SDK-HMAC-SHA256` 签名）；推理走 `/api/v2/chat/completions`（输出上限按 v2 `RANGE_VALIDATOR` 夹取 `65536`、合并相邻同角色消息、免费模型带 `maas_type:benefit`，遇 `APIG.0602` 令牌过期自动刷新重签重试一次） | `snap-manager/v1/statistics/plugin` + 免费日池 `user/tokens/balance`；每日签到（`events/trigger user.login` + `ops/delivery?channel=DESKTOP` + `claim` + `confirm`）；`claimRewards` 领取可领活动福利 | `refresh_token` 为一次性轮换，与本机桌面端共用同一会话刷新会导致对端需要重新登录；本机导入账号在刷新失败或缺失 DPoP 密钥时回退重读本机 `secretStorage` 自愈 |
 
+| **千问办公** (`qwenwork`) | 浏览器设备码授权（PKCE S256，`gateway.qwenwork.cn/device/selectAccounts`，插件打开系统浏览器并每秒轮询，404 = 尚未授权继续等，窗口 5 分钟）；粘贴 JSON / 裸 device token 凭据 | 目录 `GET /algo/api/v2/model/list?Encode=1`（COSY 签名，模型在 `qwork` 桶）；推理 `POST /algo/api/v2/service/pro/sse/agent_chat_generation?Encode=1`（请求体由 `qoder-auth-wasm` 加密，响应为嵌套信封 SSE，`qwenwork-stream.js` 解包为标准 OpenAI SSE） | 个人版 `GET /api/v1/adapter/user/wallets`（每日 / 月度 / 长期三档）+ `GET /api/v1/adapter/user/account-context` 的剩余积分；无签到（上游对签到端点回 404，日额度自动发放）；device token 过期用 `refresh_token` 静默续期（401/403 为终态） | 无离线兜底目录（未做真实采样，不编造模型清单）；企业 / 商务账号不读钱包，仅展示套餐名；`Cosy-Version` 当前用生态实测可用的 `1.1.32` |
+
 ### CodeArts 模型积分倍率
 
 - 倍率直接读取 `GET /v1/model/builtin` 的 `builtinModels[].credit[].ratio_display`，兼容旧版的单对象 `credit`。2026-11-27 只读实测 12 个模型均返回倍率数组；同一倍率可能因输入或输出区间重复出现。
@@ -39,3 +41,23 @@
 - 宿主持久化 `<stateDir>/automation.json`（`lib/automation-settings.js`），管理全局与分渠道的 `autoCheckin`（默认开）、`autoClaimRewards`（默认开）、`autoCompleteTasks`（默认关）。
 - `lib/daily-checkin.js` 与 `lib/auto-tasks.js` 实时读取有效开关；设置页渠道分区按渠道实际支持的能力渲染可交互开关与立即执行入口。
 - 客户端状态机拆分为 `src/client/store/{pending,cache,sync,index}.js`：Host 统一负责采集/缓存/调度，Client 经增量游标消费快照，写操作按域使用局部非阻塞 `pending` 锁。
+
+## 4. Loomy 路由检测
+
+- 在「账号与额度」展开账号「管理」，可选「检测路由」。检测分三步：① 只读拉目录（会话失效、限流、目录缺参考型号 `deepseek-v4.1-flash` 直接定论）；② 发一条 `max_tokens=1` 的最小探测请求（按官方客户端形态带齐 `traceparent`/`ChatId`/`MsgId`/`X-Session-Affinity`/官方 UA/`$comment`，只为让上游在积分台账留下真实出站模型，**不读回复内容**）；③ 读 `/points/records?pageNo=1&pageSize=10&recordType=all`，取最新一条带 `modelName` 的扣费记录与请求模型族比对：同族判「目录可读」，异族判「上游改路由或限制调用」，本次请求未落账则判「路由待核实」。
+- **判据只认台账 `modelName`**：上游把请求静默降级到 `spark-x2.6-low` 时响应体照旧谎报请求的模型名，模型回显与旧积分流水都不能作为账号恢复的证据。台账时间早于本次探测开始即视为未落账，不拿旧记录顶替。
+- 暂缓期内（正常推理发现异族模型后 3 天）不发探测；期满后的检测才发一次最小探测重新取证。最小探测会消耗该账号少量积分。
+- 正常推理中若上游显式给出不同的已知模型族，停止本次流并在当前宿主进程内暂缓该凭据的新推理三天；明确会话失效单独处理。暂缓时间不是平台解封时间。检测时不会切换账号重放推理，Loomy 收到 429 不在本次调用换号。
+- **登录**：浏览器登录打开本地页面，支持微信扫码（首次绑定手机号）和手机验证码直接登录；会话固定 14 天、无续期端点，过期需重新登录。「粘贴凭据」接受会话、包含 `access_token` 的 JSON，或 `ref:` 加既有 Loomy 引用名（引用按 Loomy 命名范围校验，不自动读取客户端会话，不改写旧引用）。提供方默认关闭，目录和额度可继续查看。没有接入签到或奖励自动化。
+- 目录以远端聊天列表为准，只取 `type:"chat"` 的行；**视频与生图模型按 id/显示名词表过滤**（`seedance` / `seedream` / `video` / `image` / `flux` 等），上游对这类行可能不下发 `type`，列进选择器就是让用户选中一个必然失败的东西。成功返回空目录时从模型选择器撤下，不恢复历史模型。网络错误保留最近成功结果。思考档以目录和已知出站协议的交集为准；上游有效的中档默认不会被强制改成高档。
+- 「账号与额度」提供[签到与领取指引](https://loomy.xunfei.cn/docs/user-guide/credits#daily-check-in)。在 Loomy 客户端签到或领取后，可回设置页刷新每日和永久积分。现行签到按钮对应的写入契约尚未核实，DSH 不提交领取请求。
+- **登录与防风控**：推理请求必须携带 `traceparent`（每请求新生成，缺失会挂死）、`ChatId`/`MsgId`/`TurnId`、`X-Loomy-Request-Purpose: chat.message`、`InvokeOrigin`、`loomy-version`、`X-Session-Affinity`、官方客户端 UA 以及 `token`+`Authorization` 双头；请求体带 `$comment` 与 `stream_options`（简化 body 会被上游 429）。业务端点（目录/积分）同样双头 + 官方 UA。登录失效码为 `100002`/`020002`（可能是 HTTP 200 + 信封）。
+- [科大讯飞产品文档](https://loomy.xunfei.cn/docs/introduction)确认产品定位；接口形状参考本仓库历史观测、被删的 vendor 实现与 magpie 最新插件（npm `magpie-plugin-loomy-auth` 0.1.36）。当前已做隔离回归，尚无本次真实推理或账号恢复记录。
+
+## 5. 千问办公协议要点
+
+- **登录**：与 Qoder 同族的设备码流程，但 `machine_id` 必填、`redirect_uri` 为 `qwenwork-cn://`。轮询响应不带昵称/身份类型，登录后用 `account-context` 补齐 uid、名称与套餐。续期只发 `refresh_token`（不带身份头、不带 `machine_id`）。
+- **身份头**：`/api/v1/adapter/*`（钱包、账号）需要 `Authorization: Bearer <device_token>` 加 `X-QwenWork-Version/Release-Version/Build/Platform/Arch/Channel/App-Mode` 头族（本机客户端 2.1.0-26111906）；缺身份头回 `INVALID_TOKEN`。
+- **推理**：请求体由 `qoder-auth-wasm` 生成（同族 WASM），身份参数为 `Cosy-ClientType: 6`、`business.product: qoder_work`、`session_type: qoder_work`、`Cosy-Version: 1.1.32`。`business` 必须带 `product/version/type/stage`，`parameters.context_length` 恒发，`tools` 恒发空数组（无工具时）。响应是 `data:{"headers":…,"body":"<OpenAI chunk JSON>","statusCodeValue":200}` 嵌套信封。
+- **额度**：个人版 `quota` 只有 `remaining`（total/used 为 null），不推导使用率；三钱包各自余额直接展示。商务/企业（`is_biz` 或非 personal）不查钱包。
+- **目录**：动态解析 `qwork` 桶全部条目（`price_factor` 倍率、`thinking_config` 档位、`is_vl` 视觉、`max_input_tokens` 上下文）；空 `qwork` 是有效目录，`chat`/其他桶或错误载荷返回 `null`。无已核实的离线兜底表，拉不到目录时设置页显示空列表而不是编造模型。

@@ -18,13 +18,13 @@ function renderActions(actions = [], ui, scope) {
   })
 }
 
-const SETTINGS_FORMS = { account: AccountForm, key: PlanKeyForm, console: ConsoleCookieForm }
+const SETTINGS_FORMS = { account: AccountForm, key: PlanKeyForm, console: ConsoleCookieForm, cotLoopGuard: CotLoopGuardForm }
 function renderForm(form, ui, key, scope) {
   if (!form) return null
   const save = (...args) => ui.invoke(...form.call, ...args)
   const formScope = scope || `channel:${ui.providerId}`
   return h(SETTINGS_FORMS[form.kind], {
-    key, account: form.account, hint: form.hint, guide: form.guide,
+    key, account: form.account, value: form.value, hint: form.hint, guide: form.guide,
     disabled: form.disabled === true || ui.loading || ui.isPending(formScope), save, onSave: save,
   })
 }
@@ -90,10 +90,18 @@ function AccountsPanel(view, ui) {
     summary.push(tag(view.autoCheckin ? '自动签到已开启' : '自动签到已关闭'))
   }
   const showImport = view.importForm && ui.importOpen === ui.providerId
+  const refreshScope = `refresh:${ui.providerId}`
   return Section({
     title: '账号与额度',
     summary: summary.length ? summary : null,
-    actions: renderActions(view.actions, ui, `login:${ui.providerId}`),
+    actions: [
+      ...renderActions(view.actions, ui, `login:${ui.providerId}`),
+      // 所有渠道的账号页共用一个手动额度刷新入口：宿主等待采集完成后客户端立即重读快照。
+      button('刷新额度', () => ui.act('refreshQuota'), ui.loading || ui.isPending(refreshScope), {
+        key: 'refreshBalances',
+        'aria-label': `刷新${ui.providerId}的额度`,
+      }),
+    ],
     children: [
       renderLogin(view.login, ui),
       showImport ? h('div', { className: 'eac-callout' },
@@ -315,11 +323,12 @@ function renderSettingRows(list, ui, keyPrefix, defaultScope) {
       const scope = row.scope || defaultScope
       const rowDisabled = ui.loading || ui.isPending(scope)
       const expandable = !!(row.form || row.groups?.length)
+      const warningId = row.warning ? `eac-switch-warning-${encodeURIComponent(key)}` : undefined
       return Row({
-        key, name: row.name, meta: row.meta, tags: renderTags(row.tags),
+        key, name: row.name, meta: row.warning ? h('span', { id: warningId, className: 'eac-provider-risk' }, row.warning) : row.meta, tags: renderTags(row.tags),
         metric: row.metric ? Metric({ ...row.metric, label: row.name }) : undefined,
         switchControl: row.toggle ? Switch({ checked: row.enabled ?? false, disabled: rowDisabled || row.enabled === undefined,
-          label: row.toggleLabel || row.name, onChange: () => ui.act(...row.toggle) }) : undefined,
+          label: row.toggleLabel || row.name, describedBy: warningId, onChange: () => ui.act(...row.toggle) }) : undefined,
         controls: [
           ...(row.options ? renderOptionTiers(row, ui, rowDisabled || row.disabled === true) : []),
           ...(row.href ? [h('a', { className: 'eac-button', href: row.href, target: '_blank', rel: 'noopener noreferrer' }, '打开控制台')] : []),
@@ -329,7 +338,7 @@ function renderSettingRows(list, ui, keyPrefix, defaultScope) {
         onToggle: () => ui.act('toggleMore', key),
         detail: expandable ? [
           ...(row.groups ?? []).map(renderQuotaGroup),
-          row.form ? h('div', { key: 'form' }, renderForm(row.form, ui)) : null,
+          row.form ? h('div', { key: 'form' }, renderForm(row.form, ui, key, scope)) : null,
         ] : undefined,
       })
     }),
@@ -338,6 +347,9 @@ function renderSettingRows(list, ui, keyPrefix, defaultScope) {
 
 function ChannelPanel(rows, ui, provider, state) {
   const autoRows = provider ? automationRowsFor(provider, state) : []
+  if (AGENT_KINDS.includes(channelSpec(provider?.id)?.kind)) {
+    rows = rows.map(row => row.providerSwitch ? { ...row, warning: AGENT_ACCOUNT_WARNING } : row)
+  }
   const renderRows = list => renderSettingRows(list, ui, `${ui.providerId}:channel`, `channel:${ui.providerId}`)
   return Section({
     title: '渠道设置',

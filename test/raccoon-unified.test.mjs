@@ -42,11 +42,19 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
   const freeCatalog = catalogRows(['sn-a', 'sn-b'], 0)
   const proCatalog = catalogRows(['sn-a-p', 'sn-c-p', 'sn-d'], 0.75)
   const chatBodies = []
+  const balanceReads = []
+  let failPaidBalance = false
   let freeQuotaFails = true
   let freeCatalogFails = false
   globalThis.fetch = async (url, init = {}) => {
     const target = String(url)
     const token = String(init.headers?.Authorization ?? '')
+    if (target.endsWith('/points/v1/balance')) {
+      const isPaid = token.endsWith('pro-token')
+      balanceReads.push({ method: init.method, isPaid })
+      if (isPaid && failPaidBalance) return Response.json({}, { status: 503 })
+      return Response.json({ code: 0, data: { available_points: isPaid ? 450 : 0, daily_points: isPaid ? 300 : 0 } })
+    }
     if (target.includes('model_catalog')) {
       if (freeCatalogFails && token.endsWith('free-token')) return Response.json({}, { status: 503 })
       const payload = token.endsWith('free-token') ? freeCatalog : token.endsWith('pro-token') ? proCatalog : null
@@ -102,6 +110,7 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     let rpc
     const { mountBackend, mergeUnifiedRaccoonCatalogs } = await import('../lib/backend.js')
     const pool = mountBackend(ctx, call => { rpc = call }, { catalogDir: scratch, isRaccoonUnifiedModels: () => unifiedFlag })
+    for (const provider of ['raccoon', 'raccoon-pro']) await rpc('provider.setEnabled', { provider, enabled: true })
 
     // ---- 合并纯函数：免费优先、订阅去 -p 补差集、不覆盖同名 ----
     const merged = mergeUnifiedRaccoonCatalogs(
@@ -127,6 +136,27 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     assert.equal((await rpc('model.refresh', { provider: 'raccoon' })).value.source, 'cached')
     assert.equal((await adapter.options.nextAccount('sn-a', new Set())).accountId, 'free-acc')
     freeCatalogFails = false
+
+    await t.test('积分余额从共享账号池只读采集，保留真实 0 并隔离单账号失败', async () => {
+      const lookup = async provider => {
+        const response = await rpc('credits.balances', { provider })
+        assert.equal(response.ok, true)
+        return response.value.accounts
+      }
+      const rows = await lookup('raccoon')
+      assert.deepEqual(Object.fromEntries(rows.map(row => [row.accountId, row.balance?.total])), { 'pro-acc': 450, 'free-acc': 0 })
+      assert.equal(rows.find(row => row.accountId === 'pro-acc').balance.packages[0].remaining, 300)
+      assert.deepEqual(balanceReads.map(read => read.isPaid).sort(), [false, true])
+      assert.ok(balanceReads.every(read => read.method === 'GET'))
+      assert.deepEqual(await lookup('raccoon-pro'), [])
+      assert.equal(balanceReads.length, 2, '订阅模型面不会重复读取账号池')
+      failPaidBalance = true
+      const partial = await lookup('raccoon')
+      assert.equal(partial.find(row => row.accountId === 'free-acc').balance.total, 0)
+      const paid = partial.find(row => row.accountId === 'pro-acc')
+      assert.equal(paid.balance, null)
+      assert.equal(paid.error, '余额查询失败')
+    })
 
     // ---- 统一模式：合并目录 + 订阅面隐藏 + 提供方名不带后缀 ----
     assert.equal(adapter.providerInfo('raccoon').name, 'Raccoon', '合并后不显示「体验版」后缀')

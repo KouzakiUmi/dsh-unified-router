@@ -1,0 +1,439 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { setImmediate as nextTick } from 'node:timers/promises'
+import { qwenworkSpec, __testing } from '../lib/managed-providers/qwenwork.js'
+import { buildQwenworkInferPayload } from '../lib/managed-providers/qwenwork-wasm.js'
+
+const {
+  buildAuthUrl, buildPollUrl, createDeviceSession, parseTokenPayload,
+  sanitizeQwenworkCredential, applyRefresh, buildInferAsk, parseErrorBody, setOpenLoginBrowser,
+} = __testing
+
+const CREDENTIAL = Object.freeze({
+  deviceToken: 'device-token',
+  refreshToken: 'refresh-token',
+  uid: 'uid-1',
+  name: '测试用户',
+  machineId: '11111111-2222-3333-4444-555555555555',
+})
+
+function jsonResponse(url, payload, status = 200) {
+  return Response.json(payload, { status, headers: { 'content-type': 'application/json' } })
+}
+
+test('千问办公凭据规范化、解析与续期保留身份', () => {
+  const session = createDeviceSession()
+  assert.equal(buildAuthUrl(session).startsWith('https://gateway.qwenwork.cn/device/selectAccounts?'), true)
+  const authUrl = new URL(buildAuthUrl(session))
+  assert.equal(authUrl.searchParams.get('client_id'), 'e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb')
+  assert.equal(authUrl.searchParams.get('redirect_uri'), 'qwenwork-cn://')
+  assert.equal(authUrl.searchParams.get('challenge_method'), 'S256')
+  assert.equal(authUrl.searchParams.get('machine_id'), session.machineId)
+  assert.match(authUrl.searchParams.get('challenge'), /^[A-Za-z0-9_-]{43}$/)
+  const pollUrl = new URL(buildPollUrl(session))
+  assert.equal(pollUrl.searchParams.get('verifier'), session.verifier)
+  assert.equal(pollUrl.searchParams.get('nonce'), session.nonce)
+  assert.equal(pollUrl.searchParams.has('client_id'), false)
+
+  assert.deepEqual(parseTokenPayload({ token: 't', refresh_token: 'r', expire_time: 1_700_000_000 }), {
+    accessToken: 't', refreshToken: 'r', expiresAt: 1_700_000_000_000,
+  })
+  assert.equal(parseTokenPayload({ data: { device_token: 'd' } }).accessToken, 'd')
+  assert.equal(parseTokenPayload(null).accessToken, '')
+
+  const credential = sanitizeQwenworkCredential({ device_token: 'd', machine_id: 'm', uid: 'u' })
+  assert.equal(credential.deviceToken, 'd')
+  assert.equal(credential.machineId, 'm')
+  assert.equal(sanitizeQwenworkCredential({ refresh_token: 'r' }), null)
+  // machine_id 缺失时从 uid 确定性派生，重复读取不漂移。
+  assert.equal(sanitizeQwenworkCredential({ device_token: 'd', uid: 'u' }).machineId,
+    sanitizeQwenworkCredential({ device_token: 'd', uid: 'u' }).machineId)
+
+  const refreshed = applyRefresh(CREDENTIAL, parseTokenPayload({ token: 't2' }))
+  assert.equal(refreshed.deviceToken, 't2')
+  assert.equal(refreshed.refreshToken, CREDENTIAL.refreshToken)
+  assert.equal(refreshed.uid, CREDENTIAL.uid)
+  assert.equal(refreshed.name, CREDENTIAL.name)
+  assert.equal(refreshed.machineId, CREDENTIAL.machineId)
+})
+
+test('千问办公设备码登录轮询 404 继续等待并在授权后补账号档案', async () => {
+  let polls = 0
+  let openedUrl = ''
+  setOpenLoginBrowser(url => { openedUrl = url })
+  try {
+    const fetchImpl = async (url) => {
+      if (url.includes('/deviceToken/poll')) {
+        polls += 1
+        if (polls === 1) return jsonResponse(url, { errorCode: 'NotFound' }, 404)
+        return jsonResponse(url, {
+          token: 'device-token',
+          refresh_token: 'refresh-token',
+          expire_time: Date.now() + 3_600_000,
+        })
+      }
+      if (url.includes('/adapter/user/account-context')) {
+        assert.equal(url.startsWith('https://gateway.qwenwork.cn/api/v1/adapter/user/account-context'), true)
+        return jsonResponse(url, {
+          code: 'ok',
+          data: {
+            user: { id: 'uid-1', name: '测试用户' },
+            plan: { name: '个人免费版', user_type: 'personal' },
+            quota: { remaining: 48.5 },
+          },
+        })
+      }
+      throw new Error(`意外的请求: ${url}`)
+    }
+
+    const result = await qwenworkSpec.loginWithBrowser({ fetch: fetchImpl, signal: new AbortController().signal, onUrl: () => {} })
+    assert.equal(openedUrl.startsWith('https://gateway.qwenwork.cn/device/selectAccounts?'), true)
+    assert.equal(polls, 2)
+    assert.equal(result.uid, 'uid-1')
+    assert.equal(result.name, '测试用户')
+    assert.equal(result.credential.deviceToken, 'device-token')
+    assert.equal(result.credential.refreshToken, 'refresh-token')
+    assert.equal(result.credential.machineId, new URL(openedUrl).searchParams.get('machine_id'))
+    assert.ok(Number.isFinite(result.credential.expiresAt))
+  } finally {
+    setOpenLoginBrowser(() => {})
+  }
+})
+
+test('千问办公粘贴凭据：校验有效凭据并补账号身份，无效凭据拒绝', async () => {
+  const fetchImpl = async (url) => {
+    if (url.includes('/adapter/user/account-context')) {
+      return jsonResponse(url, {
+        code: 'ok',
+        data: { user: { id: 'uid-9', name: '账号九' }, plan: { name: '个人免费版', user_type: 'personal' } },
+      })
+    }
+    throw new Error(`意外的请求: ${url}`)
+  }
+  const ok = await qwenworkSpec.parseCredential(JSON.stringify({ device_token: 'd', refresh_token: 'r', machine_id: 'm' }), { fetch: fetchImpl })
+  assert.equal(ok.uid, 'uid-9')
+  assert.equal(ok.name, '账号九')
+  assert.equal(ok.credential.uid, 'uid-9')
+  assert.equal(ok.credential.machineId, 'm')
+
+  const invalidFetch = async () => jsonResponse('', { code: 'INVALID_TOKEN' }, 401)
+  await assert.rejects(qwenworkSpec.parseCredential('{"device_token":"bad"}', { fetch: invalidFetch }), /凭据无效|凭据格式|device token/)
+})
+
+test('千问办公目录拉取使用 COSY 签名并解析 qwork 桶', async () => {
+  const fetchImpl = async (url, init) => {
+    assert.equal(url, 'https://gateway.qwenwork.cn/algo/api/v2/model/list?Encode=1')
+    assert.match(init.headers.authorization, /^Bearer COSY\./)
+    assert.equal(init.headers['cosy-clienttype'], '6')
+    assert.equal(init.headers['cosy-business-product'], 'qoder_work')
+    assert.equal(init.headers['cosy-scene'], 'assistant')
+    return jsonResponse(url, {
+      code: 'ok',
+      data: {
+        chat: [{ key: 'chat-only' }],
+        qwork: [
+          {
+            key: 'flash', display_name: '标准', max_input_tokens: 1_000_000, is_vl: false, is_reasoning: true,
+            thinking_config: { enabled: { efforts: { low: {}, medium: { is_default: true } } }, disabled: {} },
+          },
+          { key: 'new.MODEL', max_output_tokens: 8192, price_factor: 0, is_vl: true },
+        ],
+      },
+    })
+  }
+  const rows = await qwenworkSpec.fetchModels({
+    entry: { id: 'qwenwork-aaaaaaaa' },
+    fetch: fetchImpl,
+    getCredential: async () => CREDENTIAL,
+  }, {})
+  assert.deepEqual(rows, [
+    { id: 'flash', name: '标准', context: 1_000_000, output: null, attachment: false, reasoning: true,
+      efforts: ['off', 'low', 'medium'], defaultEffort: 'medium', rate: null },
+    { id: 'new.MODEL', name: 'new.MODEL', context: null, output: 8192, attachment: true, efforts: [], rate: 0 },
+  ])
+})
+
+test('千问办公额度读取：个人版余额 + 三钱包窗口', async () => {
+  const fetchImpl = async (url) => {
+    if (url.includes('/adapter/user/account-context')) {
+      return jsonResponse(url, {
+        code: 'ok',
+        data: {
+          user: { id: 'uid-1', name: '测试用户' },
+          plan: { name: '个人免费版', user_type: 'personal' },
+          quota: { total: null, used: null, remaining: 48.5 },
+        },
+      })
+    }
+    if (url.includes('/adapter/user/wallets')) {
+      return jsonResponse(url, {
+        code: 'ok',
+        data: {
+          daily_credits: { total_balance: 0 },
+          monthly_credits: { total_balance: 2.5 },
+          longterm_credits: { total_balance: 45 },
+        },
+      })
+    }
+    throw new Error(`意外的请求: ${url}`)
+  }
+  const usage = await qwenworkSpec.fetchUsage({
+    entry: { id: 'qwenwork-aaaaaaaa' },
+    fetch: fetchImpl,
+    getCredential: async () => CREDENTIAL,
+  }, {})
+  assert.equal(usage.signedIn, true)
+  assert.equal(usage.uid, 'uid-1')
+  assert.equal(usage.plan, '个人免费版')
+  assert.equal(usage.balance, 48.5)
+  assert.equal(usage.unit, '积分')
+  assert.deepEqual(usage.windows, [
+    { name: '每日积分', balance: 0, unit: '积分' },
+    { name: '月度积分', balance: 2.5, unit: '积分' },
+    { name: '长期积分', balance: 45, unit: '积分' },
+  ])
+  assert.equal(usage.error, '')
+})
+
+test('千问办公推理请求：OpenAI 请求转换为加密 COSY 请求', async () => {
+  const row = { id: 'flash', name: '标准', context: 1_000_000, output: null, attachment: false, reasoning: true }
+  const ask = buildInferAsk({
+    model: 'flash',
+    messages: [
+      { role: 'system', content: '系统提示' },
+      { role: 'user', content: [{ type: 'text', text: '你好' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } }] },
+      { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
+    ],
+    max_tokens: 120,
+    tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }, { type: 'other' }],
+  }, row, { maxTokens: 99, reasoningEffort: 'high' })
+  assert.equal(ask.systemText, '系统提示')
+  assert.equal(ask.userText, '你好')
+  assert.equal(ask.maxTokens, 99)
+  assert.equal(ask.reasoningEffort, 'high')
+  assert.equal(ask.isReasoning, true)
+  assert.equal(ask.contextWindow, 1_000_000)
+  assert.equal(ask.tools.length, 1)
+  assert.equal(ask.tools[0].function.name, 'lookup')
+  assert.equal(ask.history.length, 2)
+  assert.equal(ask.history[0].role, 'user')
+  assert.ok(Array.isArray(ask.history[0].content))
+  assert.equal(ask.history[1].tool_calls[0].id.startsWith('call_'), true)
+
+  const payload = buildQwenworkInferPayload({ modelKey: 'flash', userText: 'hi', reasoningEffort: 'off' })
+  assert.equal(payload.session_type, 'qoder_work')
+  assert.equal(payload.parameters.reasoning_effort, 'none')
+  assert.equal(payload.parameters.enable_thinking, false)
+  assert.equal(payload.parameters.context_length, 180_000)
+  assert.deepEqual(payload.tools, [])
+  assert.equal(payload.business.product, 'qoder_work')
+  assert.equal(payload.business.version, '1.1.32')
+  assert.equal(payload.business.stage, 'start')
+  assert.equal(payload.model_config.key, 'flash')
+  assert.equal(payload.model_config.max_input_tokens, 180_000)
+})
+
+const encoder = new TextEncoder()
+const chunk = (delta, finish_reason = null) => JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta, finish_reason }] })
+const envelope = body => JSON.stringify({ statusCodeValue: 200, body })
+const sse = body => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+
+function makeHandle(responseFactory) {
+  const captured = []
+  return {
+    captured,
+    entry: { id: 'qwenwork-aaaaaaaa' },
+    fetch: async (url, init) => {
+      captured.push({ url, init })
+      return responseFactory(url, init)
+    },
+    getCredential: async () => CREDENTIAL,
+    saveCredential: async () => true,
+  }
+}
+
+test('千问办公推理传输：生成签名加密请求并解包嵌套信封流', async () => {
+  const handle = makeHandle(() => sse(
+    `data: ${envelope(chunk({ content: '你好' }))}\n\n`
+    + `data: ${envelope(chunk({}, 'stop'))}\n\n`
+    + `data: [DONE]\n\n`,
+  ))
+  const transport = await qwenworkSpec.createTransport(handle)
+  const response = await transport.fetch('https://gateway.qwenwork.cn/v1/chat/completions', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'flash', messages: [{ role: 'user', content: '你好' }], stream: true }),
+  })
+  assert.equal(response.headers.get('content-type'), 'text/event-stream; charset=utf-8')
+  const text = await response.text()
+  assert.match(text, /你好/)
+  assert.match(text, /\[DONE\]/)
+
+  assert.equal(handle.captured.length, 1)
+  const { url, init } = handle.captured[0]
+  assert.equal(new URL(url).href, 'https://gateway.qwenwork.cn/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1')
+  assert.match(init.headers.Authorization, /^Bearer COSY\./)
+  assert.equal(init.headers['Cosy-ClientType'], '6')
+  assert.equal(init.headers['Cosy-Business-Product'], 'qoder_work')
+  assert.equal(init.headers['X-QwenWork-Version'], '2.1.0')
+  assert.equal(init.headers['x-internal-model-key'], 'flash')
+  // 请求体已被 WASM 编码，不包含明文对话。
+  assert.doesNotMatch(init.body, /你好/)
+})
+
+test('千问办公推理传输：鉴权失效与额度受限分别返回 401 / 429', async () => {
+  const authHandle = makeHandle(() => jsonResponse('', { code: '105', message: 'auth error' }, 401))
+  const authTransport = await qwenworkSpec.createTransport(authHandle)
+  const authResponse = await authTransport.fetch('https://gateway.qwenwork.cn/v1/chat/completions', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'flash', messages: [{ role: 'user', content: 'hi' }] }),
+  })
+  assert.equal(authResponse.status, 401)
+  assert.equal((await authResponse.json()).error.message, '千问办公登录已失效，请重新登录。')
+
+  const quotaHandle = makeHandle(() => jsonResponse('', { code: '110', message: 'quota' }, 200))
+  const quotaTransport = await qwenworkSpec.createTransport(quotaHandle)
+  const quotaResponse = await quotaTransport.fetch('https://gateway.qwenwork.cn/v1/chat/completions', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'flash', messages: [{ role: 'user', content: 'hi' }] }),
+  })
+  assert.equal(quotaResponse.status, 429)
+  assert.equal((await quotaResponse.json()).error.message, '千问办公积分不足或额度受限。')
+})
+
+test('千问办公错误信封解析', () => {
+  assert.deepEqual(parseErrorBody(JSON.stringify({ statusCodeValue: 503, body: JSON.stringify({ code: '110' }) })), { code: '110' })
+  assert.deepEqual(parseErrorBody('{"code":"105"}'), { code: '105' })
+  assert.equal(parseErrorBody('not json'), null)
+})
+
+test('千问办公凭据临期自动续期，回写新令牌并保留设备标识', async () => {
+  const expired = { ...CREDENTIAL, expiresAt: Date.now() - 1_000 }
+  let saved = null
+  const seenAuth = []
+  const fetchImpl = async (url, init) => {
+    if (url.includes('/deviceToken/refresh')) {
+      assert.equal(url, 'https://gateway.qwenwork.cn/api/v1/deviceToken/refresh')
+      assert.equal(init.method, 'POST')
+      assert.equal(JSON.parse(init.body).refresh_token, 'refresh-token')
+      return jsonResponse(url, { token: 'new-token', refresh_token: 'new-refresh' })
+    }
+    if (url.includes('/algo/api/v2/model/list')) {
+      seenAuth.push(init.headers.authorization)
+      return jsonResponse(url, { qwork: [] })
+    }
+    throw new Error(`意外的请求: ${url}`)
+  }
+  const rows = await qwenworkSpec.fetchModels({
+    entry: { id: 'qwenwork-aaaaaaaa' },
+    fetch: fetchImpl,
+    getCredential: async () => expired,
+    saveCredential: async (next, expected) => { saved = { next, expected } },
+  }, {})
+  assert.deepEqual(rows, [])
+  assert.equal(seenAuth.length, 1)
+  assert.match(seenAuth[0], /^Bearer COSY\./)
+  assert.equal(saved.next.deviceToken, 'new-token')
+  assert.equal(saved.next.refreshToken, 'new-refresh')
+  assert.equal(saved.next.machineId, expired.machineId)
+  assert.equal(saved.next.uid, expired.uid)
+  assert.equal(saved.expected.deviceToken, 'device-token')
+})
+
+test('千问办公首个调用取消等待后，其他调用仍加入已在途的同一次续期', async () => {
+  let current = { ...CREDENTIAL, expiresAt: Date.now() - 1_000 }
+  let finishRefresh
+  const refreshGate = new Promise(resolve => { finishRefresh = resolve })
+  let refreshes = 0
+  const usageHeaders = []
+  const handle = {
+    entry: { id: 'qwenwork-test' }, transportScope: {},
+    getCredential: async () => current,
+    saveCredential: async next => { current = next },
+    fetch: async (url, init) => {
+      if (url.includes('/deviceToken/refresh')) {
+        refreshes++
+        await refreshGate
+        return jsonResponse(url, { token: 'renewed-fixture' })
+      }
+      usageHeaders.push(init.headers.Authorization)
+      return jsonResponse(url, {})
+    },
+  }
+  const controller = new AbortController()
+  const first = qwenworkSpec.fetchUsage(handle, { signal: controller.signal })
+  await nextTick()
+  controller.abort()
+  await assert.rejects(first, { name: 'AbortError' })
+  const second = qwenworkSpec.fetchUsage(handle, {})
+  await nextTick()
+  finishRefresh()
+  await second
+  assert.equal(refreshes, 1)
+  assert.deepEqual(usageHeaders, ['Bearer renewed-fixture', 'Bearer renewed-fixture'])
+})
+
+test('千问办公额度读取在凭据不可恢复时标记需要重新登录', async () => {
+  const fetchImpl = async (url) => {
+    if (url.includes('/adapter/user/account-context') || url.includes('/adapter/user/wallets')) {
+      return jsonResponse(url, { code: 'INVALID_TOKEN' }, 401)
+    }
+    if (url.includes('/deviceToken/refresh')) return jsonResponse(url, { code: 'INVALID_TOKEN' }, 401)
+    throw new Error(`意外的请求: ${url}`)
+  }
+  const usage = await qwenworkSpec.fetchUsage({
+    entry: { id: 'qwenwork-aaaaaaaa' },
+    fetch: fetchImpl,
+    getCredential: async () => CREDENTIAL,
+    saveCredential: async () => true,
+  }, {})
+  assert.equal(usage.signedIn, false)
+  assert.equal(usage.error, 'auth_expired')
+})
+
+test('千问办公额度读取：单侧 401 与另一侧 500 并发时不漏判鉴权失效，且支持取消信号', async () => {
+  let sawSignal = false
+  const fetchImpl = async (url, init) => {
+    if (init?.signal) sawSignal = true
+    if (url.includes('/adapter/user/account-context')) return jsonResponse(url, { code: 'INVALID_TOKEN' }, 401)
+    if (url.includes('/adapter/user/wallets')) return jsonResponse(url, { error: 'boom' }, 500)
+    if (url.includes('/deviceToken/refresh')) return jsonResponse(url, { code: 'INVALID_TOKEN' }, 401)
+    throw new Error(`意外的请求: ${url}`)
+  }
+  const controller = new AbortController()
+  const usage = await qwenworkSpec.fetchUsage({
+    entry: { id: 'qwenwork-401500' },
+    transportScope: {},
+    fetch: fetchImpl,
+    getCredential: async () => CREDENTIAL,
+    saveCredential: async () => true,
+  }, { signal: controller.signal })
+  assert.equal(sawSignal, true)
+  assert.equal(usage.signedIn, false)
+  assert.equal(usage.error, 'auth_expired')
+
+  controller.abort()
+  await assert.rejects(
+    qwenworkSpec.fetchUsage({
+      entry: { id: 'qwenwork-401500' },
+      transportScope: {},
+      fetch: async () => { throw new Error('已取消不应发请求') },
+      getCredential: async () => CREDENTIAL,
+    }, { signal: controller.signal }),
+    { name: 'AbortError' },
+  )
+})
+
+test('千问办公推理传输：200 SSE 空 body 时返回 502 而非 null', async () => {
+  const transport = await qwenworkSpec.createTransport({
+    entry: { id: 'qwenwork-empty-sse' },
+    transportScope: {},
+    fetch: async () => new Response(null, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    getCredential: async () => CREDENTIAL,
+  })
+  const res = await transport.fetch('https://gateway.qwenwork.cn/v1/chat/completions', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'qwen-test', messages: [{ role: 'user', content: 'hi' }] }),
+  })
+  assert.ok(res instanceof Response)
+  assert.equal(res.status, 502)
+})

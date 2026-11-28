@@ -105,6 +105,7 @@ export class AccountPool {
    * `true` 用户关闭，`false` 用户显式打开，缺键跟随模型 stale 默认值。
    */
   private modelCache: ModelDisableMap = {}
+  private providerEnabledCache: Record<string, boolean> = {}
   /**
    * 模型生成参数表的进程内权威副本。
    *
@@ -155,6 +156,7 @@ export class AccountPool {
       this.cache = state.accounts
       // 缺少模型覆盖时保持空表：普通模型默认打开，stale 模型默认关闭。
       this.modelCache = state.disabledModels
+      this.providerEnabledCache = state.providerEnabled ?? {}
       // 参数表同属「后来才加入的字段」：老文档没有它就保持空表，
       // 等价于「全部模型跟随默认」，不会让整次载入失败。
       this.paramCache = state.modelParams ?? {}
@@ -210,18 +212,32 @@ export class AccountPool {
   private queueStoreSave(): Promise<void> {
     if (this.store.kind === 'memory') return Promise.resolve()
     const next = this.storeChain.then(async () => {
-      await this.store.save({
-        accounts: this.cache,
-        disabledModels: this.modelCache,
-        modelParams: this.paramCache,
-        // ⚠️ 必须与账号、黑名单取自**同一时刻**的快照（见本方法的注释）：
-        // 分两次快照会让同一份文档里的字段互相矛盾。
-        gatewayEnabled: this.gatewayEnabledCache,
-        providerOrder: this.providerOrderCache,
-      })
+      await this.store.save(this.stateDocument())
     })
     this.storeChain = next.catch(() => {})
     return next
+  }
+
+  private stateDocument(): ChannelPackState {
+    return { accounts: this.cache, disabledModels: this.modelCache, modelParams: this.paramCache,
+      providerEnabled: this.providerEnabledCache, gatewayEnabled: this.gatewayEnabledCache, providerOrder: this.providerOrderCache }
+  }
+
+  isProviderEnabled(provider: string): boolean {
+    this.ensureLoaded()
+    return this.providerEnabledCache[provider] === true
+  }
+
+  async setProviderEnabled(provider: string, enabled: boolean): Promise<void> {
+    this.ensureLoaded()
+    const next = this.storeChain.then(async () => {
+      if (this.providerEnabledCache[provider] === enabled) return
+      const values = { ...this.providerEnabledCache, [provider]: enabled }
+      await this.store.save({ ...this.stateDocument(), providerEnabled: values })
+      this.providerEnabledCache = values
+    })
+    this.storeChain = next.catch(() => {})
+    await next
   }
 
   /**

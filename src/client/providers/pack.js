@@ -134,11 +134,13 @@ export function packSettings(provider) {
       return [
         ...(unifiedModelsOn(state) ? [{
           id: sides[0].id, name: '模型提供方',
+          providerSwitch: true,
           enabled: state.statuses[sides[0].id] ? !state.statuses[sides[0].id].closed : undefined,
           toggle: ['setEnabled', state.statuses[sides[0].id]?.closed === true, sides[0].id],
           toggleLabel: state.statuses[sides[0].id]?.closed !== false ? '打开模型提供方' : '关闭模型提供方',
         }] : sides.map(side => ({
           id: side.id, name: side.title ? `${side.title}提供方` : '模型提供方',
+          providerSwitch: true,
           enabled: state.statuses[side.id] ? !state.statuses[side.id].closed : undefined,
           toggle: ['setEnabled', state.statuses[side.id]?.closed === true, side.id],
           toggleLabel: state.statuses[side.id]?.closed !== false ? (family ? '打开模型提供方' : '打开渠道') : (family ? '关闭模型提供方' : '关闭渠道'),

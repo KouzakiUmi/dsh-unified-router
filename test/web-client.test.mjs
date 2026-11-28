@@ -95,6 +95,23 @@ test('没有会话工具槽时，设置分区仍能实际调用约定 RPC', asyn
   assert.ok(transport.filter(args => args[2].method !== 'settings.snapshot').every(args => args[3].aborted))
 })
 
+test('CodeArts 签到查询区分读取失败、可领未领和已提交待结算', async () => {
+  const { module } = loadClient()
+  const host = hostFixture()
+  host.overrides.set('automation.query', async () => ({ ok: true, value: { results: [
+    { outcome: { kind: 'pending' }, verified: false, queryFailed: true },
+    { outcome: { kind: 'not-claimed' }, verified: true },
+    { outcome: { kind: 'settling' }, verified: true },
+    { outcome: { kind: 'already-claimed' }, verified: false, queryFailed: true },
+  ] } }))
+  const store = module.createRouterStore(host.call, 'codearts')
+  try {
+    assert.equal(await store.queryAutomationTask('codearts', 'checkin'), true)
+    assert.equal(store.getSnapshot().notice, '签到状态：1 个状态读取失败，1 个可领未领，1 个待结算，1 个已签到。')
+    assert.deepEqual(host.calls.map(call => call.method), ['automation.query'])
+  } finally { store.dispose() }
+})
+
 function fixtureImageToolView() {
   const { module, react } = loadClient()
   const registrations = new Map()
@@ -259,6 +276,32 @@ test('亮暗主题使用语义变量，成功读取不占提示位且操作反�
   react.dispose()
 })
 
+test('账号页手动刷新额度：等待宿主采集完成后更新提示', async () => {
+  const { module, react } = loadClient(); const host = hostFixture(); let Settings
+  const refreshCalls = []
+  host.overrides.set('settings.refresh', async payload => {
+    refreshCalls.push(payload)
+    return { ok: true, value: null }
+  })
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  render(); await tick()
+  let tree = render()
+  treeNodes(tree).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
+  tree = render()
+  const refreshButton = treeNodes(tree).find(n => n.props['aria-label'] === '刷新raccoon的额度')
+  assert.ok(refreshButton, '账号页应有手动刷新额度按钮')
+  assert.equal(refreshButton.props.disabled, false)
+  refreshButton.props.onClick()
+  await tick(); await tick(); await tick()
+  // store 在 vm 沙箱中创建 payload（跨 realm 原型），用形状断言而非 deepStrictEqual。
+  assert.deepEqual(JSON.parse(JSON.stringify(refreshCalls)), [{ provider: 'raccoon', wait: true }], '手动刷新要等待宿主采集')
+  const notice = treeNodes(render()).find(n => n.props.className === 'eac-notice')
+  assert.ok(treeNodes(notice).some(n => n.children.includes('额度已更新。')))
+  react.dispose()
+})
+
 test('账号紧凑列表：两个账号同时可见，点「管理」展开后表单用 provider:accountId 独立 key', async () => {
   const { module, react } = loadClient(); const host = hostFixture(); let Settings
   const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_path, _service, req, signal) { return host.call(req.method, req.payload, signal) } } } }
@@ -319,7 +362,7 @@ test('状态灯使用真实配色档；状态未知时渠道开关禁用且文�
   react.dispose()
 })
 
-test('渠道卡片十二张按 Agent / API 分组排布（含 Step Plan 与已恢复的 AStudio，Loomy 已移除）：旧豆包工作选择回到首项，Raccoon 两个模型面仍只占一张卡片', async () => {
+test('渠道卡片十四张按 Agent / API 分组排布：旧豆包工作选择回到首项，Raccoon 两个模型面仍只占一张卡片', async () => {
   const { module, react } = loadClient(undefined, {
     localStorage: { getItem: key => key === 'eac-unified-router-last-provider' ? 'doubaowork' : null },
   }); const host = hostFixture(); let Settings
@@ -331,10 +374,10 @@ test('渠道卡片十二张按 Agent / API 分组排布（含 Step Plan 与已�
   const groups = treeNodes(tree).filter(n => n.props?.className === 'eac-provider-group')
   assert.deepEqual(groups.map(g => g.props['data-group']), ['agent', 'api'])
   const tabs = treeNodes(tree).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-  // `raccoon-pro` 是模型层的第二个 provider，不是一张卡片；Agent 6 张在前、API 6 张在后。
+  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [8, 6])
   assert.deepEqual(tabs.map(n => n.props['aria-label'].replace('切换到 ', '')), [
-    'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'AStudio', 'CodeArts',
-    '商汤 Token Plan', 'Agnes', '云知声', '千帆 Token Plan', '阿里云百炼', 'Step Plan',
+    'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'AStudio', 'CodeArts', 'Loomy',
+    '千问办公', '商汤 Token Plan', 'Agnes', '云知声', '千帆 Token Plan', '阿里云百炼', 'Step Plan',
   ])
   assert.equal(tabs[0].props['aria-selected'], true)
   assert.ok(tabs.every(tab => tab.props['aria-controls'] === 'eac-provider-workspace'))
@@ -752,7 +795,7 @@ test('商汤 Plan 额度请求在切换或卸载时会被取消，旧响应不�
 })
 
 // WorkBuddy 多账号的呈现形状：snapshot 给 accounts，models 全局。
-const workbuddySnapshot = accounts => ({ ok: true, value: { accounts, loginUrl: '' } })
+const workbuddySnapshot = accounts => ({ ok: true, value: { accounts, loginUrl: '', enabled: true } })
 const accountRow = (id, half, overrides = {}) => ({
   id, name: `账号${half}`, uid: 'u-1', signedIn: true, plan: 'Pro', signIn: 'kept', updatedAt: 1, error: '',
   windows: [{ name: 'Credits', used: 20, amount: 100, display: '400 / 500', resetsAt: '2026-12-01T00:00:00Z' }],
@@ -954,6 +997,35 @@ test('WorkBuddy 使用统一分区、折叠额度明细及按账号确认退出'
 
 // ===== Raccoon 家族：一张卡片 + 单账号池 + 按套餐分流的两个模型面 =====
 
+test('风控提示只关联 Agent 模型提供方开关，覆盖小浣熊两个模型面', async () => {
+  const { module, react } = loadClient(); const host = hostFixture(); let Settings
+  host.overrides.set('managed.snapshot', async ({ provider }) => ({ ok: true, value: { provider, enabled: false, accounts: [] } }))
+  host.overrides.set('workbuddy.snapshot', async () => ({ ok: true, value: { enabled: false, accounts: [] } }))
+  host.overrides.set('provider.status', async ({ providers }) => ({ ok: true, value: {
+    statuses: Object.fromEntries(providers.map(id => [id, { closed: true, accounts: { total: 1, enabled: 1 }, models: { total: 4 } }])),
+  } }))
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  render(); await tick()
+  try {
+    for (const [title, count] of [['Raccoon', 2], ['Qoder 中国版', 1], ['TRAE', 1], ['WorkBuddy', 1], ['AStudio', 1], ['CodeArts', 1], ['Loomy', 1], ['Agnes', 0]]) {
+      treeNodes(render()).find(n => n.props['aria-label'] === `切换到 ${title}`).props.onClick()
+      render(); await tick()
+      treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+      const nodes = treeNodes(render())
+      const warnings = nodes.filter(n => n.props.className === 'eac-provider-risk')
+      assert.equal(warnings.length, count, title)
+      for (const warning of warnings) {
+        assert.match(warning.children.join(''), /风控.*封禁账号/)
+        const toggle = nodes.find(node => node.props['aria-describedby'] === warning.props.id)
+        assert.equal(toggle?.props.role, 'switch', title)
+        assert.equal(toggle.props['aria-checked'], false, title)
+      }
+    }
+  } finally { react.dispose() }
+})
+
 test('Raccoon 家族卡：账号只读单池，模型与参数读两侧并按 provider 合并分派', async () => {
   const { module } = loadClient(); const host = hostFixture()
   host.overrides.set('account.list', async () => ({ ok: true, value: { accounts: [
@@ -1009,8 +1081,8 @@ test('Raccoon 家族卡界面：套餐徽标、合并状态、两个模型分区
   render(); await tick()
   // 卡片：一张家族卡，副行是「账号数（单池）· 模型数（两侧之和）」。
   const cards = treeNodes(render()).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-  // 12 张：Agent 6 张 + API 6 张（含 Step Plan 与已恢复的 AStudio）；Loomy 已移除。
-  assert.equal(cards.length, 12)
+  // 14 张：Agent 8 张 + API 6 张。
+  assert.equal(cards.length, 14)
   assert.ok(hasText(render(), '3 账号 · 6 模型'))
   let tree = render()
   assert.equal(treeNodes(tree).find(n => n.props.id === 'eac-tab-models').props['aria-selected'], true)
@@ -1417,6 +1489,7 @@ test('渠道选择器是小卡片网格（不用横向滚动条）', () => {
   // 现在是自动换行的卡片网格：任何宽度都不会出现横向滚动，也不会把渠道藏起来。
   assert.match(source, /\.eac-providers\{display:grid/)
   assert.match(source, /\.eac-providers\{[^}]*repeat\(3,minmax\(0,1fr\)\)/)
+  assert.match(source, /@container eac \(min-width:471px\)\{\.eac-provider-group\[data-group=agent\] \.eac-providers\{[^}]*repeat\(4,minmax\(0,1fr\)\)/)
   assert.match(source, /@container eac \(max-width:470px\)\s*\{\s*\.eac-providers\{[^}]*repeat\(2,minmax\(0,1fr\)\)/)
   assert.doesNotMatch(source, /\.eac-providers\{[^}]*overflow-x:auto/)
   // 窄屏下含分段按钮组（默认输出上限 / 路由优先级）的行必须折到第二行整宽排布，不能把左侧标题挤成竖条。

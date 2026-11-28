@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -133,7 +133,7 @@ function seed(creds, rows) {
 
 const accountIdPattern = /^workbuddy-[0-9a-f]{8}$/
 
-test('WorkBuddy 模型开关和实际调用参数实时更新，重启继续生效', async () => {
+test('WorkBuddy 提供方默认关闭、重启保留开关，且独立保留账号和单模型设置', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'workbuddy-settings-'))
   const creds = credentialsFixture()
   creds.values.set(WORKBUDDY_ACCOUNTS_REF, JSON.stringify([SEED.a]))
@@ -144,24 +144,35 @@ test('WorkBuddy 模型开关和实际调用参数实时更新，重启继续生�
     'glm-5.3-flash': { limit: { context: 128_000, output: 64_000 }, attachment: true, rate: 0.13, efforts: ['none', 'medium', 'high'], defaultEffort: 'high' },
     'step-5-preview': { limit: { context: 128_000, output: 64_000 }, attachment: true, rate: 0.33 },
   }
-  let router, lastBuild
+  let router, lastBuild, requestCount = 0
   const ctx = context(creds, { llm: { registerAdapter(_ids, adapter) { router = adapter; return () => { router = null } } } })
   const deps = {
     plugin: {
       provider: { models: async () => catalog },
-      auth: { async loader(getAuth) { return { fetch: async () => (await getAuth()).uid } } },
+      auth: {
+        async usage() { return { windows: [] } },
+        async loader(getAuth) {
+          return { fetch: async () => { requestCount++; return (await getAuth()).uid } }
+        },
+      },
     },
     loadLlmAdapter: async () => ({ createWorkBuddyAdapter(options) {
       lastBuild = options
       return { adapter: { listModels: () => options.catalog }, providerIds: [provider] }
     } }),
   }
-  const config = { modelSettingsFile: join(dir, 'preferences.json'), catalogFile: join(dir, 'catalog.json') }
+  const config = { stateFile: join(dir, 'state.json'), modelSettingsFile: join(dir, 'preferences.json'), catalogFile: join(dir, 'catalog.json') }
   let manager = createWorkBuddyManager(ctx, config, deps)
   const call = (method, payload) => manager.call(method, { provider, ...payload })
   try {
+    const initial = await call('workbuddy.snapshot')
+    assert.equal(initial.enabled, false)
+    assert.equal(initial.accounts[0].signedIn, true, '已有账号也不会自动启用提供方')
     const { models } = await call('workbuddy.models')
     assert.equal(models.find(model => model.id === 'glm-5.3-flash').defaultEffort, 'high')
+    assert.equal(lastBuild, undefined, '关闭时设置页仍可查看目录，但不注册适配器')
+    assert.deepEqual(await call('workbuddy.setEnabled', { enabled: true }), { enabled: true })
+    assert.deepEqual(JSON.parse(await readFile(config.stateFile, 'utf8')), { enabled: true })
     assert.deepEqual(router.listModels().map(model => model.id), ['glm-5.3-flash'])
     const request = await lastBuild.getFetch()
     assert.equal(await request(), 'u-1')
@@ -177,12 +188,55 @@ test('WorkBuddy 模型开关和实际调用参数实时更新，重启继续生�
     manager.dispose()
     deps.plugin.provider.models = async () => { throw new Error('offline fixture') }
     manager = createWorkBuddyManager(ctx, config, deps)
+    assert.equal((await call('workbuddy.snapshot')).enabled, true)
     assert.equal((await call('workbuddy.models')).source, 'cached')
     assert.equal(router.listModels().length, 1)
     assert.equal(router.listModels()[0].id, 'glm-5.3-flash')
     assert.equal(router.listModels()[0].effectiveEffort, 'medium')
+    const staleFetch = await lastBuild.getFetch()
+    await call('workbuddy.setModelEnabled', { modelId: 'step-5-preview', enabled: true })
+    await call('workbuddy.setModelEnabled', { modelId: 'glm-5.3-flash', enabled: false })
+    const savedAccounts = indexOf(creds)
+    assert.deepEqual(await call('workbuddy.setEnabled', { enabled: false }), { enabled: false })
+    assert.equal(router, null, '关闭立即注销适配器')
+    await assert.rejects(staleFetch(), /模型提供方已关闭/)
+    assert.equal(requestCount, 1, '关闭后旧 transport 也不得出站')
+    assert.deepEqual(indexOf(creds), savedAccounts)
+    assert.deepEqual(JSON.parse(await readFile(config.stateFile, 'utf8')), { enabled: false })
+    manager.dispose()
+    manager = createWorkBuddyManager(ctx, config, deps)
+    assert.equal((await call('workbuddy.snapshot')).enabled, false)
+    const restarted = (await call('workbuddy.models')).models
+    assert.equal(restarted.find(model => model.id === 'step-5-preview').enabled, true)
+    const glm = restarted.find(model => model.id === 'glm-5.3-flash')
+    assert.equal(glm.enabled, false)
+    assert.equal(glm.effectiveEffort, 'medium')
+    assert.equal(glm.maxOutputLength, 32_000)
+    assert.equal(glm.vision, false)
+    assert.equal(router, null, '读目录不能在重启后复活关闭的提供方')
+    await call('workbuddy.setEnabled', { enabled: true })
+    assert.deepEqual(router.listModels().map(model => model.id), ['step-5-preview'])
   } finally {
     manager.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('WorkBuddy 无法持久化时不启用，损坏的状态按关闭处理', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'workbuddy-state-'))
+  const invalid = join(dir, 'state.json')
+  let manager
+  try {
+    await writeFile(invalid, '{invalid')
+    manager = createWorkBuddyManager(context(credentialsFixture()), { stateFile: invalid })
+    assert.equal((await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })).enabled, false)
+    manager.dispose()
+    manager = createWorkBuddyManager(context(credentialsFixture()), { stateFile: join(invalid, 'child.json') })
+    await assert.rejects(manager.call('workbuddy.setEnabled', { provider: 'workbuddy', enabled: 'true' }), /开关无效/)
+    await assert.rejects(manager.call('workbuddy.setEnabled', { provider: 'workbuddy', enabled: true }), /保存 WorkBuddy 模型提供方开关失败/)
+    assert.equal((await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })).enabled, false)
+  } finally {
+    manager?.dispose()
     await rm(dir, { recursive: true, force: true })
   }
 })
@@ -771,9 +825,10 @@ test('推理 429：自动切到下一个启用账号，跳过已停用账号', a
       },
     }),
   }
-  const config = { modelSettingsFile: join(dir, 'preferences.json'), catalogFile: join(dir, 'catalog.json') }
+  const config = { stateFile: join(dir, 'state.json'), modelSettingsFile: join(dir, 'preferences.json'), catalogFile: join(dir, 'catalog.json') }
   const manager = createWorkBuddyManager(ctx, config, deps)
   try {
+    await manager.call('workbuddy.setEnabled', { provider, enabled: true })
     await manager.call('workbuddy.models', { provider })
     const fetch = await lastBuild.getFetch()
     const response = await fetch('https://copilot.tencent.com/v2/chat/completions', { method: 'POST', body: '{"messages":[]}' })

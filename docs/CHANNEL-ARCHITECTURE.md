@@ -136,7 +136,7 @@ wireJson(value)       // 深度净化：丢弃 undefined / NaN / ±Infinity，-0
 | P1 | 规格表 + 契约层 | ✅ `channel-specs.js`（清单 + `clientMethodSets()`）+ `channel-contract.js`（行形状 + `wireJson`） |
 | P2 | RPC 门禁规格驱动 | ✅ `guardedRpc` 按「方法类别 + `methods.extra` 归属」判定 |
 | P3 | 客户端只读快照 | ✅ 见 §3；回归 `test/web-client.test.mjs` 的两条快照用例 |
-| P4 | 移除 Loomy | ✅ 实现/RPC/UI/数据清理；回归 `test/retired-channels.test.mjs` + `test/cleanup-loomy.test.mjs` |
+| P4 | Loomy 恢复为自管渠道 | `managed` 规格与路由状态；不在退役表内，旧清扫脚本仅处理隔离旧目录。 |
 | P5 | 位置形参收敛单点 | ✅ `src/backend/pack-bridge.ts`（实测拦下一次错位事故） |
 | P6 | 文档与账本 | ✅ AGENTS.md / README / docs 同步 |
 

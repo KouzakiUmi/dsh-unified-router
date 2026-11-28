@@ -96,9 +96,9 @@ function memoryHost() {
   }
 }
 
-test('自管注册表登记 AStudio 与 CodeArts', () => {
-  assert.deepEqual(MANAGED_PROVIDER_IDS, ['astudio', 'codearts'])
-  assert.equal(MANAGED_PROVIDERS.length, 2)
+test('自管注册表登记 AStudio、CodeArts、Loomy 和千问办公', () => {
+  assert.deepEqual(MANAGED_PROVIDER_IDS, ['astudio', 'codearts', 'loomy', 'qwenwork'])
+  assert.equal(MANAGED_PROVIDERS.length, 4)
 })
 
 test('自管目录并发刷新：晚到的旧目录不得覆盖适配器、设置页和磁盘', async t => {
@@ -108,18 +108,21 @@ test('自管目录并发刷新：晚到的旧目录不得覆盖适配器、设�
   const provider = 'demo'
   host.store.set('UNIFIED_ROUTER_DEMO_ACCOUNTS', JSON.stringify([{ id: 'demo-12345678', credentialRef: 'UNIFIED_ROUTER_DEMO_ACCOUNT_AABBCC' }]))
   host.store.set('UNIFIED_ROUTER_DEMO_ACCOUNT_AABBCC', '{"fixture":true}')
-  const jobs = [Promise.withResolvers(), Promise.withResolvers()]
-  const started = [Promise.withResolvers(), Promise.withResolvers()]
+  const jobs = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()]
+  const started = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()]
   let i = 0
   const file = join(dir, 'catalog.json')
   const manager = createManagedChannelManager(host, {
     id: provider, title: 'Demo', fetchModels() { const n = i++; started[n].resolve(); return jobs[n].promise },
   }, { catalogFile: file, createAdapter: async ({ rows }) => ({ adapter: { rows } }) })
   try {
-    const before = manager.call('managed.refreshModels', { provider }); await started[0].promise
-    const after = manager.call('managed.refreshModels', { provider }); await started[1].promise
-    jobs[1].resolve([{ id: 'new-model' }]); await after
-    jobs[0].resolve([{ id: 'old-model' }])
+    const enabling = manager.call('managed.setEnabled', { provider, enabled: true })
+    await started[0].promise
+    jobs[0].resolve([{ id: 'initial-model' }]); await enabling
+    const before = manager.call('managed.refreshModels', { provider }); await started[1].promise
+    const after = manager.call('managed.refreshModels', { provider }); await started[2].promise
+    jobs[2].resolve([{ id: 'new-model' }]); await after
+    jobs[1].resolve([{ id: 'old-model' }])
     assert.equal((await before).models[0].id, 'new-model')
     assert.equal((await manager.call('managed.models', { provider })).models[0].id, 'new-model')
     assert.equal(host.registered[0].adapter.rows[0].id, 'new-model')
@@ -185,6 +188,9 @@ test('通用自管多账号管理器：导入/去重/备注/删号防复活/凭�
   })
   try {
     const imported = await manager.call('managed.importLocal', { provider: 'demo' })
+    assert.equal(imported.enabled, false)
+    assert.equal(host.registered.length, 0)
+    await manager.call('managed.setEnabled', { provider: 'demo', enabled: true })
     assert.equal(imported.signedIn, true)
     assert.equal(imported.name, '本机号')
     assert.doesNotMatch(JSON.stringify(imported), /SECRET_LOCAL_1/)
@@ -368,6 +374,7 @@ test('自管管理器异步注册竞态与多账号故障切换：删号/dispose
     },
   })
   try {
+    await manager.call('managed.setEnabled', { provider: 'race', enabled: true })
     const pImport = manager.call('managed.importCredential', { provider: 'race', credential: 'bad-account' })
     while (!releaseFactory) await new Promise(r => setImmediate(r))
     const pendingRelease = releaseFactory
@@ -804,18 +811,23 @@ test('CodeArts 只读签到状态按证据分级，查询不提交申请', async
   const run = delivery => {
     const handle = codeartsHandle(async (url, init) => {
       if (init?.method && init.method !== 'GET') writes.push(String(url))
-      return Response.json(delivery)
+      return Response.json(typeof delivery === 'function' ? delivery(new URL(url).searchParams.get('channel')) : delivery)
     })
     return handle
   }
   const evidence = { code: 0, data: { items: [{ type: 'USER_LOGIN', campaignId: 'c1', status: 'CONFIRMED', claimable: false, benefitAmount: 80 }] } }
   assert.equal((await codeartsSpec.checkinStatus(run(evidence), {})).outcome, 'done')
   const claimable = { code: 0, data: { items: [{ type: 'USER_LOGIN', campaignId: 'c2', status: 'PENDING', claimable: true }] } }
-  assert.equal((await codeartsSpec.checkinStatus(run(claimable), {})).outcome, 'pending')
+  assert.deepEqual(await codeartsSpec.checkinStatus(run(claimable), {}), { outcome: 'not-claimed' })
+  const claimed = { code: 0, data: { items: [{ type: 'USER_LOGIN', campaignId: 'c3', status: 'CLAIMED', claimed: true }] } }
+  assert.deepEqual(await codeartsSpec.checkinStatus(run(claimed), {}), { outcome: 'settling' })
   const empty = { code: 0, data: { items: [] } }
   assert.equal((await codeartsSpec.checkinStatus(run(empty), {})).outcome, 'inactive')
   const broken = { code: 500, message: 'boom' }
-  assert.equal((await codeartsSpec.checkinStatus(run(broken), {})).outcome, 'failed')
+  assert.deepEqual(await codeartsSpec.checkinStatus(run(broken), {}), { outcome: 'failed' })
+  assert.deepEqual(await codeartsSpec.checkinStatus(run(ch => ch === 'IDE' ? broken : empty), {}), { outcome: 'failed' })
+  // 一路失败但另一路已证实入账：按终态证据报 done，不拿部分失败掩盖已证实的入账结果。
+  assert.deepEqual(await codeartsSpec.checkinStatus(run(ch => ch === 'IDE' ? broken : evidence), {}), { outcome: 'done', credit: 80 })
   assert.equal(writes.length, 0, '状态查询不得触发 trigger/claim/confirm 等写端点')
 })
 

@@ -254,9 +254,41 @@ test('全局区跨渠道可用：选项只显示一次、写入全局值、渠�
   assert.equal(getSwitch(panel(first), quotaLabel), undefined, '未读到数据时不猜测开关状态')
   await settle()
   assert.deepEqual(treeNodes(panel(render())).filter(n => n.props.role === 'switch').map(n => n.props['aria-label']),
-    [quotaLabel, '自动每日签到', '自动领取奖励', '自动完成任务', '思考循环保护'])
+    [quotaLabel, '自动每日签到', '自动领取奖励', '自动完成任务', '思考循环保护', '监控事件广播'])
   assert.equal(globalSwitch(quotaLabel).props['aria-checked'], false)
   assert.equal(globalSwitch('自动完成任务').props['aria-checked'], false)
+  assert.equal(globalSwitch('监控事件广播').props['aria-checked'], false)
+
+  // 思考循环保护设置项：自动续跑上限快捷档、监控事件广播开关、检测阈值展开表单。
+  const resumeRow = () => treeNodes(panel(render())).find(n => n.props.className === 'eac-row-item' && treeNodes(n).some(child => child.props.className === 'eac-row-name' && child.children[0] === '自动续跑上限'))
+  const resumeTiers = () => treeNodes(resumeRow()).filter(n => n.props.className === 'eac-tier')
+  assert.deepEqual(resumeTiers().map(n => n.children[0]), ['不续跑', '1 次', '2 次', '3 次', '5 次'])
+  assert.equal(resumeTiers().find(n => n.props['aria-pressed'])?.children[0], '2 次')
+  resumeTiers()[0].props.onClick()
+  await settleSave()
+  assert.deepEqual(writes.at(-1), { cotLoopGuardOptions: { maxResumes: 0 } })
+  assert.equal(resumeTiers().find(n => n.props['aria-pressed'])?.children[0], '不续跑')
+
+  globalSwitch('监控事件广播').props.onClick()
+  await settleSave()
+  assert.deepEqual(writes.at(-1), { cotLoopGuardOptions: { emitEvents: true } })
+  assert.equal(globalSwitch('监控事件广播').props['aria-checked'], true)
+
+  const watchRow = () => treeNodes(panel(render())).find(n => n.props.className === 'eac-row-item' && treeNodes(n).some(child => child.props.className === 'eac-row-name' && child.children[0] === '检测阈值'))
+  treeNodes(watchRow()).find(n => n.props.className === 'eac-more').props.onClick()
+  const guardForm = treeNodes(watchRow()).find(n => n.type === 'form' || typeof n.type === 'function' && n.type.name === 'CotLoopGuardForm')
+  assert.ok(guardForm, '展开检测阈值后应渲染参数表单')
+  const writesBeforeInvalid = writes.length
+  await guardForm.props.onSave({ cotLoopGuardOptions: { windowChars: 3000, holdRepeatChars: 200, cutRepeatChars: 800 } }, { globalNotice: true })
+  await settleSave()
+  assert.equal(writes.length, writesBeforeInvalid + 1)
+  assert.equal(config.snapshot().cotLoopGuardOptions.windowChars, 3000)
+  assert.equal(config.snapshot().cotLoopGuardOptions.cutRepeatChars, 800)
+  await guardForm.props.onSave({ cotLoopGuardOptions: null }, { globalNotice: true })
+  await settleSave()
+  assert.equal(config.snapshot().cotLoopGuardOptions.maxResumes, 2)
+  assert.equal(config.snapshot().cotLoopGuardOptions.emitEvents, false)
+  assert.equal(config.snapshot().cotLoopGuardOptions.windowChars, 2400)
 
   let finish
   pendingSave = new Promise(resolve => { finish = resolve })
@@ -643,6 +675,7 @@ test('签到只读核实：done 只写 .confirmed 票据不覆盖预留；open/�
   await writeFile(join(folder, sha('proof')), JSON.stringify({ id: 'proof', outcome: { kind: 'pending' } }))
   const verifyCalls = []
   let stuckRepaired = false
+  let lostStatus = 'failed'
   const checkin = createDailyCheckin({
     dir,
     adapters: new Map([['qoder', {
@@ -656,7 +689,7 @@ test('签到只读核实：done 只写 .confirmed 票据不覆盖预留；open/�
           if (!stuckRepaired) { stuckRepaired = true; return { kind: 'already-claimed', credit: 100 } }
           return { kind: 'pending' }
         }
-        if (id === 'lost') return { kind: 'failed' } // 上游查询失败 → 无结论
+        if (id === 'lost') return { kind: lostStatus }
          if (id === 'confirmed-only') return { kind: 'already-claimed' }
         if (id === 'proof') return { kind: 'pending', unsubmitted: true } // 显式"未提交"证明
         return { kind: 'pending' } // open：上游确认未签
@@ -671,6 +704,7 @@ test('签到只读核实：done 只写 .confirmed 票据不覆盖预留；open/�
     assert.equal(byId.stuck.verified, true, '上游确认已签 → verified')
     assert.equal(byId.lost.outcome.kind, 'pending')
     assert.equal(byId.lost.verified, false, '查询失败 → 不写账本，标 verified:false')
+    assert.equal(byId.lost.queryFailed, true)
     assert.equal(byId.proof.outcome.kind, 'pending')
     assert.equal(byId.proof.verified, true, '上游应答本身可核实，但只读核实绝不撤预留')
     assert.equal(byId.open.outcome.kind, 'pending')
@@ -697,6 +731,14 @@ test('签到只读核实：done 只写 .confirmed 票据不覆盖预留；open/�
     assert.equal(claimRows[0].outcome.kind, 'already-claimed')
     assert.equal(claimRows[0].repeated, true, 'reserve 前见核实票据即答，不提交')
     // lost/proof 的 pending 预留依旧拦截重放（open 核实不改变账本）
+    for (const kind of ['not-claimed', 'settling']) {
+      lostStatus = kind
+      const [seen] = await checkin.query('qoder', 'lost')
+      assert.equal(seen.outcome.kind, kind)
+      assert.equal(seen.verified, true)
+      assert.deepEqual(JSON.parse(await readFile(join(folder, sha('lost')), 'utf8')), lostRecord)
+      assert.equal(await exists(join(folder, sha('lost') + '.confirmed')), false)
+    }
     const lostClaim = await checkin.claim('qoder', 'lost')
     assert.equal(lostClaim[0].outcome.kind, 'pending')
     assert.equal(lostClaim[0].repeated, true)

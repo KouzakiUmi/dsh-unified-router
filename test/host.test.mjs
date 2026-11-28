@@ -344,13 +344,14 @@ test('宿主手动查询只触发渠道核实，已确认的签到不再提交',
   const dir = await mkdtemp(join(tmpdir(), 'router-query-'))
   const calls = []
   let deny
+  let status = 'failed'
   const host = fixture({ snapshotFile: join(dir, 'settings.json'), requestRejection: () => deny, testDeps: {
     createManagedManager(_ctx, spec) {
       return {
         async listAccounts() { return [{ id: 'fixture-account', name: '测试' }] },
         async call(method) {
           calls.push([spec.id, method])
-          return { outcome: 'done', credit: 80, token: 'NEVER_DISPLAY' }
+          return { outcome: status, credit: status === 'done' ? 80 : null, token: 'NEVER_DISPLAY' }
         },
         dispose() {},
       }
@@ -361,6 +362,18 @@ test('宿主手动查询只触发渠道核实，已确认的签到不再提交',
     deny = 403
     assert.equal((await host.call('automation.query', target)).result.error.code, 'unified-router/forbidden')
     deny = undefined
+    const failed = (await host.call('automation.query', target)).result.value.results[0]
+    assert.equal(failed.outcome.kind, 'pending', '读取失败不覆盖本地状态')
+    assert.equal(failed.queryFailed, true)
+    assert.equal(failed.verified, false)
+    for (const kind of ['not-claimed', 'settling']) {
+      status = kind
+      const read = (await host.call('automation.query', target)).result.value.results[0]
+      assert.equal(read.outcome.kind, kind)
+      assert.equal(read.queryFailed, undefined)
+      assert.equal(read.verified, true)
+    }
+    status = 'done'
     const { result } = await host.call('automation.query', target)
     assert.equal(result.ok, true)
     assert.equal(result.value.results[0].verified, true)
@@ -453,7 +466,7 @@ test('WorkBuddy 写操作拒绝跨 Origin 请求，管理器与后端都不会�
   const f = fixture()
   try {
     // snapshot 名为读，但 token 续期会落盘凭据，所以四个方法都在写门禁里。
-    for (const method of ['workbuddy.login', 'workbuddy.logout', 'workbuddy.checkin', 'workbuddy.snapshot']) {
+    for (const method of ['workbuddy.login', 'workbuddy.logout', 'workbuddy.checkin', 'workbuddy.snapshot', 'workbuddy.setEnabled', 'managed.routeCheck', 'provider.setEnabled']) {
       const response = await f.route.fetch(new Request('http://dsh.internal/api/unified-router', {
         method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
         body: JSON.stringify({ type: 'client-request', rpcId: `wb-${method}`, method: 'unified-router', payload: { method, payload: { provider: 'workbuddy' } } }),
@@ -698,4 +711,32 @@ test('只读预检暂不可领时隔一段时间重查，提交成功后停止',
     assert.equal(calls, 2)
     assert.deepEqual((await checkin.status()).providers.qodercn.accounts, [{ accountId: 'account', kind: 'claimed', retryable: false }])
   } finally { checkin.dispose() }
+})
+
+test('settings.refresh 的 wait=true 等待本轮采集完成才返回', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-refresh-wait-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const snapshotFile = join(dir, 'settings.json')
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const host = fixture({
+    snapshotFile,
+    async balance() {
+      await gate
+      return { ok: true, value: { accounts: [] } }
+    },
+  })
+  try {
+    const pending = host.call('settings.refresh', { provider: 'raccoon', wait: true })
+    let settled = false
+    void pending.then(() => { settled = true })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(settled, false, '采集未完成时不应提前返回')
+    release()
+    assert.equal((await pending).result.ok, true)
+    assert.ok(host.calls.some(call => call.method === 'credits.balances'))
+  } finally {
+    release()
+    host.dispose()
+  }
 })

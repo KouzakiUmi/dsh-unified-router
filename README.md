@@ -2,7 +2,7 @@
 
 # Unified Router
 
-**十二个国内渠道的模型、账号与额度，收在同一个设置页里。**
+**十四个国内渠道的模型、账号与额度，收在同一个设置页里。**
 
 [![license](https://img.shields.io/badge/license-MIT-64748b)](#来源与许可证)
 [![DSH Core](https://img.shields.io/badge/DSH_Core-0.2.x-64748b)](#兼容性)
@@ -34,7 +34,7 @@ dsh plugin --profile <profile> add <路径>
 1. **重载插件**：让 Host 与 Client 一起生效。只刷新页面不保证宿主侧代码已升级。
 2. **打开设置页**：进入 **设置 → 能力 → Unified Router**，在渠道卡片网格里选择要配置的渠道。
 3. **账号池渠道**（Raccoon、Qoder 中国版、TRAE）：点「添加账号」准备授权地址，再点「打开登录页面」链接，在浏览器完成授权后回到设置页点「检查登录」，列表自动刷新，不需要再手动刷新。[凭据怎么拿](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md)
-4. **自管账号渠道**（WorkBuddy、AStudio、CodeArts）：点「添加账号」，按渠道选择浏览器登录、扫码、本机导入或粘贴凭据。
+4. **自管账号渠道**（WorkBuddy、AStudio、CodeArts、Loomy、千问办公）：按渠道选择浏览器登录、扫码、本机导入或粘贴凭据。Agent 组模型提供方默认关闭，需在「渠道」分区打开后才参与对话。
 5. **API Key 渠道**（商汤 Token Plan、Agnes、云知声、千帆 Token Plan、阿里云百炼、Step Plan）：进入该渠道的「渠道」分区，在 API Key 输入框填入 Key 并保存。保存 Key 时，若模型提供方仍是关闭状态，插件会顺手把它启用。
 6. **核对结果**：打开「模型」分区查看上游目录与模型开关，打开「账号与额度」查看订阅类型、剩余额度与更新时间。
 
@@ -50,11 +50,12 @@ dsh plugin --profile <profile> add <路径>
 - **图像生成与编辑**：Agnes、商汤 Token Plan 与阿里云百炼可在「渠道」分区打开图像工具。生成和编辑结果会作为对话图片，可继续用作参考；`image_read` 工具把参考图句柄印进结果，供改图使用。
 - **模型启停与「恢复推荐」**：模型目录只认上游，本地开关只做显隐标记。模型分区提供「刷新目录」「恢复推荐」，「恢复推荐」清除本地开关覆盖，按[设计规范 §3](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/DESIGN-STANDARDS.md#3-模型目录与命名)重置推荐列表。
 - **首屏恢复与后台静默刷新**：打开设置页先恢复上次查看的渠道与最近一次结果，页面可见时每 5 秒读取一次宿主快照，页头「刷新」触发后台采集，界面随下一次快照读取更新。
+- **手动刷新额度**：每个渠道的「账号与额度」分区都有「刷新额度」按钮，请求宿主等待本轮采集完成后立即回读快照，不用等下一次轮询。
 - **凭据与上游原文不进界面**：账号与额度快照走公开字段投影，凭据只以引用名保存，上游响应原文不回显；退出或移除账号需二次确认。
 
 ## 支持清单
 
-顶部 **Agent** 组与 **API** 组各六张卡片。
+顶部 **Agent** 组八张卡片，**API** 组六张卡片。
 
 | 渠道 | 类型 | 登录或鉴权方式 | 额度或用量 | 签到 | 模型目录来源 |
 |---|---|---|---|---|---|
@@ -64,6 +65,8 @@ dsh plugin --profile <profile> add <路径>
 | WorkBuddy | 自管账号 | 官方浏览器授权（主机轮询授权结果，最长约 5 分钟） | 套餐与积分窗口（Credits / Extra credits） | 有 | 上游 `GET /v3/config` 的 `agents[cli].models` |
 | AStudio | 自管账号 | 本机导入、扫码登录或粘贴凭据 | 会员与积分 | 有 | 上游模型目录 |
 | CodeArts | 自管账号 | 本机导入、浏览器授权或粘贴凭据 | 用量与免费日池 | 有 | 上游内置模型与免费权益目录 |
+| Loomy | 自管账号 | 浏览器登录（微信扫码 / 手机验证码，本地页面）；会话 14 天无续期 | 每日赠送与永久积分；可手动检测路由 | — | 上游聊天目录 |
+| 千问办公 | 自管账号 | 浏览器设备码授权（打开系统浏览器授权后自动完成）；也可粘贴 device token | 个人版三档积分（每日 / 月度 / 长期）与剩余额度 | 无（日额度自动发放） | 上游 `qwork` 模型目录（COSY 签名） |
 | 商汤 Token Plan | API Key | 渠道页填 API Key；控制台额度用浏览器授权 | 配置控制台令牌后显示积分池、5 小时 / 7 天窗口与赠送额度 | 无 | 上游 `GET /v1/models`（`token.sensenova.cn`） |
 | Agnes | API Key | 渠道页填 API Key | New API 账单接口（`hard_limit_usd` / `total_usage`），实测返回无限额度 | 无 | 上游 `GET /v1/models` |
 | 云知声 | API Key | 渠道页填 API Key；控制台会话读 U Plan 额度 | U Plan 积分和窗口重置倒计时 | 无 | 上游 `GET /anthropic/v1/models`（Anthropic 兼容模型列表） |

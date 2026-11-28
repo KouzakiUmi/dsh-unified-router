@@ -74,6 +74,19 @@
 - **签到与奖励**：每日签到（`events/trigger user.login` + `ops/delivery?channel=DESKTOP` + `claim` + `confirm`）；`claimRewards` 领取可领活动福利。
 - **限制**：`refresh_token` 为一次性轮换，与本机桌面端共用同一会话刷新会导致对端需要重新登录；本机导入账号在刷新失败或缺失 DPoP 密钥时回退重读本机 `secretStorage` 自愈。
 
+## Loomy（科大讯飞）
+
+- 自管账号渠道：浏览器登录（本地页面，微信扫码 + 首次绑定手机号，或直接手机验证码登录）、粘贴会话凭据、旧引用导入；实时聊天目录和每日/永久积分读取；提供方默认关闭。
+- 会话固定 14 天且无续期端点，过期需重新登录。推理请求按官方客户端形态携带 `traceparent`、`ChatId`/`MsgId`/`TurnId`、`X-Session-Affinity` 等追踪头与 `$comment` 请求体，避免上游风控（简化 body 会被 429）。
+- 手动路由检测与正常推理流观察为两条路径，见 [Loomy 路由检测](MANAGED-CHANNELS.md#4-loomy-路由检测)。
+
+## 千问办公（QwenWork）
+
+- 自管账号渠道，浏览器设备码授权（PKCE S256）登录，也可粘贴 `device_token` JSON；提供方默认关闭。
+- 模型目录走 `/algo/api/v2/model/list`（COSY 签名，`qwork` 桶）；推理走 `/algo/api/v2/service/pro/sse/agent_chat_generation`，请求体由 `qoder-auth-wasm` 加密，响应是嵌套信封 SSE。
+- 个人版额度来自 `/api/v1/adapter/user/wallets`（每日 / 月度 / 长期三档）加 `account-context` 的剩余积分；上游无签到接口，日额度自动发放。
+- 无离线兜底目录：未做真实采样前不编造模型清单，登录后以远端目录为准。
+
 ## 商汤 Token Plan
 
 - **模型目录来源**：上游 `GET https://token.sensenova.cn/v1/models`，Bearer 鉴权（API Key）。**没有硬编码模型目录**，目录纯上游。

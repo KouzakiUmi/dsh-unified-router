@@ -69,11 +69,23 @@ const buddyAccount = { id: 'workbuddy-1a2b3c4d', name: '示例账号', uid: 'u-d
   windows: [{ name: '周期额度', used: 38, amount: 380, limit: 1000, balance: null, display: '', unit: '积分', resetsAt: '', span: null, runsOutAt: '', runsOut: null }], error: '' }
 const statuses = { statuses: Object.fromEntries(['raccoon', 'raccoon-pro', 'qodercn', 'trae'].map(id => [id,
   { closed: false, accounts: { enabled: 2, total: 2 }, models: { total: 4 } }])) }
+const qwenworkAccount = { id: 'qwenwork-1a2b3c4d', name: '示例账号', uid: 'u-demo', enabled: true, source: 'browser', signedIn: true,
+  plan: '个人免费版', balance: 48.5, unit: '积分', updatedAt: NOW, error: '',
+  windows: [{ name: '每日积分', balance: 0, unit: '积分' }, { name: '月度积分', balance: 2.5, unit: '积分' }, { name: '长期积分', balance: 45, unit: '积分' }] }
+const qwenworkModels = { models: [
+  { id: 'flash', name: '标准', context: 1_000_000, output: null, attachment: false, reasoning: true,
+    efforts: ['off', 'low', 'medium', 'high'], defaultEffort: 'medium', free: true, enabled: true },
+  { id: 'pro', name: '专业', context: 1_000_000, output: null, attachment: false, reasoning: true,
+    efforts: ['off', 'low', 'medium', 'high'], defaultEffort: 'medium', rate: 0, enabled: true },
+], source: 'remote' }
 const hostEntries = () => {
   const entry = value => ({ at: NOW, stale: false, value })
   return { 'provider.status': entry(statuses), 'sensenova-token-plan/plan.snapshot': entry(planSnapshot),
     'workbuddy/workbuddy.snapshot': entry({ accounts: [buddyAccount], loginUrl: '' }), 'workbuddy/workbuddy.models': entry({ models: [], source: 'fallback' }),
-    'agnes/apikey.snapshot': entry(apikeys.agnes), 'unisound/apikey.snapshot': entry(apikeys.unisound) }
+    'agnes/apikey.snapshot': entry(apikeys.agnes), 'unisound/apikey.snapshot': entry(apikeys.unisound),
+    'qwenwork/managed.snapshot': entry({ provider: 'qwenwork', enabled: true, registered: true, authMethods: ['browser', 'credential'],
+      credentialHint: '粘贴含 device_token / refresh_token 的 JSON 凭据', accounts: [qwenworkAccount], loginUrl: '' }),
+    'qwenwork/managed.models': entry(qwenworkModels) }
 }
 const host = async (method, payload) => {
   const p = payload.provider
@@ -125,7 +137,7 @@ if (panelId !== 'models') { click(node => node.props.id === 'eac-tab-' + panelId
 for (let i = 0; i < 3; i++) { await tick(); render() }
 function titleOf(id) {
   return { raccoon: 'Raccoon', qodercn: 'Qoder 中国版', trae: 'TRAE', 'sensenova-token-plan': '商汤 Token Plan',
-    workbuddy: 'WorkBuddy', agnes: 'Agnes', unisound: '云知声' }[id] ?? id
+    workbuddy: 'WorkBuddy', agnes: 'Agnes', unisound: '云知声', qwenwork: '千问办公' }[id] ?? id
 }
 
 // ---- 序列化 ----

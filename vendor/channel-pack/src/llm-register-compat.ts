@@ -368,6 +368,7 @@ export function registerAdapterIdempotent(
   providers: readonly string[],
   adapter: unknown,
   warn?: (message: string) => void,
+  enabled?: () => boolean,
 ): unknown {
   // ⚠️ 顺序语义（见函数 doc）：**记账在内、剔除在外**。
   //    剔除 Proxy 调用 prepareCall 时 this 绑到它包着的记账 Proxy，
@@ -381,7 +382,7 @@ export function registerAdapterIdempotent(
     }
   }
   try {
-    return llm.registerAdapter(providers, target)
+    return llm.registerAdapter(providers, enabled ? withProviderGate(target, enabled) : target)
   } catch (error) {
     if (!isDuplicateRegistrationError(error)) throw error
     warn?.(
@@ -390,4 +391,26 @@ export function registerAdapterIdempotent(
     )
     return undefined
   }
+}
+
+function withProviderGate(adapter: object, enabled: () => boolean): object {
+  const requireEnabled = () => { if (!enabled()) throw new Error('模型提供方已关闭') }
+  const guardStream = (open: () => AsyncIterable<unknown>) => (async function* () {
+    requireEnabled()
+    yield* open()
+  })()
+  return new Proxy(adapter, {
+    get(target, key, receiver) {
+      const fn = Reflect.get(target, key, receiver)
+      if (typeof fn !== 'function') return fn
+      if (key === 'listModels') return async (...args: unknown[]) => enabled() ? fn.apply(target, args) : []
+      if (key === 'stream') return (...args: unknown[]) => guardStream(() => fn.apply(target, args))
+      if (key === 'prepareCall') return async (...args: unknown[]) => {
+        requireEnabled()
+        const call = await fn.apply(target, args)
+        return typeof call?.stream === 'function' ? { ...call, stream: (...options: unknown[]) => guardStream(() => call.stream(...options)) } : call
+      }
+      return fn.bind(target)
+    },
+  })
 }

@@ -4,7 +4,7 @@
 
 ## 定位一句话
 
-**统一的 CN 渠道设置页与账号、额度、模型管理层**：十二个国内渠道共用一套设置页和一套账号/模型管理逻辑。账号池渠道复用 channel-pack 的账号池与选号，自管渠道走各自的多账号管理器，API Key 渠道走共用管理器，三者都经宿主侧同一个 RPC 服务和设置快照对设置页暴露。插件只注册设置页，不注册聊天、侧栏或原生设置胶囊入口。
+**统一的 CN 渠道设置页与账号、额度、模型管理层**：十四个国内渠道共用一套设置页和一套账号/模型管理逻辑。账号池渠道复用 channel-pack 的账号池与选号，自管渠道走各自的多账号管理器，API Key 渠道走共用管理器，三者都经宿主侧同一个 RPC 服务和设置快照对设置页暴露。插件只注册设置页，不注册聊天、侧栏或原生设置胶囊入口。
 
 ## 数据流
 
@@ -12,7 +12,7 @@
 flowchart TD
   A["设置页（src/client）"] -->|"createRouterStore → /api/unified-router"| B{"lib/rpc.js 方法白名单与归属校验"}
   B -->|"账号池渠道"| C["channel-pack 后端（AccountPool）"]
-  B -->|"WorkBuddy / AStudio / CodeArts"| D["lib/workbuddy.js / lib/managed-channel.js 多账号管理器"]
+  B -->|"WorkBuddy / AStudio / CodeArts / Loomy / 千问办公"| D["lib/workbuddy.js / lib/managed-channel.js 多账号管理器"]
   B -->|"商汤 Token Plan"| E["lib/sensenova.js（plan.*）"]
   B -->|"Agnes / 云知声 / 千帆 / 百炼 / Step Plan"| F["lib/apikey-channel.js（apikey.*）"]
   C --> G["上游目录与账单"]
@@ -39,7 +39,7 @@ flowchart TD
 | `src/backend.ts` | 独立后端入口 `mountBackend`：装配账号池、注入模型参数、包装图片偏好与模型选择器、注册渠道 RPC、启动后台维护定时器 |
 | `lib/` | 手维护宿主模块与构建产物。`web-host.js`（RPC 接口与公开投影）、`rpc.js`（从规格派生方法白名单与路由守卫）、`channel-specs.js`（渠道清单与方法集，唯一事实源）、`channel-contract.js`（账号行/模型行的 wire 形状）、`retired-channels.js`（退役渠道清扫）、`settings-snapshots.js`、`settings-providers.js`、`sensenova.js`、`workbuddy.js`、`apikey-channel.js`、`apikey-llm.js`、`apikey-models.js`、`apikey-providers.js`、`managed-providers/`、`catalog-cache.js`、`model-catalog.js`、`daily-checkin.js`、`sensenova-params.js`、`quota-priority.js`、`quota-call-account.js`、`unisound-tools.js`、`image-tools.js`、`browser-login.js`、`cot-loop-guard/`；`client.js`、`backend.js`、`qoder-auth-wasm.wasm` 由构建生成 |
 | `vendor/` | 内置的第三方 MIT 实现。`channel-pack/src/`（账号池、qoder/qodercn/trae/raccoon 四个渠道的适配器与 RPC、目录与签到、Qoder CLI），`sensenova-token-plan/`（商汤认证、用量与适配器核心），`workbuddy/`（登录与用量原语） |
-| `scripts/` | `build.mjs` 构建后端、复制 WASM、拼接客户端并做语法自检；`render-preview.mjs` 离线渲染设置页预览；`cleanup-loomy.mjs` 清理已移除渠道的磁盘残留（幂等、先备份、支持 `--dry-run`） |
+| `scripts/` | `build.mjs` 构建后端、复制 WASM、拼接客户端并做语法自检；`render-preview.mjs` 离线渲染设置页预览；`cleanup-loomy.mjs` 只处理显式指定的旧版退役目录 |
 | `test/` | 离线回归用例 `*.test.mjs` 与宿主契约桩 `kernel.mjs` |
 | `docs/` | 设计规范、渠道契约、目录审计与本文档集 |
 

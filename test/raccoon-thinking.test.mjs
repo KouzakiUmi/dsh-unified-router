@@ -234,6 +234,7 @@ test('托管档位模型只发顶层 raccoon_thinking_level，旧模型只发 ex
     let rpc
     const { mountBackend } = await import('../lib/backend.js')
     const pool = mountBackend(ctx, call => { rpc = call })
+    await rpc('provider.setEnabled', { provider: 'raccoon', enabled: true })
     credentials.set('REF_TEST', { value: JSON.stringify({ access_token: 'token-test' }) })
     await pool.addAccount({
       id: 'raccoon-account', provider: 'raccoon', nickname: '测试账号', credentialRef: 'REF_TEST',

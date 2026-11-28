@@ -85,6 +85,7 @@ export interface ChannelPackState {
   accounts: ProviderAccountEntry[]
   disabledModels: ModelDisableMap
   modelParams?: ModelParamMap
+  providerEnabled?: Record<string, boolean>
   /**
    * 本机 OpenAI 网关开关（`false` = 不启动网关）。
    *
@@ -132,6 +133,7 @@ const channelPackSchema = Schema.object({
   accounts: Schema.array(Schema.any()).default([]),
   disabledModels: Schema.dict(Schema.any()).default({}),
   modelParams: Schema.dict(Schema.any()).default({}),
+  providerEnabled: Schema.dict(Schema.boolean()).default({}),
   gatewayEnabled: Schema.boolean().default(true),
   providerOrder: Schema.array(Schema.string()).default([]),
 })
@@ -148,6 +150,11 @@ const channelPackSchema = Schema.object({
  */
 export function sanitizeGatewayEnabled(raw: unknown): boolean {
   return raw !== false
+}
+
+function sanitizeProviderEnabled(raw: unknown): Record<string, boolean> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  return Object.fromEntries(Object.entries(raw).filter(([id, enabled]) => /^[a-z0-9][a-z0-9-]{0,63}$/.test(id) && typeof enabled === 'boolean'))
 }
 
 /**
@@ -256,6 +263,7 @@ class SettingsStore implements ChannelPackStore {
         accounts?: unknown
         disabledModels?: unknown
         modelParams?: unknown
+        providerEnabled?: unknown
         gatewayEnabled?: unknown
         providerOrder?: unknown
       }
@@ -265,6 +273,7 @@ class SettingsStore implements ChannelPackStore {
       accounts: sanitizeAccounts(value.accounts),
       disabledModels: sanitizeDisabledModels(value.disabledModels),
       modelParams: sanitizeModelParams(value.modelParams),
+      providerEnabled: sanitizeProviderEnabled(value.providerEnabled),
       // 老文档没这个键 → 启用，与升级前行为一致。
       gatewayEnabled: sanitizeGatewayEnabled(value.gatewayEnabled),
       // 老文档没这个键 → 空数组（未自定义），展示侧按声明顺序渲染。
@@ -277,6 +286,7 @@ class SettingsStore implements ChannelPackStore {
       accounts: state.accounts,
       disabledModels: state.disabledModels,
       modelParams: state.modelParams ?? {},
+      providerEnabled: state.providerEnabled ?? {},
       // 开关丢失只会让网关回到默认启用（可逆），故接受老版本重写时丢掉本键。
       gatewayEnabled: state.gatewayEnabled !== false,
       // 顺序丢失只会回到声明顺序（可逆，重拖一次即恢复），同理接受丢失。
@@ -426,6 +436,7 @@ class FileStore implements ChannelPackStore {
         accounts?: unknown
         disabledModels?: unknown
         modelParams?: unknown
+        providerEnabled?: unknown
         gatewayEnabled?: unknown
         providerOrder?: unknown
       }
@@ -433,6 +444,7 @@ class FileStore implements ChannelPackStore {
         accounts: sanitizeAccounts(value.accounts),
         disabledModels: sanitizeDisabledModels(value.disabledModels),
         modelParams: sanitizeModelParams(value.modelParams),
+        providerEnabled: sanitizeProviderEnabled(value.providerEnabled),
         // 老文档没这个键 → 启用，与升级前行为一致。
         gatewayEnabled: sanitizeGatewayEnabled(value.gatewayEnabled),
         // 老文档没这个键 → 空数组（未自定义），展示侧按声明顺序渲染。

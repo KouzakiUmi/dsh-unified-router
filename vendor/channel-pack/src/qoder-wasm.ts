@@ -723,33 +723,47 @@ export class QoderEncryptedInfer {
       )
     })
 
-    const headerMap = g.takeObject(g.exports.requestresult_headers!(result))
-    const headers: Record<string, string> = {}
-    if (headerMap instanceof Map) {
-      for (const [k, v] of headerMap) headers[String(k)] = String(v)
-    }
-
-    const readResultString = (invoke: (stack: number, ptr: number) => void): string => {
-      let out = ''
-      const v = g.view()
-      const stack = g.exports.__wbindgen_add_to_stack_pointer!(-16)
-      try {
-        invoke(stack, result)
-        const ptr = v.getInt32(stack + 0, true)
-        const len = v.getInt32(stack + 4, true)
-        out = ptr ? g.readString(ptr, len) : ''
-      } finally {
-        g.exports.__wbindgen_add_to_stack_pointer!(16)
+    try {
+      const headerMap = g.takeObject(g.exports.requestresult_headers!(result))
+      const headers: Record<string, string> = {}
+      if (headerMap instanceof Map) {
+        for (const [k, v] of headerMap) headers[String(k)] = String(v)
       }
-      return out
-    }
 
-    return {
-      // ⚠️ 参数顺序：(栈指针, ptr) —— 与直觉相反
-      url: readResultString((stack, ptr) => g.exports.requestresult_url!(stack, ptr)),
-      headers,
-      body: readResultString((stack, ptr) => g.exports.requestresult_body!(stack, ptr)),
+      const readResultString = (invoke: (stack: number, ptr: number) => void): string => {
+        let ptr = 0
+        let len = 0
+        const stack = g.exports.__wbindgen_add_to_stack_pointer!(-16)
+        try {
+          invoke(stack, result)
+          // 必须在 WASM 调用之后重新获取 DataView，防止 memory.grow() 导致旧 view detached。
+          const v = g.view()
+          ptr = v.getInt32(stack + 0, true)
+          len = v.getInt32(stack + 4, true)
+          return ptr ? g.readString(ptr, len) : ''
+        } finally {
+          g.exports.__wbindgen_add_to_stack_pointer!(16)
+          if (ptr) g.exports.__wbindgen_export4!(ptr, len, 1)
+        }
+      }
+
+      return {
+        // ⚠️ 参数顺序：(栈指针, ptr) —— 与直觉相反
+        url: readResultString((stack, ptr) => g.exports.requestresult_url!(stack, ptr)),
+        headers,
+        body: readResultString((stack, ptr) => g.exports.requestresult_body!(stack, ptr)),
+      }
+    } finally {
+      if (result) g.exports.__wbg_requestresult_free?.(result, 0)
     }
+  }
+
+  /** 释放 WASM QoderContext，避免按请求创建导致线性内存泄漏。 */
+  dispose(): void {
+    if (!this.context) return
+    const ptr = this.context
+    ;(this as { context: number }).context = 0
+    this.g.exports.__wbg_qodercontext_free?.(ptr, 0)
   }
 }
 

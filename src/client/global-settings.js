@@ -5,6 +5,14 @@ const GLOBAL_AUTOMATION_OPTIONS = [
   ['cotLoopGuard', '思考循环保护'],
 ]
 
+const COT_RESUME_TIERS = [
+  { value: 0, label: '不续跑' },
+  { value: 1, label: '1 次' },
+  { value: 2, label: '2 次' },
+  { value: 3, label: '3 次' },
+  { value: 5, label: '5 次' },
+]
+
 function GlobalSettingsPanel(state, ui, notice) {
   const { config, quotaProviders } = state.automation ?? {}
   const scope = 'automation'
@@ -26,6 +34,36 @@ function GlobalSettingsPanel(state, ui, notice) {
   const defaults = config ? GLOBAL_AUTOMATION_OPTIONS.map(([field, name]) => ({
     id: field, name, enabled: config[field], toggle: save({ [field]: !config[field] }),
   })) : []
+  const guardOpts = config ? normalizeCotLoopGuardOptions(config.cotLoopGuardOptions) : null
+  const resumeTiers = COT_RESUME_TIERS.some(option => option.value === guardOpts?.maxResumes)
+    ? COT_RESUME_TIERS
+    : [...COT_RESUME_TIERS, { value: guardOpts?.maxResumes, label: `${guardOpts?.maxResumes} 次` }]
+  const guardRows = guardOpts ? [
+    {
+      id: 'cot-loop-guard-resumes',
+      name: '自动续跑上限',
+      meta: guardOpts.maxResumes === 0 ? '仅切断重复思考，不自动续跑' : `切断后最多自动续跑 ${guardOpts.maxResumes} 次`,
+      value: guardOpts.maxResumes,
+      options: resumeTiers.map(option => ({
+        ...option,
+        call: save({ cotLoopGuardOptions: { maxResumes: option.value } }),
+      })),
+    },
+    {
+      id: 'cot-loop-guard-events',
+      name: '监控事件广播',
+      meta: '对外广播元数据事件供监控插件订阅',
+      enabled: guardOpts.emitEvents === true,
+      toggle: save({ cotLoopGuardOptions: { emitEvents: !guardOpts.emitEvents } }),
+    },
+    {
+      id: 'cot-loop-guard-watch',
+      name: '检测阈值',
+      meta: `窗口 ${displayNumber(guardOpts.windowChars)} · 暂存 ${displayNumber(guardOpts.holdRepeatChars)} · 切断 ${displayNumber(guardOpts.cutRepeatChars)} · 占比 ${Math.round(guardOpts.poolShare * 100)}%`,
+      moreLabel: '配置',
+      form: { kind: 'cotLoopGuard', value: guardOpts, call: ['setAutomationConfig'] },
+    },
+  ] : []
   // 全局区依赖全局快照，不受当前渠道的加载状态影响。
   const globalUi = { ...ui, loading: false }
   const settingsList = list => renderSettingRows(list, globalUi, 'global', scope)
@@ -39,5 +77,8 @@ function GlobalSettingsPanel(state, ui, notice) {
       config ? h('section', { className: 'eac-group', 'aria-labelledby': 'eac-automation-defaults' },
         h('h3', { id: 'eac-automation-defaults', className: 'eac-group-title' }, '自动化默认值'),
         h('p', { className: 'eac-summary' }, '适用于支持该功能且未单独设置的渠道。'),
-        settingsList(defaults)) : null))
+        settingsList(defaults)) : null,
+      guardRows.length ? h('section', { className: 'eac-group', 'aria-labelledby': 'eac-cot-loop-guard-settings' },
+        h('h3', { id: 'eac-cot-loop-guard-settings', className: 'eac-group-title' }, '思考循环保护'),
+        settingsList(guardRows)) : null))
 }

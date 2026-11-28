@@ -340,3 +340,63 @@ export function PlanModelParams({ model, providerId, disabled, value, setValue, 
       primary('保存参数', undefined, disabled, { type: 'submit' }),
       button('恢复默认', () => void save({ maxTokens: null, contextWindow: null, supportsImage: null, reasoningEffort: null }), disabled)))
 }
+
+const COT_GUARD_FIELDS = Object.freeze([
+  { key: 'maxResumes', label: '自动续跑上限', step: 1 },
+  { key: 'windowChars', label: '检测窗口（字符）', step: 100 },
+  { key: 'holdRepeatChars', label: '暂存阈值（字符）', step: 20 },
+  { key: 'cutRepeatChars', label: '切断阈值（字符）', step: 20 },
+  { key: 'minCycleRepeats', label: '周期最少重复次', step: 1 },
+  { key: 'minPoolUnits', label: '子句池最少句数', step: 1 },
+  { key: 'maxPoolKinds', label: '子句池最大句型数', step: 1 },
+  { key: 'poolShare', label: '子句池重复占比', step: 0.01 },
+])
+
+export function CotLoopGuardForm({ value, disabled, onSave }) {
+  const current = normalizeCotLoopGuardOptions(value)
+  const [draft, setDraft] = React.useState(() => Object.fromEntries(COT_GUARD_FIELDS.map(f => [f.key, String(current[f.key])])))
+  const [error, setError] = React.useState('')
+  const signature = COT_GUARD_FIELDS.map(f => current[f.key]).join(',')
+  React.useEffect(() => {
+    setDraft(Object.fromEntries(COT_GUARD_FIELDS.map(f => [f.key, String(current[f.key])])))
+    setError('')
+  }, [signature])
+  const submit = async event => {
+    event.preventDefault()
+    const patch = {}
+    for (const field of COT_GUARD_FIELDS) {
+      const raw = String(draft[field.key] ?? '').trim()
+      if (!raw) { setError(`请填写${field.label}。`); return }
+      const parsed = Number(raw)
+      if (!Number.isFinite(parsed)) { setError(`${field.label}须为有效数字。`); return }
+      patch[field.key] = parsed
+    }
+    const check = validateCotLoopGuardPatch(patch, current)
+    if (!check.ok) { setError(`${check.error}。`); return }
+    setError('')
+    const ok = await onSave({ cotLoopGuardOptions: patch }, { globalNotice: true })
+    if (!ok) setError('保存失败，请重试。')
+  }
+  const reset = async () => {
+    setError('')
+    const ok = await onSave({ cotLoopGuardOptions: null }, { globalNotice: true })
+    if (!ok) setError('恢复默认失败，请重试。')
+  }
+  return h('form', { className: 'eac-params', onSubmit: submit, noValidate: true, 'aria-label': '思考循环保护检测参数' },
+    h('div', { className: 'eac-param-grid' },
+      ...COT_GUARD_FIELDS.map(field => {
+        const rule = COT_LOOP_GUARD_BOUNDS[field.key]
+        return h('label', { className: 'eac-field', key: field.key },
+          h('span', null, field.label),
+          h('input', {
+            className: 'eac-input', type: 'number', inputMode: rule.integer ? 'numeric' : 'decimal',
+            min: rule.min, max: rule.max, step: field.step, disabled,
+            value: draft[field.key] ?? '',
+            onChange: event => { setError(''); setDraft(prev => ({ ...prev, [field.key]: event.target.value })) },
+          }))
+      })),
+    error ? h('p', { className: 'eac-model-reason', role: 'alert' }, error) : null,
+    h('div', { className: 'eac-form-actions' },
+      primary('保存参数', undefined, disabled, { type: 'submit' }),
+      button('恢复默认', () => void reset(), disabled)))
+}

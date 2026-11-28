@@ -301,3 +301,111 @@ test('监控广播默认关闭：未显式开启 emitEvents 时不发任何事�
   assert.equal(emitted.length, 0, '默认不对外广播')
   guard.dispose()
 })
+
+test('installCotLoopGuard 正确释放 Cordis Fork/Fiber 对象，且 watchOptionsFrom 约束阈值关系', () => {
+  let fiberDisposed = false
+  let streamOffCalled = false
+  const ctx = {
+    on() { return () => { streamOffCalled = true } },
+    inject() { return { dispose() { fiberDisposed = true } } },
+  }
+  const guard = installCotLoopGuard(ctx, { watch: { windowChars: 600, holdRepeatChars: 500, cutRepeatChars: 300 } })
+  assert.equal(guard.watchOptions.windowChars, 600)
+  assert.equal(guard.watchOptions.holdRepeatChars, 500)
+  assert.equal(guard.watchOptions.cutRepeatChars, 500, 'cutRepeatChars 不得小于 holdRepeatChars')
+  guard.dispose()
+  assert.equal(streamOffCalled, true)
+  assert.equal(fiberDisposed, true, '必须释放 Cordis inject 返回的 Fiber 对象')
+})
+
+test('web-host 集成：支持动态修改 cotLoopGuardOptions、一键重置，且 raccoon-pro 继承 raccoon 开关', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cot-guard-opts-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const listeners = new Map()
+  const routes = new Map()
+  const cleanup = []
+  const followups = []
+  const agent = {
+    id: 'sess-dyn',
+    status: 'idle',
+    inbox: { hasPending: false, nextTurn: [] },
+    followup(msg) { followups.push(msg) },
+  }
+  const agentsService = { get: id => id === 'sess-dyn' ? agent : undefined, withoutInitiator: fn => fn() }
+  const ctx = {
+    connection: {
+      createPeer: () => ({ dispose() {} }),
+      createSharedFetchHandler: () => ({ fetch: async () => Response.json({ type: 'server-response', rpcId: 'x', result: { ok: true, value: {} } }) }),
+      fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } },
+    },
+    credentials: {},
+    llm: {},
+    agents: agentsService,
+    logger: { info() {}, warn() {} },
+    emitted: [],
+    emit(name, payload) { this.emitted.push({ name, payload }) },
+    get(key) { return this[key] },
+    on(event, fn, opts) { listeners.set(event, { fn, opts }); return () => listeners.delete(event) },
+    inject(_deps, fn) { fn(this); return { dispose() {} } },
+    effect(fn) { cleanup.push(fn()) },
+  }
+
+  apply(ctx, { backend: 'shared' }, {
+    autoCollect: false,
+    snapshotFile: join(dir, 'settings.json'),
+    automationFile: join(dir, 'automation.json'),
+    createUserMessage: ({ content }) => ({ id: `u-${followups.length + 1}`, content }),
+  })
+
+  const postConfig = async payload => {
+    const route = routes.get('/api/unified-router')
+    const res = await route.fetch(new Request('http://dsh.internal/api/unified-router', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request', rpcId: 'cfg', method: 'unified-router',
+        payload: { method: 'automation.setConfig', payload },
+      }),
+    }))
+    return (await res.json()).result
+  }
+
+  try {
+    const streamHook = listeners.get('llm/stream')
+    const makeLoopStream = () => (async function* () {
+      yield { type: 'block-start', index: 0, blockType: 'reasoning' }
+      for (let i = 0; i < 80; i += 1) {
+        yield { type: 'reasoning-delta', index: 0, text: '不断重复思考同一句话用来验证切断。' }
+      }
+    })()
+
+    // 1. 小浣熊卡片关闭 cotLoopGuard 后，raccoon-pro 订阅面同样关闭
+    const rOff = await postConfig({ provider: 'raccoon', cotLoopGuard: false })
+    assert.equal(rOff.ok, true)
+    const proOut = await collect(streamHook.fn({ provider: 'raccoon-pro', model: 'm' }, makeLoopStream))
+    assert.equal(proOut.some(c => c.type === 'finish'), false, 'raccoon-pro 应继承 raccoon 卡片的关闭设置')
+
+    // 2. 非法参数与分渠道传全局参数被拒绝
+    assert.equal((await postConfig({ provider: 'trae', cotLoopGuardOptions: { maxResumes: 1 } })).ok, false)
+    assert.equal((await postConfig({ cotLoopGuardOptions: { holdRepeatChars: 900, cutRepeatChars: 500 } })).ok, false)
+
+    // 3. 动态开启 emitEvents 与修改 maxResumes=0（仅切断不续跑），立即生效无需重启
+    const updated = await postConfig({ cotLoopGuardOptions: { emitEvents: true, maxResumes: 0 } })
+    assert.equal(updated.ok, true)
+    assert.equal(updated.value.config.cotLoopGuardOptions.emitEvents, true)
+    assert.equal(updated.value.config.cotLoopGuardOptions.maxResumes, 0)
+
+    await collect(streamHook.fn({ provider: 'trae', model: 'm', sessionId: 'sess-dyn' }, makeLoopStream))
+    listeners.get('agent/status')?.fn({ agent, status: 'idle' })
+    assert.equal(followups.length, 0, 'maxResumes=0 时不应发送续跑')
+    assert.ok(ctx.emitted.some(e => e.name === GUARD_EVENT && e.payload.type === 'cut'), '动态开启 emitEvents 后应立即对外广播')
+
+    // 4. 恢复默认参数
+    const reset = await postConfig({ cotLoopGuardOptions: null })
+    assert.equal(reset.ok, true)
+    assert.equal(reset.value.config.cotLoopGuardOptions.maxResumes, 2)
+    assert.equal(reset.value.config.cotLoopGuardOptions.emitEvents, false)
+  } finally {
+    for (const stop of cleanup.reverse()) stop?.()
+  }
+})

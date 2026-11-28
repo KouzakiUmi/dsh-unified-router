@@ -83,7 +83,9 @@ async function requestJson(
   product: RaccoonProduct,
   init: { method: string; body?: string },
   fetcher: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<Envelope> {
+  const timeout = AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)
   try {
     const response = await fetcher(url, {
       method: init.method,
@@ -92,7 +94,7 @@ async function requestJson(
         version: product.clientVersion,
       }),
       ...init.body === undefined ? {} : { body: init.body },
-      signal: AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     const parsed: unknown = await response.json()
     return parseEnvelope(parsed, response.status)
@@ -133,14 +135,19 @@ export async function fetchRaccoonCreditBalance(
   product: RaccoonProduct,
   credential: RaccoonCredential,
   fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<CreditBalance | null> {
+  signal?.throwIfAborted()
+  if (typeof credential?.access_token !== 'string' || !credential.access_token) return null
   const envelope = await requestJson(
     `${product.apiBase}${RACCOON_POINTS_PREFIX}/balance`,
     credential,
     product,
     { method: 'GET' },
     fetcher,
+    signal,
   )
+  signal?.throwIfAborted()
   if (!envelope.ok || envelope.data === undefined) return null
 
   const available = readNumber(envelope.data.available_points)

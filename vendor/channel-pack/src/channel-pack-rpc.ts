@@ -1652,6 +1652,16 @@ function registerChannelPackEndpoints(
       case 'credits.balances': {
         const req = payload as RpcCreditsBalancesRequest
         const accounts = await pool.listAccounts(req.provider)
+        if (isRaccoonFamily(req.provider)) {
+          const { product, auth } = requireRaccoonFamily(req.provider)
+          // 免费和订阅账号都登记在 raccoon；按请求的池读取，不重复查询订阅面。
+          const values = await collectCreditBalances<RaccoonCredential, RaccoonProduct>(accounts, product, {
+            resolve: ref => { signal?.throwIfAborted(); return ctx.credentials.resolve(ref) },
+            fetchBalance: credential => auth.fetchCreditBalance(credential, signal),
+          })
+          signal?.throwIfAborted()
+          return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
+        }
         if (isQoderFamily(req.provider)) {
           const { product } = requireQoderFamily(req.provider)
           // 余额来自 `GET {product.openApiBase}/sash/api/v2/me/usage`（实测只需
@@ -2186,41 +2196,14 @@ function registerChannelPackEndpoints(
               //（老文档可能缺该字段，缺省语义等同启用）。
               enabled: entries.filter((entry) => entry.enabled !== false).length,
             },
-            closed: total > 0 && disabled === total,
+            closed: !pool.isProviderEnabled(provider),
           }
         }
         const value: RpcProviderStatusResponse = { statuses }
         return { ok: true, value }
       }
 
-      /**
-       * 供应商级一键开关（Channel Pack 左侧每个供应商行尾的开关）。
-       *
-       * ## 语义（用户已确认）
-       *
-       * - `enabled: false`（关闭）= **关闭它的全部模型** + **停用它的全部账号**；
-       * - `enabled: true`（打开）= 恢复推荐模型 + 启用它的全部账号。
-       *
-       * ## ⚠️ 关闭方向的顺序不可颠倒：先关模型，再停账号
-       *
-       * 「是否已关闭」的判据是**模型是否全关**（见 `provider.status` 的 `closed`）。
-       * 先关模型可保证：即使随后停账号失败，状态判定依然自洽（该供应商确实已关闭），
-       * 用户重试一次即可补齐账号。反过来先停账号、再关模型，中途失败会留下
-       * 「账号全停用但模型仍可见」的中间态 —— 用户在对话框里还能选到它的模型，
-       * 却没有任何可用账号，这正是本次要消除的落差。
-       *
-       * ## ⚠️ 「不关闭模型就不关闭供应商」
-       *
-       * 关闭方向必须拿到模型目录：读失败、或目录**为空**时**整个操作失败**，
-       * 既不落盘也不广播。绝不能「关不掉模型就只停账号」—— 那会让供应商
-       * 显示成已关闭而模型其实还在，用户按关闭的预期却仍能选到它。
-       *
-       * ## 打开方向不读目录
-       *
-       * 打开渠道时恢复推荐列表：直接清空本渠道的显示偏好，这样
-       * 「曾被关闭、后来从服务端目录下线」的历史遗留键才能被清掉；且目录故障时
-       * 用户仍可恢复本渠道的默认推荐模型。
-       */
+      // 模型提供方独立启停；账号开关和模型偏好保持原样。
       case 'provider.setEnabled': {
         const req = payload as RpcProviderSetEnabledRequest
         // ⚠️ `enabled` 不做默认值猜测：缺失或非布尔一律拒绝。默认成 true 会静默
@@ -2232,44 +2215,14 @@ function registerChannelPackEndpoints(
             error: { code: 'bad-request', message: 'provider 与非空布尔 enabled 必填' },
           }
         }
-        let modelCount = 0
-        if (req.enabled) {
-          // 打开：清空黑名单（返回被清掉的条目数，供提示）。null 表示本就无关闭项。
-          const cleared = pool.listDisabledModels(req.provider)
-          await pool.clearDisabledModels(req.provider)
-          modelCount = Object.keys(cleared).length
-        } else {
-          const catalog = await fullCatalogIds(ctx, modelAdapters, req.provider)
-          if ('error' in catalog) {
-            // 目录读不出来 → 整个关闭操作失败，**不落盘、不广播**。
-            return { ok: false, error: { code: 'bad-request', message: catalog.error } }
-          }
-          if (catalog.ids.length === 0) {
-            // 「不关闭模型就不关闭供应商」的落点。
-            return {
-              ok: false,
-              error: { code: 'bad-request', message: '该供应商没有可关闭的模型，未做任何变更' },
-            }
-          }
-          await pool.setModelsDisabled(req.provider, catalog.ids)
-          modelCount = catalog.ids.length
-        }
-        // 账号状态**在模型之后**处理（顺序理由见上）。返回实际变更数，
-        // 已是目标状态的账号不计入，避免提示夸大成「已停用 N 个」。
-        const accountCount = await pool.setAccountsEnabled(req.provider, req.enabled)
-        // 两个方向都改变 listModels 的结果（关/开黑名单），**必须广播**，
-        // 否则对话框的模型选择器要重启才更新（成因见 broadcastCatalogChanged）。
+        if (!isSupportedProvider(req.provider)) return { ok: false, error: { code: 'bad-request', message: '不支持此渠道' } }
+        await pool.setProviderEnabled(req.provider, req.enabled)
         broadcastCatalogChanged(ctx)
-        ctx.logger.info(
-          `[channel-pack] ${req.enabled ? '打开' : '关闭'}供应商 ${req.provider}：`
-          + `${req.enabled ? '清空' : '写入'} ${modelCount} 个模型、`
-          + `${req.enabled ? '启用' : '停用'} ${accountCount} 个账号`,
-        )
         const value: RpcProviderSetEnabledResponse = {
           provider: req.provider,
           enabled: req.enabled,
-          models: modelCount,
-          accounts: accountCount,
+          models: 0,
+          accounts: 0,
         }
         return { ok: true, value }
       }

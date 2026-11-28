@@ -188,11 +188,37 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       enabled: true, refreshable: false, createdAt: 4, plan: 'pro',
     })
     const visible = async provider => (await services.llm.listModels(provider)).map(m => m.id).sort()
+    for (const provider of providers) {
+      assert.equal((await rpc('provider.status', { providers: [provider] })).value.statuses[provider].closed, true)
+      assert.deepEqual(await visible(provider), [])
+      assert.equal((await rpc('provider.setEnabled', { provider, enabled: true })).ok, true)
+    }
     const catalog = async provider => {
       const result = await rpc('model.list', { provider })
       assert.equal(result.ok, true)
       return publicResult('model.list', result.value).models
     }
+
+    await t.test('关闭提供方阻止旧会话出站，不覆盖账号与模型状态', async () => {
+      const provider = 'trae'
+      const [modelId] = await visible(provider)
+      const adapter = adapters.get(provider)
+      const prepared = await adapter.prepareCall(provider, modelId)
+      await rpc('model.setDisabled', { provider, modelId, disabled: false })
+      const before = pool.listAccountsByProvider(provider).map(account => [account.id, account.enabled])
+      await rpc('provider.setEnabled', { provider, enabled: false })
+      assert.deepEqual(await visible(provider), [])
+      const start = { provider, model: modelId, messages: [] }
+      await assert.rejects(adapter.prepareCall(provider, modelId), /已关闭/)
+      await assert.rejects(adapter.stream(start)[Symbol.asyncIterator]().next(), /已关闭/)
+      await assert.rejects(prepared.stream(start)[Symbol.asyncIterator]().next(), /已关闭/)
+      assert.deepEqual(pool.listAccountsByProvider(provider).map(account => [account.id, account.enabled]), before)
+      assert.equal(pool.listDisabledModels(provider)[modelId], false)
+      assert.equal(new pool.constructor(ctx).isProviderEnabled(provider), false)
+      await rpc('provider.setEnabled', { provider, enabled: true })
+      assert.equal(new pool.constructor(ctx).isProviderEnabled(provider), true)
+      await rpc('model.resetDefaults', { provider })
+    })
 
     await t.test('恢复推荐关闭旧版和可替代的低性价比型号，仍可逐项打开', async () => {
       for (const provider of providers) {
@@ -775,6 +801,7 @@ test('TRAE 远端目录：内部模型按 id 剔除、旧版默认关闭可手�
     const pool = mountBackend(ctx, call => { rpc = call }, { catalogDir: scratch })
     credentials.set('TRAE_FIXTURE', { value: JSON.stringify({ access_token: 'tok', uid: '1', machine_id: '', device_id: '' }) })
     await pool.addAccount({ id: 'trae-remote', provider: 'trae', nickname: '远端测试', credentialRef: 'TRAE_FIXTURE', enabled: true, refreshable: false, createdAt: 1 })
+    await rpc('provider.setEnabled', { provider: 'trae', enabled: true })
 
     const refreshed = await rpc('model.refresh', { provider: 'trae' })
     assert.equal(refreshed.ok, true)

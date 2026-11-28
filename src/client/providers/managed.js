@@ -1,7 +1,7 @@
 // 通用自管多账号渠道前端视图与动作工厂（供 AStudio、CodeArts 共用）。
 // 新增同类渠道只需提供 5 行声明（id / title / authMethods / capabilities），不再手写 UI 或状态流。
 const EMPTY_MANAGED = Object.freeze({
-  enabled: true, registered: false, authMethods: ['browser'], credentialHint: '',
+  enabled: false, registered: false, authMethods: [], credentialHint: '',
   accounts: [], models: [], modelSource: undefined, loginUrl: '',
 })
 
@@ -165,18 +165,19 @@ export function managedChannel({
             updatedAt: account.updatedAt,
             tags: [
                account.plan && [account.plan, 'info'],
-              account.source && SOURCE_LABELS[account.source] && [SOURCE_LABELS[account.source]],
+               account.source && SOURCE_LABELS[account.source] && [SOURCE_LABELS[account.source]],
               account.enabled === false && ['已停用'],
                !account.signedIn && ['凭据失效', 'warn'],
               // `no_web_session` 不是故障：账号能推理，只是没有网页会话因而读不到积分。
               // 按 info 呈现原因，不要挂 warn（那会让用户以为账号坏了）。
               account.error === 'no_web_session' && ['仅推理 Token · 不读积分', 'info'],
-              account.error && account.error !== 'no_web_session' && [(account.windows.length || account.balance !== null) ? '上次额度' : '额度读取失败', 'warn'],
-              !account.error && current.stale && [(account.windows.length || account.balance !== null) ? '上次额度' : '额度读取失败', 'warn'],
+               account.error && account.error !== 'no_web_session' && [(account.windows.length || account.balance !== null) ? '上次额度' : '额度读取失败', 'warn'],
+               !account.error && current.stale && [(account.windows.length || account.balance !== null) ? '上次额度' : '额度读取失败', 'warn'],
               ck?.tag,
               rw?.tag,
+               ...(extraCaps.accountTags?.(account) ?? []),
             ],
-            metric,
+             metric,
             groups: account.windows.length ? [{
               title: isAStudio ? '额度包' : '额度窗口',
               items: account.windows.map(window => {
@@ -198,6 +199,7 @@ export function managedChannel({
             }] : [],
             form: { kind: 'account', account: { id: account.id, nickname: name, enabled: account.enabled !== false }, call: [`${id}UpdateAccount`] },
             actions: [
+               extraCaps.routeCheck && account.signedIn && account.enabled !== false && { label: '检测路由', call: [`${id}RouteCheck`, account.id] },
               checkin && account.signedIn && { label: '签到', accessible: `为 ${name} 签到`, call: [`${id}Checkin`, account.id], disabled: ck?.locked },
                claimRewards && account.signedIn && { label: '领奖励', accessible: `为 ${name} 领取奖励`, call: [`${id}ClaimRewards`, account.id], disabled: account.enabled === false || rw?.locked },
               completeTasks && account.signedIn && { label: '执行任务', accessible: `为 ${name} 执行任务`, call: [`${id}CompleteTasks`, account.id] },
@@ -243,8 +245,9 @@ export function managedChannel({
       return [
         {
           id: 'models', name: '模型提供方',
-          enabled: current.enabled !== false,
-          toggle: [`${id}SetEnabled`, current.enabled === false],
+          providerSwitch: true,
+          enabled: current.ready || entry(state) ? current.enabled === true : undefined,
+          toggle: [`${id}SetEnabled`, current.enabled !== true],
            tags: [current.enabled !== false && current.accounts.some(a => a.signedIn && a.enabled !== false) && !current.registered && ['待注册', 'warn']],
         },
         {
@@ -427,6 +430,15 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       return mutate('managed.logout', { provider: id, accountId }, {
         scope: `account:${accountId}`,
         message: `已移除该 ${title} 账号。`,
+      })
+    },
+    [`${id}RouteCheck`](accountId) {
+      return mutate('managed.routeCheck', { provider: id, accountId }, {
+        refresh: false, scope: `account:${accountId}`, progress: '正在检测路由…',
+        result(value) {
+          const routeObservation = projectRouteObservation(value?.routeObservation)
+          if (routeObservation) patchEntry(cur => ({ ...cur, accounts: cur.accounts.map(row => row.id === accountId ? { ...row, routeObservation } : row) }))
+        },
       })
     },
     [`${id}Checkin`](accountId) {

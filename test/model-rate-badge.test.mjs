@@ -105,6 +105,7 @@ test('四个渠道的模型选择器和设置页共享倍率徽标，模型 ID �
     let rpc
     const { mountBackend } = await import('../lib/backend.js')
     const pool = mountBackend(ctx, call => { rpc = call })
+    for (const provider of ['qodercn', 'trae', 'raccoon', 'raccoon-pro']) await rpc('provider.setEnabled', { provider, enabled: true })
     // 每个渠道一个已登录账号（目录门控要求本侧有可用凭据）；
     // raccoon 家族两侧各一个账号（同一单池，按 `plan` 分流）。
     for (const [provider, id, extra] of [
@@ -121,8 +122,6 @@ test('四个渠道的模型选择器和设置页共享倍率徽标，模型 ID �
       const models = await adapters.get(provider).listModels(provider)
       return { badgeOf: id => models.find(model => model.id === id)?.badge, models }
     }
-
-    // Loomy 渠道已移除，其倍率徽标验证随之移除。
 
     // ===== qodercn：兜底表的 priceFactor / promotion（不能真拉上游，需 WASM 签名） =====
     const qoder = await badges('qodercn')

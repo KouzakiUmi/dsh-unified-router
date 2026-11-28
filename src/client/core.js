@@ -305,7 +305,8 @@ export function workbuddySnapshotFrom(value, previous) {
     return account
   })
   const modelSource = ['remote', 'cached', 'fallback'].includes(source.modelSource) ? source.modelSource : previous?.modelSource
-  return { workbuddy: { accounts: merged, models, modelSource, loginUrl: text(source.loginUrl, 4096) }, stale }
+  const enabled = typeof source.enabled === 'boolean' ? source.enabled : previous?.enabled === true
+  return { workbuddy: { accounts: merged, models, modelSource, enabled, loginUrl: text(source.loginUrl, 4096) }, stale }
 }
 
 // 自管多账号渠道快照收编（与 WorkBuddy 同构，额外支持 balance / source / authMethods / enabled / registered）。
@@ -315,6 +316,7 @@ export function managedAccountFrom(value) {
   const id = text(value.id, 64)
   if (!id) return null
   const rawError = text(value.error, 40)
+  const route = projectRouteObservation(value.routeObservation)
   return {
     id, name: text(value.name, 80) || id, uid: text(value.uid, 120),
     enabled: value.enabled !== false,
@@ -324,6 +326,7 @@ export function managedAccountFrom(value) {
     windows: Array.isArray(value.windows) ? value.windows.slice(0, 16).map(workbuddyWindowFrom).filter(Boolean) : [],
     updatedAt: number(value.updatedAt),
     error: MANAGED_ERROR_CODES.has(rawError) ? rawError : '',
+    ...(route ? { routeObservation: route } : {}),
   }
 }
 export function managedSnapshotFrom(value, previous) {
@@ -351,7 +354,7 @@ export function managedSnapshotFrom(value, previous) {
   const modelSource = ['remote', 'cached', 'fallback'].includes(source.modelSource) ? source.modelSource : previous?.modelSource
   return {
     managed: {
-      enabled: typeof source.enabled === 'boolean' ? source.enabled : (previous?.enabled !== false),
+      enabled: typeof source.enabled === 'boolean' ? source.enabled : previous?.enabled === true,
       registered: typeof source.registered === 'boolean' ? source.registered : (previous?.registered === true),
       authMethods: Array.isArray(source.authMethods) ? source.authMethods.filter(m => ['browser', 'local', 'credential'].includes(m)) : (previous?.authMethods ?? ['browser']),
       credentialHint: text(source.credentialHint, 160) || (previous?.credentialHint ?? ''),
@@ -409,6 +412,7 @@ export function automationFrom(value) {
       autoClaimRewards: cfg.autoClaimRewards !== false,
       autoCompleteTasks: cfg.autoCompleteTasks === true,
       cotLoopGuard: cfg.cotLoopGuard !== false,
+      cotLoopGuardOptions: normalizeCotLoopGuardOptions(cfg.cotLoopGuardOptions),
       preferExpiringQuota: cfg.preferExpiringQuota === true,
       raccoonUnifiedModels: cfg.raccoonUnifiedModels === true,
       quotaIngest: cfg.quotaIngest === true,
@@ -432,18 +436,26 @@ export const checkinEnabled = (state, id) => state.checkin?.providers?.[id]?.ena
   ?? (state.checkin?.providers?.[id] ? state.checkin.enabled : undefined)
 export const taskScope = (provider, mode) => `tasks:${provider}:${mode}`
 
+const AUTOMATION_OUTCOME_LABELS = {
+  done: '已完成', 'already-claimed': '已签到', inactive: '活动未开启', ineligible: '暂不符合条件',
+  empty: '暂无可领', failed: '失败', pending: '待确认', settling: '待结算', 'not-claimed': '可领未领', unsupported: '暂无记录',
+}
+
 export function taskMessage(value, mode, querying = false) {
   const records = Array.isArray(value?.results) ? value.results : []
   if (!records.length) return '没有可操作的账号。'
   const counts = new Map()
   for (const record of records) {
     const kind = record.outcome?.kind
-    const label = kind === 'claimed' || kind === 'completed' ? record.repeated ? '已完成' : '成功'
-      : ({ done: '已完成', 'already-claimed': '已签到', inactive: '活动未开启', ineligible: '暂不符合条件', empty: '暂无可领', failed: '失败', pending: '待确认', unsupported: '暂无记录' })[kind] ?? '待确认'
+    const failed = querying && mode === 'checkin' && record.queryFailed === true
+    const done = kind === 'claimed' || kind === 'already-claimed'
+    const label = failed && !done ? '状态读取失败'
+      : kind === 'claimed' || kind === 'completed' ? record.repeated ? '已完成' : '成功'
+        : Object.hasOwn(AUTOMATION_OUTCOME_LABELS, kind) ? AUTOMATION_OUTCOME_LABELS[kind] : '待确认'
     counts.set(label, (counts.get(label) ?? 0) + 1)
   }
   const topic = mode === 'checkin' ? '签到' : mode === 'completeTasks' ? '任务' : '奖励'
-  const local = querying && records.every(record => record.verified !== true) ? '（本地记录）' : ''
+  const local = querying && records.every(record => record.verified !== true && record.queryFailed !== true) ? '（本地记录）' : ''
   return `${topic}${querying ? '状态' : mode === 'completeTasks' ? '执行' : '领取'}${local}：${Array.from(counts, ([label, count]) => `${count} 个${label}`).join('，')}。`
 }
 const TASK_LABELS = {
@@ -614,7 +626,7 @@ export function readChannelCache(storage) {
 export function sanitizeCardSnapshots(parsed) {
   const plan = parsed?.plan && planSnapshotFrom(parsed.plan)
   const workbuddy = parsed?.workbuddy && workbuddySnapshotFrom({
-    accounts: parsed.workbuddy.accounts, models: parsed.workbuddy.models,
+    accounts: parsed.workbuddy.accounts, models: parsed.workbuddy.models, enabled: parsed.workbuddy.enabled,
   }).workbuddy
   return { plan, workbuddy, apikeys: apikeySnapshotsFrom(parsed?.apikeys), managed: managedSnapshotsFrom(parsed?.managed) }
 }

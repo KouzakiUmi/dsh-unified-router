@@ -496,6 +496,35 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     }
   }
 
+  /**
+   * 账号页「刷新额度」：请求宿主**同步等待**重新采集当前渠道的额度/账号资源，
+   * 完成后立即重读宿主快照更新界面。
+   *
+   * 不走 `mutate`：那会整页 loading 并按写操作锁定；这里用独立 pending 域
+   * （`refresh:<provider>`）只禁用按钮本身。`readHostSnapshots` 在 busy 时会
+   * 拒绝执行，所以释放 pending 之后再读。
+   */
+  async function refreshQuota(targetProvider = state.provider) {
+    const target = loginProviderOf(targetProvider || state.provider)
+    const scope = `refresh:${target}`
+    if (disposed || pending.has(scope) || state.loading || !target) return false
+    const release = pending.enter(scope)
+    let succeeded = false
+    try {
+      await request('settings.refresh', { provider: target, wait: true }, lifetime.signal)
+      succeeded = true
+    } catch {
+      succeeded = false
+    } finally {
+      release()
+    }
+    if (succeeded) await sync.readHostSnapshots()
+    if (!disposed && state.provider === target) {
+      publish({ notice: succeeded ? '额度已更新。' : '额度刷新失败，请稍后重试。' })
+    }
+    return succeeded
+  }
+
   function refreshLatestBalances(target) {
     balanceController?.abort()
     const controller = new AbortController()
@@ -598,6 +627,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     load,
     readHostSnapshots: () => sync.readHostSnapshots(),
     refreshSettings,
+    refreshQuota,
     refreshLight,
     prefetchCards: () => sync.prefetchCards(),
     refreshModels(target) { return refreshCatalog(target) },

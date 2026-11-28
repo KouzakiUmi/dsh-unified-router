@@ -1,4 +1,4 @@
-// 清理磁盘上残留的 Loomy 渠道数据（渠道已于 2026-11-25 移除）。
+// 清理旧版 Loomy 的退役数据。当前 Loomy 已恢复，现用 Profile 不再适用此脚本。
 //
 // 为什么需要它：移除只改了代码，用户磁盘上仍有旧账号、凭据引用、路由检测状态、
 // 目录缓存与账本目录。**必须在插件重新加载（或宿主重启）之后运行** —— 旧版插件
@@ -9,24 +9,18 @@
 // 只删 Loomy 相关条目，不碰其它渠道。
 //
 // 用法：
-//   node scripts/cleanup-loomy.mjs           # 执行清理（先备份）
-//   node scripts/cleanup-loomy.mjs --dry-run # 只列出将要删除的内容
+//   DSH_HOME=<隔离旧版目录> node scripts/cleanup-loomy.mjs --legacy-retired-home --dry-run
 import { existsSync, readFileSync, renameSync, rmSync, mkdirSync, copyFileSync, cpSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
+const dshHome = process.env.DSH_HOME
 const dryRun = process.argv.includes('--dry-run')
+if (!dshHome || !process.argv.includes('--legacy-retired-home')) {
+  console.error('Loomy 当前已接入。旧版清理需要显式的 DSH_HOME 和 --legacy-retired-home。')
+  process.exit(1)
+}
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
 const backupDir = join(dshHome, 'backups', `loomy-removal-${stamp}`)
-/**
- * 是否连**真实用户目录之外**的历史遗留文件一起清理。
- *
- * Magpie 的路由状态住在 `~/.config/magpie`（不在 `DSH_HOME` 下）。测试与
- * 「只在某个 DSH_HOME 上演练」的场景必须跳过它，否则一次演练会删掉用户真实的
- * 路由记录 —— 因此只有 `DSH_HOME` **未被覆盖**（即真的在用户主目录上跑）时才动它。
- */
-const cleanLegacyHomePaths = !process.env.DSH_HOME
 
 /** 找到插件状态目录（`<dsh home>/state/<profile>/dsh-unified-router`）。 */
 function stateDirs() {
@@ -47,6 +41,10 @@ function backup(file) {
 }
 
 const actions = []
+if (stateDirs().some(dir => existsSync(join(dir, 'loomy-state.json')))) {
+  console.error('检测到现用 Loomy 状态，已停止旧版清理。')
+  process.exit(1)
+}
 
 // 1) channel-pack 状态：账号、黑名单、永久锁镜像字段
 const stateFile = join(dshHome, 'channel-pack', 'state.json')
@@ -90,7 +88,6 @@ for (const dir of stateDirs()) {
 const removable = [
   join(dshHome, 'channel-pack', 'permanent-locks.json'),
 ]
-if (cleanLegacyHomePaths) removable.push(join(homedir(), '.config', 'magpie', 'loomy-route-state.json'))
 const removableDirs = []
 for (const dir of stateDirs()) {
   removable.push(join(dir, 'loomy-catalog.json'), join(dir, 'loomy-route-state.json'))
