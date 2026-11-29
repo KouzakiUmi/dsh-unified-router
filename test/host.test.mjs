@@ -5,12 +5,13 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, publicResult } from '../lib/web-host.js'
+import { WORKBUDDY_ACCOUNTS_REF, WORKBUDDY_ACCOUNT_REF_PREFIX, WORKBUDDY_LEGACY_AUTH_REF } from '../lib/workbuddy.js'
 import { guardedRpc, PROVIDERS, loginUrl } from '../lib/rpc.js'
 import { createSettingsSnapshots, SNAPSHOT_INTERVAL_MS } from '../lib/settings-snapshots.js'
 import { createDailyCheckin } from '../lib/daily-checkin.js'
 import { settingsCheckinAdapters } from '../lib/settings-providers.js'
 
-function fixture({ autoCollect = false, snapshotFile, balance, testDeps, requestRejection, subUsage } = {}) {
+function fixture({ autoCollect = false, snapshotFile, balance, testDeps, requestRejection, subUsage, credentials = {}, logger } = {}) {
   const routes = new Map(); const calls = []; const cleanup = []; let disposed = false
   const account = { id: 'a', provider: 'raccoon', nickname: '测试', enabled: true, credentialRef: 'PRIVATE_REF', token: 'NEVER_DISPLAY', refreshToken: 'PRIVATE_REFRESH' }
   const raw = async (method, payload) => {
@@ -27,16 +28,98 @@ function fixture({ autoCollect = false, snapshotFile, balance, testDeps, request
     fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } },
   }
   const streamHooks = []
-  const ctx = { connection, credentials: {}, llm: {}, subUsage, get: key => ctx[key], inject(_deps, fn) { fn(this) }, effect(fn) { cleanup.push(fn()) },
+  const ctx = { connection, credentials, logger, llm: {}, subUsage, get: key => ctx[key], inject(_deps, fn) { fn(this) }, effect(fn) { cleanup.push(fn()) },
     on(name, fn) { if (name === 'llm/stream') streamHooks.push(fn); return () => {} } }
   // 迁移默认关掉：本文件的 manager 都是测试替身，迁移会多打一次 setEnabled 污染调用断言。
-  // 迁移本身由 test/provider-switch-migration.test.mjs 覆盖。
+  // 迁移集成测试会显式打开。
   apply(ctx, { backend: 'shared' }, { providerSwitchMigration: false, autoCollect, snapshotFile, ...testDeps })
   const route = routes.get('/api/unified-router')
   const call = async (method, payload) => { const response = await route.fetch(new Request('http://dsh.internal/api/unified-router', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'test-rpc', method: 'unified-router', payload: { method, payload } }) })); return response.json() }
   return { routes, calls, call, route, streamHooks, dispose() { for (const stop of cleanup.reverse()) stop?.() }, get disposed() { return disposed } }
 }
 
+test('宿主迁移：账号存储暂时不可读时不写标记，下次启动恢复旧渠道', async t => {
+  const accountRef = WORKBUDDY_ACCOUNT_REF_PREFIX + 'AB12CD'
+  for (const [label, failedRef] of [
+    ['托管渠道列表', null],
+    ['WorkBuddy 账号索引', WORKBUDDY_ACCOUNTS_REF],
+    ['WorkBuddy 旧账号凭据', WORKBUDDY_LEGACY_AUTH_REF],
+    ['WorkBuddy 独立账号凭据', accountRef],
+  ]) {
+    await t.test(label, async t => {
+      const failingProvider = failedRef ? 'workbuddy' : 'codearts'
+      const dir = await mkdtemp(join(tmpdir(), 'router-provider-switch-'))
+      t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+      const snapshotFile = join(dir, 'settings.json')
+      const marker = join(dir, 'provider-switch-migration.json')
+      const enabled = []
+      const warnings = []
+      const readMarker = async () => {
+        try { return JSON.parse(await readFile(marker, 'utf8')) }
+        catch (err) { if (err.code === 'ENOENT') return null; throw err }
+      }
+      const waitFor = async condition => {
+        const deadline = Date.now() + 3000
+        while (Date.now() < deadline) {
+          const value = await condition()
+          if (value) return value
+          await new Promise(resolve => setTimeout(resolve, 10))
+        }
+        assert.fail('等待宿主迁移超时')
+      }
+
+      const start = first => fixture({
+        snapshotFile,
+        logger: { warn: message => warnings.push(message) },
+        credentials: {
+          async resolve(ref) {
+            if (first && ref === failedRef) throw new Error('fixture: temporary credential read failure')
+            if (first && failedRef === accountRef && ref === WORKBUDDY_ACCOUNTS_REF) {
+              return { value: JSON.stringify([{ id: 'workbuddy-1234abcd', credentialRef: accountRef }]) }
+            }
+            return null
+          },
+        },
+        testDeps: {
+          providerSwitchMigration: true,
+          managedProviderIds: ['codearts'],
+          createManagedManager() {
+            return {
+              async listAccounts() {
+                if (first && failingProvider === 'codearts') throw new Error('fixture: temporary list failure')
+                return first ? [] : [{ id: 'legacy', name: '旧账号' }]
+              },
+              async call(method, payload) {
+                assert.equal(method, 'managed.setEnabled')
+                assert.deepEqual(payload, { provider: 'codearts', enabled: true })
+                enabled.push('codearts')
+              },
+              dispose() {},
+            }
+          },
+        },
+      })
+
+      const first = start(true)
+      try {
+        const outcome = await waitFor(async () => {
+          const completed = await readMarker()
+          return completed ? 'marked' : warnings.some(m => m.includes('采纳 ' + failingProvider + ' 失败')) && 'retry'
+        })
+        assert.equal(outcome, 'retry', '账号读取失败不能当成空列表并完成迁移')
+        assert.equal(await readMarker(), null)
+        assert.deepEqual(enabled, [])
+      } finally { first.dispose() }
+
+      const second = start(false)
+      try {
+        const completed = await waitFor(readMarker)
+        assert.deepEqual(completed.adopted, ['codearts'])
+        assert.deepEqual(enabled, ['codearts'])
+      } finally { second.dispose() }
+    })
+  }
+})
 test('额度推送撤回已确认没有账号的来源，保留缺失或陈旧的来源', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'router-quota-revoke-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
