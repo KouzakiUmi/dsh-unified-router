@@ -1,7 +1,7 @@
 // Extracted from OFM 999e9f784ea3ea7a11cae383b142697b1ff2c42f (MIT).
 export { mergeUnifiedRaccoonCatalogs }
 import { LlmError } from '@deepseek-ai/dsh-llm'
-import { AccountPool, allAccountsRateLimitedForModel } from '../vendor/channel-pack/src/account-pool.js'
+import { AccountPool, allAccountsRateLimitedForModel, type QuotaAccountOrder } from '../vendor/channel-pack/src/account-pool.js'
 import { configureDeadModelStore, withDeadModelPruning } from '../vendor/channel-pack/src/dead-model-store.js'
 import { attachTokenLedgerStore } from '../vendor/channel-pack/src/token-ledger.js'
 import { createTokenLedgerStore } from '../vendor/channel-pack/src/token-ledger-store.js'
@@ -61,7 +61,9 @@ export function makeReadImageRequest(ctx: Context) {
     } | undefined
     if (attachments?.readImageRequest === undefined) return undefined
     try {
-      const projected = await attachments.readImageRequest(attachment as never, target as never)
+      // 新宿主区分硬上限和编码目标，旧宿主继续读取 maxBytes。
+      const requestTarget = { ...target, maxImageBytes: target.maxBytes, imageTargetBytes: target.maxBytes }
+      const projected = await attachments.readImageRequest(attachment as never, requestTarget as never)
       const mediaType = projected.mediaType ?? projected.attachment?.mediaType
       if (mediaType === undefined) return undefined
       return { data: projected.data, mediaType }
@@ -78,7 +80,7 @@ export function makeReadImageRequest(ctx: Context) {
 
 export function mountBackend(ctx: Context, onRpc: (call: Function) => void, options: {
   qoderCatalogFile?: string; catalogDir?: string
-  quotaAccountOrder?: (provider: string, ids: string[], context?: { modelId?: string; model?: unknown }) => readonly string[]
+  quotaAccountOrder?: QuotaAccountOrder
   /** 智能选号模式（live getter）：manual / free / expiring / sticky。 */
   routingMode?: () => string
   isRaccoonUnifiedModels?: () => boolean
@@ -87,39 +89,6 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   const pool = new AccountPool(ctx, options.quotaAccountOrder, (provider, accountId, model) => {
     if (provider === 'trae' || provider === 'qodercn') options.noteQuotaAccount?.(provider, accountId, model)
   })
-  /**
-   * 图片支持开关：在 `listModels` 的返回值上按用户设置覆盖。
-   *
-   * ⚠️ **必须在 listModels 这一层改**，不能只改请求参数：宿主是拿
-   * 注册时声明的 `inputModalities` 判断「这个模型能不能收图」的，
-   * 没声明 image 时图片会被替换成占位符，请求根本到不了上游。
-   * 所以关掉图片 = 让 listModels 不再声明 image。
-   *
-   * 每层都容错：拿不到适配器或返回值异常时原样透传，绝不因这个开关让列表炸掉。
-   */
-  const wrapImagePreference = (adapter: any) => {
-    if (typeof adapter?.listModels !== 'function') return adapter
-    const original = adapter.listModels.bind(adapter)
-    return new Proxy(adapter, {
-      get(target, prop, receiver) {
-        if (prop !== 'listModels') return Reflect.get(target, prop, receiver)
-        return async (provider: string) => {
-          const models = await original(provider)
-          if (!Array.isArray(models)) return models
-          return models.map(model => {
-            try {
-              const pref = pool.modelParamsFor(provider, model.id)?.supportsImage
-              if (pref === undefined || !Array.isArray(model.inputModalities)) return model
-              const rest = model.inputModalities.filter((m: string) => m !== 'image')
-              return { ...model, inputModalities: pref ? [...rest, 'image'] : rest }
-            } catch {
-              return model
-            }
-          })
-        }
-      },
-    })
-  }
 
   /**
    * 上下文窗口、输出默认值和思考默认档都从 `resolveModel` 交给宿主。
@@ -253,7 +222,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   }))
   const providers = mounted.map(item => item.result)
   const modelAdapters = Object.fromEntries(providers.flatMap(provider => Object.entries(provider.adapters).map(([id, adapter]) =>
-    [id, wrapImagePreference(withDeadModelPruning([id], patchAdapterContext(adapter)))])))
+    [id, withDeadModelPruning([id], patchAdapterContext(adapter))])))
   const allowedProviders = Object.keys(modelAdapters)
   const slots = Object.fromEntries(mounted.map(item => [item.entry.slot, item.result.auth]))
   const subscriptionAuth = mounted.find(item => item.result.subscriptionAuth !== undefined)?.result.subscriptionAuth
@@ -261,36 +230,6 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
     nativeOnly: true, allowedProviders, onRpc,
       ...(subscriptionAuth === undefined ? {} : { raccoonPro: subscriptionAuth }),
   })
-  // 模型选择器读取的是 llm.listModels（适配器注册时已定型）。在这里包一层的
-  // 目的：关掉图片后，**模型选择器与宿主的能力判断**都不再看到 image，
-  // 图片会走占位符路径而不是发一个注定失败的请求。
-  try {
-    const llm: any = (ctx as any).get?.('llm')
-    if (llm && typeof llm.listModels === 'function' && !(llm as any).__unifiedRouterImagePatched) {
-      const baseListModels = llm.listModels.bind(llm)
-      // ⚠️ llm 是全局服务：这个包装对**所有**渠道生效，包括别的插件注册的。
-      // 只处理本插件自己的渠道（raccoon / raccoon-pro / qodercn / trae），
-      // 其余原样透传——否则等于替别人改了模型能力。
-      const managed = new Set(allowedProviders)
-      llm.listModels = async (provider: string) => {
-        const models = await baseListModels(provider)
-        if (!managed.has(provider) || !Array.isArray(models)) return models
-        return models.map((model: any) => {
-          try {
-            const pref = pool.modelParamsFor(provider, model.id)?.supportsImage
-            if (pref === undefined || !Array.isArray(model.inputModalities)) return model
-            const rest = model.inputModalities.filter((m: string) => m !== 'image')
-            return { ...model, inputModalities: pref ? [...rest, 'image'] : rest }
-          } catch {
-            return model
-          }
-        })
-      }
-      ;(llm as any).__unifiedRouterImagePatched = true
-    }
-  } catch {
-    // 包装失败不影响后端其余能力：图片开关退化为「只在目录里体现」。
-  }
   ctx.provide('unifiedRouterPool', pool)
   const maintenance = new Set<(typeof providers)[number]>()
   const timer = setInterval(() => {

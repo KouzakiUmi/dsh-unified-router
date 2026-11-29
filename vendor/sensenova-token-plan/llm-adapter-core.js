@@ -377,14 +377,16 @@ const DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET = 4194304;
 * the per-image byte ceiling binds instead and the pixel budget is lowered to
 * keep an image inside it.
 * @param {number} [requestImagePixelBudget] - override for the pixel budget.
-* @returns {{maxRequestImageBytes: number, requestImagePixelBudget: number,
-*   requestImageMaxBytes: number}} the profile's image budget row.
+* @returns the resolved profile's image budget fields.
 */
 function imageBudgets(requestImagePixelBudget = DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET) {
+	const maxImageBytes = 1048576;
 	return {
 		maxRequestImageBytes: 20971520,
 		requestImagePixelBudget,
-		requestImageMaxBytes: 1048576
+		requestImageBudgetCount: 20,
+		maxImageBytes,
+		requestImageMaxBytes: maxImageBytes
 	};
 }
 /**

@@ -218,6 +218,19 @@ test('Qoder 目录解析对齐客户端：取 assistant 组、窗口取 context_
   assert.equal(parseQoderModelList({ chat: [], assistant: [], developer: [] }), null)
 })
 
+test('Qoder alternate context fields: accept advertised choices only, prefer rich config', async () => {
+  const { toQoderModelRow } = await import('../vendor/channel-pack/src/qoder-model-list.ts')
+  const row = fields => toQoderModelRow({ key: 'fixture', ...fields })
+  const flat = row({ available_context_windows: [400_000, '200000', 0, 400_000, false, 11_000_000], default_context_window: '400000' })
+  assert.deepEqual(flat.contextOptions, [200_000, 400_000])
+  assert.equal(flat.contextWindow, 400_000)
+  assert.equal(row({ availableContextWindows: [200_000], defaultContextWindow: 123 }).contextWindow, 200_000)
+  for (const flag of ['1', 1]) {
+    const rich = row({ contextConfig: { a: { token_count: 200_000 }, b: { token_count: 400_000, is_default: flag } }, available_context_windows: [1_000_000] })
+    assert.deepEqual(rich.contextOptions, [200_000, 400_000]); assert.equal(rich.contextWindow, 400_000)
+  }
+})
+
 test('rich Qoder context options survive a restart without inventing legacy tiers', async () => {
   const root = await mkdtemp(join(tmpdir(), 'qoder-context-'))
   const file = join(root, 'catalog.json')

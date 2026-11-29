@@ -226,6 +226,15 @@ function catalogSourceTag(source) {
   return null
 }
 
+function emptyModelList(group, ui) {
+  const missing = !group?.rows.length
+  return EmptyState({
+    loading: missing && ui.loading, failed: missing && ui.failed,
+    onRetry: () => ui.act(...(group?.retry ?? ['refreshSettings'])),
+    emptyText: ui.query.trim() ? '没有匹配的模型。' : '暂无模型。', loadingText: '正在读取模型…',
+  })
+}
+
 function ModelsPanel({ groups }, ui) {
   const all = groups.flatMap(group => group.rows)
   const found = filterModels(all, ui.query)
@@ -274,11 +283,9 @@ function ModelsPanel({ groups }, ui) {
                 `${modelDisplayName(alternative)} 的渠道倍率更低，可用于同类任务。`] : null
             return ModelRow({ ...model, tags: [...(model.tags ?? []), tag] }, ui, groupDisabled)
           }))
-             : grouped ? EmptyState({ loading: ui.loading, failed: ui.failed, onRetry: () => ui.act('refreshModels', group.id),
-               emptyText: ui.query.trim() ? '没有匹配的模型。' : '暂无模型。', loadingText: '正在读取模型…' }) : null)
+             : grouped ? emptyModelList(group, ui) : null)
       }),
-      !grouped && !found.length ? EmptyState({ loading: ui.loading, failed: ui.failed, onRetry: () => ui.act('refreshSettings'),
-        emptyText: ui.query.trim() ? '没有匹配的模型。' : '暂无模型。' }) : null,
+      !grouped && !found.length ? emptyModelList(primaryGroup, ui) : null,
       pageCount > 1 ? h('div', { className: 'eac-pagination', role: 'group', 'aria-label': '模型分页' },
         button('上一页', () => ui.setPage(page - 1), page === 0),
         h('span', null, `${page + 1} / ${pageCount}`), button('下一页', () => ui.setPage(page + 1), page + 1 >= pageCount)) : null,

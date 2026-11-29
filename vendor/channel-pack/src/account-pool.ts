@@ -12,6 +12,13 @@ import type {
 export { CHANNEL_PACK_NS } from './channel-pack-store.js'
 export type { ModelDisableMap } from './channel-pack-store.js'
 
+export interface QuotaAccountOrderContext {
+  modelId: string
+  provider?: string
+}
+
+export type QuotaAccountOrder = (provider: string, ids: string[], context: QuotaAccountOrderContext) => readonly string[]
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     accountPool: AccountPool
@@ -150,7 +157,7 @@ export class AccountPool {
    * `store.save()` 本身是异步的，两个写者的 `save` 可以乱序完成。
    */
   private storeChain: Promise<void> = Promise.resolve()
-  constructor(private readonly ctx: Context, private readonly quotaAccountOrder?: (provider: string, ids: string[]) => readonly string[],
+  constructor(private readonly ctx: Context, private readonly quotaAccountOrder?: QuotaAccountOrder,
     private readonly noteQuotaAccount?: (provider: string, accountId: string, model?: string) => void) {
     this.store = createChannelPackStore(ctx)
     if (this.store.kind === 'memory') {
@@ -909,6 +916,7 @@ export class AccountPool {
     provider: string,
     modelId: string,
     excludeAccountIds?: ReadonlySet<string>,
+    selectionContext?: QuotaAccountOrderContext,
   ): Promise<{ entry: ProviderAccountEntry; credential: StoredTokenCredential } | null> {
     const candidates = this.readAccounts()
       .filter(a => a.provider === provider && a.enabled)
@@ -923,8 +931,8 @@ export class AccountPool {
     if (candidates.length === 0) return null
     // 手动顺序是基线。只有独立宿主明确开启额度优先时，才重排已过滤的候选。
     if (modelId && this.quotaAccountOrder && candidates.length > 1) {
-      // 第三参带 modelId：粘滞（缓存优先）按「provider + 模型」找最近服务账号。
-      const order = this.quotaAccountOrder(provider, candidates.map(entry => entry.id), { modelId })
+      // 共用账号池的模型面可按会话模型查粘滞记录，限流仍按上游模型 ID 过滤。
+      const order = this.quotaAccountOrder(provider, candidates.map(entry => entry.id), selectionContext ?? { modelId })
       const positions = new Map(order.map((id, index) => [id, index]))
       candidates.sort((a, b) => (positions.get(a.id) ?? order.length) - (positions.get(b.id) ?? order.length))
     }

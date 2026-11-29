@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createManagedChannelManager } from '../lib/managed-channel.js'
@@ -65,7 +65,7 @@ test('Loomy 路由判定只认台账模型族，响应回显与旧记录都不�
 
 test('Loomy 后台目录同步选择器，空目录持久化且不会复活历史模型', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'loomy-catalog-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
   const secrets = new Map()
   let catalog = () => report(models)
   let registered = []
@@ -411,7 +411,7 @@ test('Loomy 会话过期后不再请求上游并标记需重新登录', async ()
 
 test('Loomy 选号前的路由闸：受限账号按开关跳过，关闭后仍参与（403 由出站兜底）', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'loomy-route-guard-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
   const secrets = new Map([
     ['LOOMY_ACCOUNT_AAA1', '{"access_token":"fixture-a"}'],
     ['LOOMY_ACCOUNT_BBB2', '{"access_token":"fixture-b"}'],
@@ -506,4 +506,510 @@ test('Loomy 手动重测（force）重新取证：暂缓期内不重复探测，
   ledger = 'deepseek-v4-flash-1017'
   assert.equal((await loomySpec.checkRoute(handle, { force: true })).status, 'ready')
   assert.equal(await loomySpec.blockedRoute(handle), undefined, '重测通过必须回到自动选号')
+})
+
+// —— 目录并集与模型可用性选号（spec.catalogUnion；真实 transport 路径 + 离线 mock） ——
+
+const headerToken = headers => (typeof headers?.get === 'function' ? headers.get('token') : headers?.token)
+
+function unionHost() {
+  const secrets = new Map()
+  const registered = []
+  return {
+    secrets,
+    registered,
+    credentials: {
+      resolve: async ref => secrets.has(ref) ? { value: secrets.get(ref) } : null,
+      set: async (ref, value) => { secrets.set(ref, value) },
+      delete: async ref => { secrets.delete(ref) },
+    },
+    llm: {
+      registerAdapter(providerIds, adapter) {
+        const entry = { providerIds, adapter }
+        registered.push(entry)
+        return () => { const i = registered.indexOf(entry); if (i >= 0) registered.splice(i, 1) }
+      },
+      emitAdaptersUpdated() {},
+    },
+  }
+}
+
+const CATALOG_A = [
+  { id: 'DeepSeek-V4.1-Flash', type: 'chat', name: 'DeepSeek Flash（x2.00）', context_length: 1048576 },
+  { id: 'spark-x2.6', type: 'chat', name: 'Spark（x2.50）' },
+]
+const CATALOG_B = [
+  { id: 'spark-x2.6', type: 'chat', name: 'Spark（x9.90）' },
+  { id: 'GLM-5.3-Flash', type: 'chat', name: 'GLM Flash' },
+  { id: 'mimo-v2.5', type: 'chat', name: 'MiMo' },
+]
+const UNION_IDS = ['DeepSeek-V4.1-Flash', 'spark-x2.6', 'GLM-5.3-Flash', 'mimo-v2.5']
+const A_ONLY_IDS = ['DeepSeek-V4.1-Flash', 'spark-x2.6']
+
+// 目录端点按 token 返回各账号的模型集合；down(token) 模拟该账号目录端点故障。
+// 推理端点始终可用 —— 目录拉不到不等于不能推理（安全回退的前提）。
+function unionFetch({ catalogs, modelCalls = [], served = [], down = () => false }) {
+  return async (input, init) => {
+    const route = new URL(input).pathname
+    const token = headerToken(init?.headers)
+    if (route.endsWith('/models')) {
+      modelCalls.push(token)
+      if (down(token)) return new Response(null, { status: 503 })
+      return report(catalogs[token] ?? [])
+    }
+    if (route.endsWith('/chat/completions')) {
+      const body = JSON.parse(init.body)
+      served.push({ token, model: body.model })
+      return sse({ model: body.model, choices: [] })
+    }
+    return report({ availableBalance: 100, list: [] })
+  }
+}
+
+function unionManager(host, dir, fetch, { quotaAccountOrder, onSelect } = {}) {
+  return createManagedChannelManager(host, loomySpec, {
+    stateFile: join(dir, 'state.json'),
+    catalogFile: join(dir, 'catalog.json'),
+    modelSettingsFile: join(dir, 'models.json'),
+    ...(quotaAccountOrder ? { quotaAccountOrder } : {}),
+    createAdapter: async ({ providerId, selectTransport, rows }) => {
+      onSelect?.(selectTransport)
+      return { providerIds: [providerId], adapter: { id: providerId, ids: rows.map(row => row.id) } }
+    },
+    fetch,
+  })
+}
+
+test('Loomy 目录按账号取并集；选号先按模型可用性过滤再智能排序', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-union-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const host = unionHost()
+  const catalogs = { 'fixture-a': CATALOG_A, 'fixture-b': CATALOG_B }
+  const modelCalls = []
+  const served = []
+  let select = null
+  let preferred = null
+  const orderSeen = []
+  const manager = unionManager(host, dir, unionFetch({ catalogs, modelCalls, served }), {
+    quotaAccountOrder: (_provider, ids, context) => {
+      orderSeen.push({ ids: [...ids], modelId: context?.modelId })
+      return preferred && ids.includes(preferred) ? [preferred, ...ids.filter(x => x !== preferred)] : ids
+    },
+    onSelect: fn => { select = fn },
+  })
+  t.after(() => manager.dispose())
+  const invoke = (method, payload) => manager.call(`managed.${method}`, { provider: 'loomy', ...payload })
+  const a = await invoke('importCredential', { credential: '{"access_token":"fixture-a","userid":"ua"}' })
+  const b = await invoke('importCredential', { credential: '{"access_token":"fixture-b","userid":"ub"}' })
+  await invoke('setEnabled', { enabled: true })
+
+  const listed = await invoke('models')
+  assert.deepEqual(listed.models.map(row => row.id), UNION_IDS)
+  assert.equal(listed.source, 'remote')
+  assert.equal(listed.models.find(row => row.id === 'spark-x2.6').rate, 2.5, '共享 id 保留第一个账号的行（倍率以先提供者为准）')
+  assert.ok(modelCalls.includes('fixture-a') && modelCalls.includes('fixture-b'), '并集必须拉取两个账号，不是第一份成功即停')
+  assert.deepEqual(host.registered.at(-1).adapter.ids, UNION_IDS)
+
+  // 智能排序偏好 a：只有 b 才有的模型仍落在 b —— 过滤先于排序，排序回调只看到 b。
+  preferred = a.id
+  orderSeen.length = 0
+  const onlyB = await select('GLM-5.3-Flash', {})
+  assert.equal(onlyB.accountId, b.id)
+  assert.deepEqual(orderSeen.at(-1), { ids: [b.id], modelId: 'GLM-5.3-Flash' })
+  const resB = await onlyB.fetch(`${loomySpec.baseUrl}/chat/completions`, { method: 'POST', body: JSON.stringify({ model: 'GLM-5.3-Flash', messages: [{ role: 'user', content: 'hi' }] }) })
+  assert.equal(resB.status, 200)
+  assert.deepEqual(served.at(-1), { token: 'fixture-b', model: 'GLM-5.3-Flash' })
+
+  // 两侧都有的模型：过滤后两者都进排序，偏好 a 生效，真实出站落在 a。
+  const shared = await select('spark-x2.6', {})
+  assert.equal(shared.accountId, a.id)
+  assert.deepEqual(orderSeen.at(-1).ids, [a.id, b.id])
+  const resA = await shared.fetch(`${loomySpec.baseUrl}/chat/completions`, { method: 'POST', body: JSON.stringify({ model: 'spark-x2.6', messages: [] }) })
+  assert.equal(resA.status, 200)
+  assert.deepEqual(served.at(-1), { token: 'fixture-a', model: 'spark-x2.6' })
+
+  // excludeIds 仍在可用性过滤之前生效。
+  assert.equal((await select('spark-x2.6', {}, new Set([a.id]))).accountId, b.id)
+
+  // 固定旧模型（任何账号目录都没有）：必须拒绝、零出站，不能发给已知缺失的账号。
+  const servedBefore = served.length
+  await assert.rejects(select('retired-model-x', {}), /均不提供该模型/)
+  assert.equal(served.length, servedBefore, '已知缺失必须零出站')
+
+  // 两份磁盘缓存都不得含凭据；逐账号证据按账号 id 存放。
+  const cacheText = await readFile(join(dir, 'catalog.json'), 'utf8')
+  const accountsText = await readFile(join(dir, 'catalog-accounts.json'), 'utf8')
+  assert.doesNotMatch(cacheText + accountsText, /fixture-a|fixture-b/)
+  assert.deepEqual(Object.keys(JSON.parse(accountsText).accounts).sort(), [a.id, b.id].sort())
+})
+
+test('Loomy 单账号目录失败保留其上次目录；全部失败回退缓存，可用性选号仍可用', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-union-fail-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const host = unionHost()
+  const catalogs = { 'fixture-a': CATALOG_A, 'fixture-b': CATALOG_B }
+  const downTokens = new Set()
+  const served = []
+  let select = null
+  const manager = unionManager(host, dir, unionFetch({ catalogs, served, down: token => downTokens.has(token) }), { onSelect: fn => { select = fn } })
+  t.after(() => manager.dispose())
+  const invoke = (method, payload) => manager.call(`managed.${method}`, { provider: 'loomy', ...payload })
+  const a = await invoke('importCredential', { credential: '{"access_token":"fixture-a","userid":"ua"}' })
+  const b = await invoke('importCredential', { credential: '{"access_token":"fixture-b","userid":"ub"}' })
+  await invoke('setEnabled', { enabled: true })
+  assert.deepEqual((await invoke('models')).models.map(row => row.id), UNION_IDS)
+
+  // a 的目录端点失败：它的独有模型不从并集消失，推理仍能落在它上面。
+  downTokens.add('fixture-a')
+  await manager.invalidate()
+  const partial = await invoke('models')
+  assert.deepEqual(partial.models.map(row => row.id), UNION_IDS)
+  assert.equal(partial.source, 'remote', 'b 成功，本轮仍是远端并集')
+  const pickA = await select('DeepSeek-V4.1-Flash', {})
+  assert.equal(pickA.accountId, a.id)
+  assert.equal((await pickA.fetch(`${loomySpec.baseUrl}/chat/completions`, { method: 'POST', body: JSON.stringify({ model: 'DeepSeek-V4.1-Flash', messages: [] }) })).status, 200)
+  assert.equal(served.at(-1).token, 'fixture-a')
+
+  // 全部失败：回退缓存并集，可用性证据仍驱动选号。
+  downTokens.add('fixture-b')
+  await manager.invalidate()
+  const cached = await invoke('models')
+  assert.deepEqual(cached.models.map(row => row.id), UNION_IDS)
+  assert.equal(cached.source, 'cached')
+  assert.equal((await select('GLM-5.3-Flash', {})).accountId, b.id)
+})
+
+test('Loomy 禁用/删号本地收缩并集，重新启用凭证据恢复，不依赖上游', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-union-shrink-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const host = unionHost()
+  const catalogs = { 'fixture-a': CATALOG_A, 'fixture-b': CATALOG_B }
+  const downTokens = new Set()
+  const served = []
+  let select = null
+  const manager = unionManager(host, dir, unionFetch({ catalogs, served, down: token => downTokens.has(token) }), { onSelect: fn => { select = fn } })
+  t.after(() => manager.dispose())
+  const invoke = (method, payload) => manager.call(`managed.${method}`, { provider: 'loomy', ...payload })
+  const a = await invoke('importCredential', { credential: '{"access_token":"fixture-a","userid":"ua"}' })
+  const b = await invoke('importCredential', { credential: '{"access_token":"fixture-b","userid":"ub"}' })
+  await invoke('setEnabled', { enabled: true })
+  await invoke('refreshModels')
+  assert.deepEqual((await invoke('models')).models.map(row => row.id), UNION_IDS)
+
+  // 禁用 b：上游仍在下发 b 的目录，但并集立即收缩 —— 证明收缩是本地重建而非重新拉取。
+  await invoke('updateAccount', { accountId: b.id, patch: { enabled: false } })
+  assert.deepEqual((await invoke('models')).models.map(row => row.id), A_ONLY_IDS)
+  await invoke('refreshModels')
+  assert.deepEqual(host.registered.at(-1).adapter.ids, A_ONLY_IDS)
+  // b 独有模型的全部支持者已被禁用：固定旧会话的请求必须被拒绝、零出站，
+  // 不能发给已知缺失的 a（旧实现的「回退剩余候选」会浪费一次必然失败的请求）。
+  const servedBefore = served.length
+  await assert.rejects(select('GLM-5.3-Flash', {}), /均不提供该模型/)
+  assert.equal(served.length, servedBefore, '全已知缺失必须零出站')
+
+  // 目录端点全部不可用时重新启用 b：并集仍凭逐账号证据恢复。
+  downTokens.add('fixture-a')
+  downTokens.add('fixture-b')
+  await invoke('updateAccount', { accountId: b.id, patch: { enabled: true } })
+  const restored = await invoke('models')
+  assert.deepEqual(restored.models.map(row => row.id), UNION_IDS)
+  assert.equal(restored.source, 'cached')
+
+  // 删掉 b：并集收缩，逐账号缓存同步移除 b（在途旧作业不得复活它）。
+  await invoke('logout', { accountId: b.id })
+  assert.deepEqual((await invoke('models')).models.map(row => row.id), A_ONLY_IDS)
+  const saved = JSON.parse(await readFile(join(dir, 'catalog-accounts.json'), 'utf8'))
+  assert.deepEqual(Object.keys(saved.accounts), [a.id])
+
+  // 删掉最后一个支持者 a：并集同步收缩为空，不残留旧并集，适配器卸载。
+  await invoke('logout', { accountId: a.id })
+  assert.deepEqual((await invoke('models')).models, [])
+  assert.equal(host.registered.length, 0)
+  const savedEmpty = JSON.parse(await readFile(join(dir, 'catalog-accounts.json'), 'utf8'))
+  assert.deepEqual(Object.keys(savedEmpty.accounts), [])
+})
+
+test('Loomy 重启后按磁盘逐账号证据做可用性选号；证据损坏安全回退', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-union-restart-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const host = unionHost()
+  const catalogs = { 'fixture-a': CATALOG_A, 'fixture-b': CATALOG_B }
+  let offline = false
+  const served = []
+  const fetch = unionFetch({ catalogs, served, down: () => offline })
+  let select = null
+  const deps = { onSelect: fn => { select = fn } }
+  let manager = unionManager(host, dir, fetch, deps)
+  t.after(() => manager.dispose())
+  const invoke = (method, payload) => manager.call(`managed.${method}`, { provider: 'loomy', ...payload })
+  const a = await invoke('importCredential', { credential: '{"access_token":"fixture-a","userid":"ua"}' })
+  const b = await invoke('importCredential', { credential: '{"access_token":"fixture-b","userid":"ub"}' })
+  await invoke('setEnabled', { enabled: true })
+  assert.deepEqual((await invoke('models')).models.map(row => row.id), UNION_IDS)
+  manager.dispose()
+
+  // 重启后目录端点不可用：目录与可用性都来自磁盘，推理不被阻塞。
+  offline = true
+  manager = unionManager(host, dir, fetch, deps)
+  const invoke2 = (method, payload) => manager.call(`managed.${method}`, { provider: 'loomy', ...payload })
+  await invoke2('snapshot')
+  const listed = await invoke2('models')
+  assert.deepEqual(listed.models.map(row => row.id), UNION_IDS)
+  assert.equal(listed.source, 'cached')
+  const pick = await select('GLM-5.3-Flash', {})
+  assert.equal(pick.accountId, b.id, '可用性证据读自磁盘，不等上游')
+  assert.equal((await pick.fetch(`${loomySpec.baseUrl}/chat/completions`, { method: 'POST', body: JSON.stringify({ model: 'GLM-5.3-Flash', messages: [] }) })).status, 200)
+  assert.equal(served.at(-1).token, 'fixture-b')
+  manager.dispose()
+
+  // 逐账号证据损坏：可用性未知 → 不做排除，回退全量候选，推理不硬拒。
+  await writeFile(join(dir, 'catalog-accounts.json'), '{corrupted')
+  manager = unionManager(host, dir, fetch, deps)
+  const invoke3 = (method, payload) => manager.call(`managed.${method}`, { provider: 'loomy', ...payload })
+  await invoke3('snapshot')
+  assert.deepEqual((await invoke3('models')).models.map(row => row.id), UNION_IDS, '渠道级并集缓存仍提供目录')
+  const fallbackPick = await select('GLM-5.3-Flash', {})
+  assert.equal(fallbackPick.accountId, a.id)
+  assert.equal((await fallbackPick.fetch(`${loomySpec.baseUrl}/chat/completions`, { method: 'POST', body: JSON.stringify({ model: 'GLM-5.3-Flash', messages: [] }) })).status, 200)
+})
+
+test('Loomy 空目录是权威证据：该账号不贡献模型且被可用性排除，全空回退候选', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-union-empty-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const host = unionHost()
+  const catalogs = { 'fixture-a': [], 'fixture-b': CATALOG_B }
+  const served = []
+  let select = null
+  const manager = unionManager(host, dir, unionFetch({ catalogs, served }), { onSelect: fn => { select = fn } })
+  t.after(() => manager.dispose())
+  const invoke = (method, payload) => manager.call(`managed.${method}`, { provider: 'loomy', ...payload })
+  const a = await invoke('importCredential', { credential: '{"access_token":"fixture-a","userid":"ua"}' })
+  const b = await invoke('importCredential', { credential: '{"access_token":"fixture-b","userid":"ub"}' })
+  await invoke('setEnabled', { enabled: true })
+  const listed = await invoke('models')
+  assert.deepEqual(listed.models.map(row => row.id), ['spark-x2.6', 'GLM-5.3-Flash', 'mimo-v2.5'])
+  assert.equal(listed.source, 'remote')
+  // a 在索引顺序上靠前但目录已知为空：共有模型仍落在 b。
+  assert.equal((await select('spark-x2.6', {})).accountId, b.id)
+
+  // 两个账号都成功返回空目录：并集为空且按远端持久化；选号必须拒绝、零出站，
+  // 不能因为「账号都还在」就把请求发出去（旧实现的全量回退会出站）。
+  catalogs['fixture-b'] = []
+  await manager.invalidate()
+  const empty = await invoke('models')
+  assert.deepEqual(empty.models, [])
+  assert.equal(empty.source, 'remote')
+  const servedBefore = served.length
+  await assert.rejects(select('spark-x2.6', {}), /均不提供该模型/)
+  assert.equal(served.length, servedBefore, '全空目录必须零出站')
+})
+
+test('未声明 catalogUnion 的渠道保持第一份成功目录与不过滤选号', async t => {
+  const host = unionHost()
+  const seen = []
+  let select = null
+  const spec = {
+    id: 'demo', title: 'Demo', protocol: 'openai-completions', baseUrl: 'https://demo.invalid/v1',
+    sanitizeCredential: raw => raw?.tok ? { tok: String(raw.tok) } : null,
+    parseCredential: async raw => ({ credential: { tok: raw }, uid: raw, name: raw }),
+    async fetchModels(handle) {
+      const cred = await handle.getCredential()
+      seen.push(cred.tok)
+      return [{ id: cred.tok === 'first' ? 'm-first' : 'm-second', name: 'M' }]
+    },
+    async createTransport() { return { fetch: async () => new Response('ok', { status: 200 }) } },
+  }
+  const manager = createManagedChannelManager(host, spec, {
+    createAdapter: async ({ providerId, selectTransport }) => {
+      select = selectTransport
+      return { providerIds: [providerId], adapter: { id: providerId } }
+    },
+  })
+  t.after(() => manager.dispose())
+  const invoke = (method, payload) => manager.call(`managed.${method}`, { provider: 'demo', ...payload })
+  const first = await invoke('importCredential', { credential: 'first' })
+  await invoke('importCredential', { credential: 'second' })
+  await invoke('setEnabled', { enabled: true })
+  assert.ok(seen.length >= 1 && seen.every(token => token === 'first'), '第一份成功即停，不拉第二个账号')
+  assert.deepEqual((await invoke('models')).models.map(row => row.id), ['m-first'])
+  // 不做可用性过滤：只有第二个账号才有的模型仍按顺序选第一个账号。
+  assert.equal((await select('m-second', {})).accountId, first.id)
+})
+
+test('Loomy 混合证据：已知支持者绝对优先，未知账号不抢先，全已知缺失拒绝（即使存在未知账号）', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-union-mixed-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const host = unionHost()
+  const catalogs = { 'fixture-a': CATALOG_A, 'fixture-b': CATALOG_B }
+  const served = []
+  let select = null
+  let preferred = null
+  const orderSeen = []
+  const deps = {
+    quotaAccountOrder: (_p, ids, ctx) => {
+      orderSeen.push({ ids: [...ids], modelId: ctx?.modelId })
+      return preferred && ids.includes(preferred) ? [preferred, ...ids.filter(x => x !== preferred)] : ids
+    },
+    onSelect: fn => { select = fn },
+  }
+  let manager = unionManager(host, dir, unionFetch({ catalogs, served }), deps)
+  const invoke = (m, p) => manager.call(`managed.${m}`, { provider: 'loomy', ...p })
+  const a = await invoke('importCredential', { credential: '{"access_token":"fixture-a","userid":"ua"}' })
+  const b = await invoke('importCredential', { credential: '{"access_token":"fixture-b","userid":"ub"}' })
+  await invoke('setEnabled', { enabled: true })
+  assert.deepEqual((await invoke('models')).models.map(r => r.id), UNION_IDS)
+  manager.dispose()
+
+  // 模拟 b 的证据丢失：侧车移除 b，且 b 的目录端点不可用（无法重新取证）。
+  const sidecarPath = join(dir, 'catalog-accounts.json')
+  const sidecar = JSON.parse(await readFile(sidecarPath, 'utf8'))
+  delete sidecar.accounts[b.id]
+  await writeFile(sidecarPath, JSON.stringify(sidecar))
+  manager = unionManager(host, dir, unionFetch({ catalogs, served, down: token => token === 'fixture-b' }), deps)
+  t.after(() => manager.dispose())
+  const invoke2 = (m, p) => manager.call(`managed.${m}`, { provider: 'loomy', ...p })
+  await invoke2('snapshot')
+  // b 无证据 → 不贡献模型；并集 = a 的目录。
+  assert.deepEqual((await invoke2('models')).models.map(r => r.id), A_ONLY_IDS)
+
+  // 智能排序偏好 b：但 b 未知、a 是已知支持者 → spark 只能落 a，排序回调只看到 a。
+  preferred = b.id
+  orderSeen.length = 0
+  const pick = await select('spark-x2.6', {})
+  assert.equal(pick.accountId, a.id, '未知账号不得抢在已知支持者之前')
+  assert.deepEqual(orderSeen.at(-1).ids, [a.id])
+  assert.equal((await pick.fetch(`${loomySpec.baseUrl}/chat/completions`, { method: 'POST', body: JSON.stringify({ model: 'spark-x2.6', messages: [] }) })).status, 200)
+  assert.equal(served.at(-1).token, 'fixture-a')
+
+  // b 独有模型：无已知支持者（a 已知缺失），即使 b 未知且可能有 → 拒绝、零出站。
+  const servedBefore = served.length
+  // 429 轮换已排除唯一已知支持者时，也不能把未知账号当成无证据的旧安装。
+  await assert.rejects(select('spark-x2.6', {}, new Set([a.id])), /均不提供该模型/)
+  await assert.rejects(select('GLM-5.3-Flash', {}), /均不提供该模型/)
+  assert.equal(served.length, servedBefore, '已知限制不得被未知账号越过')
+})
+
+test('Loomy 索引读取异常不当作全删：重启保留缓存目录与侧车，不清空', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-union-badindex-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const host = unionHost()
+  const catalogs = { 'fixture-a': CATALOG_A, 'fixture-b': CATALOG_B }
+  let select = null
+  const deps = { onSelect: fn => { select = fn } }
+  let manager = unionManager(host, dir, unionFetch({ catalogs }), deps)
+  const invoke = (m, p) => manager.call(`managed.${m}`, { provider: 'loomy', ...p })
+  await invoke('importCredential', { credential: '{"access_token":"fixture-a","userid":"ua"}' })
+  await invoke('importCredential', { credential: '{"access_token":"fixture-b","userid":"ub"}' })
+  await invoke('setEnabled', { enabled: true })
+  assert.deepEqual((await invoke('models')).models.map(r => r.id), UNION_IDS)
+  manager.dispose()
+
+  // 损坏账号索引：这是存储异常，不是「账号全被删」。
+  host.secrets.set('UNIFIED_ROUTER_LOOMY_ACCOUNTS', '{corrupted-index')
+  manager = unionManager(host, dir, unionFetch({ catalogs }), deps)
+  t.after(() => manager.dispose())
+  const invoke2 = (m, p) => manager.call(`managed.${m}`, { provider: 'loomy', ...p })
+  const listed = await invoke2('models')
+  assert.deepEqual(listed.models.map(r => r.id), UNION_IDS, '索引异常不得清空缓存目录')
+  assert.equal(listed.source, 'cached')
+  // 侧车也不得被覆盖成空。
+  const sidecar = JSON.parse(await readFile(join(dir, 'catalog-accounts.json'), 'utf8'))
+  assert.equal(Object.keys(sidecar.accounts).length, 2)
+})
+
+test('Loomy 仅侧车/写盘中断不复活禁用账号：旧并集缓存不得盖过索引对齐', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-union-stale-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const host = unionHost()
+  const catalogs = { 'fixture-a': CATALOG_A, 'fixture-b': CATALOG_B }
+  let select = null
+  const deps = { onSelect: fn => { select = fn } }
+  let manager = unionManager(host, dir, unionFetch({ catalogs }), deps)
+  const invoke = (m, p) => manager.call(`managed.${m}`, { provider: 'loomy', ...p })
+  const a = await invoke('importCredential', { credential: '{"access_token":"fixture-a","userid":"ua"}' })
+  const b = await invoke('importCredential', { credential: '{"access_token":"fixture-b","userid":"ub"}' })
+  await invoke('setEnabled', { enabled: true })
+  await invoke('refreshModels')
+  const fullCacheText = await readFile(join(dir, 'catalog.json'), 'utf8')
+  assert.deepEqual((await invoke('models')).models.map(r => r.id), UNION_IDS)
+  // 禁用 b：侧车与渠道缓存都收缩到 A_ONLY。
+  await invoke('updateAccount', { accountId: b.id, patch: { enabled: false } })
+  assert.deepEqual((await invoke('models')).models.map(r => r.id), A_ONLY_IDS)
+  manager.dispose()
+
+  // 写盘中断：渠道缓存回滚成旧并集（含 b 的模型），侧车保持已收缩。
+  await writeFile(join(dir, 'catalog.json'), fullCacheText)
+  manager = unionManager(host, dir, unionFetch({ catalogs }), deps)
+  const invoke2 = (m, p) => manager.call(`managed.${m}`, { provider: 'loomy', ...p })
+  assert.deepEqual((await invoke2('models')).models.map(r => r.id), A_ONLY_IDS, '旧并集缓存不得复活禁用账号')
+  manager.dispose()
+
+  // 仅侧车（渠道缓存缺失）：仍按索引对齐，不复活。
+  await rm(join(dir, 'catalog.json'), { force: true })
+  manager = unionManager(host, dir, unionFetch({ catalogs }), deps)
+  t.after(() => manager.dispose())
+  const invoke3 = (m, p) => manager.call(`managed.${m}`, { provider: 'loomy', ...p })
+  assert.deepEqual((await invoke3('models')).models.map(r => r.id), A_ONLY_IDS, '仅侧车也按索引对齐')
+})
+
+test('Loomy 侧车残留已删账号：重启按索引剪枝，不复活已删账号的模型', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-union-residue-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const host = unionHost()
+  const catalogs = { 'fixture-a': CATALOG_A, 'fixture-b': CATALOG_B }
+  let select = null
+  const deps = { onSelect: fn => { select = fn } }
+  let manager = unionManager(host, dir, unionFetch({ catalogs }), deps)
+  const invoke = (m, p) => manager.call(`managed.${m}`, { provider: 'loomy', ...p })
+  const a = await invoke('importCredential', { credential: '{"access_token":"fixture-a","userid":"ua"}' })
+  const b = await invoke('importCredential', { credential: '{"access_token":"fixture-b","userid":"ub"}' })
+  await invoke('setEnabled', { enabled: true })
+  await invoke('refreshModels')
+  const sidecarPath = join(dir, 'catalog-accounts.json')
+  const bEntry = JSON.parse(await readFile(sidecarPath, 'utf8')).accounts[b.id]
+  await invoke('logout', { accountId: b.id })
+  assert.deepEqual((await invoke('models')).models.map(r => r.id), A_ONLY_IDS)
+  manager.dispose()
+
+  // 写盘中断：侧车仍残留已删除的 b。
+  const sidecar = JSON.parse(await readFile(sidecarPath, 'utf8'))
+  sidecar.accounts[b.id] = bEntry
+  await writeFile(sidecarPath, JSON.stringify(sidecar))
+  manager = unionManager(host, dir, unionFetch({ catalogs }), deps)
+  t.after(() => manager.dispose())
+  const invoke2 = (m, p) => manager.call(`managed.${m}`, { provider: 'loomy', ...p })
+  await invoke2('snapshot')
+  assert.deepEqual((await invoke2('models')).models.map(r => r.id), A_ONLY_IDS, '已删账号不得从侧车复活')
+  // 可用性也不考虑已删的 b：b 独有模型无已知支持者 → 拒绝。
+  await assert.rejects(select('GLM-5.3-Flash', {}), /均不提供该模型/)
+})
+
+test('Loomy 从未取得证据（仅旧缓存/升级）：兼容回退全量候选，不做可用性拒绝', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-union-compat-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const host = unionHost()
+  const catalogs = { 'fixture-a': CATALOG_A, 'fixture-b': CATALOG_B }
+  const served = []
+  let select = null
+  const deps = { onSelect: fn => { select = fn } }
+  let manager = unionManager(host, dir, unionFetch({ catalogs, served }), deps)
+  const invoke = (m, p) => manager.call(`managed.${m}`, { provider: 'loomy', ...p })
+  const a = await invoke('importCredential', { credential: '{"access_token":"fixture-a","userid":"ua"}' })
+  await invoke('importCredential', { credential: '{"access_token":"fixture-b","userid":"ub"}' })
+  await invoke('setEnabled', { enabled: true })
+  assert.deepEqual((await invoke('models')).models.map(r => r.id), UNION_IDS)
+  manager.dispose()
+
+  // 移除侧车 + 目录端点不可用：模拟升级前仅旧渠道缓存、从未取得逐账号证据。
+  await rm(join(dir, 'catalog-accounts.json'), { force: true })
+  manager = unionManager(host, dir, unionFetch({ catalogs, served, down: () => true }), deps)
+  t.after(() => manager.dispose())
+  const invoke2 = (m, p) => manager.call(`managed.${m}`, { provider: 'loomy', ...p })
+  await invoke2('snapshot')
+  assert.deepEqual((await invoke2('models')).models.map(r => r.id), UNION_IDS)
+  // 无证据 → 兼容回退：连缓存里没有的模型也照常尝试（不拒绝），落在首个候选。
+  const pick = await select('never-cached-model', {})
+  assert.equal(pick.accountId, a.id)
+  assert.equal((await pick.fetch(`${loomySpec.baseUrl}/chat/completions`, { method: 'POST', body: JSON.stringify({ model: 'never-cached-model', messages: [] }) })).status, 200)
+  assert.equal(served.at(-1).token, 'fixture-a')
 })

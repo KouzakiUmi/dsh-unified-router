@@ -19,6 +19,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { registerHooks } from 'node:module'
+import { createQuotaCallAccounts } from '../lib/quota-call-account.js'
+import { createQuotaAccountOrder } from '../lib/quota-priority.js'
 
 const hooks = registerHooks({ resolve(specifier, context, next) {
   return specifier.startsWith('@deepseek-ai/') ? { url: new URL('./kernel.mjs', import.meta.url).href, shortCircuit: true } : next(specifier, context)
@@ -46,6 +48,7 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
   let failPaidBalance = false
   let freeQuotaFails = true
   let freeCatalogFails = false
+  let exhaustedPaidModel
   globalThis.fetch = async (url, init = {}) => {
     const target = String(url)
     const token = String(init.headers?.Authorization ?? '')
@@ -67,7 +70,8 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
       if (/^sn-[cd](?:-p)?$/.test(model) && (!token.endsWith('pro-token') || !['sn-c-p', 'sn-d'].includes(model))) {
         return Response.json({ error: { message: 'model not found' } }, { status: 404 })
       }
-      if (token.endsWith('free-token') && freeQuotaFails) {
+      if ((token.endsWith('free-token') && freeQuotaFails)
+        || (token === 'Bearer pro-token' && model === exhaustedPaidModel)) {
         return new Response(JSON.stringify({ error: { code: '402', message: '积分不足' } }),
           { status: 402, headers: { 'content-type': 'application/json' } })
       }
@@ -109,7 +113,14 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
   try {
     let rpc
     const { mountBackend, mergeUnifiedRaccoonCatalogs } = await import('../lib/backend.js')
-    const pool = mountBackend(ctx, call => { rpc = call }, { catalogDir: scratch, isRaccoonUnifiedModels: () => unifiedFlag })
+    const quotaCalls = createQuotaCallAccounts(new Set(['raccoon', 'raccoon-pro']))
+    const quotaAccountOrder = createQuotaAccountOrder({
+      read: () => null, mode: () => 'sticky', lastAccount: quotaCalls.lastFor,
+    })
+    const pool = mountBackend(ctx, call => { rpc = call }, {
+      catalogDir: scratch, isRaccoonUnifiedModels: () => unifiedFlag,
+      quotaAccountOrder, noteQuotaAccount: quotaCalls.note,
+    })
     for (const provider of ['raccoon', 'raccoon-pro']) await rpc('provider.setEnabled', { provider, enabled: true })
 
     // ---- 合并纯函数：免费优先、订阅去 -p 补差集、不覆盖同名 ----
@@ -165,6 +176,18 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     assert.deepEqual(adapter.listAllModels().map(model => model.id), ['sn-a', 'sn-b', 'sn-c', 'sn-d'])
     assert.deepEqual((await services.llm.listModels('raccoon')).map(model => model.id).sort(), ['sn-a', 'sn-b', 'sn-c', 'sn-d'])
     assert.deepEqual(await services.llm.listModels('raccoon-pro'), [], '统一模式下订阅面从选择器隐藏')
+    await t.test('显示无账号渠道时，统一目录仍隐藏订阅分组并保留旧会话解析', async () => {
+      const previous = process.env.DSH_HIDE_MODELS_WITHOUT_ACCOUNT
+      process.env.DSH_HIDE_MODELS_WITHOUT_ACCOUNT = 'false'
+      try {
+        assert.deepEqual(await services.llm.listModels('raccoon-pro'), [])
+        const call = await proAdapter.prepareCall('raccoon-pro', 'sn-a-p')
+        assert.equal(call.model.id, 'sn-a-p')
+      } finally {
+        if (previous === undefined) delete process.env.DSH_HIDE_MODELS_WITHOUT_ACCOUNT
+        else process.env.DSH_HIDE_MODELS_WITHOUT_ACCOUNT = previous
+      }
+    })
     // 订阅独有的模型可用统一 id 解析（出站时才翻译回 -p）。
     assert.equal((await adapter.resolveModel('raccoon', 'sn-c')).id, 'sn-c')
     for (const model of ['sn-c', 'sn-d']) {
@@ -207,8 +230,8 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     // ---- 两侧都限流：报精确的限流原因，而不是误导性的「未登录」 ----
     await pool.updateModelRateLimit('pro-acc', 'sn-a-p', Date.now() + 60_000)
     await assert.rejects(adapter.options.resolveCredential('sn-a'), { code: 'QUOTA_EXCEEDED' })
-    await pool.updateModelRateLimit('free-acc', 'sn-a', Date.now() - 1)
-    await pool.updateModelRateLimit('pro-acc', 'sn-a-p', Date.now() - 1)
+    await pool.clearModelRateLimits('free-acc', ['sn-a'])
+    await pool.clearModelRateLimits('pro-acc', ['sn-a-p'])
 
     // ---- 关闭开关：回到两侧独立 ----
     unifiedFlag = false
@@ -222,6 +245,42 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     unifiedFlag = true
     assert.deepEqual(adapter.listAllModels().map(model => model.id), ['sn-a', 'sn-b', 'sn-c', 'sn-d'], '独立模式不覆盖统一目录缓存')
     assert.equal((await adapter.options.nextAccount('sn-d', new Set())).accountId, 'pro-acc')
+
+    credentials.set('REF_PRO_SPARE', { value: JSON.stringify({ access_token: 'spare-pro-token', office_identity: 'org' }) })
+    await pool.addAccount({ id: 'pro-spare', provider: 'raccoon', nickname: '备用订阅号', credentialRef: 'REF_PRO_SPARE', enabled: true, refreshable: false, createdAt: 3, plan: 'pro' })
+    const invoke = async (provider, model) => {
+      const options = { provider, model, sessionId: 'quota-test', messages: [{ role: 'user', content: 'hi' }] }
+      const call = await adapters.get(provider).prepareCall(provider, model)
+      chatBodies.length = 0
+      for await (const _chunk of quotaCalls.track(options, () => call.stream(options))) {}
+      return chatBodies.map(row => [row.body.model, row.token])
+    }
+
+    await t.test('统一模式按会话模型保持订阅账号粘滞，出站与限流用订阅模型 ID', async () => {
+      exhaustedPaidModel = 'sn-c-p'
+      assert.deepEqual(await invoke('raccoon', 'sn-c'), [
+        ['sn-c-p', 'Bearer pro-token'], ['sn-c-p', 'Bearer spare-pro-token'],
+      ])
+      assert.equal(quotaCalls.lastFor('raccoon', 'sn-c'), 'pro-spare')
+      assert.ok((pool.findAccount('pro-acc').modelRateLimits?.['sn-c-p'] ?? 0) > Date.now())
+      assert.equal(pool.findAccount('pro-acc').modelRateLimits?.['sn-c'], undefined)
+      await pool.clearModelRateLimits('pro-acc', ['sn-c-p'])
+      exhaustedPaidModel = undefined
+      assert.deepEqual(await invoke('raccoon', 'sn-c'), [['sn-c-p', 'Bearer spare-pro-token']])
+    })
+
+    await t.test('独立订阅面首次额度耗尽即标记正确账号，后续请求沿用备用账号', async () => {
+      unifiedFlag = false
+      exhaustedPaidModel = 'sn-a-p'
+      assert.deepEqual(await invoke('raccoon-pro', 'sn-a-p'), [
+        ['sn-a-p', 'Bearer pro-token'], ['sn-a-p', 'Bearer spare-pro-token'],
+      ])
+      assert.ok((pool.findAccount('pro-acc').modelRateLimits?.['sn-a-p'] ?? 0) > Date.now())
+      assert.equal(quotaCalls.lastFor('raccoon-pro', 'sn-a-p'), 'pro-spare')
+      await pool.clearModelRateLimits('pro-acc', ['sn-a-p'])
+      exhaustedPaidModel = undefined
+      assert.deepEqual(await invoke('raccoon-pro', 'sn-a-p'), [['sn-a-p', 'Bearer spare-pro-token']])
+    })
   } finally {
     unifiedFlag = false
     for (const stop of cleanup.reverse()) await stop()

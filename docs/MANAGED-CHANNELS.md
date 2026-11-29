@@ -33,6 +33,8 @@
 ### 推理响应兼容
 
 - CodeArts 推理使用 `/api/v2/chat/completions`。`openpangu-2.0-flash` 在旧 v1 路径出现无正文的结束帧；同账号的 v2 请求返回标准 OpenAI 正文和用量帧。旧版累计 `text`、顶层 `delta.content` 和完整 `choices[].message` 仍转为增量，去除重复快照；已返回工具调用时将 `stop`、`other` 或仅有 `[DONE]` 的收尾归一为 `tool_calls`。裸断流不补成功终止，业务错误返回固定摘要。
+- CodeArts 的并发限制按账号计算。同一插件实例每个账号最多同时发送 3 条推理请求；第 4 条起在本地排队，最多等候 8 条，等待者可取消；其他账号不受影响。单条流持有名额达到 15 分钟时会中止该流，同时释放名额与会话心跳。明确的 HTTP 400 `TM.00001041` 会转为 429 交给现有选号逻辑；已经进入 200 响应流的错误不换号重放。
+- CodeArts 的工具名超过 64 字符时，在签名前将工具声明、指定调用和历史消息改用同一短名。还原映射只在本次请求内有效，回复中的工具调用交回宿主时使用原名；其他渠道不做这项转换。
 - CodeArts 可调思考档来自 `/v1/model/thinking-variants`，不从模型名或 `think_level` 推断。盘古 2.0 Flash 和 2.1 Pro 未提供档位，GLM-5.3 Flash 与 DeepSeek-V4.1-Flash-1017 提供 `low/high/max`。推理传入所选 `reasoning_effort`。
 - CodeArts 推理和心跳使用同一个 `user-session-id`，同一账号、同一会话的并行流共用心跳；最后一条流完成或取消后发 `idle`。释放使用独立超时，不受已取消的回复流信号影响。
 
@@ -52,6 +54,7 @@
 - **自动避开有问题路由**（`automation.json` 分渠道布尔 `avoidRestrictedRoutes`，默认开，支持跟随全局/单独开启/单独关闭）：规格声明 `blockedRoute(handle)` 返回当前生效的限制观察，`lib/managed-channel.js` 的 `selectTransport` 据此在**选号阶段**跳过受限账号；关闭后受限账号重新参与，由 `createTransport` 的出站 403 兜底。没有声明 `blockedRoute` 的渠道不渲染该开关。
 - 正常推理中若上游显式给出不同的已知模型族，停止本次流并在当前宿主进程内暂缓该凭据的新推理三天；明确会话失效单独处理。暂缓时间不是平台解封时间。检测时不会切换账号重放推理，Loomy 收到 429 不在本次调用换号。
 - **登录**：浏览器登录打开本地页面，支持微信扫码（首次绑定手机号）和手机验证码直接登录；会话固定 14 天、无续期端点，过期需重新登录。「粘贴凭据」接受会话、包含 `access_token` 的 JSON，或 `ref:` 加既有 Loomy 引用名（引用按 Loomy 命名范围校验，不自动读取客户端会话，不改写旧引用）。提供方默认关闭，目录和额度可继续查看。没有接入签到或奖励自动化。
+- Loomy 的目录按启用账号分别采集，合并展示。模型是否能发给某个账号，取决于该账号自己的目录；另一个账号能看到同名模型不是授权依据。其他自管渠道仍沿用第一份成功目录。
 - 目录以远端聊天列表为准，只取 `type:"chat"` 的行；**视频与生图模型按 id/显示名词表过滤**（`seedance` / `seedream` / `video` / `image` / `flux` 等），上游对这类行可能不下发 `type`，列进选择器就是让用户选中一个必然失败的东西。成功返回空目录时从模型选择器撤下，不恢复历史模型。网络错误保留最近成功结果。思考档以目录和已知出站协议的交集为准；上游有效的中档默认不会被强制改成高档。
 - 「账号与额度」提供[签到与领取指引](https://loomy.xunfei.cn/docs/user-guide/credits#daily-check-in)。在 Loomy 客户端签到或领取后，可回设置页刷新每日和永久积分。现行签到按钮对应的写入契约尚未核实，DSH 不提交领取请求。
 - **登录与防风控**：推理请求必须携带 `traceparent`（每请求新生成，缺失会挂死）、`ChatId`/`MsgId`/`TurnId`、`X-Loomy-Request-Purpose: chat.message`、`InvokeOrigin`、`loomy-version`、`X-Session-Affinity`、官方客户端 UA 以及 `token`+`Authorization` 双头；请求体带 `$comment` 与 `stream_options`（简化 body 会被上游 429）。业务端点（目录/积分）同样双头 + 官方 UA。登录失效码为 `100002`/`020002`（可能是 HTTP 200 + 信封）。

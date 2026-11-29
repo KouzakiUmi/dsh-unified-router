@@ -6,6 +6,7 @@ export function createHostSync({
   let snapshotProtocol = false
   let hostCursor = null
   let lightController = null
+  let hostRead = null
   let cardController = null
 
   function hasSnapshots() {
@@ -20,20 +21,34 @@ export function createHostSync({
     hostCursor = null
   }
 
-  async function readHostSnapshots() {
-    if (lightController || isDisposed()) return false
+  function readHostSnapshots(quotaRefresh) {
+    if (lightController || isDisposed()) return Promise.resolve(false)
+    const read = readSnapshots(quotaRefresh).finally(() => {
+      if (hostRead === read) hostRead = null
+    })
+    hostRead = read
+    return read
+  }
+
+  async function readRefreshedQuota(provider, method, scope) {
+    if (hostRead) await hostRead
+    return readHostSnapshots({ key: `${provider}/${method}`, scope })
+  }
+
+  async function readSnapshots(quotaRefresh) {
     const controller = new AbortController()
     const mutation = getWriteRevision(), selection = getReadRevision()
     lightController = controller
     try {
-      const result = await request('settings.snapshot', { cursor: hostCursor }, controller.signal)
+      const result = await request('settings.snapshot', { cursor: quotaRefresh ? null : hostCursor }, controller.signal)
       const state = getState()
-      if (isDisposed() || mutation !== getWriteRevision() || selection !== getReadRevision() || state.busy) return false
+      const busy = quotaRefresh ? Object.keys(state.pending).some(scope => scope !== quotaRefresh.scope) : state.busy
+      if (isDisposed() || mutation !== getWriteRevision() || selection !== getReadRevision() || busy) return false
       if (typeof result?.cursor !== 'string') return false
       snapshotProtocol = true
       hostCursor = result.cursor
       const snapshots = result.entries
-      if (!snapshots) return true
+      if (!snapshots) return quotaRefresh ? null : true
       const get = (method, provider = state.provider) => snapshots?.[method === 'provider.status' ? method : `${provider}/${method}`]
       const status = get('provider.status')
       const accounts = get('account.list')
@@ -75,7 +90,7 @@ export function createHostSync({
         if (packAllowed(next.provider) && (accounts || credits || patch.params || patch.models || patch.modelSource)) cache.rememberChannel(next.provider, next)
         else cache.persistCards(next)
       }
-      return true
+      return quotaRefresh ? snapshots[quotaRefresh.key] ?? null : true
     } catch { return false } finally {
       if (lightController === controller) lightController = null
     }
@@ -113,6 +128,7 @@ export function createHostSync({
     markSnapshotProtocol,
     resetCursor,
     readHostSnapshots,
+    readRefreshedQuota,
     prefetchCards,
     abort,
     isReadingLight: () => !!lightController,

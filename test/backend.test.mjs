@@ -6,6 +6,31 @@ import path from 'node:path'
 import { registerHooks } from 'node:module'
 import { modelRecommendationExclusions, readableModelName } from '../lib/model-catalog.js'
 
+test('请求图片投影同时提供 alpha.3 的硬上限和旧宿主的编码目标', async () => {
+  const kernel = new URL('./kernel.mjs', import.meta.url).href
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      return specifier.startsWith('@deepseek-ai/') ? { url: kernel, shortCircuit: true } : next(specifier, context)
+    },
+  })
+  try {
+    const { makeReadImageRequest } = await import('../lib/backend.js')
+    const attachment = { width: 1200, height: 800 }
+    const data = Uint8Array.of(1, 2, 3)
+    const service = {
+      async readImageRequest(ref, target) {
+        assert.equal(ref, attachment)
+        assert.deepEqual(target, { width: 600, height: 400, maxBytes: 1024, maxImageBytes: 1024, imageTargetBytes: 1024 })
+        return { data, mediaType: 'image/webp' }
+      },
+    }
+    const project = makeReadImageRequest({ get: () => service })
+    assert.deepEqual(await project(attachment, { width: 600, height: 400, maxBytes: 1024 }), { data, mediaType: 'image/webp' })
+  } finally {
+    hook.deregister()
+  }
+})
+
 test('推荐按发版批次和同渠道性能倍率筛选，保留能力有差异及缺少证据的型号', () => {
   const model = (id, rate, extra = {}) => ({ id, rate, contextWindow: 1_000_000, supportsImage: true, ...extra })
   const exclusions = modelRecommendationExclusions([
@@ -668,6 +693,19 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
     assert.equal((await rpc('provider.status', { providers: ['devin'] })).ok, false)
     const disk = JSON.parse(fs.readFileSync(path.join(scratch, 'channel-pack/state.json'), 'utf8'))
     assert.equal(disk.accounts[0].id, 'trae-fixture')
+
+    await t.test('后端重载后，选择器和实际调用读取新实例的图片能力设置', async () => {
+      const provider = 'raccoon', modelId = 'sn-sensenova-6-8-flash'
+      const listModel = async () => (await services.llm.listModels(provider)).find(model => model.id === modelId)
+      assert.equal((await rpc('model.setParams', { provider, modelId, params: { supportsImage: false } })).ok, true)
+      assert.deepEqual((await listModel()).inputModalities, ['text'])
+      for (const stop of cleanup.splice(0).reverse()) await stop()
+      mountBackend(ctx, call => { rpc = call })
+      assert.deepEqual((await listModel()).inputModalities, ['text'], '重载保留已保存的参数')
+      assert.equal((await rpc('model.setParams', { provider, modelId, params: { supportsImage: true } })).ok, true)
+      assert.deepEqual((await adapters.get(provider).prepareCall(provider, modelId)).model.inputModalities, ['text', 'image'])
+      assert.deepEqual((await listModel()).inputModalities, ['text', 'image'])
+    })
   } finally {
     for (const stop of cleanup.reverse()) await stop()
     hooks.deregister(); globalThis.fetch = originalFetch

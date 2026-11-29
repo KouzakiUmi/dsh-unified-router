@@ -46,6 +46,11 @@ interface QoderModelListRow {
   is_reasoning?: unknown
   max_input_tokens?: unknown
   context_config?: unknown
+  contextConfig?: unknown
+  available_context_windows?: unknown
+  availableContextWindows?: unknown
+  default_context_window?: unknown
+  defaultContextWindow?: unknown
   thinking_config?: {
     enabled?: { efforts?: Record<string, { is_default?: unknown }> }
     disabled?: unknown
@@ -72,13 +77,24 @@ export function toQoderModelRow(entry: unknown): QoderFallbackModel | null {
   // ⚠️ 上下文窗口取 `context_config` 里 `is_default` 那一档（实测 200000），
   // **不是** `max_input_tokens`（实测 180000 —— 那是扣掉输出预留后的可用值）。
   // 客户端展示与档位基准都用 200K，用 180K 会让档位合并对不上、窗口少 10%。
-  const sizes = object(row.context_config) ? Object.values(row.context_config).flatMap(cfg => {
+  const contextConfig = row.context_config ?? row.contextConfig
+  const windowSize = (raw: unknown) => {
+    const n = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw
+    return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n <= 10_000_000 ? n : 0
+  }
+  const sizes = object(contextConfig) ? Object.values(contextConfig).flatMap(cfg => {
     if (!object(cfg)) return []
-    const tokens = typeof cfg.token_count === 'string' && /^\d+$/.test(cfg.token_count)
-      ? Number(cfg.token_count) : cfg.token_count
-    return typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens > 0 && tokens <= 10_000_000
-      ? [{ tokens, preferred: cfg.is_default === true }] : []
+    const tokens = windowSize(cfg.token_count)
+    return tokens ? [{ tokens, preferred: cfg.is_default === true || cfg.is_default === 1 || cfg.is_default === '1' }] : []
   }) : []
+  const available = row.available_context_windows ?? row.availableContextWindows
+  if (!sizes.length && Array.isArray(available)) {
+    const def = windowSize(row.default_context_window ?? row.defaultContextWindow)
+    for (const raw of available) {
+      const tokens = windowSize(raw)
+      if (tokens) sizes.push({ tokens, preferred: tokens === def })
+    }
+  }
   const contextOptions = [...new Set(sizes.map(cfg => cfg.tokens))].sort((a, b) => a - b).slice(0, 16)
   const contextWindow = sizes.find(cfg => cfg.preferred && contextOptions.includes(cfg.tokens))?.tokens
     ?? contextOptions[0] ?? Number(row.max_input_tokens)

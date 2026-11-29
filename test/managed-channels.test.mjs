@@ -6,8 +6,9 @@ import { join } from 'node:path'
 import { createManagedChannelManager } from '../lib/managed-channel.js'
 import { createManagedAdapter, toManagedModelDescriptor } from '../lib/managed-llm.js'
 import { astudioSpec, parseAStudioCatalog, sanitizeAStudioCredential } from '../lib/managed-providers/astudio.js'
-import { createVerify, generateKeyPairSync } from 'node:crypto'
+import { createHash, createVerify, generateKeyPairSync } from 'node:crypto'
 import { codeartsSpec, createDpopJwt, signHuaweiRequest, parseCodeArtsBuiltinModels, mergeConsecutiveTurns, sanitizeCodeArtsCredential } from '../lib/managed-providers/codearts.js'
+import { acquireCodeArtsStream, codeArtsStreamGateStats } from '../lib/managed-providers/codearts-gate.js'
 import { MANAGED_PROVIDERS, MANAGED_PROVIDER_IDS } from '../lib/managed-providers/index.js'
 
 test('码道兼容累计正文和旧版增量，标准帧与用量原样保留', async () => {
@@ -1072,4 +1073,368 @@ test('AStudio 额度：只有网页会话（无推理 Token）也能读积分', 
   }, {})
   assert.ok(!usage.error)
   assert.equal(usage.balance, 42)
+})
+
+// —— CodeArts 并发闸与长工具名：离线请求链 mock 回归 ——
+
+const codeartsInferUrl = `${codeartsSpec.baseUrl}/chat/completions`
+const codeartsCutName = name => `${name.slice(0, 55)}_${createHash('sha256').update(name).digest('hex').slice(0, 8)}`
+
+function codeartsMockHandle({ account, scope, chat }) {
+  return {
+    entry: { id: account },
+    transportScope: scope,
+    getCredential: async () => ({ accessKey: 'a', secretKey: 's', securityToken: 't' }),
+    fetch: async (url, init) => {
+      if (new URL(url).pathname.includes('/chat-session/heartbeat')) return Response.json({ status: 'ok' })
+      return chat(url, init)
+    },
+  }
+}
+
+const codeartsSend = (transport, body, signal, sessionId = 'fixture-session') => transport.fetch(codeartsInferUrl, {
+  method: 'POST', body: JSON.stringify(body), signal,
+}, { row: { id: body.model, efforts: [] }, request: { sessionId, model: body.model } })
+
+// 一条保持打开、可由测试关闭（EOF）的 SSE 响应，用于精确控制在途流的释放时机。
+function codeartsHeldChat(calls, account) {
+  return () => {
+    let controller
+    const body = new ReadableStream({ start(c) { controller = c } })
+    calls.push({ account, close: () => controller.close() })
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+  }
+}
+
+test('CodeArts 并发闸：同账号最多 3 条在途，第 4 条排队、释放后放行，跨账号独立', async () => {
+  const scope = {}
+  const calls = []
+  const transportA = await codeartsSpec.createTransport(codeartsMockHandle({ account: 'acc-A', scope, chat: codeartsHeldChat(calls, 'acc-A') }))
+  const transportB = await codeartsSpec.createTransport(codeartsMockHandle({ account: 'acc-B', scope, chat: codeartsHeldChat(calls, 'acc-B') }))
+  const body = { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }] }
+  const countA = () => calls.filter(c => c.account === 'acc-A').length
+  const r1 = await codeartsSend(transportA, body)
+  const r2 = await codeartsSend(transportA, body)
+  const r3 = await codeartsSend(transportA, body)
+  assert.equal(countA(), 3)
+  let admitted = false
+  const p4 = codeartsSend(transportA, body).then(r => { admitted = true; return r })
+  await new Promise(r => setImmediate(r))
+  assert.equal(admitted, false, '第 4 条应排队而非直达上游')
+  assert.equal(countA(), 3)
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-A'), { active: 3, waiting: 1 })
+  const rB = await codeartsSend(transportB, body)
+  assert.equal(calls.filter(c => c.account === 'acc-B').length, 1, '跨账号独立，不受 acc-A 占满影响')
+  await r1.body.cancel()
+  const r4 = await p4
+  assert.equal(admitted, true)
+  assert.equal(countA(), 4, '释放一条后排队者放行')
+  await Promise.all([r2.body.cancel(), r3.body.cancel(), r4.body.cancel(), rB.body.cancel()])
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-A'), { active: 0, waiting: 0 })
+})
+
+test('CodeArts 并发闸：排队有界，满员后直接拒绝', async () => {
+  const scope = {}
+  const calls = []
+  const transport = await codeartsSpec.createTransport(codeartsMockHandle({ account: 'acc-Q', scope, chat: codeartsHeldChat(calls, 'acc-Q') }))
+  const body = { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }] }
+  const active = [await codeartsSend(transport, body), await codeartsSend(transport, body), await codeartsSend(transport, body)]
+  const controllers = []
+  const waiters = []
+  for (let i = 0; i < 8; i += 1) {
+    const c = new AbortController()
+    controllers.push(c)
+    waiters.push(codeartsSend(transport, body, c.signal).catch(() => {}))
+  }
+  await new Promise(r => setImmediate(r))
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-Q'), { active: 3, waiting: 8 })
+  await assert.rejects(codeartsSend(transport, body), /并发排队已满/)
+  controllers.forEach(c => c.abort())
+  await Promise.all(waiters)
+  await Promise.all(active.map(r => r.body.cancel()))
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-Q'), { active: 0, waiting: 0 })
+})
+
+test('CodeArts 并发闸：排队可取消，取消的请求不直达上游', async () => {
+  const scope = {}
+  const calls = []
+  const transport = await codeartsSpec.createTransport(codeartsMockHandle({ account: 'acc-X', scope, chat: codeartsHeldChat(calls, 'acc-X') }))
+  const body = { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }] }
+  const r1 = await codeartsSend(transport, body)
+  const r2 = await codeartsSend(transport, body)
+  const r3 = await codeartsSend(transport, body)
+  const c = new AbortController()
+  const p4 = codeartsSend(transport, body, c.signal)
+  await new Promise(r => setImmediate(r))
+  assert.equal(calls.length, 3)
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-X'), { active: 3, waiting: 1 })
+  c.abort()
+  await assert.rejects(p4, e => e.name === 'AbortError')
+  assert.equal(calls.length, 3, '取消的排队请求未发出上游')
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-X'), { active: 3, waiting: 0 })
+  await r1.body.cancel()
+  await new Promise(r => setImmediate(r))
+  assert.equal(calls.length, 3, '队列已空，释放许可不会幽灵放行')
+  await Promise.all([r2.body.cancel(), r3.body.cancel()])
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-X'), { active: 0, waiting: 0 })
+})
+
+test('CodeArts 并发闸：上游异常与非 200 响应释放许可，不泄漏并发位', async () => {
+  const scope = {}
+  let mode = 'throw'
+  const transport = await codeartsSpec.createTransport(codeartsMockHandle({
+    account: 'acc-E', scope,
+    chat: () => {
+      if (mode === 'throw') throw new Error('network down')
+      if (mode === '500') return new Response('err', { status: 500 })
+      return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    },
+  }))
+  const body = { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }] }
+  await assert.rejects(codeartsSend(transport, body), /network down/)
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-E'), { active: 0, waiting: 0 })
+  mode = '500'
+  const r500 = await codeartsSend(transport, body)
+  assert.equal(r500.status, 500)
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-E'), { active: 0, waiting: 0 })
+})
+
+test('CodeArts 并发闸：流读完（EOF）释放许可并放行排队者', async () => {
+  const scope = {}
+  const calls = []
+  const transport = await codeartsSpec.createTransport(codeartsMockHandle({ account: 'acc-F', scope, chat: codeartsHeldChat(calls, 'acc-F') }))
+  const body = { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }] }
+  const r1 = await codeartsSend(transport, body)
+  const r2 = await codeartsSend(transport, body)
+  const r3 = await codeartsSend(transport, body)
+  const p4 = codeartsSend(transport, body)
+  await new Promise(r => setImmediate(r))
+  assert.equal(calls.length, 3)
+  calls[0].close()
+  assert.equal(await r1.text(), '')
+  const r4 = await p4
+  assert.equal(calls.length, 4, '读完释放后排队者放行')
+  await Promise.all([r2.body.cancel(), r3.body.cancel(), r4.body.cancel()])
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-F'), { active: 0, waiting: 0 })
+})
+
+test('CodeArts 长工具名：出站确定性别名（历史/tool_choice/碰撞保护），SSE 响应还原原名', async () => {
+  const prefix = 'mcp__server__' + 'x'.repeat(42) // 55 字符公共前缀
+  const longA = `${prefix}_discover_project`
+  const longB = `${prefix}_discover_project_extra`
+  const longC = 'mcp__another__' + 'y'.repeat(60)
+  const naturalC = codeartsCutName(longC) // 64 字符，作为已有短名制造碰撞
+  const short = 'read_file'
+  const tools = [longA, longB, longC, naturalC, short].map(name => ({ type: 'function', function: { name, description: 'd', parameters: {} } }))
+  const messages = [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: longA, arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'call_1', name: longA, content: 'ok' },
+  ]
+  let sent
+  const transport = await codeartsSpec.createTransport(codeartsMockHandle({
+    account: 'acc-T', scope: {},
+    chat: (url, init) => {
+      sent = JSON.parse(init.body)
+      const aliasA = sent.tools[0].function.name
+      const frame = { model: 'GLM-5.2', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_x', type: 'function', function: { name: aliasA, arguments: '{}' } }] }, finish_reason: 'tool_calls' }] }
+      return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+    },
+  }))
+  const res = await codeartsSend(transport, { model: 'GLM-5.2', messages, tools, tool_choice: { type: 'function', function: { name: longB } } })
+  // 出站：全部不超 64，确定性截断，公共前缀靠哈希区分，碰撞加盐。
+  assert.ok(sent.tools.every(t => t.function.name.length <= 64))
+  const [aliasA, aliasB, aliasC] = sent.tools.slice(0, 3).map(t => t.function.name)
+  assert.equal(aliasA, codeartsCutName(longA), '同一名字每次截成同一别名')
+  assert.equal(aliasB, codeartsCutName(longB))
+  assert.notEqual(aliasA, aliasB, '公共前缀相同的两个长名靠哈希区分')
+  assert.notEqual(aliasC, naturalC, '与已有短名碰撞时加盐重截')
+  assert.equal(sent.tools[3].function.name, naturalC, '已有短名不被改动')
+  assert.equal(sent.tools[4].function.name, short)
+  // 历史调用与 tool_choice 与工具声明用同一别名。
+  assert.equal(sent.messages[1].tool_calls[0].function.name, aliasA)
+  assert.equal(sent.messages[2].name, aliasA)
+  assert.equal(sent.tool_choice.function.name, aliasB)
+  // 响应：别名还原回 Agent 自己的原名。
+  const frames = (await res.text()).trim().split('\n\n').map(l => l.slice(6)).map(d => d === '[DONE]' ? d : JSON.parse(d))
+  assert.equal(frames[0].choices[0].delta.tool_calls[0].function.name, longA)
+  assert.equal(frames[0].choices[0].finish_reason, 'tool_calls')
+  assert.equal(frames.at(-1), '[DONE]')
+})
+
+test('CodeArts 长工具名：名字逐片到达仍拼回原名', async () => {
+  const long = 'mcp__server__' + 'z'.repeat(52)
+  const alias = codeartsCutName(long)
+  const pieces = [alias.slice(0, 10), alias.slice(10, 55), alias.slice(55, 60), alias.slice(60)]
+  const frames = pieces.map((p, i) => ({
+    model: 'GLM-5.2',
+    choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...(i === 0 ? { id: 'call_f', type: 'function' } : {}), function: { name: p, ...(i === pieces.length - 1 ? { arguments: '{}' } : {}) } }] }, finish_reason: i === pieces.length - 1 ? 'tool_calls' : null }],
+  }))
+  const transport = await codeartsSpec.createTransport(codeartsMockHandle({
+    account: 'acc-S', scope: {},
+    chat: () => new Response(`${frames.map(f => `data: ${JSON.stringify(f)}\n\n`).join('')}data: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } }),
+  }))
+  const res = await codeartsSend(transport, { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }], tools: [{ type: 'function', function: { name: long, description: 'd', parameters: {} } }] })
+  const out = (await res.text()).trim().split('\n\n').map(l => l.slice(6)).map(d => d === '[DONE]' ? d : JSON.parse(d))
+  const joined = out.filter(f => f !== '[DONE]').flatMap(f => f.choices?.[0]?.delta?.tool_calls?.map(c => c.function?.name ?? '') ?? []).join('')
+  assert.equal(joined, long, '分片别名还原后拼接应等于原名')
+  assert.equal(out.filter(f => f !== '[DONE]').at(-1).choices[0].finish_reason, 'tool_calls')
+})
+
+test('CodeArts 长工具名：JSON 完成体还原原名', async () => {
+  const long = 'mcp__server__' + 'j'.repeat(52)
+  let sent
+  const transport = await codeartsSpec.createTransport(codeartsMockHandle({
+    account: 'acc-J', scope: {},
+    chat: (url, init) => {
+      sent = JSON.parse(init.body)
+      const alias = sent.tools[0].function.name
+      return Response.json({ model: 'GLM-5.2', choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'cJ', type: 'function', function: { name: alias, arguments: '{}' } }] }, finish_reason: 'stop' }] }, { headers: { 'content-type': 'application/json' } })
+    },
+  }))
+  const res = await codeartsSend(transport, { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }], tools: [{ type: 'function', function: { name: long, description: 'd', parameters: {} } }] })
+  const first = JSON.parse((await res.text()).trim().split('\n\n')[0].slice(6))
+  assert.equal(first.choices[0].delta.tool_calls[0].function.name, long)
+  assert.equal(first.choices[0].finish_reason, 'tool_calls')
+})
+
+test('CodeArts 名字分片未凑齐：收尾补发残留不丢失', async () => {
+  const long = 'mcp__server__' + 'k'.repeat(52)
+  const partial = codeartsCutName(long).slice(0, 60)
+  const frame = { model: 'GLM-5.2', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'cK', type: 'function', function: { name: partial } }] }, finish_reason: null }] }
+  const transport = await codeartsSpec.createTransport(codeartsMockHandle({
+    account: 'acc-K', scope: {},
+    chat: () => new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } }),
+  }))
+  const res = await codeartsSend(transport, { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }], tools: [{ type: 'function', function: { name: long, description: 'd', parameters: {} } }] })
+  const out = (await res.text()).trim().split('\n\n').map(l => l.slice(6)).map(d => d === '[DONE]' ? d : JSON.parse(d))
+  const joined = out.filter(f => f !== '[DONE]').flatMap(f => f.choices?.[0]?.delta?.tool_calls?.map(c => c.function?.name ?? '') ?? []).join('')
+  assert.equal(joined, partial, '暂存的别名残留应在收尾补发')
+})
+
+test('CodeArts 并发上限 TM.00001041 转 429 安全换号，不重放原请求', async () => {
+  const scope = {}
+  let chatPosts = 0
+  const transport = await codeartsSpec.createTransport(codeartsMockHandle({
+    account: 'acc-C', scope,
+    chat: () => {
+      chatPosts += 1
+      return new Response(JSON.stringify({ error_code: 'TM.00001041', error_msg: '并发会话数已达上限(3个)' }), { status: 400 })
+    },
+  }))
+  const res = await codeartsSend(transport, { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }] })
+  assert.equal(res.status, 429)
+  assert.equal(chatPosts, 1, '上限错误只发一次，绝不重放')
+  const body = await res.json()
+  assert.equal(body.error.code, 'TM.00001041')
+  assert.match(body.error.message, /CodeArts/)
+  assert.doesNotMatch(JSON.stringify(body), /error_msg|已达上限\(3个\)/, '不泄露上游原始错误文本')
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-C'), { active: 0, waiting: 0 })
+})
+
+test('CodeArts 上限 429 经适配器轮换到另一账号（完整请求链）', async () => {
+  let capturedFetch = null
+  const peers = {
+    assemblePiAiAdapter: ({ api }) => ({ providerIds: ['codearts'], adapter: { api } }),
+    openAICompletionsApi: () => ({ stream: (_m, _c, o) => { capturedFetch = o.fetch; return [] }, streamSimple: (_m, _c, o) => { capturedFetch = o.fetch; return [] } }),
+    anthropicMessagesApi: () => ({}),
+    openAIResponsesApi: null,
+  }
+  const scope = {}
+  const trA = await codeartsSpec.createTransport(codeartsMockHandle({ account: 'acc-A', scope, chat: () => new Response(JSON.stringify({ error_code: 'TM.00001041' }), { status: 400 }) }))
+  const trB = await codeartsSpec.createTransport(codeartsMockHandle({ account: 'acc-B', scope, chat: () => new Response('data: [DONE]\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }) }))
+  const order = []
+  const built = await createManagedAdapter({
+    spec: codeartsSpec,
+    rows: [{ id: 'GLM-5.2', name: 'GLM-5.2', enabled: true, contextWindow: 1_048_576, maxOutputLength: 65_536, efforts: [] }],
+    selectTransport: async (_m, _r, exclude) => {
+      const pick = exclude?.has('acc-A') ? { id: 'acc-B', tr: trB } : { id: 'acc-A', tr: trA }
+      order.push(pick.id)
+      return { accountId: pick.id, markRateLimited() {}, fetch: pick.tr.fetch }
+    },
+  }, peers)
+  built.adapter.api.stream({ id: 'GLM-5.2', api: 'openai-completions' }, {}, {})
+  const res = await capturedFetch(codeartsInferUrl, { method: 'POST', body: JSON.stringify({ model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }] }) })
+  assert.deepEqual(order, ['acc-A', 'acc-B'])
+  assert.equal(res.status, 200)
+})
+
+test('CodeArts 并发闸：许可超时只通知中止，不直接放行仍存活的流', async () => {
+  const scope = {}
+  let expired = false
+  const release = await acquireCodeArtsStream(scope, 'acc-G', undefined, { onExpire: () => { expired = true }, holdMs: 20 })
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-G'), { active: 1, waiting: 0 })
+  await new Promise(r => setTimeout(r, 60))
+  assert.equal(expired, true, '超时触发中止回调')
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-G'), { active: 1, waiting: 0 }, '超时不得直接释放仍存活的许可')
+  release()
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-G'), { active: 0, waiting: 0 })
+})
+
+test('CodeArts 许可超时真正 abort 原流，并经同一路径释放许可与心跳', async () => {
+  const scope = {}
+  const heartbeats = []
+  let chatSignal
+  const handle = {
+    entry: { id: 'acc-H' }, transportScope: scope, permitHoldMs: 30,
+    getCredential: async () => ({ accessKey: 'a', secretKey: 's', securityToken: 't' }),
+    fetch: async (url, init) => {
+      if (new URL(url).pathname.includes('/chat-session/heartbeat')) {
+        heartbeats.push(new URL(url).searchParams.get('status'))
+        return Response.json({ status: 'ok' })
+      }
+      chatSignal = init.signal
+      return new Response(new ReadableStream({ start() {} }), { headers: { 'content-type': 'text/event-stream' } })
+    },
+  }
+  const transport = await codeartsSpec.createTransport(handle)
+  const res = await codeartsSend(transport, { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }] })
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-H'), { active: 1, waiting: 0 })
+  const readEnd = res.body.getReader().read().then(r => r, e => e)
+  await new Promise(r => setTimeout(r, 90))
+  assert.equal(chatSignal.aborted, true, '超时应 abort 上游请求')
+  const ended = await readEnd
+  assert.ok(ended?.done === true || ended instanceof Error, '回复流应被中止或结束')
+  assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-H'), { active: 0, waiting: 0 }, '经同一路径释放许可')
+  assert.ok(heartbeats.includes('idle'), '心跳租约一并释放')
+})
+
+test('CodeArts 名字还原边界：整名重复/分片后整名只补未发部分，不拼出重复', async () => {
+  const long = 'mcp__server__' + 'w'.repeat(52)
+  const alias = codeartsCutName(long)
+  const scenarios = [[alias], [alias, alias], [alias.slice(0, 55), alias], [alias.slice(0, 10), alias.slice(10, 55), alias]]
+  for (const pieces of scenarios) {
+    const frames = pieces.map((p, i) => ({
+      model: 'GLM-5.2',
+      choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...(i === 0 ? { id: 'c', type: 'function' } : {}), function: { name: p, ...(i === pieces.length - 1 ? { arguments: '{}' } : {}) } }] }, finish_reason: i === pieces.length - 1 ? 'tool_calls' : null }],
+    }))
+    const transport = await codeartsSpec.createTransport(codeartsMockHandle({
+      account: 'acc-W', scope: {},
+      chat: () => new Response(`${frames.map(f => `data: ${JSON.stringify(f)}\n\n`).join('')}data: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } }),
+    }))
+    const res = await codeartsSend(transport, { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }], tools: [{ type: 'function', function: { name: long, description: 'd', parameters: {} } }] })
+    const out = (await res.text()).trim().split('\n\n').map(l => l.slice(6)).map(d => d === '[DONE]' ? d : JSON.parse(d))
+    const joined = out.filter(f => f !== '[DONE]').flatMap(f => f.choices?.[0]?.delta?.tool_calls?.map(c => c.function?.name ?? '') ?? []).join('')
+    assert.equal(joined, long, `pieces=${JSON.stringify(pieces.map(p => p.length))} 不应拼出重复名字`)
+  }
+})
+
+test('CodeArts 名字尾部在 finish 前发出（[DONE] 合成与显式 finish）', async () => {
+  const long = 'mcp__server__' + 'v'.repeat(52)
+  const partial = codeartsCutName(long).slice(0, 60)
+  for (const ending of ['done', 'explicit']) {
+    const first = { model: 'GLM-5.2', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c', type: 'function', function: { name: partial } }] }, finish_reason: null }] }
+    let sse = `data: ${JSON.stringify(first)}\n\n`
+    sse += ending === 'done'
+      ? 'data: [DONE]\n\n'
+      : `data: ${JSON.stringify({ model: 'GLM-5.2', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`
+    const transport = await codeartsSpec.createTransport(codeartsMockHandle({ account: 'acc-V', scope: {}, chat: () => new Response(sse, { headers: { 'content-type': 'text/event-stream' } }) }))
+    const res = await codeartsSend(transport, { model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }], tools: [{ type: 'function', function: { name: long, description: 'd', parameters: {} } }] })
+    const out = (await res.text()).trim().split('\n\n').map(l => l.slice(6)).map(d => d === '[DONE]' ? d : JSON.parse(d))
+    const finishIdx = out.findIndex(f => f !== '[DONE]' && f.choices?.some(c => c.finish_reason != null))
+    assert.ok(finishIdx >= 0)
+    const namesOf = arr => arr.filter(f => f !== '[DONE]').flatMap(f => f.choices?.[0]?.delta?.tool_calls?.map(c => c.function?.name ?? '') ?? []).join('')
+    assert.equal(namesOf(out.slice(0, finishIdx)), partial, `ending=${ending}: 名字尾部应在 finish 前发完`)
+    assert.equal(namesOf(out.slice(finishIdx + 1)), '', `ending=${ending}: finish 后不应再有名字分片`)
+  }
 })

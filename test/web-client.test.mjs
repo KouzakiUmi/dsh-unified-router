@@ -276,13 +276,15 @@ test('亮暗主题使用语义变量，成功读取不占提示位且操作反�
   react.dispose()
 })
 
-test('账号页手动刷新额度：等待宿主采集完成后更新提示', async () => {
+test('账号页手动刷新额度：等待采集和快照读取，按额度结果给出提示', async () => {
   const { module, react } = loadClient(); const host = hostFixture(); let Settings
   const refreshCalls = []
+  let quotaRead = null
   host.overrides.set('settings.refresh', async payload => {
     refreshCalls.push(payload)
     return { ok: true, value: null }
   })
+  host.overrides.set('settings.snapshot', async () => ({ ok: true, value: quotaRead ? await quotaRead.promise : { cursor: 'initial', entries: {} } }))
   const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
   module.apply(ctx)
   const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
@@ -290,15 +292,57 @@ test('账号页手动刷新额度：等待宿主采集完成后更新提示', as
   let tree = render()
   treeNodes(tree).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
   tree = render()
-  const refreshButton = treeNodes(tree).find(n => n.props['aria-label'] === '刷新raccoon的额度')
-  assert.ok(refreshButton, '账号页应有手动刷新额度按钮')
-  assert.equal(refreshButton.props.disabled, false)
-  refreshButton.props.onClick()
-  await tick(); await tick(); await tick()
+  const refreshButton = tree => treeNodes(tree).find(n => n.props['aria-label'] === '刷新raccoon的额度')
+  quotaRead = deferred()
+  refreshButton(tree).props.onClick()
+  await tick()
+  assert.equal(refreshButton(render()).props.disabled, true)
   // store 在 vm 沙箱中创建 payload（跨 realm 原型），用形状断言而非 deepStrictEqual。
   assert.deepEqual(JSON.parse(JSON.stringify(refreshCalls)), [{ provider: 'raccoon', wait: true }], '手动刷新要等待宿主采集')
-  const notice = treeNodes(render()).find(n => n.props.className === 'eac-notice')
-  assert.ok(treeNodes(notice).some(n => n.children.includes('额度已更新。')))
+
+  const at = Date.now(), value = { accounts: [{ accountId: 'raccoon-a', balance: { total: 2468 }, updatedAt: at }] }
+  const result = (cursor, stale, value) => ({ cursor, entries: { 'raccoon/credits.balances': { at, value, stale } } })
+  const hasText = (tree, text) => treeNodes(tree).some(n => n.children.includes(text))
+  const notice = () => treeNodes(render()).find(n => n.props.className === 'eac-notice')
+  quotaRead.resolve(result('fresh', false, value))
+  await tick()
+  assert.ok(hasText(notice(), '额度已更新。'))
+  assert.ok(hasText(render(), '2,468'))
+
+  quotaRead = deferred()
+  refreshButton(render()).props.onClick()
+  quotaRead.resolve(result('stale', true, value))
+  await tick()
+  assert.ok(hasText(notice(), '额度刷新失败，显示上次结果。'))
+  assert.ok(hasText(render(), '2,468'))
+  assert.ok(hasText(render(), '上次余额'))
+
+  quotaRead = deferred()
+  refreshButton(render()).props.onClick()
+  quotaRead.resolve(result('partial', false, { accounts: [...value.accounts, { accountId: 'raccoon-b', balance: null, error: '余额读取失败' }] }))
+  await tick()
+  assert.ok(hasText(notice(), '部分账号额度读取失败。'))
+  react.dispose()
+})
+
+test('已有目录时，账号读取失败不会把模型搜索无结果显示为读取失败', async () => {
+  const { module, react } = loadClient(); const host = hostFixture(); let Settings
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  const find = (key, value) => treeNodes(render()).find(n => n.props[key] === value)
+  render(); await tick()
+  assert.ok(find('title', 'raccoon-m0'))
+  host.overrides.set('account.list', async () => ({ ok: false }))
+  find('id', 'eac-tab-accounts').props.onClick()
+  find('aria-label', '刷新账号与额度').props.onClick()
+  await tick()
+  const notice = find('className', 'eac-notice')
+  assert.ok(treeNodes(notice).some(n => n.children.includes('读取失败，点「刷新」重试。')))
+  find('id', 'eac-tab-models').props.onClick()
+  find('aria-label', '搜索全部模型').props.onChange({ target: { value: 'unknown-model' } })
+  const empty = treeNodes(find('id', 'eac-panel-models')).filter(node => node.props.className === 'eac-empty')
+  assert.deepEqual(empty.map(node => node.children[0]), ['没有匹配的模型。', '没有匹配的模型。'])
   react.dispose()
 })
 

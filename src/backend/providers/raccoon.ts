@@ -87,6 +87,8 @@ export function mountRaccoon(
   /** 单池里属于某一侧的账号（保持池内手动顺序）。 */
   const raccoonAccountsOf = (side: RaccoonSide) =>
     pool.listAccountsByProvider(RACCOON.id).filter(entry => raccoonSideOf(entry) === side)
+  const adapterAccountsOf = (side: RaccoonSide) =>
+    unified() && side === 'free' ? pool.listAccountsByProvider(RACCOON.id) : raccoonAccountsOf(side)
   /**
    * 交给 `getAvailableAccount` 的**排除集合**：对侧账号的 id。
    *
@@ -103,32 +105,30 @@ export function mountRaccoon(
     return out
   }
   /**
-   * 按 plan 门控的账号池视图（**两侧都用**，但订阅侧是必需的）。
-   *
-   * 适配器的 `listModels` 会先问 `providerCatalogVisible(accountPool, product.id)`，
-   * 而单池之后 `raccoon-pro` 池**恒为空** —— 直接用真池会让订阅侧模型在对话
-   * 模型选择器里整组消失（DSH 会隐藏空目录的 provider，设置页目录走
-   * `listAllModels` 不受影响，于是表现为「设置页看得到、对话里选不到」）。
-   * 免费侧同理：池里若只有订阅账号，免费面也没有可用号，如实隐藏比让它报
-   * 「没有可用凭据」更清楚。
-   *
-   * 只覆盖 `hasLoggedInAccount` 的判据（该侧在单池里是否真有可用账号）；
-   * 黑名单、限流、凭据读写等其余方法全部转发到真池。
+   * 按套餐投影单池中的账号，供目录门控、凭据反查与排队换号共用。
+   * 模型偏好仍按提供方 ID 保存，限流标记按实际账号与出站模型 ID 写入。
    */
   const raccoonSidePool = (side: RaccoonSide): AccountPool => new Proxy(pool, {
     get(target, prop) {
       if (prop === 'hasLoggedInAccount') {
         return async () => {
-          // 统一模式：免费面代表整个家族（订阅账号同样能服务它），订阅面
-          // 整体隐藏（`listModels` 据此返回空 → 宿主把 raccoon-pro 分组收起）。
-          if (unified() && side === 'pro') return false
-          const entries = unified() && side === 'free'
-            ? pool.listAccountsByProvider(RACCOON.id)
-            : raccoonAccountsOf(side)
-          for (const entry of entries) {
+          for (const entry of adapterAccountsOf(side)) {
             if (await target.resolveCredentialForAccount(entry.id) !== undefined) return true
           }
           return false
+        }
+      }
+      if (prop === 'listAccountsByProvider') return () => adapterAccountsOf(side)
+      if (prop === 'findAccountIdByCredential') {
+        return async (_provider: string, token: string) => {
+          const id = await target.findAccountIdByCredential(RACCOON.id, token)
+          return adapterAccountsOf(side).some(entry => entry.id === id) ? id : ''
+        }
+      }
+      if (prop === 'findAccountIdByIdentityField') {
+        return async (_provider: string, field: string, identity: string) => {
+          const id = await target.findAccountIdByIdentityField(RACCOON.id, field, identity)
+          return adapterAccountsOf(side).some(entry => entry.id === id) ? id : ''
         }
       }
       const value = Reflect.get(target, prop)
@@ -147,13 +147,17 @@ export function mountRaccoon(
       proId: available?.proId === null ? null : (available?.proId ?? (modelId ? `${modelId}-p` : null)),
     }
   }
-  const raccoonUnifiedPick = async (modelId: string, exclude: ReadonlySet<string>) => {
+  const raccoonPick = async (side: RaccoonSide, modelId: string, exclude: ReadonlySet<string> = new Set()) => {
+    const selection = { provider: side === 'free' ? RACCOON.id : RACCOON_PRO.id, modelId }
+    const pick = (accountSide: RaccoonSide, wireModelId: string) =>
+      pool.getAvailableAccount(RACCOON.id, wireModelId, unionIds(exclude, raccoonOtherSideIds(accountSide)), selection)
+    if (side === 'pro' || !unified()) return pick(side, modelId)
     const route = unifiedRoute(modelId)
     if (route.free) {
-      const free = await pool.getAvailableAccount(RACCOON.id, modelId, unionIds(exclude, raccoonOtherSideIds('free')))
+      const free = await pick('free', modelId)
       if (free) return free
     }
-    return route.proId === null ? null : pool.getAvailableAccount(RACCOON.id, route.proId, unionIds(exclude, raccoonOtherSideIds('pro')))
+    return route.proId === null ? null : pick('pro', route.proId)
   }
   /**
    * 取某一侧的可用凭据（供远端目录使用）。
@@ -180,20 +184,12 @@ export function mountRaccoon(
     proRemoteFetch?: () => Promise<RaccoonRemoteModel[]>,
   ): ReturnType<typeof registerRaccoonLlm> => registerRaccoonLlm(ctx, {
     catalogFile: catalogFile(product.id),
-    ...(side === 'free' ? { catalogScope: () => unified() ? 'unified-routing-v1' : '' } : {}),
+    ...(side === 'free'
+      ? { catalogScope: () => unified() ? 'unified-routing-v1' : '' }
+      : { isCatalogHidden: unified }),
     credentialRef: credentialRef(product.defaultCredentialRef),
     resolveCredential: async (modelId?: string) => {
-      let available: Awaited<ReturnType<typeof pool.getAvailableAccount>> = null
-      if (side === 'free' && unified()) {
-        // 统一模式：跨两侧选号（免费优先），`modelId` 是统一 id（出站翻译由
-        // `outboundModelId` 完成；这里只决定「用哪个账号」）。
-        available = await raccoonUnifiedPick(modelId ?? '', new Set<string>())
-      } else {
-        // 只从**单池里属于本侧**的账号取号（`modelId` 照透传：限流按模型记）。
-        available = await pool.getAvailableAccount(
-          RACCOON.id, modelId ?? '', raccoonOtherSideIds(side),
-        )
-      }
+      const available = await raccoonPick(side, modelId ?? '')
 
       // 联合（历史遗留），与 `RaccoonCredential` 无充分重叠，故经 `unknown` 转换。
       if (available) {
@@ -232,15 +228,7 @@ export function mountRaccoon(
       return JSON.parse(resolved.value) as RaccoonCredential
     },
     nextAccount: async (modelId, tried) => {
-      let next: Awaited<ReturnType<typeof pool.getAvailableAccount>> = null
-      if (side === 'free' && unified()) {
-        next = await raccoonUnifiedPick(modelId, tried)
-      } else {
-        // 「本侧 + 未试过」：对侧与已试账号都进排除集合。
-        const excluded = raccoonOtherSideIds(side)
-        for (const id of tried) excluded.add(id)
-        next = await pool.getAvailableAccount(RACCOON.id, modelId, excluded)
-      }
+      const next = await raccoonPick(side, modelId, tried)
       if (!next) return undefined
       reportLedgerAccount(product.id, next.entry.id)
       noteQuotaAccount?.(product.id, next.entry.id, modelId)
@@ -271,8 +259,7 @@ export function mountRaccoon(
     // ⚠️ raccoon 尤其需要请求版本：该网关按**请求体字节**设限
     // （实测 `HTTP_413: request body exceeds 10MB`，两张大截图就占掉大半配额）。
     readImageRequest: readImageRequest,
-    // 两侧都传「按 plan 门控」的池视图：门控只影响目录可见性判定，
-    // 黑名单/限流/凭据读写仍落在真池上。
+    // 两侧按套餐读取账号，模型偏好和写入仍由真实账号池管理。
     accountPool: raccoonSidePool(side),
     // 统一模式出站翻译：订阅账号使用原始订阅 ID（目录未知时回退 `<id>-p`），
     // 免费账号原样。适配器据此构造请求体与限流标记，选号/账本仍记统一 id。

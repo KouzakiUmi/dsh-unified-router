@@ -224,6 +224,8 @@ export interface RaccoonAdapterOptions {
   fetchRemoteModels?: () => Promise<RaccoonRemoteModel[]>
   catalogFile?: string
   catalogScope?: () => string
+  /** 模型已并入另一组时，隐藏此模型分组并保留既有会话的调用路由。 */
+  isCatalogHidden?: () => boolean
   /**
    * 出站模型 id 翻译（统一免费/订阅模型用）。
    *
@@ -387,7 +389,7 @@ export class RaccoonAdapter extends LlmAdapter {
   async refreshRemoteModels() {
     const scope = this.syncCatalogScope()
     const fetchRemote = this.options.fetchRemoteModels
-    if (fetchRemote && await providerCatalogVisible(this.options.accountPool, this.product.id)) {
+    if (fetchRemote && !this.options.isCatalogHidden?.() && await providerCatalogVisible(this.options.accountPool, this.product.id)) {
       let updated = false
       await this.catalogGate.run(async () => {
         const models = await fetchRemote()
@@ -412,7 +414,7 @@ export class RaccoonAdapter extends LlmAdapter {
     // ⚠️ 无已登录账号时返回 `[]` → DSH 的 buildModelCatalog 把整个 provider
     // 分组隐藏。**必须返回空数组而不能抛错**（抛错会被归入 catalog 的
     // failures，界面上反而多一条 provider 报错）。
-    if (!await providerCatalogVisible(this.options.accountPool, this.product.id)) return []
+    if (this.options.isCatalogHidden?.() || !await providerCatalogVisible(this.options.accountPool, this.product.id)) return []
 
     const all = await this.loadModels()
     const disabled = this.options.accountPool?.disabledModelsFor?.(this.product.id)

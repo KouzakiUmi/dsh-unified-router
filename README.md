@@ -126,13 +126,9 @@ dsh plugin --profile <profile> remove dsh-unified-router
 
 | 项 | 要求 |
 |---|---|
-| Node.js | `>=22.19.0` |
+| 插件 Node.js | `>=22.19.0`。DSH `0.2.3-alpha.3` 的独立 CLI 要求 `^24.22.3 \|\| >=26.13.1`，桌面版使用内置运行时。 |
 | DSH Core（`engines.dsh`） | `>=0.2.1-rc.2 <0.3.0-0` |
-| `@deepseek-ai/cordis` | `>=0.2.0-rc.1 <0.2.1-0 \|\| >=0.2.1-0 <0.2.2-0 \|\| >=0.2.2-0 <0.3.0-0` |
-| `@deepseek-ai/dsh-credentials` | `>=0.2.0-rc.1 <0.2.1-0 \|\| >=0.2.1-0 <0.2.2-0 \|\| >=0.2.2-0 <0.3.0-0` |
-| `@deepseek-ai/dsh-llm` | `>=0.2.0-rc.1 <0.2.1-0 \|\| >=0.2.1-0 <0.2.2-0 \|\| >=0.2.2-0 <0.3.0-0` |
-| `@deepseek-ai/dsh-llm-pi-ai` | `>=0.1.5 <0.3` |
-| `@deepseek-ai/schemastery` | `>=0.2.0-rc.1 <0.2.1-0 \|\| >=0.2.1-0 <0.2.2-0 \|\| >=0.2.2-0 <0.3.0-0` |
+| DSH `0.2.3-alpha.3` 的宿主依赖 | Cordis `4.2.0-alpha.2`、Schemastery `3.20.0-alpha.2`，以及同版 `dsh-credentials`、`dsh-llm`、`dsh-llm-pi-ai`、`dsh-tools`。完整范围见 `package.json` 的 `peerDependencies`。 |
 | `@earendil-works/pi-ai` | `>=0.85.0 <2.0.0` |
 
 `package.json` 的 `dsh` 字段声明：`manifestVersion` 为 1，带 `cordis.patch.yml` 的 bundle 补丁；客户端平台为 `web`，注入 `@deepseek-ai/dsh-client-connection`、`@deepseek-ai/dsh-client-ui-settings` 与 `@deepseek-ai/dsh-client-ui-slots`。插件通过 `settings.section` 挂载设置页，不新增聊天、侧栏或原生设置胶囊入口。

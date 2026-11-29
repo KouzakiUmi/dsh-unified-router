@@ -500,9 +500,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
    * 账号页「刷新额度」：请求宿主**同步等待**重新采集当前渠道的额度/账号资源，
    * 完成后立即重读宿主快照更新界面。
    *
-   * 不走 `mutate`：那会整页 loading 并按写操作锁定；这里用独立 pending 域
-   * （`refresh:<provider>`）只禁用按钮本身。`readHostSnapshots` 在 busy 时会
-   * 拒绝执行，所以释放 pending 之后再读。
+   * 使用独立的 pending 域，采集与重读期间只锁住本渠道的额度刷新按钮。
    */
   async function refreshQuota(targetProvider = state.provider) {
     const target = loginProviderOf(targetProvider || state.provider)
@@ -535,20 +533,26 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
         return false
       } finally { release() }
     }
-    let succeeded = false
+    const selection = revision
+    let notice = '额度刷新失败，请重试。'
+    let refreshed = false
     try {
       await request('settings.refresh', { provider: target, wait: true }, lifetime.signal)
-      succeeded = true
-    } catch {
-      succeeded = false
-    } finally {
-      release()
-    }
-    if (succeeded) await sync.readHostSnapshots()
-    if (!disposed && state.provider === target) {
-      publish({ notice: succeeded ? '额度已更新。' : '额度刷新失败，请稍后重试。' })
-    }
-    return succeeded
+      const resource = providerById(target)?.snapshot?.methods[0] ?? 'credits.balances'
+      const entry = await sync.readRefreshedQuota(target, resource, scope)
+      if (entry?.stale && entry.value) notice = '额度刷新失败，显示上次结果。'
+      else if (Number.isFinite(entry?.at) && !entry.stale && Array.isArray(entry.value?.accounts)) {
+        const accounts = entry.value.accounts
+        const failed = accounts.filter(account => account.error).length
+        if (failed === 0) {
+          notice = '额度已更新。'
+          refreshed = true
+        } else if (failed < accounts.length) notice = '部分账号额度读取失败。'
+      }
+    } catch { /* 保留失败提示。 */ }
+    finally { release() }
+    if (!disposed && state.provider === target && selection === revision) publish({ notice })
+    return refreshed
   }
 
   function refreshLatestBalances(target) {

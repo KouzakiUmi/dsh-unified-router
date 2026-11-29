@@ -51,6 +51,15 @@ async function dispatch(adapter, provider, model, options = {}, prepared = true)
   for await (const event of route.stream({ provider, model, messages: [], maxTokens: 512, ...options })) return event.options
 }
 
+test('PiAi 装配层为新版预算分摊和旧版单图上限提供所需字段', async () => {
+  const spec = { id: 'agnes', title: 'Agnes', baseUrl: 'https://example.invalid/v1' }
+  const { adapter } = await createApiKeyAdapter({ spec, rows: [{ id: 'vision', name: 'Vision', enabled: true, vision: true }] })
+  const profile = adapter.profileOf(spec.id)
+  const allocatedBytes = Math.floor(profile.maxRequestImageBytes / profile.requestImageBudgetCount / 4) * 3
+  assert.equal(Math.min(allocatedBytes, profile.maxImageBytes), 786432)
+  assert.equal(profile.requestImageMaxBytes, 1048576)
+})
+
 test('CodeArts：普通模型和旧缓存空档位在 direct/prepared 请求中都不注入思考参数', async () => {
   const spec = { id: 'codearts', title: 'CodeArts', baseUrl: 'https://example.invalid/v1' }
   const modelId = 'openpangu-2.0-flash'

@@ -264,6 +264,7 @@ export function managedChannel({
         groups: [{
           id,
           source: current.modelSource,
+          retry: [`${id}RefreshModels`],
           actions: [
             { label: '刷新目录', call: [`${id}RefreshModels`] },
             { label: '恢复推荐', call: [`${id}ResetModels`], disabled: !models.length },

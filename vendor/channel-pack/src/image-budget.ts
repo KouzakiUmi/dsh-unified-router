@@ -29,19 +29,14 @@
  */
 
 /**
- * 一次请求图片的目标（形状与 `@deepseek-ai/dsh-attachment` 的
- * `ImageRequestTarget` 一致）。
- *
- * ⚠️ 这里**不 import 那个包**：它由宿主提供、不在本插件的依赖声明里，
- * import 会让插件在缺该包的 profile 上直接崩。用结构一致的本地类型，
- * 传值时由 TypeScript 在调用点（桥接处）校验。
+ * 适配器内部的单图预算。宿主桥接会把 `maxBytes` 转为附件服务所需的字段。
  */
 export interface ImageRequestTarget {
   /** 目标宽度（像素）；大于原图宽度时服务会保留原宽度。 */
   width: number
   /** 目标高度（像素）；大于原图高度时服务会保留原高度。 */
   height: number
-  /** 编码字节目标（base64 展开前）。 */
+  /** 编码字节预算（base64 展开前）。 */
   maxBytes: number
 }
 

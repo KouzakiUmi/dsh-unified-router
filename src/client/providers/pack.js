@@ -113,6 +113,7 @@ export function packSettings(provider) {
         }))
         return {
           id: side.id, title: side.title, rows, source: state.modelSource[side.id] ?? 'unknown',
+          retry: ['refreshModels', side.id],
           // 渠道可在 caps 里声明模型分区的状态行（如 TRAE 的缓存命中率口径）；
           // 未声明时沿用 Qoder CLI 的目录状态映射。
           notice: caps.modelNotice ?? (side.id === 'qodercn' ? ({

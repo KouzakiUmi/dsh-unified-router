@@ -14,6 +14,7 @@ import { closeSync, createReadStream, openSync, readFileSync, readdirSync, readS
 import { arch, cpus, homedir, hostname, release, totalmem, userInfo } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
 import { createGunzip, gzipSync } from "node:zlib"
+import { workBuddyChatDeltas } from './chat-deltas.mjs'
 
 const POLL_MS = 1000
 const SIGN_IN_MS = 5 * 60 * 1000
@@ -1009,7 +1010,13 @@ function systemOn(b) {
     delete b.max_completion_tokens
     changed = true
   }
+  const kimiToolText = /^kimi-k3\.1-pro(?:-|$)/i.test(b.model)
   for (const m of b.messages) {
+    if (kimiToolText && m?.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length &&
+        (m.content == null || m.content === "" || (Array.isArray(m.content) && m.content.every(p => p?.type === "text" && !p.text)))) {
+      m.content = " "
+      changed = true
+    }
     if (m?.role !== "developer") continue
     m.role = "system"
     changed = true
@@ -2004,7 +2011,6 @@ function unsaid(res) {
   headers.delete("content-length")
   headers.delete("content-encoding")
   const dec = new TextDecoder()
-  const enc = new TextEncoder()
   let rest = ""
   let open = true // the reply may still be the filter's
   let said = ""
@@ -2061,21 +2067,23 @@ function unsaid(res) {
     held.push(ev)
     return []
   }
+  const deltas = workBuddyChatDeltas()
   const body = res.body.pipeThrough(
     new TransformStream({
       transform(chunk, ctl) {
         rest = (rest + dec.decode(chunk, { stream: true })).replace(/\r\n/g, "\n")
         const evs = rest.split("\n\n")
         rest = evs.pop()
-        const out = evs.flatMap(event)
-        if (out.length) ctl.enqueue(enc.encode(out.map((e) => e + "\n\n").join("")))
+        for (const ev of evs.flatMap(event)) deltas.event(ev, ctl)
       },
       flush(ctl) {
         rest += dec.decode()
-        const out = held.map((e) => e + "\n\n").join("") + rest
+        if (rest) for (const ev of event(rest)) deltas.event(ev, ctl)
+        for (const ev of held) deltas.event(ev, ctl)
+        deltas.flush(ctl)
         held = []
-        if (out) ctl.enqueue(enc.encode(out))
       },
+      cancel() { deltas.clear() },
     }),
   )
   return new Response(body, { status: res.status, statusText: res.statusText, headers })

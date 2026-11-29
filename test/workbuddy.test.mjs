@@ -7,7 +7,53 @@ import {
   createWorkBuddyManager, WORKBUDDY_METHODS, WORKBUDDY_ACCOUNTS_REF,
   WORKBUDDY_ACCOUNT_REF_PREFIX, WORKBUDDY_LEGACY_AUTH_REF, WORKBUDDY_MAX_ACCOUNTS,
 } from '../lib/workbuddy.js'
-import { _internal } from '../vendor/workbuddy/index.mjs'
+import { WorkBuddyAuthPlugin, _internal } from '../vendor/workbuddy/index.mjs'
+import { gunzipSync } from 'node:zlib'
+
+test('WorkBuddy Chat：工具回合仅为 Kimi Pro 补空文本，SSE 思考连续且不吞真实工具、用量或终止帧', async () => {
+  const plugin = await WorkBuddyAuthPlugin({ client: {} })
+  const auth = JSON.parse(authJson('fixture', 'unused'))
+  const { fetch } = await plugin.auth.loader(async () => auth)
+  const tool = { id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }
+  const choice = (delta, finish_reason = null) => ({ choices: [{ index: 0, delta, finish_reason }] })
+  const fields = [choice({ reasoning_content: '甲', tool_calls: [] }), choice({ reasoning_content: '乙', tool_calls: [] }),
+    choice({ content: '结果', tool_calls: [] }), choice({ tool_calls: [tool] }, 'tool_calls'), { choices: [], usage: { total_tokens: 11 } }]
+  const payload = fields.map(frame => 'data: ' + JSON.stringify(frame) + '\r\n\r\n').join('') + 'data: [DONE]\r\n\r\n'
+  const sent = []
+  await withFetch((call, init) => {
+    assert.equal(call.path, '/v2/chat/completions')
+    const body = headerOf(init.headers, 'content-encoding') === 'gzip' ? gunzipSync(init.body).toString() : init.body
+    sent.push(JSON.parse(body))
+    return new Response(payload, { headers: { 'content-type': 'text/event-stream' } })
+  }, async () => {
+    for (const model of ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3.1-pro-preview', 'kimi-k3', 'kimi-k3.1-profile']) {
+      const messages = [{ role: 'user', content: '查找' }, { role: 'assistant', tool_calls: [tool], content: null },
+        { role: 'tool', tool_call_id: 'call_1', content: 'ok' }]
+      const response = await fetch('https://copilot.tencent.com/v2/chat/completions', { method: 'POST',
+        body: JSON.stringify({ model, messages, stream: true, reasoning_effort: 'high' }) })
+      const frames = (await response.text()).trimEnd().split('\n\n').map(line => line.slice(6))
+      assert.equal(frames.pop(), '[DONE]')
+      assert.deepEqual(frames.map(s => JSON.parse(s)), [choice({ reasoning_content: '甲乙' }), choice({ content: '结果' }), fields[3], fields[4]])
+    }
+  })
+  assert.deepEqual(sent.map(b => b.messages.find(m => m.role === 'assistant').content), [' ', ' ', ' ', null, null])
+  assert.ok(sent.every(b => b.messages.find(m => m.role === 'tool').tool_call_id === 'call_1'))
+})
+
+test('WorkBuddy Chat：慢流在结束前定时刷新，取消仍传到上游', { timeout: 4000 }, async () => {
+  let writer, cancelled = false
+  const body = new ReadableStream({ start(c) { writer = c }, cancel() { cancelled = true } })
+  const response = _internal.unsaid(new Response(body, { headers: { 'content-type': 'text/event-stream' } }))
+  const reader = response.body.getReader()
+  const push = t => writer.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ choices: [{ delta: { reasoning: t, tool_calls: [] } }] }) + '\n\n'))
+  push('先'); push('到')
+  const { value } = await reader.read() // 未关闭上游：不能等 DONE 才显示思考。
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(value).slice(6)).choices[0].delta, { reasoning: '先到' })
+  push('取消')
+  await reader.cancel()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(cancelled, true)
+})
 
 // 离线桩与 sensenova-manager 测试同一套：凭据服务用 Map 假实现，
 // 网络用假 fetch 按 URL（与账号 uid 头）应答。上游 bundle 只发 copilot.tencent.com
