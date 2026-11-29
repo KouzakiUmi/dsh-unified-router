@@ -452,6 +452,48 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       }
     })
 
+    await t.test('TRAE only advertises Max with a confirmed wider window', async () => {
+      const adapter = adapters.get('trae')
+      const old = adapter.remoteMeta
+      const originalCredential = adapter.options.resolveCredential
+      const originalSend = adapter.send
+      let capture
+      adapter.options.resolveCredential = async () => ({ access_token: 'fixture' })
+      adapter.send = (_credential, body) => { capture = JSON.parse(body); throw new Error('offline capture') }
+      const context = async model => (await adapter.resolveModel('trae', model)).context?.contextWindow
+      const request = async (model, maxTokens) => {
+        await assert.rejects(async () => {
+          for await (const _ of adapter.stream({ provider: 'trae', model, messages: [], maxTokens })) {}
+        }, /offline capture/)
+        return capture
+      }
+      const meta = (id, fields) => [id, { id, name: id, function: 'solo_agent', contextWindow: 256_000, maxOutputTokens: 32_000, maxMode: true, ...fields }]
+      try {
+        adapter.remoteMeta = new Map([
+          meta('trae-confirmed', { maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000 }),
+          meta('trae-missing', {}),
+          meta('trae-equal', { maxContextWindow: 256_000, maxModeOutputTokens: 32_000 }),
+          meta('trae-wider', { maxContextWindow: 400_000, maxModeOutputTokens: 64_000 }),
+          meta('trae-flag-off', { maxMode: false, maxContextWindow: 1_000_000 }),
+        ])
+        assert.equal(await context('trae-confirmed'), 1_000_000)
+        assert.equal(await context('trae-missing'), 256_000)
+        assert.equal(await context('trae-equal'), 256_000)
+        assert.equal(await context('trae-flag-off'), 256_000)
+        assert.equal((await request('trae-equal')).model_auto_selection?.strategy, undefined)
+        assert.equal((await request('trae-missing', 64_000)).max_tokens, 32_000)
+        const wider = await request('trae-wider', 32_000)
+        assert.equal(wider.model_auto_selection.strategy, 'max')
+        assert.equal(wider.context_window_size, 400_000)
+        assert.equal(wider.max_tokens, 32_000)
+        assert.equal(wider.prompt_max_tokens, 368_000)
+      } finally {
+        adapter.remoteMeta = old
+        adapter.options.resolveCredential = originalCredential
+        adapter.send = originalSend
+      }
+    })
+
     await t.test('Qoder advertised context reaches settings RPC, host model and real payload builder', async () => {
       const provider = 'qodercn', modelId = 'qoder-test-context'
       const adapter = adapters.get(provider)

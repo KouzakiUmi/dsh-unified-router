@@ -27,7 +27,7 @@ function reactHarness() {
 }
 function loadClient(react = reactHarness(), extraGlobals = {}) {
   let module
-  vm.runInNewContext(source, { URL, AbortController, navigator: {}, ...extraGlobals, window: { __ModuleLoader__: { load(spec) {
+  vm.runInNewContext(source, { URL, AbortController, AbortSignal, navigator: {}, ...extraGlobals, window: { __ModuleLoader__: { load(spec) {
     assert.equal(spec.id, 'dsh-unified-router')
     module = spec.factory(name => { assert.equal(name, 'react'); return react })
   } } } }, { filename: 'client.js' })
@@ -1931,6 +1931,7 @@ test('Loomy 检测中界面不整页禁用：独立 pending 域 + 可取消，�
     const during = store.getSnapshot()
     assert.equal(during.routeChecks.loomy.running, true)
     assert.equal(during.routeChecks.loomy.current, 'loomy-a')
+    assert.deepEqual(Array.from(during.routeChecks.loomy.queued), ['loomy-b'])
     assert.equal(during.pending.route, undefined, '整页 loading 不能被拉起')
     assert.equal(during.pending['route:loomy'], true, '只锁检测自己的作用域')
     // 走 provider 暴露的动作（界面上的「停止检测」按钮就是它），而不是内部函数。
@@ -1943,4 +1944,64 @@ test('Loomy 检测中界面不整页禁用：独立 pending 域 + 可取消，�
     assert.equal(after.routeChecks.loomy.current, null)
     assert.match(after.notice, /已取消/)
   } finally { store.dispose() }
+})
+
+test('Loomy 手动刷额度绕开旧快照，分别回填成功账号和失败账号', async () => {
+  const { module } = loadClient(); const host = loomyHost()
+  const gate = deferred()
+  const store = module.createRouterStore(host.call)
+  try {
+    await store.load('loomy')
+    const old = store.getSnapshot().managed.loomy.accounts
+    host.overrides.set('managed.snapshot', async () => gate.promise)
+    const refreshing = store.refreshQuota('loomy')
+    await tick()
+    assert.equal(store.getSnapshot().quotaRefresh.loomy.running, true)
+    assert.equal(store.getSnapshot().managed.loomy.accounts[0].balance, 10)
+    const call = host.calls.findLast(c => c.method === 'managed.snapshot')
+    assert.equal(call.payload.snapshot, undefined, '直接等本次实时采集，不二次请求通用快照')
+    gate.resolve({ ok: true, value: { provider: 'loomy', accounts: [
+      { ...old[0], balance: 0, updatedAt: Date.now() + 10 },
+      { ...old[1], balance: null, error: 'upstream_error', updatedAt: null },
+    ] } })
+    assert.equal(await refreshing, false, '部分失败不能报全部成功')
+    const state = store.getSnapshot()
+    assert.equal(state.quotaRefresh.loomy.running, false)
+    assert.equal(state.quotaRefresh.loomy.ok, 1)
+    assert.equal(state.quotaRefresh.loomy.failed, 1)
+    assert.equal(state.managed.loomy.accounts[0].balance, 0, '有效零余额也要立即更新')
+    assert.equal(state.managed.loomy.accounts[1].balance, 20)
+    assert.equal(state.managed.loomy.accounts[1].error, 'upstream_error')
+  } finally { store.dispose() }
+})
+
+test('Loomy 的迟到快照不能覆盖刚完成的路由检测，临时未知也不能算路由异常', async () => {
+  const { module } = loadClient(); const host = loomyHost()
+  const store = module.createRouterStore(host.call)
+  try {
+    await store.load('loomy')
+    const rows = store.getSnapshot().managed.loomy.accounts
+    host.overrides.set('managed.routeCheck', async ({ accountId }) => ({
+      ok: true, value: { accountId, routeObservation: { status: 'unknown', checkedAt: Date.now() + 500 } },
+    }))
+    assert.equal(await store.loomyRouteCheckProblems(), true)
+    assert.match(store.getSnapshot().notice, /1 个台账未能核实/)
+    host.overrides.set('settings.snapshot', async () => ({ ok: true, value: {
+      cursor: 'stale-loomy', entries: { 'loomy/managed.snapshot': { at: Date.now() + 1000, value: { accounts: rows } } },
+    } }))
+    assert.equal(await store.readHostSnapshots(), true)
+    assert.equal(store.getSnapshot().managed.loomy.accounts[1].routeObservation.status, 'unknown')
+  } finally { store.dispose() }
+})
+
+test('签到汇总区分已领、未确认积分和未收到回包', () => {
+  const { module } = loadClient()
+  const result = module.claimMessage({ results: [
+    { outcome: { kind: 'already-claimed' } },
+    { outcome: { kind: 'pending', pendingReason: 'response-unconfirmed' } },
+    { outcome: { kind: 'pending', pendingReason: 'no-response' } },
+    { outcome: { kind: 'pending' } },
+    { outcome: { kind: 'claimed', pendingReason: 'response-unconfirmed' } },
+  ] }, 'qodercn')
+  for (const part of ['1 个已领', '已收到回包 · 积分未确认', '签到未收到结果', '签到结果未核实', '其中 1 个积分未确认']) assert.ok(result.includes(part), part)
 })

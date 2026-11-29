@@ -97,15 +97,22 @@ function AccountsPanel(view, ui) {
   const route = view.routeCheck
   const routeRunning = route?.running === true
   if (routeRunning) summary.push(tag(`检测 ${route.done}/${route.total}`))
-  else if (route && route.problemCount) summary.push(tag(`${route.problemCount} 个待处理`, 'warn'))
+  else if (route && route.problemCount) summary.push(tag(`${route.problemCount} 个路由异常`, 'warn'))
   const showImport = view.importForm && ui.importOpen === ui.providerId
   const refreshScope = `refresh:${ui.providerId}`
+  const quota = view.quotaRefresh
+  const quotaNotice = !quota ? null : h('p', { className: 'eac-muted', role: 'status', 'aria-live': 'polite' },
+    quota.running ? '正在读取账号额度，完成前显示上次读数。'
+      : quota.error ? '额度刷新未完成，保留上次读数。请稍后重试。'
+      : !quota.total ? '没有启用的账号可刷新。'
+      : `额度刷新完成：${quota.ok}/${quota.total} 个账号已更新${quota.failed ? `，${quota.failed} 个未更新，请查看账号状态` : ''}。`)
   // 路由检测的批量入口与进度收在账号列表上方的工具条里（不挤分区标题的按钮行：
   // Loomy 的标题已经有浏览器登录 / 粘贴凭据 / 指引 / 刷新额度四个）。
   const routeBar = !route ? null : h('div', { className: 'eac-route-check', role: 'status', 'aria-live': 'polite' },
     h('div', { className: 'eac-route-check-copy' },
       h('span', null, routeRunning ? `正在检测 ${Math.min(route.done + 1, route.total)}/${route.total}`
         : route.done ? `已检测 ${route.done}/${route.total}` : '路由检测'),
+      routeRunning ? h('span', { className: 'eac-muted' }, '查目录、发一次探测，再核对台账。') : null,
       route.failed ? h('span', null, `${route.failed} 个未完成`) : null,
       h('div', { className: 'eac-route-check-actions' },
         routeRunning
@@ -122,7 +129,7 @@ function AccountsPanel(view, ui) {
     actions: [
       ...renderActions(view.actions, ui, `login:${ui.providerId}`),
       // 所有渠道的账号页共用一个手动额度刷新入口：宿主等待采集完成后客户端立即重读快照。
-      button('刷新额度', () => ui.act('refreshQuota'), ui.loading || ui.isPending(refreshScope), {
+      button(ui.isPending(refreshScope) ? '正在刷新额度…' : '刷新额度', () => ui.act('refreshQuota'), ui.loading || ui.isPending(refreshScope), {
         key: 'refreshBalances',
         'aria-label': `刷新${ui.providerId}的额度`,
       }),
@@ -130,6 +137,7 @@ function AccountsPanel(view, ui) {
     children: [
       renderLogin(view.login, ui),
       routeBar,
+      quotaNotice,
       showImport ? h('div', { className: 'eac-callout' },
         h(CredentialImportForm, {
           key: `import:${ui.providerId}`,

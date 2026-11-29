@@ -509,6 +509,32 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     const scope = `refresh:${target}`
     if (disposed || pending.has(scope) || state.loading || !target) return false
     const release = pending.enter(scope)
+    const routed = providerById(target)
+    if (routed?.caps?.routeCheck === true) {
+      const progress = patch => publish({ quotaRefresh: { ...state.quotaRefresh, [target]: patch } })
+      progress({ running: true })
+      try {
+        const timeout = AbortSignal.timeout(45_000)
+        const value = await request('managed.snapshot', { provider: target, live: true }, AbortSignal.any([lifetime.signal, timeout]))
+        if (!Array.isArray(value?.accounts)) throw new Error('missing accounts')
+        const accounts = value.accounts.map(managedAccountFrom).filter(Boolean)
+        const active = accounts.filter(account => account.enabled)
+        const ok = active.filter(account => account.signedIn && !account.error && (account.balance !== null || account.windows.length > 0)).length
+        const failed = active.length - ok
+        writeRevision++
+        publish(routed.snapshot.fromRead([value, undefined], state))
+        progress({ running: false, total: active.length, ok, failed })
+        cache.persistCards(state)
+        return failed === 0
+      } catch {
+        if (!disposed) {
+          const previous = state.managed?.[target]
+          if (previous) publish({ managed: { ...state.managed, [target]: { ...previous, stale: true, usageStale: true } } })
+          progress({ running: false, error: true })
+        }
+        return false
+      } finally { release() }
+    }
     let succeeded = false
     try {
       await request('settings.refresh', { provider: target, wait: true }, lifetime.signal)
@@ -560,22 +586,26 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
 
   async function runRouteChecks(provider, accountIds) {
     if (disposed || routeControllers.has(provider)) return false
-    const list = Array.isArray(accountIds) ? accountIds.filter(id => typeof id === 'string' && id) : []
+    const list = Array.isArray(accountIds) ? [...new Set(accountIds.filter(id => typeof id === 'string' && id))] : []
     if (!list.length) return false
     const controller = new AbortController()
     routeControllers.set(provider, controller)
     const release = pending.enter(`route:${provider}`)
     let done = 0, failed = 0, cancelled = false
     const results = []
-    routeProgress(provider, { running: true, total: list.length, done: 0, failed: 0, current: list[0], startedAt: Date.now() })
+    routeProgress(provider, { running: true, total: list.length, done: 0, failed: 0, current: list[0], queued: list.slice(1), startedAt: Date.now() })
     try {
-      for (const accountId of list) {
+      for (const [index, accountId] of list.entries()) {
         if (controller.signal.aborted || disposed) { cancelled = true; break }
-        routeProgress(provider, { current: accountId })
+        routeProgress(provider, { current: accountId, queued: list.slice(index + 1) })
         try {
           const value = await request('managed.routeCheck', { provider, accountId }, controller.signal)
           const route = projectRouteObservation(value?.routeObservation)
-          if (route) { patchManagedAccount(provider, accountId, { routeObservation: route }); results.push(route.status) }
+          if (route) {
+            writeRevision++
+            patchManagedAccount(provider, accountId, { routeObservation: route })
+            results.push(route.status)
+          }
           else failed += 1
         } catch {
           if (controller.signal.aborted) { cancelled = true; break }
@@ -587,13 +617,15 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     } finally {
       routeControllers.delete(provider)
       release()
-      routeProgress(provider, { running: false, current: null, done, failed })
+      routeProgress(provider, { running: false, current: null, queued: [], done, failed, total: list.length })
       if (!disposed && sync.hasSnapshots()) void sync.readHostSnapshots()
     }
     if (!disposed && state.provider === provider) {
-      const bad = results.filter(status => status !== 'ready').length
+      const normal = results.filter(status => status === 'ready').length
+      const unknown = results.filter(status => status === 'unknown').length
+      const bad = results.length - normal - unknown
       publish({ notice: cancelled ? `已取消，完成 ${done}/${list.length}。`
-        : `路由检测完成：${results.length - bad} 个正常${bad ? `，${bad} 个待处理` : ''}${failed ? `，${failed} 个未完成` : ''}。` })
+        : `路由检测完成：${normal} 个已核实${bad ? `，${bad} 个异常` : ''}${unknown ? `，${unknown} 个台账未能核实` : ''}${failed ? `，${failed} 个未完成` : ''}。` })
     }
     return !cancelled && failed === 0
   }

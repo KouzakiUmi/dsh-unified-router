@@ -609,15 +609,15 @@ export async function claimQoderCampaign(
 ): Promise<ClaimOutcome> {
   const url = `${product.openApiBase}${QODER_CAMPAIGNS_PATH}/${encodeURIComponent(campaignId)}/claim`
   let response: Response
+  const headers = { ...await creditsHeaders(credential, product), 'Content-Type': 'application/json' }
   try {
     response = await fetcher(url, {
-      method: 'POST',
-      headers: { ...await creditsHeaders(credential, product), 'Content-Type': 'application/json' },
+      method: 'POST', headers,
       body: '',
       signal: AbortSignal.timeout(QODER_CREDITS_TIMEOUT_MS),
     })
-  } catch (error) {
-    return { kind: 'failed', code: -1, message: error instanceof Error ? error.message : String(error) }
+  } catch {
+    return { kind: 'pending', pendingReason: 'no-response', message: '未收到签到结果' }
   }
 
   const text = await response.text().catch(() => '')
@@ -636,6 +636,9 @@ export async function claimQoderCampaign(
   }
   if (result.status !== undefined && result.status !== 'CLAIMED') {
     return { kind: 'failed', code: -1, message: `领取未成功（status=${result.status}）` }
+  }
+  if (result.status !== 'CLAIMED' && !(result.amount !== undefined && result.amount > 0)) {
+    return { kind: 'pending', pendingReason: 'response-unconfirmed', message: '已收到回包，未确认领取' }
   }
   return { kind: 'claimed', credit: result.amount ?? 0, streakDays: 0, isStreakDay: false }
 }
@@ -713,17 +716,25 @@ export async function claimQoderDailyCheckin(
     return { kind: 'inactive', message: '当前没有可领取的活动', unsubmitted: true }
   }
 
-  let total = 0
+  let total = 0, acknowledged = 0
+  const unresolved: Extract<ClaimOutcome, { kind: 'pending' }>[] = []
   let firstError: string | undefined
   for (const target of targets) {
     const outcome = await claimQoderCampaign(credential, product, target.campaignId, fetcher)
-    if (outcome.kind === 'claimed') total += outcome.credit
+    if (outcome.kind === 'claimed') { total += outcome.credit; acknowledged++ }
+    else if (outcome.kind === 'pending') unresolved.push(outcome)
     else if (outcome.kind === 'failed' && firstError === undefined) firstError = outcome.message
   }
   // ⚠️ 三条返回都带 `stale`：刷新前领到的是**昨天那条**的补领 —— 它是一次
   // 真实动作（该如实报「领取成功」），但**不证明今天已被处理**，记账方必须
   // 能把这两种情况分开（否则当天 10 点刷新后的额度就没人领了）。
   if (total > 0) return { kind: 'claimed', credit: total, streakDays: 0, isStreakDay: false, ...stale }
+  if (unresolved.length) {
+    const reason = unresolved[0].pendingReason
+    return { kind: 'pending', ...(unresolved.every(row => row.pendingReason === reason) && !acknowledged && !firstError ? { pendingReason: reason } : {}),
+      message: '签到结果未核实', ...stale }
+  }
+  if (acknowledged) return { kind: 'claimed', credit: 0, pendingReason: 'response-unconfirmed', streakDays: 0, isStreakDay: false, ...stale }
   if (firstError !== undefined) return { kind: 'failed', code: -1, message: firstError }
   return { kind: 'already-claimed', message: '今天已领取', ...stale }
 }

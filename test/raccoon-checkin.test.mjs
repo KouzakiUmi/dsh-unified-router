@@ -10,7 +10,7 @@
  * 1. **新增即以账单为准**：只统计「当天 + 正积分 + 发放类 biz_type」的新增行，
  *    金额取 `points` 之和 —— 不按余额推断（余额是多个来源的合计）。
  * 2. **不重复加钱**：第二次调用账单无新增 ⇒ `already-claimed`，绝不报 `claimed: 0`。
- * 3. **账单读不到不编造**：返回 `already-claimed`（服务端按日幂等，明天照常再跑），
+ * 3. **账单读不到不编造**：返回回包未确认，
  *    而不是声称一个没确认的金额。
  * 4. **失败如实上报**：`setting_info` 非 0 码 ⇒ `failed` 且带上游 code。
  * 5. **必须带桌面端头**：缺 `X-Client-Platform` 时上游不发放。
@@ -145,11 +145,22 @@ test('签到：setting_info 非 0 码 ⇒ failed 并带上游 code', async () =>
   assert.equal(outcome.message, 'token invalid')
 })
 
-test('签到：账单读不到时报 already-claimed，不编造金额', async () => {
+test('签到：账单读不到时报回包未确认，而不是已领', async () => {
   const { fetcher } = stubFetcher({ billsFail: true })
   const outcome = await checkInRaccoon(RACCOON, credential, fetcher)
 
-  // 服务端按日幂等：明天照常再跑不会漏领，编一个数字反而误导。
-  assert.equal(outcome.kind, 'already-claimed')
+  assert.equal(outcome.kind, 'pending')
+  assert.equal(outcome.pendingReason, 'response-unconfirmed')
   assert.equal('credit' in outcome, false)
+})
+
+test('签到：空账单或触发未回包都不推断已签', async () => {
+  const { fetcher } = stubFetcher()
+  const replied = await checkInRaccoon(RACCOON, credential, fetcher)
+  assert.equal(replied.pendingReason, 'response-unconfirmed')
+  const lost = await checkInRaccoon(RACCOON, credential, (url, init) => {
+    if (String(url).includes('/setting_info')) throw new Error('offline')
+    return fetcher(url, init)
+  })
+  assert.equal(lost.pendingReason, 'no-response')
 })

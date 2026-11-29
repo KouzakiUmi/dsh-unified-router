@@ -59,7 +59,7 @@ test('Loomy 路由判定只认台账模型族，响应回显与旧记录都不�
   // 归一后不早于探测开始 → 算本次落账。
   assert.equal(pickRouteRecord([{ modelName: 'deepseek-v4-flash-1017', createdAt: 1_800_000_000 }], since), 'deepseek-v4-flash-1017')
   // 时间不可解析时退回按上游顺序取第一条。
-  assert.equal(pickRouteRecord([{ modelName: 'glm-5.3-flash' }], since), 'glm-5.3-flash')
+  assert.equal(pickRouteRecord([{ modelName: 'glm-5.3-flash' }], since), null)
   assert.equal(pickRouteRecord([], since), null)
 })
 
@@ -148,6 +148,14 @@ test('Loomy 账号显式导入旧引用，提供方默认关闭，检测路由�
   assert.match(probe.headers.get('traceparent'), /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
   const snapshot = publicResult('managed.snapshot', await invoke('snapshot'))
   assert.equal(snapshot.accounts[0].balance, 100)
+  assert.equal(snapshot.accounts[0].routeObservation.status, 'ready')
+  const beforeDelayed = probes.length
+  let ledgerReads = 0
+  usage = () => report({ balance: 30, dailyBalance: 70, list: ++ledgerReads === 1 ? []
+    : [{ modelName: 'deepseek-v4-flash-1017', createdAt: Date.now() }] })
+  assert.equal(await check(), 'ready')
+  assert.equal(ledgerReads, 2)
+  assert.equal(probes.length - beforeDelayed, 1, '台账延迟只补查台账，不重复扣点探测')
   assert.doesNotMatch(JSON.stringify(snapshot), /fixture-loomy|spark-x2\.6-low|LOOMY_ACCOUNT_AABBCC/)
   // 台账记的是 spark 族 → 判受限（响应回显谎报模型名，不能作为判据）。
   listing = () => report(models)

@@ -24,7 +24,7 @@ function routeCheckView(state, id, current) {
   const running = run?.running === true
   return {
     running,
-    total: running ? run.total ?? checkable.length : checkable.length,
+    total: run?.total ?? checkable.length,
     done: run?.done ?? 0,
     failed: run?.failed ?? 0,
     current: running ? run?.current ?? null : null,
@@ -89,7 +89,7 @@ export function managedChannel({
       fromRead([snapshot, models], state) {
         const previous = entry(state) ?? EMPTY_MANAGED
         const { managed, stale } = managedSnapshotFrom({ ...snapshot, models: models?.models, modelSource: models?.source }, previous)
-        return withEntry(state, { ...managed, loginUrl: previous.loginUrl || managed.loginUrl, ready: true, stale: stale || snapshot?.snapshot?.stale === true, error: false, liveAt: Date.now() })
+        return withEntry(state, { ...managed, loginUrl: previous.loginUrl || managed.loginUrl, ready: true, stale: stale || snapshot?.snapshot?.stale === true, usageStale: snapshot?.snapshot?.stale === true, error: false, liveAt: Date.now() })
       },
       apply(get, state) {
         const usage = get('managed.snapshot')
@@ -111,6 +111,7 @@ export function managedChannel({
           ...withEntry(state, {
             ...managed,
             stale: freshUsage ? freshUsage.stale === true : previous.stale === true,
+            usageStale: freshUsage ? freshUsage.stale === true : previous.usageStale === true,
             error: freshUsage ? (freshUsage.stale === true && !freshUsage.value) : previous.error === true,
             ready: !!freshUsage?.value || previous.ready === true,
             liveAt,
@@ -159,6 +160,7 @@ export function managedChannel({
         autoCheckin: checkin ? automationEffective(state, id, 'autoCheckin') : undefined,
         // 路由检测（只有声明 `routeCheck` 的渠道会用到）：批量入口 + 实时进度。
         routeCheck: extraCaps.routeCheck ? routeCheckView(state, id, current) : undefined,
+        quotaRefresh: extraCaps.routeCheck ? state.quotaRefresh?.[id] : undefined,
         login: loginUrl ? { url: loginUrl, cancel: state.pending?.[`login:${id}`] ? [`${id}CancelLogin`] : null } : null,
         importForm: methods.includes('credential') ? {
           hint: current.credentialHint || credentialHint,
@@ -178,7 +180,10 @@ export function managedChannel({
           const ck = checkin ? checkinEntry(state, id, account.id) : null
           const rw = claimRewards ? taskEntry(state, id, 'claimRewards', account.id) : null
           const routeRun = extraCaps.routeCheck && state.routeChecks?.[id]?.running ? state.routeChecks[id] : null
-          const routeChecking = routeRun?.current ?? null
+          const routeChecking = routeRun?.current === account.id
+          const routeQueued = routeRun?.queued?.includes(account.id) === true
+          const quotaState = extraCaps.routeCheck ? state.quotaRefresh?.[id] : undefined
+          const quotaRefreshing = quotaState?.running && account.enabled !== false
           // 数值位与标签必须说同一件事：没有读数就是「—」+「读取失败」，
           // 「额度待更新」只留给「还没有读数、但也没有失败」的账号。
           const metric = account.balance !== null
@@ -202,11 +207,13 @@ export function managedChannel({
               // 按 info 呈现原因，不要挂 warn（那会让用户以为账号坏了）。
               account.error === 'no_web_session' && ['仅推理 Token · 不读积分', 'info'],
                account.error && account.error !== 'no_web_session' && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
-               !account.error && current.stale && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
+               !account.error && (extraCaps.routeCheck ? current.usageStale : current.stale) && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
               ck?.tag,
               rw?.tag,
-              routeChecking === account.id && ['检测中…', 'info'],
-               ...(extraCaps.accountTags?.(account) ?? []),
+              quotaRefreshing && ['正在读取额度…', 'info'],
+              routeChecking && ['检测中…', 'info'],
+              routeQueued && ['等待检测', 'info'],
+              ...(!routeChecking && !routeQueued ? extraCaps.accountTags?.(account) ?? [] : []),
             ],
              metric,
             groups: account.windows.length ? [{
@@ -231,9 +238,9 @@ export function managedChannel({
             form: { kind: 'account', account: { id: account.id, nickname: name, enabled: account.enabled !== false }, call: [`${id}UpdateAccount`] },
             actions: [
                extraCaps.routeCheck && account.signedIn && account.enabled !== false && {
-                 label: routeChecking === account.id ? '检测中…' : '检测路由',
+                 label: routeChecking ? '检测中…' : routeQueued ? '等待检测' : '检测路由',
                  call: [`${id}RouteCheck`, account.id],
-                 disabled: routeChecking !== null,
+                 disabled: routeRun !== null,
                },
               checkin && account.signedIn && account.enabled !== false && { label: '签到', accessible: `为 ${name} 签到`, call: [`${id}Checkin`, account.id], disabled: ck?.locked },
                claimRewards && account.signedIn && account.enabled !== false && { label: '领奖励', accessible: `为 ${name} 领取奖励`, call: [`${id}ClaimRewards`, account.id], disabled: rw?.locked },
@@ -500,6 +507,8 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         progress: '正在签到领取当日积分…',
         message: value => {
           const outcome = text(value?.outcome, 40)
+          const evidence = checkinEvidenceLabel(value?.pendingReason, outcome)
+          if (evidence) return `${evidence}。`
           if (outcome === 'claimed') return `签到成功${typeof value?.credit === 'number' ? `，领取 ${value.credit} 积分` : ''}。`
           if (outcome === 'done' || outcome === 'already-claimed') return '今日已签到。'
            if (outcome === 'inactive') return id === 'codearts' ? '未查到今日签到记录。' : '今日签到活动未开启。'

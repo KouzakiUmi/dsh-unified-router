@@ -762,8 +762,28 @@ test('CodeArts 签到：claim 成功但 confirm 失败且重查未结算时记 p
     if (target.endsWith('/v1/ops/confirm')) return Response.json({ code: 409, message: 'confirm failed' })
     return Response.json({ code: 0, data: {} })
   }), {})
-  assert.equal(res.outcome, 'pending')
+  assert.deepEqual(res, { outcome: 'pending', pendingReason: 'response-unconfirmed' })
   assert.equal(claimPosts, 1)
+})
+
+test('CodeArts pending claim distinguishes missing reply from unreadable reply', async () => {
+  for (const pendingReason of ['no-response', 'response-unconfirmed']) {
+    let posts = 0
+    const res = await codeartsSpec.checkin(codeartsHandle(async url => {
+      const target = String(url)
+      if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+        { type: 'USER_LOGIN', campaignId: 'camp-no-reply', claimable: true, status: 'PENDING' },
+      ] } })
+      if (target.endsWith('/v1/ops/claim')) {
+        posts++
+        if (pendingReason === 'no-response') throw new TypeError('network down')
+        return new Response('<html>gateway</html>', { status: 502 })
+      }
+      return Response.json({ code: 0, data: {} })
+    }), {})
+    assert.deepEqual(res, { outcome: 'pending', pendingReason })
+    assert.equal(posts, 1)
+  }
 })
 
 test('CodeArts 日常活动只有签到一个入口，业务拒绝不计已领', async () => {
@@ -844,7 +864,20 @@ test('AStudio 签到：无入账证据记 pending，查询失败记 failed，不
     if (target.includes('/client-popups/pending')) return Response.json({ code: 0, data: [] })
     return Response.json({ code: 0, data: {} })
   }), {})
-  assert.equal(pendingRes.outcome, 'pending')
+  assert.deepEqual(pendingRes, { outcome: 'pending', pendingReason: 'response-unconfirmed' })
+
+  let posts = 0
+  const noReply = await astudioSpec.checkin(astudioHandle(async url => {
+    const target = String(url)
+    if (target.endsWith('/init-app')) {
+      posts++
+      throw new TypeError('network down')
+    }
+    if (target.includes('/points/details')) return Response.json({ code: 0, data: { records: [] } })
+    return Response.json({ code: 0, data: [] })
+  }), {})
+  assert.deepEqual(noReply, { outcome: 'pending', pendingReason: 'no-response' })
+  assert.equal(posts, 1)
 
   // 流水查询直接失败：不能继续写，记 failed + unsubmitted
   let wrote = false

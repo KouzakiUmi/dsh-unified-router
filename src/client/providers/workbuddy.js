@@ -276,6 +276,8 @@ function createWorkBuddyActions({ getState, isDisposed, hasSnapshots, request, p
         // ineligible/failed），未知值不谎报成功。完成后重读快照刷新状态。
         message: value => {
           const outcome = text(value?.outcome, 40)
+          const evidence = checkinEvidenceLabel(value?.pendingReason, outcome)
+          if (evidence) return `${evidence}。`
           if (outcome === 'claimed') return `签到成功${typeof value?.credit === 'number' ? `，领取 ${value.credit} 积分` : ''}${typeof value?.streak === 'number' ? `，已连续 ${value.streak} 天` : ''}。`
           if (outcome === 'done') return '今日已签到。'
           if (outcome === 'inactive') return '今日签到活动未开启，暂无可领取积分。'

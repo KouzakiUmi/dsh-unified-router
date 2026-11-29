@@ -23,7 +23,6 @@ import { RemoteCatalogGate } from './remote-catalog-gate.js'
 import { settingsNamespaceFor } from './settings-compat.js'
 import {
   TRAE_DEFAULT_MODEL,
-  TRAE_MAX_CONTEXT_TOKENS,
   TRAE_REQUEST_TIMEOUT_MS,
   clampTraeMaxTokens,
   isTraeExpired,
@@ -763,10 +762,7 @@ export class TraeAdapter extends LlmAdapter {
    */
   private contextWindowFor(model: string): number | undefined {
     const meta = this.remoteMeta.get(model)
-    if (this.maxModeFor(model)) {
-      return meta?.maxContextWindow ?? TRAE_MAX_CONTEXT_TOKENS
-    }
-    return meta?.contextWindow ?? this.fallbackIndex.get(model)?.contextWindow
+    return this.maxModeContextFor(model) ?? meta?.contextWindow ?? this.fallbackIndex.get(model)?.contextWindow
   }
 
   /**
@@ -780,15 +776,16 @@ export class TraeAdapter extends LlmAdapter {
    *    "Never fabricate max limits for a model the account config does not mark"）；
    * 3. 若配置了白名单，模型须在其中。
    */
-  private maxModeFor(model: string): boolean {
-    if (this.product.maxMode !== true) return false
+  private maxModeContextFor(model: string): number | undefined {
+    if (this.product.maxMode !== true) return undefined
     const meta = this.remoteMeta.get(model)
-    if (meta === undefined || meta.maxMode !== true) return false
+    const max = meta?.maxContextWindow
+    const regular = meta?.contextWindow ?? this.fallbackIndex.get(model)?.contextWindow
+    if (meta?.maxMode !== true || typeof max !== 'number' || !Number.isSafeInteger(max)
+      || max <= 1 || (regular !== undefined && max <= regular)) return undefined
     const whitelist = this.product.maxModeModels
-    if (whitelist !== undefined && whitelist.length > 0 && !whitelist.includes('*')) {
-      return whitelist.includes(model)
-    }
-    return true
+    if (whitelist?.length && !whitelist.includes('*') && !whitelist.includes(model)) return undefined
+    return max
   }
 
   /**
@@ -845,7 +842,7 @@ export class TraeAdapter extends LlmAdapter {
     const meta = this.remoteMeta.get(model)
     // Max 模式下 `model_detail_list` 的 `__max` 那条声明的输出上限才是准的
     // （实测 `custom_model_1M__max` 384000 vs `__dev` 64000）。
-    if (this.maxModeFor(model) && meta?.maxModeOutputTokens !== undefined) {
+    if (this.maxModeContextFor(model) !== undefined && meta?.maxModeOutputTokens !== undefined) {
       return meta.maxModeOutputTokens
     }
     return meta?.maxOutputTokens
@@ -1121,10 +1118,6 @@ export class TraeAdapter extends LlmAdapter {
       }))
     }
     if (options.temperature !== undefined) openaiBody.temperature = options.temperature
-    // 输出额度收敛到上游安全上限（默认 64000，见 clampTraeMaxTokens）。
-    // 不收敛时客户端索要 131072 会把上游打成 4xx。
-    const maxTokens = clampTraeMaxTokens(options.maxTokens ?? defaultModelOutputTokens(this.maxOutputTokensFor(options.model)))
-    if (maxTokens !== undefined) openaiBody.max_tokens = maxTokens
     if (options.stop !== undefined && options.stop.length > 0) openaiBody.stop = options.stop
 
     // 推理强度：DSH 注入的 `reasoningEffort` 原样透传给上游的 `reasoning_effort`。
@@ -1148,16 +1141,14 @@ export class TraeAdapter extends LlmAdapter {
     // 组装不同模式/通道的 SOLO 请求体（用于 1005 Max 降级或备用 function 回退，不改写原始 openaiBody）。
     const buildSoloBody = (useMaxMode: boolean, channel: string): string => {
       const payload: Record<string, unknown> = { ...openaiBody }
-      if (useMaxMode) {
-        const meta = this.remoteMeta.get(options.model)
-        Object.assign(
-          payload,
-          traeMaxModeFields(
-            meta?.maxContextWindow ?? TRAE_MAX_CONTEXT_TOKENS,
-            meta?.maxModeOutputTokens,
-          ),
-        )
-      }
+      const meta = this.remoteMeta.get(options.model)
+      const maxContext = useMaxMode ? this.maxModeContextFor(options.model) : undefined
+      const regularOutput = defaultModelOutputTokens(meta?.maxOutputTokens ?? this.product.fallbackMaxOutputTokens)
+      const output = maxContext === undefined ? regularOutput : meta?.maxModeOutputTokens ?? regularOutput
+      const requested = typeof options.maxTokens === 'number' && options.maxTokens > 0 ? options.maxTokens : output
+      const bounded = Math.min(requested, output)
+      if (maxContext !== undefined) Object.assign(payload, traeMaxModeFields(maxContext, bounded))
+      else payload.max_tokens = clampTraeMaxTokens(bounded)
       if (options.system !== undefined && options.system.length > 0) {
         payload.messages = [
           { role: 'system', content: options.system },
@@ -1173,7 +1164,7 @@ export class TraeAdapter extends LlmAdapter {
       return JSON.stringify(solo)
     }
 
-    let usingMaxMode = this.maxModeFor(options.model)
+    let usingMaxMode = this.maxModeContextFor(options.model) !== undefined
     let activeChannel = this.channelFor(options.model)
     const fallbackChannels = ['solo_agent', 'chat_v3', 'solo_work_lite', 'solo_coder']
       .filter((fn) => fn !== activeChannel)

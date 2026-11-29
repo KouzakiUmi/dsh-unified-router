@@ -338,6 +338,9 @@ export function managedSnapshotFrom(value, previous) {
   const merged = accounts.map(account => {
     const softFailed = account.error === 'upstream_error' || account.error === 'auth_error'
     const old = (previous?.accounts ?? []).find(row => row.id === account.id)
+    if (account.signedIn && old?.routeObservation && old.routeObservation.checkedAt >= (account.routeObservation?.checkedAt ?? 0)) {
+      account = { ...account, routeObservation: old.routeObservation }
+    }
     if (softFailed && old?.signedIn && account.signedIn && (old.windows.length || old.balance !== null)) {
       stale = true
       return {
@@ -451,9 +454,11 @@ export function taskMessage(value, mode, querying = false) {
     const kind = record.outcome?.kind
     const failed = querying && mode === 'checkin' && record.queryFailed === true
     const done = kind === 'claimed' || kind === 'already-claimed'
+    const evidence = mode === 'checkin' && ['pending', 'claimed'].includes(kind)
+      ? checkinEvidenceLabel(record.outcome?.pendingReason, kind) : null
     const label = failed && !done ? '状态读取失败'
-      : kind === 'claimed' || kind === 'completed' ? record.repeated ? '已完成' : '成功'
-        : Object.hasOwn(AUTOMATION_OUTCOME_LABELS, kind) ? AUTOMATION_OUTCOME_LABELS[kind] : '待确认'
+      : evidence ?? (kind === 'claimed' || kind === 'completed' ? record.repeated ? '已完成' : '成功'
+        : Object.hasOwn(AUTOMATION_OUTCOME_LABELS, kind) ? AUTOMATION_OUTCOME_LABELS[kind] : '待确认')
     counts.set(label, (counts.get(label) ?? 0) + 1)
   }
   const topic = mode === 'checkin' ? '签到' : mode === 'completeTasks' ? '任务' : '奖励'
@@ -490,13 +495,24 @@ export function claimMessage(value, provider) {
   if (!results.length) return '没有可领取的账号。'
   const count = kind => results.filter(r => r.outcome?.kind === kind).length
   let result = `领取结果：${count('claimed')} 个成功，${count('already-claimed')} 个已领，${count('inactive')} 个暂不可领，${count('failed')} 个失败。`
-  if (count('pending')) result += `${count('pending')} 个待确认。`
+  for (const reason of ['no-response', 'response-unconfirmed', undefined]) {
+    const pending = results.filter(r => r.outcome?.kind === 'pending' && checkinPendingReason(r.outcome?.pendingReason) === reason).length
+    if (pending) result += `${pending} 个${checkinEvidenceLabel(reason, 'pending')}。`
+  }
+  const creditUnconfirmed = results.filter(r => r.outcome?.kind === 'claimed' && r.outcome?.pendingReason === 'response-unconfirmed').length
+  if (creditUnconfirmed) result += `其中 ${creditUnconfirmed} 个积分未确认。`
   // 需要用户去官方客户端开通时给的具体入口：渠道自行声明，缺省是通用说法。
   if (results.some(r => r.outcome?.actionRequired)) {
     result += providerCaps(provider)?.claimActionHint ?? '每日额度开通入口：官方客户端。'
   }
   return result
 }
+export function checkinEvidenceLabel(reason, kind) {
+  if (reason === 'no-response') return '签到未收到结果'
+  if (reason === 'response-unconfirmed') return kind === 'claimed' ? '已签到 · 积分未确认' : '已收到回包 · 积分未确认'
+  return kind === 'pending' ? '签到结果未核实' : null
+}
+
 const CHECKIN_LABELS = {
   claimed: '已签到', 'already-claimed': '已签到', inactive: '签到活动未开启',
   ineligible: '签到条件未满足', failed: '签到失败', pending: '签到待确认',
@@ -511,7 +527,8 @@ export function checkinEntry(state, provider, accountId) {
   // 渠道可以覆盖通用签到文案（如 CodeArts 的签到入口在活动页，「未参会」与
   // 「查不到记录」是两件事）。覆盖优先，缺省回落到通用表。
   const overrides = providerCaps(provider)?.checkinLabels ?? {}
-  const label = (Object.hasOwn(overrides, kind) ? overrides[kind] : null)
+  const label = checkinEvidenceLabel(account?.pendingReason, kind)
+    ?? (Object.hasOwn(overrides, kind) ? overrides[kind] : null)
     ?? (Object.hasOwn(CHECKIN_LABELS, kind) ? CHECKIN_LABELS[kind] : null)
   if (!label) return null
   // 「额度增长即确认」时把本次到账量写进标签，文案主体仍是「已签到」。

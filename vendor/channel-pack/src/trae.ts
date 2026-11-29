@@ -654,8 +654,7 @@ export interface TraeRemoteModel {
    * 上下文窗口（`maxInputTokens`），取自 `context_window_tokens.dev`。
    *
    * ⚠️ 该字段用 `dev` 而非 `max`：真实条目形如 `{dev:200000, max:1000000}`，
-   * `max` 需开启 `display_config.max_mode` 才可用，而本插件不实现该开关。
-   * 采信 `max` 会让 DSH 以为有 1M 窗口、实际请求被上游拒。
+   * `max` 是独立模式的上限，只在该路由明确支持 Max 且有更宽窗口时使用。
    */
   contextWindow?: number
   /** 输出上限（`maxOutputTokens`），取自 `model_detail_list[].max_tokens`。 */
@@ -850,15 +849,13 @@ export function isTraeModelUsable(
   return true
 }
 
-/** 读取 `context_window_tokens.dev`（缺失时回退 `max`）。 */
+/** 读取常规窗口；Max 的窗口不能当成常规窗口兜底。 */
 function readContextWindowField(entry: Record<string, unknown>): number | undefined {
   const raw = entry.context_window_tokens ?? entry.ContextWindowTokens
   if (typeof raw !== 'object' || raw === null) return undefined
   const record = raw as Record<string, unknown>
   const value = readNumberField(record, 'dev')
     ?? readNumberField(record, 'Dev')
-    ?? readNumberField(record, 'max')
-    ?? readNumberField(record, 'Max')
   return value !== undefined && value > 0 ? Math.trunc(value) : undefined
 }
 
@@ -895,8 +892,9 @@ function readDetailMaxTokens(
   const details = raw.filter(
     (item): item is Record<string, unknown> => typeof item === 'object' && item !== null,
   )
-  const preferred = details.find((item) => readStringField(item, 'model_name').endsWith(preferredSuffix))
-  const chosen = preferred ?? details[0]
+  const nameOf = (item: Record<string, unknown>) => readStringField(item, 'model_name') || readStringField(item, 'ModelName')
+  const preferred = details.find(item => nameOf(item).endsWith(preferredSuffix))
+  const chosen = preferred ?? (preferredSuffix === '__dev' ? details.find(item => !nameOf(item).endsWith('__max')) : undefined)
   if (chosen === undefined) return undefined
   const value = readNumberField(chosen, 'max_tokens') ?? readNumberField(chosen, 'MaxTokens')
   return value !== undefined && value > 0 ? Math.trunc(value) : undefined
@@ -1525,7 +1523,8 @@ export function traeMaxModeFields(
   maxContext: number,
   outputMax?: number,
 ): Record<string, unknown> {
-  const context = maxContext > 0 ? maxContext : TRAE_MAX_CONTEXT_TOKENS
+  const context = maxContext > 1 ? maxContext : TRAE_MAX_CONTEXT_TOKENS
+  const output = Math.min(context - 1, outputMax !== undefined && outputMax > 0 ? outputMax : TRAE_MAX_OUTPUT_TOKENS)
   return {
     model_auto_selection: {
       strategy: 'max',
@@ -1535,8 +1534,8 @@ export function traeMaxModeFields(
     model_selection_strategy: 'max',
     mode_type: TRAE_MAX_MODE_TYPE,
     context_window_size: context,
-    prompt_max_tokens: TRAE_MAX_PROMPT_TOKENS,
-    max_tokens: outputMax !== undefined && outputMax > 0 ? outputMax : TRAE_MAX_OUTPUT_TOKENS,
+    prompt_max_tokens: Math.min(TRAE_MAX_PROMPT_TOKENS, context - output),
+    max_tokens: output,
   }
 }
 

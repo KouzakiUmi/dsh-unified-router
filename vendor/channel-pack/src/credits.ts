@@ -76,6 +76,7 @@ export interface CheckinStatus {
  * 不要在汇总层用猜测补 —— 那正是本缺陷的成因。
  */
 export interface ClaimOutcomeCommon {
+  pendingReason?: 'response-unconfirmed' | 'no-response'
   /** The flow ended in a preflight and never submitted a claim. */
   unsubmitted?: boolean
   /**
@@ -104,6 +105,7 @@ export type ClaimOutcome =
        */
       unit?: 'token' | 'credit'
     })
+  | (ClaimOutcomeCommon & { kind: 'pending'; message: string })
   | (ClaimOutcomeCommon & { kind: 'already-claimed'; message: string })
   | (ClaimOutcomeCommon & { kind: 'inactive'; message: string; actionRequired?: boolean })
   | (ClaimOutcomeCommon & { kind: 'failed'; code: number; message: string })

@@ -235,6 +235,7 @@ export async function claimTraeDailyCheckin(
   retryCount = 3,
 ): Promise<ClaimOutcome & { errorType?: string; cooldownSecs?: number }> {
   const uid = userId ?? credential.uid
+  if (!uid) return { kind: 'failed', code: -1, message: '缺少账号身份', unsubmitted: true }
   // 多次重试
   const doClaim = async (): Promise<{ ok: boolean; body?: Record<string, unknown>; httpStatus: number; message: string; code: number }> => {
     let lastError = { ok: false, httpStatus: 0, message: '', code: 0 }
@@ -258,6 +259,7 @@ export async function claimTraeDailyCheckin(
 
   const response = await doClaim()
   if (!response.ok) {
+    if (response.httpStatus === 0) return { kind: 'pending', pendingReason: 'no-response', message: '未收到签到结果' }
     return { kind: 'failed', code: -1, message: response.message, errorType: 'Unknown', cooldownSecs: 0 }
   }
 
@@ -289,10 +291,11 @@ export async function claimTraeDailyCheckin(
     // 与积分余额中「签到奖励」包的 `credits_limit:150` 完全吻合）。
     // 故领取成功后补查一次状态 —— 多一次往返，换取如实报告所得。
     const status = await fetchTraeCheckinStatus(credential, product, fetcher)
+    if (!status?.todayCheckedIn) return { kind: 'pending', pendingReason: 'response-unconfirmed', message: '收到签到回包，积分未确认' }
     return {
       kind: 'claimed',
-      credit: status?.dailyCredit ?? 0,
-      streakDays: status?.streakDays ?? 0,
+      credit: status?.todayCheckedIn ? status.dailyCredit ?? 0 : 0,
+      streakDays: status?.todayCheckedIn ? status.streakDays ?? 0 : 0,
       isStreakDay: false,
     }
   }

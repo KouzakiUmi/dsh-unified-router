@@ -1011,3 +1011,36 @@ test('Loomy 账号页有一键检测与重测异常，渠道页有「自动避�
     assert.match(treeNodes(rowItem).map(n => n.children?.join('')).join(' '), /当前按全局开启/)
   } finally { store.dispose(); react.dispose() }
 })
+
+test('签到保存未回包与回包后积分未确认，重启后不重放', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-checkin-evidence-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const ids = ['already', 'uncredited', 'unconfirmed', 'lost']
+  let submits = 0
+  const adapters = new Map([['codearts', {
+    list: async () => ids.map(id => ({ id, name: id })),
+    claim: async id => {
+      submits++
+      if (id === 'already') return { kind: 'already-claimed' }
+      if (id === 'uncredited') return { kind: 'claimed', credit: 0 }
+      if (id === 'unconfirmed') return { kind: 'pending', pendingReason: 'response-unconfirmed' }
+      throw new Error('offline')
+    },
+  }]])
+  const a = createDailyCheckin({ dir, adapters })
+  try { await a.claim('codearts', undefined) } finally { a.dispose() }
+  const b = createDailyCheckin({ dir, adapters })
+  try {
+    const status = (await b.status()).providers.codearts.accounts
+    const byId = Object.fromEntries(status.map(row => [row.accountId, row]))
+    assert.equal(byId.already.kind, 'already-claimed')
+    assert.equal(byId.already.pendingReason, undefined)
+    assert.equal(byId.uncredited.kind, 'claimed')
+    assert.equal(byId.uncredited.pendingReason, 'response-unconfirmed')
+    assert.equal(byId.unconfirmed.pendingReason, 'response-unconfirmed')
+    assert.equal(byId.lost.pendingReason, 'no-response')
+    const repeated = await b.claim('codearts', undefined)
+    assert.ok(repeated.every(row => row.repeated))
+    assert.equal(submits, 4)
+  } finally { b.dispose() }
+})

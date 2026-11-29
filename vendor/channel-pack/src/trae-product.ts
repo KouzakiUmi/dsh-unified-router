@@ -161,7 +161,7 @@ export interface TraeProduct {
    *
    * 默认开的原因（用户要求）：上下文应当用**最大的那一档**。开启后只有远端
    * `display_config.max_mode === true` 的模型才会走 1M —— 未标记的模型即便
-   * 开关为开也仍走常规 `dev`(200K)，见 `TraeAdapter.maxModeFor`，所以开启
+   * 开关为开也仍走常规 `dev`(200K)，见 `TraeAdapter.maxModeContextFor`，所以开启
    * 不会让任何模型失败。
    *
    * ⚠️ Max 会话向 1M 窗口里塞入远超常规的上下文，**计费倍率与常规会话不同**

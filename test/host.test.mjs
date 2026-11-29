@@ -724,7 +724,8 @@ test('自动签到共用逐账号持久记录，手动并发和重启都不会�
     await nextHost.tick()
     assert.deepEqual(calls, ['first', 'second'])
     const status = (await nextHost.status()).providers.raccoon
-    assert.deepEqual(Object.fromEntries(status.accounts.map(row => [row.accountId, row.kind])), { first: 'claimed', second: 'failed' })
+    assert.deepEqual(Object.fromEntries(status.accounts.map(row => [row.accountId, row.kind])), { first: 'claimed', second: 'pending' })
+    assert.equal(status.accounts.find(row => row.accountId === 'second').pendingReason, 'no-response')
     assert.doesNotMatch(JSON.stringify(status), /private response/)
   } finally { resume({ kind: 'failed' }); first.dispose(); nextHost.dispose() }
 })
@@ -801,7 +802,7 @@ test('只读预检暂不可领时隔一段时间重查，提交成功后停止',
     await checkin.tick()
     await checkin.tick()
     assert.equal(calls, 2)
-    assert.deepEqual((await checkin.status()).providers.qodercn.accounts, [{ accountId: 'account', kind: 'claimed', retryable: false }])
+    assert.deepEqual((await checkin.status()).providers.qodercn.accounts, [{ accountId: 'account', kind: 'claimed', pendingReason: 'response-unconfirmed', retryable: false }])
   } finally { checkin.dispose() }
 })
 

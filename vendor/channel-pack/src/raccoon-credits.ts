@@ -49,6 +49,7 @@ interface Envelope {
   code: number
   message: string
   data: Record<string, unknown> | undefined
+  receivedResponse?: boolean
 }
 
 /** 解析信封；`code === 0` 为成功。 */
@@ -86,6 +87,7 @@ async function requestJson(
   signal?: AbortSignal,
 ): Promise<Envelope> {
   const timeout = AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)
+  let receivedResponse = false
   try {
     const response = await fetcher(url, {
       method: init.method,
@@ -96,6 +98,7 @@ async function requestJson(
       ...init.body === undefined ? {} : { body: init.body },
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
+    receivedResponse = true
     const parsed: unknown = await response.json()
     return parseEnvelope(parsed, response.status)
   } catch (error) {
@@ -103,7 +106,7 @@ async function requestJson(
       ok: false,
       code: -1,
       message: error instanceof Error ? error.message : String(error),
-      data: undefined,
+      data: undefined, receivedResponse,
     }
   }
 }
@@ -284,8 +287,7 @@ async function readBills(
  *
  * ## 读不到账单时
  *
- * 返回 `already-claimed` 而非编造金额：服务端已幂等，明天照常再跑不会漏领；
- * 编一个数字反而会让用户以为拿到了没拿到的积分。
+ * 没有明确旧账或新增账单时只报告领取未核实，不从零增量推断已经签到。
  */
 export async function checkInRaccoon(
   product: RaccoonProduct,
@@ -309,6 +311,8 @@ export async function checkInRaccoon(
     fetcher,
   )
   if (!trigger.ok) {
+    if (beforeKeys?.size) return { kind: 'already-claimed', message: '今日已签到' }
+    if (trigger.code === -1) return { kind: 'pending', pendingReason: trigger.receivedResponse ? 'response-unconfirmed' : 'no-response', message: '此次签到未能核实' }
     return {
       kind: 'failed',
       code: trigger.code,
@@ -316,10 +320,10 @@ export async function checkInRaccoon(
     }
   }
 
-  const unsettled = { kind: 'already-claimed' as const, message: '已触发今日签到（账单未取到，金额未确认）' }
+  const unsettled = { kind: 'pending', pendingReason: 'response-unconfirmed', message: '已收到回包，积分未确认' } as const
   if (beforeKeys === null) return unsettled
   const after = await readBills(product, credential, fetcher)
-  if (after === null) return unsettled
+  if (after === null) return beforeKeys.size ? { kind: 'already-claimed', message: '今日已签到' } : unsettled
 
   let credit = 0
   const names: string[] = []
@@ -341,7 +345,7 @@ export async function checkInRaccoon(
       ...(names.length > 0 ? { delayedMessage: names.join(' + ') } : {}),
     }
   }
-  return { kind: 'already-claimed', message: '今日已签到' }
+  return beforeKeys.size ? { kind: 'already-claimed', message: '今日已签到' } : unsettled
 }
 
 /**

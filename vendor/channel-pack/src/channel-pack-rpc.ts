@@ -286,6 +286,8 @@ export function computeClaimSummary(outcomes: readonly ClaimOutcome[]): RpcCredi
       case 'inactive':
         summary.inactive += 1
         break
+      case 'pending':
+        break
       case 'failed':
         summary.failed += 1
         break
@@ -1462,7 +1464,7 @@ function registerChannelPackEndpoints(
           ok: true,
           value: outcome.kind === 'claimed'
             ? { outcome: 'claimed', credit: outcome.credit, message: outcome.delayedMessage ?? '' }
-            : { outcome: outcome.kind === 'already-claimed' ? 'done' : outcome.kind, message: outcome.message },
+            : { outcome: outcome.kind === 'already-claimed' ? 'done' : outcome.kind, message: outcome.message, ...outcome.pendingReason ? { pendingReason: outcome.pendingReason } : {} },
         }
       }
 
