@@ -129,7 +129,7 @@
 - **端点**：OpenAI 兼容 `https://qianfan.baidubce.com/v2/tokenplan/personal`（`POST /v2/tokenplan/personal/chat/completions`），专属 API Key Bearer 鉴权。
 - **模型目录来源**：`GET /v2/tokenplan/personal/models`（真实 Key 实测返回 12 条，仅 `id`/`object`/`owned_by`），过滤 `*-ocr*` 非聊天模型，空表回落官方兜底清单。
 - **模型**：`ernie-5.5-flash-preview`、`ernie-light-dt-1.0`、`deepseek-v4.1-flash-1017`、`deepseek-v4.1-flash`、`deepseek-v4-pro`、`deepseek-v4-pro-0813`、`deepseek-v4-flash-0731`、`glm-5.3`、`glm-5.3-flash`、`glm-5.2`、`glm-5.1` 及控制台路由别名 `qianfan-code-latest`。
-- **思考档位**：`thinking: { type: 'enabled' | 'disabled' }`；DeepSeek V4 系列与 `ernie-light-dt-1.0` 另支持 `reasoning_effort`；`ernie-5.5-flash-preview` / `glm-5.3` / `glm-5.3-flash` 仅支持开启不支持关闭。
+- **思考档位**：`thinking: { type: 'enabled' | 'disabled' }`；DeepSeek V4 系列与 `ernie-light-dt-1.0` 另支持 `reasoning_effort`；`ernie-5.5-flash-preview` 支持 `low` / `medium` / `high`（默认 `high`），与 `glm-5.3` / `glm-5.3-flash` 一样不提供关闭档。
 - **额度 / 用量**：专属 API Key 无公开余额端点；浏览器登录 `https://console.bce.baidu.com/qianfan/resource/token-plan`（或粘贴 Cookie，存 `UNIFIED_ROUTER_QIANFAN_CONSOLE`）调 `GET /api/qianfan/charge/tokenPlanPersonal/resource`，按 `billingMode` 投影为月度积分（`monthly-credits`）或月度 Token（`monthly-tokens`）。
 - **限流 / 耗尽**：`429 token_plan_person_rate_limit_exceeded` 记 RPM 限速；`429 token_quota_exceeded` / `quota_exceeded` 为月度额度耗尽，不记短时限速。
 

@@ -469,7 +469,7 @@ test('千帆 Token Plan：静态字段、目录解析、思考参数方言与限
   assert.equal(parsed[0].context, 1_000_000)
   assert.equal(parsed[1].attachment, true)
   assert.equal(parsed[2].attachment, false)
-  // 思考方言：DeepSeek V4 带 reasoning_effort，GLM-5.2 两态 thinking，ERNIE-5.5 仅开启。
+  // 思考方言：DeepSeek V4 带 reasoning_effort，GLM-5.2 两态 thinking，GLM-5.3 仅支持开启。
   const ds = qianfan.fallback.find(r => r.id === 'deepseek-v4-pro')
   assert.deepEqual(qianfan.effortBody('off', ds), { thinking: { type: 'disabled' } })
   assert.deepEqual(qianfan.effortBody('max', ds), { thinking: { type: 'enabled' }, reasoning_effort: 'max' })

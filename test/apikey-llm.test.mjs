@@ -8,6 +8,7 @@ import {
   toModelDescriptor,
 } from '../lib/apikey-llm.js'
 import { PLAN_EFFORTS } from '../lib/sensenova-params.js'
+import { apikeyProvider } from '../lib/apikey-providers.js'
 
 const CHAT_URL = 'https://api.agnes-ai.cn/v1/chat/completions'
 
@@ -157,6 +158,33 @@ test('createApiKeyFetch 合并 spec.effortBody 返回对象到请求体', async 
   assert.deepEqual(JSON.parse(seenBody), {
     model: 'agnes-3.0-flash', temperature: 0.5, reasoning_effort: 'low',
   })
+})
+
+test('千帆 Flash 的目录与旧缓存都提供低中高档位，且实际请求带上所选档位', async () => {
+  const spec = apikeyProvider('qianfan')
+  const id = 'ernie-5.5-flash-preview'
+  const [fresh] = spec.catalog.parse({ data: [{ id }] })
+  const cached = spec.catalog.restore?.({ ...fresh, efforts: ['high'] }) ?? { ...fresh, efforts: ['high'] }
+  for (const row of [fresh, cached, spec.fallback.find(model => model.id === id)]) {
+    assert.deepEqual(row.efforts, ['low', 'medium', 'high'])
+    assert.equal(row.defaultEffort, 'high')
+    const { thinkingLevelMap } = toModelDescriptor(row, spec.id, spec.baseUrl)
+    const sent = []
+    const { run } = fetchFor(spec, { rows: [row], upstream: async (_, init) => {
+      sent.push(JSON.parse(init.body))
+      return new Response('{}')
+    } })
+    for (const effort of row.efforts) {
+      assert.equal(thinkingLevelMap[effort], effort)
+      await run(spec.endpoint + spec.chatPath, { body: JSON.stringify({ model: id, max_tokens: 16384 }) },
+        { model: id, reasoningEffort: effort })
+    }
+    assert.equal(thinkingLevelMap.off, null)
+    assert.equal(spec.effortBody('off', row), undefined)
+    assert.deepEqual(sent, row.efforts.map(effort => ({
+      model: id, max_tokens: 16384, thinking: { type: 'enabled' }, reasoning_effort: effort,
+    })))
+  }
 })
 
 test('createApiKeyFetch：effortBody 返回 undefined / 无 effort / 非 JSON 体时原样放行', async () => {
