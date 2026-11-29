@@ -160,13 +160,13 @@ test('createApiKeyFetch 合并 spec.effortBody 返回对象到请求体', async 
   })
 })
 
-test('千帆 Flash 的目录与旧缓存都提供低中高档位，且实际请求带上所选档位', async () => {
+test('千帆 Flash 的目录与旧缓存都提供关闭及低中高档位，且实际请求带上所选档位', async () => {
   const spec = apikeyProvider('qianfan')
   const id = 'ernie-5.5-flash-preview'
   const [fresh] = spec.catalog.parse({ data: [{ id }] })
   const cached = spec.catalog.restore?.({ ...fresh, efforts: ['high'] }) ?? { ...fresh, efforts: ['high'] }
   for (const row of [fresh, cached, spec.fallback.find(model => model.id === id)]) {
-    assert.deepEqual(row.efforts, ['low', 'medium', 'high'])
+    assert.deepEqual(row.efforts, ['off', 'low', 'medium', 'high'])
     assert.equal(row.defaultEffort, 'high')
     const { thinkingLevelMap } = toModelDescriptor(row, spec.id, spec.baseUrl)
     const sent = []
@@ -179,12 +179,35 @@ test('千帆 Flash 的目录与旧缓存都提供低中高档位，且实际请�
       await run(spec.endpoint + spec.chatPath, { body: JSON.stringify({ model: id, max_tokens: 16384 }) },
         { model: id, reasoningEffort: effort })
     }
-    assert.equal(thinkingLevelMap.off, null)
-    assert.equal(spec.effortBody('off', row), undefined)
     assert.deepEqual(sent, row.efforts.map(effort => ({
-      model: id, max_tokens: 16384, thinking: { type: 'enabled' }, reasoning_effort: effort,
+      model: id, max_tokens: 16384,
+      ...effort === 'off' ? { thinking: { type: 'disabled' } } : { thinking: { type: 'enabled' }, reasoning_effort: effort },
     })))
   }
+})
+
+test('千帆所有已知模型的发包只保留协议支持的档位，并封顶超限输出', async () => {
+  const spec = apikeyProvider('qianfan')
+  const wire = []
+  const { run } = fetchFor(spec, { rows: spec.fallback, upstream: async (_, init) => {
+    wire.push(JSON.parse(init.body))
+    return new Response('{}')
+  } })
+  for (const row of spec.fallback) {
+    const descriptor = toModelDescriptor(row, spec.id, spec.baseUrl)
+    assert.equal(descriptor.compat.supportsReasoningEffort, false)
+    for (const effort of row.efforts) {
+      await run(spec.endpoint + spec.chatPath, { body: JSON.stringify({ model: row.id, max_tokens: 2_000_000, reasoning_effort: 'generic' }) },
+        { model: row.id, reasoningEffort: effort })
+      const body = wire.pop()
+      assert.equal(body.max_tokens, row.output || 2_000_000)
+      assert.equal(body.thinking.type, effort === 'off' ? 'disabled' : 'enabled')
+      assert.equal(body.reasoning_effort, effort === 'off' || /^(glm-|qianfan-code)/.test(row.id) ? undefined : effort)
+    }
+  }
+  const id = 'ernie-5.5-flash-preview'
+  await run(spec.endpoint + spec.chatPath, { body: JSON.stringify({ model: id, reasoning_effort: 'off' }) })
+  assert.deepEqual(wire.pop(), { model: id }, '即使未收到宿主档位，也不能漏出通用字段')
 })
 
 test('createApiKeyFetch：effortBody 返回 undefined / 无 effort / 非 JSON 体时原样放行', async () => {

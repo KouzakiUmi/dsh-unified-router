@@ -39,6 +39,24 @@ async function fixture() {
 }
 const getter = rows => () => rows
 
+test('千帆默认输出与规格上限分开，已有超限覆盖被收敛，新超限覆盖被拒绝', async () => {
+  const f = await fixture()
+  try {
+    const rows = [row('flash', { context: 1_000_000, output: 1_000_000, defaultOutput: 65_536 }), row('glm', { context: 198_000, output: 131_072 })]
+    const fresh = f.create(f.file, 'qianfan')
+    assert.equal((await fresh.list(rows))[0].maxOutputLength, 65_536)
+    const set = (settings, modelId, params) => settings.change('apikey.setModelParams', { modelId, params }, getter(rows))
+    assert.equal((await set(fresh, 'flash', { maxTokens: 131_072 }))[0].maxOutputLength, 131_072)
+    await assert.rejects(set(fresh, 'glm', { maxTokens: 160_000 }), /输出上限超出/)
+    await assert.rejects(set(fresh, 'glm', { contextWindow: 300_000 }), /上下文窗口超出/)
+    await writeFile(f.file, JSON.stringify({ params: { glm: { contextWindow: 300_000, maxTokens: 160_000 } } }))
+    const [, glm] = await f.create(f.file, 'qianfan').list(rows)
+    assert.equal(glm.contextWindow, 198_000)
+    assert.equal(glm.maxOutputLength, 131_072)
+    assert.equal((await f.saved()).params.glm.maxTokens, 160_000, '不改写旧配置')
+  } finally { await f.cleanup() }
+})
+
 test('APIKEY_MODEL_WRITES 导出三个写方法名', () => {
   assert.deepEqual(APIKEY_MODEL_WRITES, ['apikey.setModelEnabled', 'apikey.setModelParams', 'apikey.resetModels'])
 })
