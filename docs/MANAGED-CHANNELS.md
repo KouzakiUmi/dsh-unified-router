@@ -46,8 +46,9 @@
 
 ## 4. Loomy 路由检测
 
-- 在「账号与额度」展开账号「管理」，可选「检测路由」。检测分三步：① 只读拉目录（会话失效、限流、目录缺参考型号 `deepseek-v4.1-flash` 直接定论）；② 发一条 `max_tokens=1` 的最小探测请求（按官方客户端形态带齐 `traceparent`/`ChatId`/`MsgId`/`X-Session-Affinity`/官方 UA/`$comment`，只为让上游在积分台账留下真实出站模型，**不读回复内容**）；③ 读 `/points/records?pageNo=1&pageSize=10&recordType=all`，取最新一条带 `modelName` 的扣费记录与请求模型族比对：同族判「目录可读」，异族判「上游改路由或限制调用」，本次请求未落账则判「路由待核实」。
-- **判据只认台账 `modelName`**：上游把请求静默降级到 `spark-x2.6-low` 时响应体照旧谎报请求的模型名，模型回显与旧积分流水都不能作为账号恢复的证据。台账时间早于本次探测开始即视为未落账，不拿旧记录顶替。
+- 在「账号与额度」展开账号「管理」，可选「检测路由」。检测分四步：① 只读拉目录（会话失效、限流、目录缺参考型号 `deepseek-v4.1-flash` 直接定论）；② **零积分会话探针** `GET /user/identity`（实测前后 `availableBalance` 分文未动、45–134ms），会话已失效的账号在这里就定论，**不再花积分**发付费探测；③ 发一条 `max_tokens=1` 的最小探测请求，**同时铸一个独立 `TurnId` 随请求发出**（只为让上游把真实出站模型连同这个 turnId 落账，**不读回复内容**）；④ 用该 `TurnId` 调 `GET /points/by-turn?turnId=`，把回执的 `modelName` 与请求模型族比对：同族判「路由正常」，异族判「上游改路由或限制调用」，未落账则判「路由待核实」。一次成功检测共扣 **1 积分**（仅第③步）。
+- **判据只认台账的 `modelName`**：上游把请求静默降级到 `spark-x2.6-low` 时响应体照旧谎报请求的模型名，模型回显不能作为账号恢复的证据。**但台账要用「按 turnId 精确回溯」的那条**：`/points/records` 是分页副本，实测探测后 10 分钟仍看不到该笔记录，且 `pageSize=10` 这一格会命中上游边缘缓存页（返回几小时前的整页）。`by-turn` 才是权威；`/points/records` 只在 `by-turn` 拿不到结论时兜底，并须按秒级 `createdAt` 与该笔的时间下限比较（毫秒 `since` 直接比会把刚落账判成未落账）。
+- **代理请求形态以本机客户端源码为准**（`resources/app.asar.unpacked/electron/`，0.9.39）：chat 同时发 `Authorization: Bearer` 与 `token`（session 模式客户端就是两个都发）、`Accept: application/json`、UA 是内嵌 opencode(Bun) 那一串（不是账号网关的 `Loomy|Desktop|Electron|macOS`）、`ChatId`/`MsgId`/`TurnId` **每请求新建**且 `TurnId` 与 `MsgId` 同值、**不发 `X-Session-Affinity`**（那个头属于账号网关）。业务端点（`/models`、`/points/*`）只发 `token`（`/models` 另带 `Accept` + `Content-Type`），**不发 `Authorization` 与 UA**。「会话级固定 ChatId + 每请求新 MsgId」会被上游判成同一对话并发/重放。
 - 暂缓期内（正常推理发现异族模型后 3 天）不发探测；期满后的检测才发一次最小探测重新取证。最小探测会消耗该账号少量积分。
 - **手动检测是显式动作**：`managed.routeCheck` 带 `force`，跳过暂缓直接重新取证；判受限时把结论落进暂缓标记（否则「界面显示受限、选号照旧挑它」），判通过时清掉标记，账号立刻回到自动选号。
 - **一键检测与进度**：设置页账号列表上方工具条有「检测全部 / 重测异常 N / 停止检测」，客户端逐个串行调用 `managed.routeCheck` 并逐账号发布进度（独立 pending 域 `route:<provider>`，不拉整页 loading）。

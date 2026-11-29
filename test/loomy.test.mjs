@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createManagedChannelManager } from '../lib/managed-channel.js'
 import { loomySpec, parseLoomyModels, __testing } from '../lib/managed-providers/loomy.js'
-import { ledgerModelFamily, modelFamilyOf, pickRouteRecord } from '../lib/managed-providers/loomy-route.js'
+import {
+  ledgerModelFamily, modelFamilyOf, pickRouteRecord, ledgerSinceFloor, servedModelFromTurn, pointsConsumedOf,
+} from '../lib/managed-providers/loomy-route.js'
 import { publicResult } from '../lib/web-host.js'
 
 const report = data => Response.json({ code: '000000', data })
@@ -53,14 +55,40 @@ test('Loomy 路由判定只认台账模型族，响应回显与旧记录都不�
     { modelName: 'deepseek-v4-flash-1017', createdAt: since + 2_000 },
   ], since), 'deepseek-v4-flash-1017')
   // 最新记录早于探测开始 → 本次请求没落账，不能拿旧记录当证据。
-  assert.equal(pickRouteRecord([{ modelName: 'spark-x2.6-low', createdAt: since - 500 }], since), null)
-  // 秒级时间戳（上游另一种形状）归一后同样比较：早于探测开始 → 不算证据。
-  assert.equal(pickRouteRecord([{ modelName: 'spark-x2.6-low', createdAt: 1_799_999_000 }], since), null)
+  assert.equal(pickRouteRecord([{ modelName: 'spark-x2.6-low', createdAt: Math.floor(since / 1000) - 60 }], since), null)
+  // 秒级时间戳归一后比较：早于探测开始（同一秒内也不算，留了 1s 容差）→ 不算证据。
+  assert.equal(pickRouteRecord([{ modelName: 'spark-x2.6-low', createdAt: Math.floor(since / 1000) - 5 }], since), null)
   // 归一后不早于探测开始 → 算本次落账。
   assert.equal(pickRouteRecord([{ modelName: 'deepseek-v4-flash-1017', createdAt: 1_800_000_000 }], since), 'deepseek-v4-flash-1017')
   // 时间不可解析时退回按上游顺序取第一条。
   assert.equal(pickRouteRecord([{ modelName: 'glm-5.3-flash' }], since), null)
   assert.equal(pickRouteRecord([], since), null)
+})
+
+test('Loomy 台账时间：毫秒 since 与秒级 createdAt 的比较不能把刚落账判成未落账', () => {
+  // 回归：线上实测 `createdAt` 是 epoch 秒（如 1795885490），而探测侧拿到的是毫秒。
+  // 直接 `at >= since` 会让归一后的秒级整点**永远小于**毫秒尾数 → 检测恒为 unknown。
+  const sinceMs = 1_795_987_400_651
+  assert.equal(ledgerSinceFloor(sinceMs), Math.floor(sinceMs / 1000) * 1000 - 1000)
+  // 同一秒内落账：必须被认成「本次」。
+  assert.equal(pickRouteRecord([
+    { modelName: 'spark-x2.6-low', createdAt: Math.floor(sinceMs / 1000) },
+  ], sinceMs), 'spark-x2.6-low')
+  // 明显更早的旧记录：仍然不算证据。
+  assert.equal(pickRouteRecord([
+    { modelName: 'deepseek-v4-flash-1017', createdAt: Math.floor(sinceMs / 1000) - 3600 },
+  ], sinceMs), null)
+})
+
+test('Loomy by-turn 回执解析：只认 found:true 且 modelName 非空', () => {
+  assert.equal(servedModelFromTurn({ data: { found: true, modelName: 'spark-x2.6-low' } }), 'spark-x2.6-low')
+  assert.equal(servedModelFromTurn({ data: { found: false, modelName: 'x' } }), undefined)
+  assert.equal(servedModelFromTurn({ data: { found: true, modelName: '   ' } }), undefined)
+  assert.equal(servedModelFromTurn({ code: '100001' }), undefined)
+  assert.equal(servedModelFromTurn(null), undefined)
+  assert.equal(pointsConsumedOf({ data: { points_consumed: 1 } }), 1)
+  assert.equal(pointsConsumedOf({ data: { points_consumed: 0 } }), 0)
+  assert.equal(pointsConsumedOf({}), undefined)
 })
 
 test('Loomy 后台目录同步选择器，空目录持久化且不会复活历史模型', async t => {
@@ -112,19 +140,34 @@ test('Loomy 账号显式导入旧引用，提供方默认关闭，检测路由�
   const calls = []
   const probes = []
   let listing = () => report(models)
-  // 台账时间必须落在本次探测之后，否则视为「本次请求没落账」。
-  let usage = () => report({ balance: 30, dailyBalance: 70, list: [{ modelName: 'deepseek-v4-flash-1017', createdAt: Date.now() }] })
+  // 权威判据：`by-turn` 按本次探测的 turnId 回捞实际服务模型。
+  let served = () => 'deepseek-v4-flash-1017'
+  // 让 by-turn 直接返回一个异常响应（模拟限流 / 会话失效）。
+  let bypass = null
+  // 台账兜底（by-turn 无结论时才读）。
+  let usage = () => report({ balance: 30, dailyBalance: 70, list: [] })
+  // 零积分会话探针（`/user/identity`）。
+  let identity = () => report({ isInternal: false, currentTeamId: '', teams: [] })
   const manager = createManagedChannelManager(host, loomySpec, { fetch: async (input, init) => {
     assert.equal(init.redirect, 'error')
-    const route = new URL(input).pathname
-    calls.push(route)
+    const url = new URL(input)
+    const route = url.pathname
+    calls.push(url.pathname + url.search)
     if (route.endsWith('/chat/completions')) {
       probes.push({ body: JSON.parse(init.body), headers: init.headers })
       return sse({ model: 'DeepSeek-V4.1-Flash', choices: [] })
     }
-    // 业务端点（目录 / 积分）用 token 双头 + 官方 UA。
+    // 零积分会话探针：客户端口径同样只发 token。
+    if (route.endsWith('/user/identity')) return identity()
+    // 业务端点按客户端口径：只发 token，不发 Authorization / UA。
     assert.equal(init.headers.token, 'fixture-loomy')
-    assert.equal(init.headers.Authorization, 'Bearer fixture-loomy')
+    assert.equal(init.headers.Authorization, undefined)
+    assert.equal(init.headers['User-Agent'], undefined)
+    if (route.endsWith('/points/by-turn')) {
+      if (bypass) return bypass()
+      assert.ok(url.searchParams.get('turnId'), 'by-turn 必须带本次探测的 turnId')
+      return report({ found: true, modelName: served(), points_consumed: 1 })
+    }
     return route.endsWith('/models') ? listing() : usage()
   } })
   t.after(() => manager.dispose())
@@ -138,7 +181,10 @@ test('Loomy 账号显式导入旧引用，提供方默认关闭，检测路由�
   calls.length = 0
   const check = async () => (await invoke('routeCheck', { accountId })).routeObservation.status
   assert.equal(await check(), 'ready')
-  assert.deepEqual(calls, ['/api/v1/models', '/api/v1/chat/completions', '/api/v1/points/records'])
+  // 目录 → 零积分会话探针 → 最小探测 → by-turn（不再赌 `points/records` 的副本新鲜度）。
+  const probeTurn = probes.at(-1).headers.get('turnid')
+  assert.deepEqual(calls, ['/api/v1/models', '/api/v1/user/identity', '/api/v1/chat/completions',
+    `/api/v1/points/by-turn?turnId=${probeTurn}`])
   // 探测是最小请求：max_tokens=1，且按官方客户端形态带齐防风控头。
   const probe = probes.at(-1)
   // 出站 id 用目录里的原样大小写，不用小写常量。
@@ -146,21 +192,32 @@ test('Loomy 账号显式导入旧引用，提供方默认关闭，检测路由�
   assert.equal(probe.body.max_tokens, 1)
   assert.equal(probe.headers.get('loomy-version'), '0.9.39')
   assert.match(probe.headers.get('traceparent'), /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+  assert.equal(probe.headers.get('x-session-affinity'), null, 'chat 不发 X-Session-Affinity')
   const snapshot = publicResult('managed.snapshot', await invoke('snapshot'))
   assert.equal(snapshot.accounts[0].balance, 100)
   assert.equal(snapshot.accounts[0].routeObservation.status, 'ready')
   const beforeDelayed = probes.length
-  let ledgerReads = 0
-  usage = () => report({ balance: 30, dailyBalance: 70, list: ++ledgerReads === 1 ? []
-    : [{ modelName: 'deepseek-v4-flash-1017', createdAt: Date.now() }] })
+  // by-turn 立刻给出结论时，不再补查台账、也不重复扣点探测。
+  // （额度读取自己会打 `points/records?pageSize=1`，所以只统计本轮检测新增的调用。）
+  const callsBeforeCheck = calls.length
   assert.equal(await check(), 'ready')
-  assert.equal(ledgerReads, 2)
-  assert.equal(probes.length - beforeDelayed, 1, '台账延迟只补查台账，不重复扣点探测')
+  assert.equal(calls.slice(callsBeforeCheck).filter(path => path.startsWith('/api/v1/points/records')).length, 0,
+    'by-turn 命中时不该再读台账副本')
+  assert.equal(probes.length - beforeDelayed, 1, 'by-turn 命中时不重复扣点探测')
   assert.doesNotMatch(JSON.stringify(snapshot), /fixture-loomy|spark-x2\.6-low|LOOMY_ACCOUNT_AABBCC/)
-  // 台账记的是 spark 族 → 判受限（响应回显谎报模型名，不能作为判据）。
+  // 会话探针报失效 → 直接定论，**不花积分**发最小探测。
+  {
+    const before = probes.length
+    identity = () => Response.json({ code: '100002', desc: '登录已失效' })
+    assert.equal(await check(), 'expired')
+    assert.equal(probes.length, before, '会话已失效时不得再发付费探测')
+    identity = () => report({ isInternal: false, currentTeamId: '', teams: [] })
+  }
+  // 实际服务是 spark 族 → 判受限（响应回显谎报请求的模型名，不能作为判据）。
   listing = () => report(models)
-  usage = () => report({ balance: 30, dailyBalance: 70, list: [{ modelName: 'spark-x2.6-low', createdAt: Date.now() }] })
+  served = () => 'spark-x2.6-low'
   assert.equal(await check(), 'restricted')
+  served = () => 'deepseek-v4-flash-1017'
   listing = () => report(models.slice(1))
   assert.equal(await check(), 'catalog-missing')
   listing = () => new Response('forbidden', { status: 403 })
@@ -169,8 +226,13 @@ test('Loomy 账号显式导入旧引用，提供方默认关闭，检测路由�
   usage = () => Response.json({ code: '020002' })
   assert.equal(await check(), 'expired')
   listing = () => report(models)
-  usage = () => new Response(null, { status: 429 })
+  usage = () => report({ balance: 30, dailyBalance: 70, list: [] })
+  // by-turn 自己 429 → 判限流（此时不落到台账兜底）。
+  served = null
+  bypass = () => new Response(null, { status: 429 })
   assert.equal(await check(), 'rate-limited')
+  served = () => 'deepseek-v4-flash-1017'
+  bypass = null
   const aborted = AbortSignal.abort()
   await assert.rejects(manager.call('managed.routeCheck', { provider: 'loomy', accountId }, aborted), { name: 'AbortError' })
 })
@@ -248,22 +310,29 @@ test('Loomy 推理请求按官方客户端形态构建（防风控）', () => {
   assert.equal(__testing.privateEffortFor('minimal'), 'low')
   assert.equal(__testing.privateEffortFor('max'), 'xhigh')
 
-  const h1 = __testing.chatHeaders({ access_token: 'sess' }, 'session-1')
-  const h2 = __testing.chatHeaders({ access_token: 'sess' }, 'session-1')
+  const h1 = __testing.chatHeaders({ access_token: 'sess' })
+  const h2 = __testing.chatHeaders({ access_token: 'sess' })
   assert.match(h1.get('traceparent'), /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
   assert.notEqual(h1.get('traceparent'), h2.get('traceparent'), 'traceparent 每次请求都要新生成')
-  assert.equal(h1.get('chatid'), h2.get('chatid'), '同一会话 ChatId 稳定')
+  // 客户端每轮 requestContext 都新铸 ChatId（`chat-<uuid>`），不是按账号固定的值。
+  assert.notEqual(h1.get('chatid'), h2.get('chatid'), 'ChatId 每请求新建')
+  assert.match(h1.get('chatid'), /^chat-[0-9a-f-]{36}$/)
   assert.equal(h1.get('msgid'), h1.get('turnid'))
   assert.notEqual(h1.get('msgid'), h2.get('msgid'))
-  assert.equal(h1.get('x-session-affinity'), h2.get('x-session-affinity'))
-  assert.match(h1.get('x-session-affinity'), /^ses_[A-Za-z0-9]+$/)
+  // 客户端 chat 链路不发 X-Session-Affinity（那个头属于账号网关）。
+  assert.equal(h1.get('x-session-affinity'), null)
   assert.equal(h1.get('authorization'), 'Bearer sess')
   assert.equal(h1.get('token'), 'sess')
-  assert.equal(h1.get('user-agent'), 'Loomy|Desktop|Electron|macOS')
+  // chat 的 UA 是内嵌 opencode(Bun) 运行时那一串，不是账号网关的 Electron UA。
+  assert.equal(h1.get('user-agent'), 'opencode/1.14.22 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.13')
   assert.equal(h1.get('loomy-version'), '0.9.39')
   assert.equal(h1.get('x-loomy-request-purpose'), 'chat.message')
   assert.equal(h1.get('invokeorigin'), 'user')
   assert.equal(h1.get('accept'), 'application/json')
+
+  // 路由检测要拿 TurnId 回查 by-turn，允许调用方指定。
+  const pinned = __testing.chatHeaders({ access_token: 'sess' }, { turnId: 'turn-known' })
+  assert.equal(pinned.get('turnid'), 'turn-known')
 })
 
 test('Loomy 微信扫码登录：本地页面轮询拿到 code 后返回 14 天凭据', async () => {
@@ -372,8 +441,10 @@ test('Loomy 粘贴凭据需通过上游校验，失效凭据被拒绝', async ()
   assert.equal(valid.uid, 'u1')
   assert.equal(valid.name, '测试')
   assert.equal(seenHeaders.token, 'good')
-  assert.equal(seenHeaders.Authorization, 'Bearer good')
-  assert.equal(seenHeaders['User-Agent'], 'Loomy|Desktop|Electron|macOS')
+  // 目录请求按客户端 `authMode: 'token'`：只发 token，不发 Authorization / UA。
+  assert.equal(seenHeaders.Authorization, undefined)
+  assert.equal(seenHeaders['User-Agent'], undefined)
+  assert.equal(seenHeaders.Accept, 'application/json')
 })
 
 test('Loomy 会话过期后不再请求上游并标记需重新登录', async () => {
