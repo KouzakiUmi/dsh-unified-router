@@ -423,14 +423,14 @@ const INERT_AUTH = {
 * @param {object} inner - the `PiAiAdapter` to wrap.
 * @returns {object} the wrapped adapter.
 */
-function withReclassifiedStream(inner, wrapStream = source => source, modelEfforts) {
+function withReclassifiedStream(inner, wrapStream = source => source, modelEfforts, normalizeEffort) {
 	const run = (stream, options) => {
 		// An absent selection inherits the model's default, not an empty string or "off".
 		// Keep nonempty explicit values intact so the peer can reject unsupported selections.
-		const selected = options.reasoningEffort;
+		const selected = normalizeEffort ? normalizeEffort(options.model, options.reasoningEffort) : options.reasoningEffort;
 		const omitted = selected == null || typeof selected === "string" && selected.trim() === "";
 		const fallback = omitted ? modelEfforts.get(options.model) : void 0;
-		let request = options;
+		let request = selected === options.reasoningEffort ? options : { ...options, reasoningEffort: selected };
 		if (omitted && (selected !== void 0 || fallback !== void 0)) {
 			const { reasoningEffort, ...rest } = options;
 			request = fallback === void 0 ? rest : { ...rest, reasoningEffort: fallback };
@@ -476,7 +476,7 @@ function withReclassifiedStream(inner, wrapStream = source => source, modelEffor
 * @returns {{adapter: object, providerIds: string[]}} the adapter and the ids
 *   it owns.
 */
-function assemblePiAiAdapter({ providerId, displayName, apiKeyName, models, resolveCredential, get, requestImagePixelBudget, configuredMaxTokens = new Map(), api = openAICompletionsApi(), wrapStream, modelEfforts = new Map() }) {
+function assemblePiAiAdapter({ providerId, displayName, apiKeyName, models, resolveCredential, get, requestImagePixelBudget, configuredMaxTokens = new Map(), api = openAICompletionsApi(), wrapStream, modelEfforts = new Map(), normalizeEffort }) {
 	assertProviderOwnership(models, providerId);
 	const supportedDefaults = new Map(models.flatMap(model => {
 		const effort = modelEfforts.get(model.id);
@@ -523,7 +523,7 @@ function assemblePiAiAdapter({ providerId, displayName, apiKeyName, models, reso
 			resolveApiKey: async () => resolveCredential(),
 			resolveAttachments: () => get?.("attachments"),
 			resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(attachments, (hostPath) => (get?.("fs"))?.processPathFromHostPath?.(hostPath), ref)
-		}), wrapStream, supportedDefaults),
+		}), wrapStream, supportedDefaults, normalizeEffort),
 		providerIds: [providerId]
 	};
 }
