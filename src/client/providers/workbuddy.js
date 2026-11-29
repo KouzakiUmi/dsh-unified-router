@@ -91,12 +91,14 @@ export const workbuddy = {
             account.plan && [account.plan, 'info'],
             account.enabled === false && ['已停用'],
             !account.signedIn && ['待登录', 'warn'],
-            (account.error || state.workbuddyStale) && [account.windows.length ? '上次额度' : '额度读取失败', 'warn'],
+            // 「读取失败」与数值位的「—」是同一件事：没有读数。不要在同一行里
+            // 一边写「额度读取失败」一边把数值位写成「额度待更新」（自相矛盾）。
+            (account.error || state.workbuddyStale) && [account.windows.length ? '上次额度' : '读取失败', 'warn'],
             checkin?.tag,
           ],
           metric: credits
             ? { value: credits.amount, unit: credits.unit, ...(lowest !== null ? { fraction: lowest } : {}) }
-            : (percentMetric(lowest) ?? { value: '额度待更新' }),
+            : (percentMetric(lowest) ?? { value: account.error || state.workbuddyStale ? '—' : '额度待更新' }),
           groups: account.windows.length ? [{ title: '额度窗口', items: account.windows.map(window => {
             const fraction = buddyRemaining(window)
             const unitText = displayCreditUnit(window.unit)
@@ -115,9 +117,10 @@ export const workbuddy = {
             }
           }) }] : [],
           actions: [
-            account.signedIn && { label: '签到', accessible: `为 ${name} 签到`, call: ['workbuddyCheckin', account.id], disabled: checkin?.locked },
+            account.signedIn && { label: '签到', accessible: `为 ${name} 签到`, call: ['workbuddyCheckin', account.id], disabled: checkin?.locked || account.enabled === false },
             { label: '退出登录', accessible: `退出 ${name}`, call: ['requestDelete', account.id], danger: true },
           ],
+          form: { kind: 'account', account: { id: account.id, nickname: name, enabled: account.enabled !== false }, call: ['workbuddyUpdateAccount'] },
           confirmation: confirmation ? { label: `退出「${name}」？`, confirmLabel: '退出登录',
             call: ['confirmDelete', state.pendingDelete], cancel: ['cancelDelete'] } : null,
         }
@@ -242,6 +245,27 @@ function createWorkBuddyActions({ getState, isDisposed, hasSnapshots, request, p
       if (typeof enabled !== 'boolean') return Promise.resolve(false)
       return mutate('workbuddy.setAccountEnabled', { accountId, enabled }, {
         message: enabled ? '已启用该 WorkBuddy 账号。' : '已停用该 WorkBuddy 账号（不再参与选号）。',
+      })
+    },
+    /**
+     * 账号设置（备注 + 参与自动选号）：与账号池 / 自管渠道的账号表单同一形状，
+     * 让「管理」展开区在 WorkBuddy 也能改备注，而不是只有行内开关。
+     */
+    workbuddyUpdateAccount(accountId, nickname, enabled) {
+      if (typeof accountId !== 'string' || !accountId) return Promise.resolve(false)
+      if (typeof nickname !== 'string' || !nickname.trim() || [...nickname.trim()].length > 80) {
+        publish({ notice: '请填写 1–80 个字的账号备注。' })
+        return Promise.resolve(false)
+      }
+      return mutate('workbuddy.updateAccount', { accountId, patch: { nickname: nickname.trim(), enabled: enabled !== false } }, {
+        refresh: false,
+        scope: `account:${accountId}`,
+        message: '账号设置已保存。',
+        result(value) {
+          publish({ workbuddy: { ...getState().workbuddy, accounts: getState().workbuddy.accounts.map(row => row.id === accountId
+            ? { ...row, name: value?.name ?? nickname.trim(), enabled: value?.enabled !== false }
+            : row) } })
+        },
       })
     },
     workbuddyCheckin(accountId) {

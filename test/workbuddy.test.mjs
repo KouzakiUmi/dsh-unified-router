@@ -851,3 +851,38 @@ test('推理 429：自动切到下一个启用账号，跳过已停用账号', a
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('账号设置：改名与参与选号开关一次写入，写后必须让 workbuddy.snapshot 失效', async () => {
+  const creds = credentialsFixture()
+  const id = 'workbuddy-bbbbbbbb', ref = `${WORKBUDDY_ACCOUNT_REF_PREFIX}BBBBBB`
+  creds.values.set(WORKBUDDY_ACCOUNTS_REF, JSON.stringify([{ id, credentialRef: ref, name: '旧名', uid: 'u-2', createdAt: 1 }]))
+  creds.values.set(ref, JSON.stringify({ type: 'oauth', access: 'b1', accountId: 'u-2' }))
+  const manager = createWorkBuddyManager(context(creds))
+  try {
+    await withFetch(usageStub(), async () => {
+      const saved = await manager.call('workbuddy.updateAccount', { provider: 'workbuddy', accountId: id, patch: { nickname: '新名', enabled: false } })
+      assert.equal(saved.name, '新名')
+      assert.equal(saved.enabled, false)
+      assert.equal(indexOf(creds)[0].name, '新名', '备注必须落进索引')
+      assert.equal(indexOf(creds)[0].enabled, false, '开关必须落进索引')
+      assert.ok(creds.values.has(ref), '改名与停用都不得删除凭据')
+      const snapshot = await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
+      assert.equal(snapshot.accounts.find(row => row.id === id).name, '新名')
+      await assert.rejects(manager.call('workbuddy.updateAccount', { provider: 'workbuddy', accountId: id, patch: { nickname: '  ' } }), /账号名称无效/)
+      await assert.rejects(manager.call('workbuddy.updateAccount', { provider: 'workbuddy', accountId: id, patch: { enabled: 'yes' } }), /账号开关无效/)
+    })
+  } finally { manager.dispose() }
+
+  // 写后失效：少了这条，客户端写后重读会拿到宿主旧快照（表现是开关回弹）。
+  const { updateSettingsSnapshots } = await import('../lib/settings-providers.js')
+  const changed = []
+  const snapshots = { changed: (key, patch) => { changed.push({ key, patch }); return Promise.resolve(true) } }
+  for (const method of ['workbuddy.setAccountEnabled', 'workbuddy.updateAccount']) {
+    changed.length = 0
+    await updateSettingsSnapshots(snapshots, method, { provider: 'workbuddy', accountId: id }, { id, enabled: false, name: '新名' })
+    assert.deepEqual(changed.map(entry => entry.key), ['workbuddy/workbuddy.snapshot'], `${method} 必须让 workbuddy.snapshot 失效`)
+    const next = changed[0].patch({ accounts: [{ id, name: '旧名', enabled: true }] })
+    assert.equal(next.accounts[0].enabled, false, '乐观补丁要立刻反映开关')
+    assert.equal(next.accounts[0].name, '新名', '乐观补丁要立刻反映备注')
+  }
+})

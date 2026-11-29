@@ -11,6 +11,30 @@ function managedRemaining(window) {
 
 const SOURCE_LABELS = { local: '本机导入', credential: '凭据导入', browser: '浏览器登录' }
 
+// 「有问题路由」的判定集合：只有这些状态算需要重测。`unknown`（路由待核实）不算 ——
+// 刚登录、还没检测过的账号也是 unknown，算进来会让新账号一出现就挂 warn。
+// problemCount 与「重测异常」必须用同一份集合，否则按钮数量与列表对不上。
+const PROBLEM_ROUTE_STATUSES = new Set(['restricted', 'expired', 'exhausted', 'rate-limited', 'catalog-missing'])
+
+/** 路由检测视图：可检测账号、批量进度与「有问题」账号数（共享层只读，不写渠道名）。 */
+function routeCheckView(state, id, current) {
+  const run = state.routeChecks?.[id] ?? null
+  const checkable = current.accounts.filter(account => account.signedIn && account.enabled !== false && !account.error)
+  const problems = checkable.filter(account => account.routeObservation && PROBLEM_ROUTE_STATUSES.has(account.routeObservation.status))
+  const running = run?.running === true
+  return {
+    running,
+    total: running ? run.total ?? checkable.length : checkable.length,
+    done: run?.done ?? 0,
+    failed: run?.failed ?? 0,
+    current: running ? run?.current ?? null : null,
+    checkable: checkable.map(account => account.id),
+    problemCount: problems.length,
+    // 正在检测的账号：行内显示「检测中…」，避免界面看起来卡住。
+    checking: running && run?.current ? run.current : null,
+  }
+}
+
 function managedConnectionStatus(current) {
   const accounts = current.accounts ?? []
   const active = accounts.filter(account => account.enabled !== false)
@@ -133,6 +157,8 @@ export function managedChannel({
         failed: current.error === true,
         poolSummary: pool.known ? `总计 ${pool.summary}` : '',
         autoCheckin: checkin ? automationEffective(state, id, 'autoCheckin') : undefined,
+        // 路由检测（只有声明 `routeCheck` 的渠道会用到）：批量入口 + 实时进度。
+        routeCheck: extraCaps.routeCheck ? routeCheckView(state, id, current) : undefined,
         login: loginUrl ? { url: loginUrl, cancel: state.pending?.[`login:${id}`] ? [`${id}CancelLogin`] : null } : null,
         importForm: methods.includes('credential') ? {
           hint: current.credentialHint || credentialHint,
@@ -151,12 +177,16 @@ export function managedChannel({
           const confirmation = state.pendingDelete?.accountId === account.id && state.pendingDelete.provider === id
           const ck = checkin ? checkinEntry(state, id, account.id) : null
           const rw = claimRewards ? taskEntry(state, id, 'claimRewards', account.id) : null
+          const routeRun = extraCaps.routeCheck && state.routeChecks?.[id]?.running ? state.routeChecks[id] : null
+          const routeChecking = routeRun?.current ?? null
+          // 数值位与标签必须说同一件事：没有读数就是「—」+「读取失败」，
+          // 「额度待更新」只留给「还没有读数、但也没有失败」的账号。
           const metric = account.balance !== null
             ? { value: account.balance, unit: account.unit || '积分' }
             : percentMetric(lowest)
               // 无网页会话时不存在「待更新」——这个渠道本来就不读积分，
               // 显示「待更新」会让人一直等。用破折号表示不适用。
-              ?? { value: account.error === 'no_web_session' ? '—' : '额度待更新' }
+              ?? { value: account.error ? '—' : '额度待更新' }
           return {
             id: account.id,
             name,
@@ -171,10 +201,11 @@ export function managedChannel({
               // `no_web_session` 不是故障：账号能推理，只是没有网页会话因而读不到积分。
               // 按 info 呈现原因，不要挂 warn（那会让用户以为账号坏了）。
               account.error === 'no_web_session' && ['仅推理 Token · 不读积分', 'info'],
-               account.error && account.error !== 'no_web_session' && [(account.windows.length || account.balance !== null) ? '上次额度' : '额度读取失败', 'warn'],
-               !account.error && current.stale && [(account.windows.length || account.balance !== null) ? '上次额度' : '额度读取失败', 'warn'],
+               account.error && account.error !== 'no_web_session' && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
+               !account.error && current.stale && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
               ck?.tag,
               rw?.tag,
+              routeChecking === account.id && ['检测中…', 'info'],
                ...(extraCaps.accountTags?.(account) ?? []),
             ],
              metric,
@@ -199,10 +230,14 @@ export function managedChannel({
             }] : [],
             form: { kind: 'account', account: { id: account.id, nickname: name, enabled: account.enabled !== false }, call: [`${id}UpdateAccount`] },
             actions: [
-               extraCaps.routeCheck && account.signedIn && account.enabled !== false && { label: '检测路由', call: [`${id}RouteCheck`, account.id] },
-              checkin && account.signedIn && { label: '签到', accessible: `为 ${name} 签到`, call: [`${id}Checkin`, account.id], disabled: ck?.locked },
-               claimRewards && account.signedIn && { label: '领奖励', accessible: `为 ${name} 领取奖励`, call: [`${id}ClaimRewards`, account.id], disabled: account.enabled === false || rw?.locked },
-              completeTasks && account.signedIn && { label: '执行任务', accessible: `为 ${name} 执行任务`, call: [`${id}CompleteTasks`, account.id] },
+               extraCaps.routeCheck && account.signedIn && account.enabled !== false && {
+                 label: routeChecking === account.id ? '检测中…' : '检测路由',
+                 call: [`${id}RouteCheck`, account.id],
+                 disabled: routeChecking !== null,
+               },
+              checkin && account.signedIn && account.enabled !== false && { label: '签到', accessible: `为 ${name} 签到`, call: [`${id}Checkin`, account.id], disabled: ck?.locked },
+               claimRewards && account.signedIn && account.enabled !== false && { label: '领奖励', accessible: `为 ${name} 领取奖励`, call: [`${id}ClaimRewards`, account.id], disabled: rw?.locked },
+              completeTasks && account.signedIn && account.enabled !== false && { label: '执行任务', accessible: `为 ${name} 执行任务`, call: [`${id}CompleteTasks`, account.id] },
               { label: '移除账号', accessible: `移除 ${name}`, call: ['requestDelete', account.id], danger: true },
             ],
             confirmation: confirmation ? {
@@ -261,9 +296,10 @@ export function managedChannel({
   return provider
 }
 
-function createManagedActions(provider, { getState, isDisposed, hasSnapshots, request, publish, mutate, loadManaged, loginUrlTimers, writes, persistCards }) {
+function createManagedActions(provider, { getState, isDisposed, hasSnapshots, request, publish, mutate, loadManaged, loginUrlTimers, writes, persistCards, runRouteChecks, cancelRouteChecks }) {
   const { id, title } = provider
   let activeLogin = null
+  const entry = state => state.managed?.[id] ?? EMPTY_MANAGED
   const patchEntry = update => {
     const state = getState()
     const current = state.managed?.[id] ?? EMPTY_MANAGED
@@ -433,14 +469,29 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       })
     },
     [`${id}RouteCheck`](accountId) {
-      return mutate('managed.routeCheck', { provider: id, accountId }, {
-        refresh: false, scope: `account:${accountId}`, progress: '正在检测路由…',
-        result(value) {
-          const routeObservation = projectRouteObservation(value?.routeObservation)
-          if (routeObservation) patchEntry(cur => ({ ...cur, accounts: cur.accounts.map(row => row.id === accountId ? { ...row, routeObservation } : row) }))
-        },
-      })
+      return runRouteChecks(id, [accountId])
     },
+    // 一键检测全部可检测账号（串行，逐个发布进度）。
+    [`${id}RouteCheckAll`]() {
+      const run = getState().routeChecks?.[id]
+      if (run?.running) { publish({ notice: '检测正在进行。' }); return Promise.resolve(false) }
+      const ids = (entry(getState())?.accounts ?? [])
+        .filter(account => account.signedIn && account.enabled !== false && !account.error).map(account => account.id)
+      if (!ids.length) { publish({ notice: '没有可检测的账号。' }); return Promise.resolve(false) }
+      return runRouteChecks(id, ids)
+    },
+    // 只重测「有问题」的账号（路由判定不是 ready 的那些）。
+    [`${id}RouteCheckProblems`]() {
+      const run = getState().routeChecks?.[id]
+      if (run?.running) { publish({ notice: '检测正在进行。' }); return Promise.resolve(false) }
+      const ids = (entry(getState())?.accounts ?? [])
+        .filter(account => account.signedIn && account.enabled !== false && !account.error
+          && account.routeObservation && PROBLEM_ROUTE_STATUSES.has(account.routeObservation.status))
+        .map(account => account.id)
+      if (!ids.length) { publish({ notice: '没有需要重测的账号。' }); return Promise.resolve(false) }
+      return runRouteChecks(id, ids)
+    },
+    [`${id}RouteCheckCancel`]() { cancelRouteChecks(id) },
     [`${id}Checkin`](accountId) {
       if (typeof accountId !== 'string' || !accountId) return Promise.resolve(false)
       return mutate('managed.checkin', { provider: id, accountId }, {

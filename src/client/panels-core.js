@@ -84,13 +84,38 @@ function renderLogin(login, ui) {
 function AccountsPanel(view, ui) {
   const { rows } = view
   const summary = []
-  const counts = [rows.length ? `${rows.length} 个账号` : '', view.poolSummary || ''].filter(Boolean).join(' · ')
+  // 账号数与渠道卡片、额度药丸同口径：优先报「启用 / 总数」，三者对不上时
+  // 用户会以为额度算错了（总数含停用账号，可计算的额度只来自启用账号）。
+  const activeCount = rows.filter(row => row.enabled !== false).length
+  const accountCount = !rows.length ? '' : activeCount === rows.length ? `${rows.length} 个账号`
+    : `启用 ${activeCount} / ${rows.length} 个账号`
+  const counts = [accountCount, view.poolSummary || ''].filter(Boolean).join(' · ')
   if (counts) summary.push(counts)
   if (typeof view.autoCheckin === 'boolean') {
     summary.push(tag(view.autoCheckin ? '自动签到已开启' : '自动签到已关闭'))
   }
+  const route = view.routeCheck
+  const routeRunning = route?.running === true
+  if (routeRunning) summary.push(tag(`检测 ${route.done}/${route.total}`))
+  else if (route && route.problemCount) summary.push(tag(`${route.problemCount} 个待处理`, 'warn'))
   const showImport = view.importForm && ui.importOpen === ui.providerId
   const refreshScope = `refresh:${ui.providerId}`
+  // 路由检测的批量入口与进度收在账号列表上方的工具条里（不挤分区标题的按钮行：
+  // Loomy 的标题已经有浏览器登录 / 粘贴凭据 / 指引 / 刷新额度四个）。
+  const routeBar = !route ? null : h('div', { className: 'eac-route-check', role: 'status', 'aria-live': 'polite' },
+    h('div', { className: 'eac-route-check-copy' },
+      h('span', null, routeRunning ? `正在检测 ${Math.min(route.done + 1, route.total)}/${route.total}`
+        : route.done ? `已检测 ${route.done}/${route.total}` : '路由检测'),
+      route.failed ? h('span', null, `${route.failed} 个未完成`) : null,
+      h('div', { className: 'eac-route-check-actions' },
+        routeRunning
+          ? button('停止检测', () => ui.act(`${ui.providerId}RouteCheckCancel`), false, { key: 'routeStop', 'aria-label': '停止路由检测' })
+          : button('检测全部', () => ui.act(`${ui.providerId}RouteCheckAll`), !route.checkable.length, { key: 'routeAll', 'aria-label': '检测全部账号的路由' }),
+        !routeRunning && route.problemCount ? button(`重测异常 ${route.problemCount}`, () => ui.act(`${ui.providerId}RouteCheckProblems`), false, {
+          key: 'routeProblems', 'aria-label': `重新检测 ${route.problemCount} 个有问题账号的路由`,
+        }) : null)),
+    routeRunning ? h('progress', { className: 'eac-route-check-bar', max: Math.max(1, route.total), value: route.done,
+      'aria-label': '路由检测进度' }) : null)
   return Section({
     title: '账号与额度',
     summary: summary.length ? summary : null,
@@ -104,6 +129,7 @@ function AccountsPanel(view, ui) {
     ],
     children: [
       renderLogin(view.login, ui),
+      routeBar,
       showImport ? h('div', { className: 'eac-callout' },
         h(CredentialImportForm, {
           key: `import:${ui.providerId}`,
@@ -127,7 +153,7 @@ function AccountsPanel(view, ui) {
           metric: row.metric ? Metric({ ...row.metric, label: row.name }) : undefined,
           tone: row.enabled === false ? 'off' : undefined,
           switchControl: row.toggle ? Switch({ checked: row.enabled, disabled: rowDisabled,
-            label: `启用账号 ${row.name}`, onChange: () => ui.act(...row.toggle) }) : undefined,
+            label: `参与自动选号 ${row.name}`, onChange: () => ui.act(...row.toggle) }) : undefined,
           moreLabel: manageable ? '管理' : undefined, expanded: ui.more[key] === true,
           onToggle: () => ui.act('toggleMore', key),
           detail: [
@@ -310,6 +336,9 @@ function automationRowsFor(provider, state) {
   const add = (id, name, field, actions) => rows.push(channelAutomationRow(provider, config, { id, name, field, actions }))
   const run = (mode, label) => ({ label, call: ['runAutomationTask', id, mode], disabled: !eligible, scope: taskScope(id, mode) })
   add('cot-loop-guard', '思考循环保护', 'cotLoopGuard')
+  // 自动避开有问题路由：只有声明 `routeCheck` 的渠道（当前是 Loomy）有这行，
+  // 否则会出现「能关但选号根本不看路由」的空开关。
+  if (provider.caps?.routeCheck === true) add('avoid-restricted-routes', '自动避开有问题路由', 'avoidRestrictedRoutes')
   if (supportsCheckin) add('auto-checkin', '自动每日签到', 'autoCheckin', [query('checkin')])
   if (supportsRewards) add('auto-claim-rewards', '自动领取奖励', 'autoClaimRewards', [run('claimRewards', '立即领取'), query('claimRewards')])
   if (supportsTasks) add('auto-complete-tasks', '自动完成任务', 'autoCompleteTasks', [run('completeTasks', '立即执行'), query('completeTasks')])

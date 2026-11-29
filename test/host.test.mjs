@@ -29,7 +29,9 @@ function fixture({ autoCollect = false, snapshotFile, balance, testDeps, request
   const streamHooks = []
   const ctx = { connection, credentials: {}, llm: {}, subUsage, get: key => ctx[key], inject(_deps, fn) { fn(this) }, effect(fn) { cleanup.push(fn()) },
     on(name, fn) { if (name === 'llm/stream') streamHooks.push(fn); return () => {} } }
-  apply(ctx, { backend: 'shared' }, { autoCollect, snapshotFile, ...testDeps })
+  // 迁移默认关掉：本文件的 manager 都是测试替身，迁移会多打一次 setEnabled 污染调用断言。
+  // 迁移本身由 test/provider-switch-migration.test.mjs 覆盖。
+  apply(ctx, { backend: 'shared' }, { providerSwitchMigration: false, autoCollect, snapshotFile, ...testDeps })
   const route = routes.get('/api/unified-router')
   const call = async (method, payload) => { const response = await route.fetch(new Request('http://dsh.internal/api/unified-router', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'test-rpc', method: 'unified-router', payload: { method, payload } }) })); return response.json() }
   return { routes, calls, call, route, streamHooks, dispose() { for (const stop of cleanup.reverse()) stop?.() }, get disposed() { return disposed } }

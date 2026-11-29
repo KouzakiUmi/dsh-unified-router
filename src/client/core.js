@@ -386,6 +386,7 @@ export function automationFrom(value) {
       if (typeof entry.autoClaimRewards === 'boolean') clean.autoClaimRewards = entry.autoClaimRewards
       if (typeof entry.autoCompleteTasks === 'boolean') clean.autoCompleteTasks = entry.autoCompleteTasks
       if (typeof entry.cotLoopGuard === 'boolean') clean.cotLoopGuard = entry.cotLoopGuard
+      if (typeof entry.avoidRestrictedRoutes === 'boolean') clean.avoidRestrictedRoutes = entry.avoidRestrictedRoutes
       // 分渠道默认输出上限：只在上游缺输出规格时生效。
       if (Number.isSafeInteger(entry.defaultMaxOutput) && entry.defaultMaxOutput > 0) clean.defaultMaxOutput = entry.defaultMaxOutput
       if (Object.keys(clean).length) providers[id] = clean
@@ -412,6 +413,7 @@ export function automationFrom(value) {
       autoClaimRewards: cfg.autoClaimRewards !== false,
       autoCompleteTasks: cfg.autoCompleteTasks === true,
       cotLoopGuard: cfg.cotLoopGuard !== false,
+      avoidRestrictedRoutes: cfg.avoidRestrictedRoutes !== false,
       cotLoopGuardOptions: normalizeCotLoopGuardOptions(cfg.cotLoopGuardOptions),
       preferExpiringQuota: cfg.preferExpiringQuota === true,
       raccoonUnifiedModels: cfg.raccoonUnifiedModels === true,

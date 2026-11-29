@@ -266,7 +266,7 @@ test('亮暗主题使用语义变量，成功读取不占提示位且操作反�
   assert.equal(treeNodes(tree).find(n => n.props.id === 'eac-tab-models').props['aria-selected'], true)
   treeNodes(tree).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
   tree = render()
-  treeNodes(tree).find(n => n.props.className === 'eac-switch' && n.props['aria-label'] === '启用账号 账号 A').props.onClick()
+  treeNodes(tree).find(n => n.props.className === 'eac-switch' && n.props['aria-label'] === '参与自动选号 账号 A').props.onClick()
   await tick()
   tree = render()
   const notice = treeNodes(tree).find(n => n.props.className === 'eac-notice')
@@ -1837,5 +1837,97 @@ test('宿主不认快照标记时（共用模式转发给原插件）按实时�
     assert.deepEqual(state.accounts.map(account => account.id).sort(), ['raccoon-a', 'raccoon-b'])
     assert.ok(state.models.length >= 2)
     assert.equal(state.loadFailed, false, '不因缺少快照标记而判读取失败')
+  } finally { store.dispose() }
+})
+
+// ===== Loomy 路由检测：批量入口、实时进度、只重测异常 =====
+
+function loomyHost() {
+  const calls = []
+  const overrides = new Map()
+  const call = async (method, payload, signal) => {
+    calls.push({ method, payload, signal })
+    if (overrides.has(method)) return overrides.get(method)(payload, signal)
+    if (method === 'managed.snapshot') return { ok: true, value: { provider: payload.provider, enabled: true, registered: true,
+      authMethods: ['browser', 'credential'], credentialHint: '', loginUrl: '',
+      accounts: [
+        { id: 'loomy-a', name: '账号 A', uid: 'u1', enabled: true, source: 'browser', signedIn: true, plan: '', balance: 10, unit: '积分', windows: [], updatedAt: Date.now(), error: '' },
+        { id: 'loomy-b', name: '账号 B', uid: 'u2', enabled: true, source: 'browser', signedIn: true, plan: '', balance: 20, unit: '积分', windows: [], updatedAt: Date.now(), error: '',
+          routeObservation: { status: 'restricted', checkedAt: Date.now() } },
+      ] } }
+    if (method === 'managed.models') return { ok: true, value: { provider: payload.provider, models: [], source: 'remote' } }
+    if (method === 'provider.status') return { ok: true, value: { statuses: {} } }
+    if (method === 'settings.snapshot') return { ok: true, value: { cursor: 1, entries: {} } }
+    return { ok: true, value: {} }
+  }
+  return { call, calls, overrides }
+}
+
+test('Loomy 一键检测全部：串行推进、进度落进 state、完成后回写每个账号的结论', async () => {
+  const { module } = loadClient(); const host = loomyHost()
+  const checked = []
+  host.overrides.set('managed.routeCheck', async ({ accountId }) => {
+    checked.push(accountId)
+    return { ok: true, value: { accountId, routeObservation: { status: 'ready', checkedAt: Date.now() } } }
+  })
+  const store = module.createRouterStore(host.call)
+  try {
+    await store.load('loomy')
+    assert.equal(await store.loomyRouteCheckAll(), true)
+    assert.deepEqual(checked, ['loomy-a', 'loomy-b'], '逐个串行检测，顺序与账号列表一致')
+    const state = store.getSnapshot()
+    assert.equal(state.routeChecks.loomy.running, false)
+    assert.equal(state.routeChecks.loomy.total, 2)
+    assert.equal(state.routeChecks.loomy.done, 2)
+    assert.equal(state.routeChecks.loomy.failed, 0)
+    assert.ok(state.managed.loomy.accounts.every(account => account.routeObservation.status === 'ready'))
+  } finally { store.dispose() }
+})
+
+test('Loomy 重测异常只挑有问题路由的账号；没有异常时给出提示且不发请求', async () => {
+  const { module } = loadClient(); const host = loomyHost()
+  const checked = []
+  host.overrides.set('managed.routeCheck', async ({ accountId }) => {
+    checked.push(accountId)
+    return { ok: true, value: { accountId, routeObservation: { status: 'ready', checkedAt: Date.now() } } }
+  })
+  const store = module.createRouterStore(host.call)
+  try {
+    await store.load('loomy')
+    assert.equal(await store.loomyRouteCheckProblems(), true)
+    assert.deepEqual(checked, ['loomy-b'], '只重测 routeObservation 不是 ready 的账号')
+    checked.length = 0
+    assert.equal(await store.loomyRouteCheckProblems(), false, '全部正常时不发请求')
+    assert.deepEqual(checked, [])
+    assert.match(store.getSnapshot().notice, /没有需要重测的账号/)
+  } finally { store.dispose() }
+})
+
+test('Loomy 检测中界面不整页禁用：独立 pending 域 + 可取消，取消后状态复位', async () => {
+  const { module } = loadClient(); const host = loomyHost()
+  const gate = deferred()
+  host.overrides.set('managed.routeCheck', async ({ accountId }) => {
+    if (accountId === 'loomy-a') await gate.promise
+    return { ok: true, value: { accountId, routeObservation: { status: 'ready', checkedAt: Date.now() } } }
+  })
+  const store = module.createRouterStore(host.call)
+  try {
+    await store.load('loomy')
+    const running = store.loomyRouteCheckAll()
+    await tick()
+    const during = store.getSnapshot()
+    assert.equal(during.routeChecks.loomy.running, true)
+    assert.equal(during.routeChecks.loomy.current, 'loomy-a')
+    assert.equal(during.pending.route, undefined, '整页 loading 不能被拉起')
+    assert.equal(during.pending['route:loomy'], true, '只锁检测自己的作用域')
+    // 走 provider 暴露的动作（界面上的「停止检测」按钮就是它），而不是内部函数。
+    assert.equal(typeof store.loomyRouteCheckCancel, 'function')
+    store.loomyRouteCheckCancel()
+    gate.resolve()
+    await running
+    const after = store.getSnapshot()
+    assert.equal(after.routeChecks.loomy.running, false)
+    assert.equal(after.routeChecks.loomy.current, null)
+    assert.match(after.notice, /已取消/)
   } finally { store.dispose() }
 })

@@ -956,3 +956,58 @@ test('签到：pending 主记录在后续 tick 中自动只读核实，确认入
     assert.deepEqual(changes.at(-1), ['codearts', 'already-claimed'])
   } finally { checkin.dispose() }
 })
+
+test('Loomy 账号页有一键检测与重测异常，渠道页有「自动避开有问题路由」三选一', async () => {
+  const { module, react } = loadClient(reactHarness(), { setTimeout, clearTimeout })
+  const now = Date.now()
+  const rpc = async (method, payload) => {
+    if (method === 'settings.snapshot') {
+      return { ok: true, value: { cursor: 'v1', entries: {
+        'loomy/managed.snapshot': { value: { provider: 'loomy', enabled: true, registered: true, authMethods: ['browser', 'credential'],
+          accounts: [
+            { id: 'loomy-a', name: '账号 A', enabled: true, signedIn: true, balance: 10, windows: [], updatedAt: now, error: '' },
+            { id: 'loomy-b', name: '账号 B', enabled: true, signedIn: true, balance: 20, windows: [], updatedAt: now, error: '',
+              routeObservation: { status: 'restricted', checkedAt: now } },
+          ] }, at: 100, stale: false },
+        'loomy/managed.models': { value: { provider: 'loomy', models: [], source: 'remote' }, at: 100, stale: false },
+        'automation/automation.status': { value: { config: { autoCheckin: true, autoClaimRewards: true, autoCompleteTasks: false, avoidRestrictedRoutes: true, providers: {} }, tasks: {}, quotaProviders: [] }, at: 100, stale: false },
+      } } }
+    }
+    if (method === 'managed.routeCheck') return { ok: true, value: { accountId: payload.accountId, routeObservation: { status: 'ready', checkedAt: Date.now() } } }
+    return { ok: true, value: {} }
+  }
+  let Settings
+  const ctx = { slots: { inject(_s, fn) { fn() }, register(_sp, c) { Settings = c } },
+    connection: { rpc: { call: (_p, _s, req) => rpc(req.method, req.payload) } } }
+  module.apply(ctx)
+  const store = module.createRouterStore(rpc, 'loomy')
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  const settle = async () => { render(); await new Promise(r => setImmediate(r)); return render() }
+  try {
+    await store.readHostSnapshots()
+    await store.load('loomy')
+    await settle()
+    // Settings 自己的 store 从默认渠道（Raccoon）起，先切到 Loomy。
+    treeNodes(await settle()).find(n => n.props['aria-label'] === '切换到 Loomy').props.onClick()
+    await settle()
+    const byLabel = (tree, label) => treeNodes(tree).find(n => n.props['aria-label'] === label)
+
+    // 账号页：批量入口 + 异常计数（重测异常 1）。
+    treeNodes(await settle()).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
+    assert.ok(byLabel(await settle(), '检测全部账号的路由'), '缺少一键检测全部')
+    assert.ok(byLabel(await settle(), '重新检测 1 个有问题账号的路由'), '缺少重测异常')
+
+    // 渠道页：自动避开有问题路由（跟随全局 → 当前按全局开启）。
+    const channelTab = treeNodes(await settle()).find(n => n.props.id === 'eac-tab-advanced')
+    channelTab.props.onClick()
+    const rows = treeNodes(await settle())
+    const nameNode = rows.find(n => n.props.className === 'eac-row-name' && n.children?.[0] === '自动避开有问题路由')
+    assert.ok(nameNode, `渠道分区缺少「自动避开有问题路由」；现有行：${rows.filter(n => n.props.className === 'eac-row-name').map(n => n.children?.[0]).join(' / ')}`)
+    const rowItem = rows.find(n => n.props.className === 'eac-row-item' && treeNodes(n).includes(nameNode))
+    // 自动化行是「跟随全局 / 单独开启 / 单独关闭」三选一（不是开关）。
+    const tiers = treeNodes(rowItem).filter(n => n.props.className === 'eac-tier')
+    assert.deepEqual(tiers.map(n => n.children?.[0]), ['跟随全局', '单独开启', '单独关闭'])
+    assert.equal(tiers[0].props['aria-pressed'], true, '默认跟随全局')
+    assert.match(treeNodes(rowItem).map(n => n.children?.join('')).join(' '), /当前按全局开启/)
+  } finally { store.dispose(); react.dispose() }
+})

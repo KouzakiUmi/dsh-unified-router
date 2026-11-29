@@ -400,3 +400,102 @@ test('Loomy 会话过期后不再请求上游并标记需重新登录', async ()
   assert.equal(usage401.signedIn, false)
   assert.equal(usage401.error, 'auth_expired')
 })
+
+test('Loomy 选号前的路由闸：受限账号按开关跳过，关闭后仍参与（403 由出站兜底）', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-route-guard-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const secrets = new Map([
+    ['LOOMY_ACCOUNT_AAA1', '{"access_token":"fixture-a"}'],
+    ['LOOMY_ACCOUNT_BBB2', '{"access_token":"fixture-b"}'],
+  ])
+  const host = {
+    credentials: {
+      resolve: async ref => secrets.has(ref) ? { value: secrets.get(ref) } : null,
+      set: async (ref, value) => secrets.set(ref, value),
+    },
+    llm: { registerAdapter: () => () => {}, emitAdaptersUpdated() {} },
+  }
+  // 台账把 b 账号判成 spark 族（上游改路由），a 账号正常。
+  const served = []
+  let avoid = true
+  let capturedSelect = null
+  // 业务端点给的是普通对象头、推理给的是 Headers 实例，两种都要能取到 token。
+  const tokenOf = headers => (typeof headers?.get === 'function' ? headers.get('token') : headers?.token)
+  const fakeFetch = async (input, init) => {
+    const route = new URL(input).pathname
+    const token = tokenOf(init?.headers)
+    if (route.endsWith('/models')) return report(models)
+    if (route.endsWith('/chat/completions')) {
+      served.push(token)
+      return sse({ model: 'DeepSeek-V4.1-Flash', choices: [] })
+    }
+    const modelName = token === 'fixture-b' ? 'spark-x2.6-low' : 'deepseek-v4-flash-1017'
+    return report({ availableBalance: 100, list: [{ modelName, createdAt: Date.now() }] })
+  }
+  const manager = createManagedChannelManager(host, loomySpec, {
+    stateFile: join(dir, 'state.json'),
+    catalogFile: join(dir, 'catalog.json'),
+    modelSettingsFile: join(dir, 'models.json'),
+    avoidRestrictedRoute: () => avoid,
+    createAdapter: async ({ providerId, selectTransport }) => {
+      capturedSelect = selectTransport
+      return { providerIds: [providerId], adapter: { id: providerId } }
+    },
+    fetch: fakeFetch,
+  })
+  t.after(() => manager.dispose())
+  const invoke = (method, payload) => manager.call(`managed.${method}`, { provider: 'loomy', ...payload })
+  const a = await invoke('importCredential', { credential: 'ref:LOOMY_ACCOUNT_AAA1' })
+  const b = await invoke('importCredential', { credential: 'ref:LOOMY_ACCOUNT_BBB2' })
+  await invoke('setEnabled', { enabled: true })
+
+  // 先给 b 留下「受限」观察（台账记的是 spark 族）。
+  assert.equal((await invoke('routeCheck', { accountId: b.id })).routeObservation.status, 'restricted')
+
+  // 路由闸本身：同一凭据的 transportScope 复用（与 makeAccountHandle 一致）才看得到暂缓标记。
+  const scope = {}
+  const handleFor = token => ({ transportScope: scope, getCredential: async () => ({ access_token: token }), fetch: fakeFetch })
+  assert.equal((await loomySpec.checkRoute(handleFor('fixture-b'), {})).status, 'restricted')
+  assert.equal((await loomySpec.blockedRoute(handleFor('fixture-b')))?.status, 'restricted')
+  assert.equal(await loomySpec.blockedRoute(handleFor('fixture-a')), undefined)
+
+  // 开关打开：受限账号被跳过，请求落在 a 上。
+  const first = await capturedSelect('DeepSeek-V4.1-Flash', {})
+  assert.equal(first.accountId, a.id)
+  const okResponse = await first.fetch(`${loomySpec.baseUrl}/chat/completions`, { method: 'POST', body: '{}' })
+  assert.equal(okResponse.status, 200)
+  assert.equal(served.at(-1), 'fixture-a')
+
+  // 开关关闭：受限账号重新参与选号（这里移除 a，让 b 成为唯一候选），
+  // 出站时由 createTransport 的 403 兜底 —— 不静默成功，也不假装已避开。
+  avoid = false
+  await invoke('logout', { accountId: a.id })
+  const second = await capturedSelect('DeepSeek-V4.1-Flash', {})
+  assert.equal(second.accountId, b.id)
+  const blocked = await second.fetch(`${loomySpec.baseUrl}/chat/completions`, { method: 'POST', body: '{}' })
+  assert.equal(blocked.status, 403)
+  assert.equal(served.at(-1), 'fixture-a', '受限账号没有真的出站')
+})
+
+test('Loomy 手动重测（force）重新取证：暂缓期内不重复探测，通过后清掉标记回到自动选号', async () => {
+  const scope = {}
+  let ledger = 'spark-x2.6-low'
+  const handle = {
+    transportScope: scope,
+    getCredential: async () => ({ access_token: 'fixture-loomy' }),
+    fetch: async input => {
+      const path = new URL(input).pathname
+      if (path.endsWith('/models')) return report(models)
+      if (path.endsWith('/chat/completions')) return sse({ model: 'DeepSeek-V4.1-Flash', choices: [] })
+      return report({ availableBalance: 10, list: [{ modelName: ledger, createdAt: Date.now() }] })
+    },
+  }
+  assert.equal((await loomySpec.checkRoute(handle, {})).status, 'restricted')
+  assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted')
+  // 暂缓期内（非 force）直接回缓存结论，不再发最小探测。
+  assert.equal((await loomySpec.checkRoute(handle, {})).status, 'restricted')
+  // 设置页的「重测异常」带 force：重新取证；台账恢复正常即清掉暂缓标记。
+  ledger = 'deepseek-v4-flash-1017'
+  assert.equal((await loomySpec.checkRoute(handle, { force: true })).status, 'ready')
+  assert.equal(await loomySpec.blockedRoute(handle), undefined, '重测通过必须回到自动选号')
+})

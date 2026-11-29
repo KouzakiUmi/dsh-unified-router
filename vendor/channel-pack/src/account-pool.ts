@@ -107,6 +107,17 @@ export class AccountPool {
   private modelCache: ModelDisableMap = {}
   private providerEnabledCache: Record<string, boolean> = {}
   /**
+   * 载入的状态文档是**升级前写下的**（没有 `providerEnabled` 键）。
+   *
+   * 那个开关是 0.8.6 才有的：老文档缺键如果按「关闭」处理，升级用户的账号池
+   * 渠道会**全部消失**（真实事故）。于是缺键时按升级前语义视为启用，并把这份
+   * 「老文档」标记跟着文档落盘（见 `channel-pack-store.ts` 的
+   * `providerEnabledLegacy`），采纳过的渠道写进覆盖表、其余继续按老语义。
+   *
+   * ⚠️ 全新安装没有文档 ⇒ `legacy=false` ⇒ 缺键仍然是**关闭**（0.8.6 的设计）。
+   */
+  private providerEnabledLegacy = false
+  /**
    * 模型生成参数表的进程内权威副本。
    *
    * ⚠️ 与黑名单**分开描述**：黑名单是「是否出现在选择器」，本表是「调用时用什么
@@ -157,6 +168,7 @@ export class AccountPool {
       // 缺少模型覆盖时保持空表：普通模型默认打开，stale 模型默认关闭。
       this.modelCache = state.disabledModels
       this.providerEnabledCache = state.providerEnabled ?? {}
+      this.providerEnabledLegacy = state.providerEnabledLegacy === true
       // 参数表同属「后来才加入的字段」：老文档没有它就保持空表，
       // 等价于「全部模型跟随默认」，不会让整次载入失败。
       this.paramCache = state.modelParams ?? {}
@@ -220,12 +232,25 @@ export class AccountPool {
 
   private stateDocument(): ChannelPackState {
     return { accounts: this.cache, disabledModels: this.modelCache, modelParams: this.paramCache,
-      providerEnabled: this.providerEnabledCache, gatewayEnabled: this.gatewayEnabledCache, providerOrder: this.providerOrderCache }
+      providerEnabled: this.providerEnabledCache, providerEnabledLegacy: this.providerEnabledLegacy,
+      gatewayEnabled: this.gatewayEnabledCache, providerOrder: this.providerOrderCache }
   }
 
+  /**
+   * 该渠道的「模型提供方」是否启用。
+   *
+   * 判据顺序：① 覆盖表里有键就认它；② 老文档（升级前）缺键 → 启用并顺手采纳；
+   * ③ 其余缺键 → 关闭（0.8.6 起的新装语义）。
+   */
   isProviderEnabled(provider: string): boolean {
     this.ensureLoaded()
-    return this.providerEnabledCache[provider] === true
+    if (Object.hasOwn(this.providerEnabledCache, provider)) return this.providerEnabledCache[provider] === true
+    if (!this.providerEnabledLegacy) return false
+    // 采纳是幂等的：写进覆盖表后走上面的分支，不重复落盘。
+    const values = { ...this.providerEnabledCache, [provider]: true }
+    this.providerEnabledCache = values
+    void this.queueStoreSave().catch(() => {})
+    return true
   }
 
   async setProviderEnabled(provider: string, enabled: boolean): Promise<void> {

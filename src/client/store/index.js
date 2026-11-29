@@ -532,6 +532,75 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     return refreshBalances(target, controller, ++balanceRevision)
   }
 
+  /**
+   * 账号路由检测（当前只有 Loomy 声明 `blockedRoute` / `routeCheck`）。
+   *
+   * 这里**不走 `mutate`**：单次检测要跑「目录 → 最小探测 → 台账核对」三步、可能十几秒，
+   * 走 `mutate` 会把 `busy` 拉起来让整个设置页禁用，看起来就是「卡住」。改为：
+   * - 独立 pending 域 `route:<provider>`，只锁检测相关按钮；
+   * - 逐个账号串行（探测会消耗该账号少量积分，不能并发轰炸上游）；
+   * - 每完成一个账号就发布一次进度，界面显示「2/5」与当前账号名。
+   */
+  const routeControllers = new Map()
+
+  function routeProgress(provider, patch) {
+    if (disposed) return
+    const current = state.routeChecks?.[provider] ?? { running: false, total: 0, done: 0, failed: 0, current: null }
+    publish({ routeChecks: { ...state.routeChecks, [provider]: { ...current, ...patch } } })
+  }
+
+  function patchManagedAccount(provider, accountId, patch) {
+    const current = state.managed?.[provider]
+    if (!current || disposed) return
+    publish({ managed: { ...state.managed, [provider]: {
+      ...current,
+      accounts: (current.accounts ?? []).map(row => row.id === accountId ? { ...row, ...patch } : row),
+    } } })
+  }
+
+  async function runRouteChecks(provider, accountIds) {
+    if (disposed || routeControllers.has(provider)) return false
+    const list = Array.isArray(accountIds) ? accountIds.filter(id => typeof id === 'string' && id) : []
+    if (!list.length) return false
+    const controller = new AbortController()
+    routeControllers.set(provider, controller)
+    const release = pending.enter(`route:${provider}`)
+    let done = 0, failed = 0, cancelled = false
+    const results = []
+    routeProgress(provider, { running: true, total: list.length, done: 0, failed: 0, current: list[0], startedAt: Date.now() })
+    try {
+      for (const accountId of list) {
+        if (controller.signal.aborted || disposed) { cancelled = true; break }
+        routeProgress(provider, { current: accountId })
+        try {
+          const value = await request('managed.routeCheck', { provider, accountId }, controller.signal)
+          const route = projectRouteObservation(value?.routeObservation)
+          if (route) { patchManagedAccount(provider, accountId, { routeObservation: route }); results.push(route.status) }
+          else failed += 1
+        } catch {
+          if (controller.signal.aborted) { cancelled = true; break }
+          failed += 1
+        }
+        done += 1
+        routeProgress(provider, { done, failed })
+      }
+    } finally {
+      routeControllers.delete(provider)
+      release()
+      routeProgress(provider, { running: false, current: null, done, failed })
+      if (!disposed && sync.hasSnapshots()) void sync.readHostSnapshots()
+    }
+    if (!disposed && state.provider === provider) {
+      const bad = results.filter(status => status !== 'ready').length
+      publish({ notice: cancelled ? `已取消，完成 ${done}/${list.length}。`
+        : `路由检测完成：${results.length - bad} 个正常${bad ? `，${bad} 个待处理` : ''}${failed ? `，${failed} 个未完成` : ''}。` })
+    }
+    return !cancelled && failed === 0
+  }
+
+  /** 取消某个渠道正在进行的路由检测（界面上的「停止检测」）。 */
+  function cancelRouteChecks(provider) { routeControllers.get(provider)?.abort() }
+
   function scopeOf(method, payload, channel) {
     if (AUTOMATION_METHODS.has(method)) return 'automation'
     if (method.includes('Model') || method.startsWith('model.')) return `models:${payload?.provider || channel}`
@@ -632,9 +701,12 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     prefetchCards: () => sync.prefetchCards(),
     refreshModels(target) { return refreshCatalog(target) },
     autoRefreshModels() { return autoRefreshCatalog() },
+    runRouteChecks,
+    cancelRouteChecks,
     ...Object.assign({}, ...PROVIDERS.map(item => item.createActions?.({
       getState: () => state, isDisposed: () => disposed, hasSnapshots: () => sync.hasSnapshots(),
       request, publish, mutate, planMutate, loadManaged, loginUrlTimers, writes,
+      runRouteChecks, cancelRouteChecks,
       persistCards: () => cache.persistCards(state),
       rememberChannel: target => cache.rememberChannel(target, state),
     }))),
@@ -830,6 +902,8 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       if (typeof clearTimeout === 'function') for (const id of loginUrlTimers) clearTimeout(id)
       loginUrlTimers.clear()
       for (const controller of writes) controller.abort()
+      for (const controller of routeControllers.values()) controller.abort()
+      routeControllers.clear()
       writes.clear(); listeners.clear(); logins.clear(); autoRefreshed.clear()
       pending.clear()
       cache.clear()

@@ -87,6 +87,15 @@ export interface ChannelPackState {
   modelParams?: ModelParamMap
   providerEnabled?: Record<string, boolean>
   /**
+   * 「本文件是升级前写下的」标记：文档里**没有** `providerEnabled` 键时为 true。
+   *
+   * 为什么必须落盘：那个开关是 0.8.6 才加的，老文档没有它。缺键按「关闭」处理
+   * 会让升级用户的账号池渠道**全部消失**（真实事故）。但只靠内存标记又会在
+   * 第一次落盘时被抹掉 —— 于是把「我是老文档」本身持久化，采纳一次后仍然保留，
+   * 其余没被点过的渠道继续按老语义视为启用。
+   */
+  providerEnabledLegacy?: boolean
+  /**
    * 本机 OpenAI 网关开关（`false` = 不启动网关）。
    *
    * 老版本代码整体重写 `state.json` 时会丢掉本键，后果仅仅是**网关回到
@@ -134,6 +143,7 @@ const channelPackSchema = Schema.object({
   disabledModels: Schema.dict(Schema.any()).default({}),
   modelParams: Schema.dict(Schema.any()).default({}),
   providerEnabled: Schema.dict(Schema.boolean()).default({}),
+  providerEnabledLegacy: Schema.boolean().default(false),
   gatewayEnabled: Schema.boolean().default(true),
   providerOrder: Schema.array(Schema.string()).default([]),
 })
@@ -264,6 +274,7 @@ class SettingsStore implements ChannelPackStore {
         disabledModels?: unknown
         modelParams?: unknown
         providerEnabled?: unknown
+        providerEnabledLegacy?: unknown
         gatewayEnabled?: unknown
         providerOrder?: unknown
       }
@@ -274,6 +285,10 @@ class SettingsStore implements ChannelPackStore {
       disabledModels: sanitizeDisabledModels(value.disabledModels),
       modelParams: sanitizeModelParams(value.modelParams),
       providerEnabled: sanitizeProviderEnabled(value.providerEnabled),
+      // 老文档（没有 providerEnabled 键）→ 视为升级前写下的，缺键按启用采纳。
+      providerEnabledLegacy: typeof value.providerEnabledLegacy === 'boolean'
+        ? value.providerEnabledLegacy
+        : value.providerEnabled === undefined,
       // 老文档没这个键 → 启用，与升级前行为一致。
       gatewayEnabled: sanitizeGatewayEnabled(value.gatewayEnabled),
       // 老文档没这个键 → 空数组（未自定义），展示侧按声明顺序渲染。
@@ -287,6 +302,8 @@ class SettingsStore implements ChannelPackStore {
       disabledModels: state.disabledModels,
       modelParams: state.modelParams ?? {},
       providerEnabled: state.providerEnabled ?? {},
+      // 「老文档」标记必须跟着写回，否则第一次落盘就把升级采纳信息抹掉。
+      providerEnabledLegacy: state.providerEnabledLegacy === true,
       // 开关丢失只会让网关回到默认启用（可逆），故接受老版本重写时丢掉本键。
       gatewayEnabled: state.gatewayEnabled !== false,
       // 顺序丢失只会回到声明顺序（可逆，重拖一次即恢复），同理接受丢失。
@@ -437,6 +454,7 @@ class FileStore implements ChannelPackStore {
         disabledModels?: unknown
         modelParams?: unknown
         providerEnabled?: unknown
+        providerEnabledLegacy?: unknown
         gatewayEnabled?: unknown
         providerOrder?: unknown
       }
@@ -445,6 +463,10 @@ class FileStore implements ChannelPackStore {
         disabledModels: sanitizeDisabledModels(value.disabledModels),
         modelParams: sanitizeModelParams(value.modelParams),
         providerEnabled: sanitizeProviderEnabled(value.providerEnabled),
+        // 老文档（没有 providerEnabled 键）→ 视为升级前写下的，缺键按启用采纳。
+        providerEnabledLegacy: typeof value.providerEnabledLegacy === 'boolean'
+          ? value.providerEnabledLegacy
+          : value.providerEnabled === undefined,
         // 老文档没这个键 → 启用，与升级前行为一致。
         gatewayEnabled: sanitizeGatewayEnabled(value.gatewayEnabled),
         // 老文档没这个键 → 空数组（未自定义），展示侧按声明顺序渲染。
@@ -490,6 +512,9 @@ class FileStore implements ChannelPackStore {
       const state: ChannelPackState = {
         accounts,
         disabledModels: {},
+        // 恢复出的文档来自 0.8.6 之前（那时还没有「模型提供方」开关）→ 必须标 legacy，
+        // 否则首次落盘写成 `providerEnabled: {}`，升级用户的账号池渠道又会被全部关闭。
+        providerEnabledLegacy: true,
         // 恢复出的文档本来就不含任何开关信息 → 启用（与全新安装一致）。
         gatewayEnabled: true,
         // 凭据文件里也没有顺序信息 → 空数组（未自定义，与全新安装一致）。

@@ -69,10 +69,11 @@ export function packSettings(provider) {
               !enabled && ['已停用'],
               account.expiresAt > 0 && account.expiresAt <= Date.now() && ['凭据过期', 'warn'],
               limited > 0 && [`受限 ${limited}`, 'warn'],
-              balance?.stale && [balance.total === null ? '余额读取失败' : '上次余额', 'warn'],
+              balance?.stale && [balance.total === null ? '读取失败' : '上次余额', 'warn'],
               checkinEntry(state, id, accountId)?.tag,
               onboarding?.tag,
             ],
+            // 没有读数（失败）就是「—」+「读取失败」；「额度待更新」只给还没有读数的账号。
             metric: { value: balance?.total ?? (balance?.stale ? '—' : '额度待更新'), unit: balance?.total != null ? '积分' : undefined },
             updatedAt: balance?.updatedAt,
             groups,

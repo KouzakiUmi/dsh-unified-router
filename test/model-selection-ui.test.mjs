@@ -270,3 +270,20 @@ test('未公布的默认值不冒充已确认的参数', async () => {
     assert.doesNotMatch(summary, /输出|思考|invalid/)
   } finally { f.cleanup() }
 })
+
+test('Loomy 的 1017 是 4.1 最新快照：旧版标记落在无后缀那条，兜底表 id 用上游原样', async () => {
+  const { modelRecommendationExclusions } = await import('../lib/model-catalog.js')
+  const rows = [
+    { id: 'DeepSeek-V4.1-Flash', name: 'DeepSeek V4.1 Flash' },
+    { id: 'deepseek-v4-flash-1017', name: 'DeepSeek V4.1 Flash 1017' },
+  ]
+  // id 里没有 `.1` 会让通用版本解析把它读成 4.0 —— 必须靠 Loomy 别名归一到 4.1。
+  assert.deepEqual([...modelRecommendationExclusions(rows, 'loomy')].map(([id, reason]) => [id, reason.kind, reason.alternative]),
+    [['DeepSeek-V4.1-Flash', 'older', 'deepseek-v4-flash-1017']], '标记不能反：1017 才是最新')
+  // 兜底表必须用上游原样 id（早前的 `deepseek-flash-1017` 会请求不存在的模型）。
+  const source = readFileSync(new URL('../lib/managed-providers/loomy.js', import.meta.url), 'utf8')
+  assert.match(source, /'deepseek-v4-flash-1017', 'DeepSeek V4\.1 Flash 1017'/)
+  assert.doesNotMatch(source, /'deepseek-flash-1017'/)
+  // 1017 排在无后缀那条之前（最新在前）。
+  assert.ok(source.indexOf("'deepseek-v4-flash-1017'") < source.indexOf("['DeepSeek-V4.1-Flash'"))
+})

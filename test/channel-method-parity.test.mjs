@@ -11,6 +11,8 @@
 //   4. 规格表自身自洽（专属方法唯一归属、类别前缀不串）。
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { WORKBUDDY_MODEL_WRITES } from '../lib/workbuddy-models.js'
 import {
   CHANNEL_SPECS, GLOBAL_METHODS, HOST_INTERNAL_METHODS, INVALIDATE_RULES, KIND_METHODS, RETIRED_CHANNEL_IDS,
   allChannelMethods, clientMethodSets, invalidationRule, methodsOfKind,
@@ -165,4 +167,20 @@ test('账号池渠道的 vendor 形参位：规格表登记的必须真实存在
   assert.deepEqual([...new Set(withPool)].sort(), [...withPool].sort(), '两个账号池渠道占用了同一个 vendor 形参位')
   const faces = CHANNEL_SPECS.filter(spec => spec.kind === 'pack' && spec.accountPool === false)
   assert.ok(faces.every(spec => spec.packSlot === undefined), '共用账号池的模型面不该登记形参位')
+})
+
+test('宿主写门禁（同源 + 授权）必须逐条列出 workbuddy / apikey / plan 的写方法', () => {
+  // 这张表在 lib/web-host.js 里是**手维护**的，漏一条的后果是那个写 RPC 不过门禁
+  // （真实事故：`workbuddy.updateAccount` 漏登记，全量测试仍然全绿）。
+  const source = readFileSync(new URL('../lib/web-host.js', import.meta.url), 'utf8')
+  // 模型写方法经 `...WORKBUDDY_MODEL_WRITES` 展开进表，不需要逐条出现。
+  const spread = new Set(WORKBUDDY_MODEL_WRITES)
+  const missing = []
+  for (const kind of ['workbuddy', 'apikey', 'plan']) {
+    for (const method of methodsOfKind(kind).write) {
+      if (spread.has(method)) continue
+      if (!source.includes(`'${method}'`)) missing.push(`${kind}: ${method}`)
+    }
+  }
+  assert.deepEqual(missing, [], '这些写方法没进 web-host 的写门禁表')
 })
