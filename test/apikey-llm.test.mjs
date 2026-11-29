@@ -205,9 +205,36 @@ test('千帆所有已知模型的发包只保留协议支持的档位，并封�
       assert.equal(body.reasoning_effort, effort === 'off' || /^(glm-|qianfan-code)/.test(row.id) ? undefined : effort)
     }
   }
+})
+
+test('千帆 ERNIE Flash 续会话掉档时回退到模型配置，覆盖冲突的通用开关', async () => {
+  const spec = apikeyProvider('qianfan')
   const id = 'ernie-5.5-flash-preview'
-  await run(spec.endpoint + spec.chatPath, { body: JSON.stringify({ model: id, reasoning_effort: 'off' }) })
-  assert.deepEqual(wire.pop(), { model: id }, '即使未收到宿主档位，也不能漏出通用字段')
+  const wire = []
+  const rows = spec.fallback.map(row => row.id === id ? { ...row, effectiveEffort: 'low' } : row)
+  const url = spec.endpoint + spec.chatPath
+  const capture = async (_, init) => {
+    wire.push(JSON.parse(init.body))
+    return new Response('{}')
+  }
+  const { run } = fetchFor(spec, { rows, upstream: capture })
+  const resumeBody = { model: id, messages: [{ role: 'user', content: 'continue' }, { role: 'assistant', content: 'done' }, { role: 'user', content: 'next' }], reasoning_effort: 'off', enable_thinking: false, thinking: { type: 'disabled' } }
+  for (const reasoningEffort of [undefined, '', 'auto', 'medium', 'off']) {
+    await run(url, { body: JSON.stringify(resumeBody) }, { reasoningEffort })
+    assert.deepEqual(wire.pop(), { model: id, messages: resumeBody.messages,
+      ...reasoningEffort === 'off' ? { thinking: { type: 'disabled' } }
+        : { thinking: { type: 'enabled' }, reasoning_effort: reasoningEffort === 'medium' ? 'medium' : 'low' },
+    })
+  }
+  const defaultFetch = fetchFor(spec, { rows: spec.fallback, upstream: capture })
+  await defaultFetch.run(url, { body: JSON.stringify({ model: id }) })
+  assert.deepEqual(wire.pop(), { model: id, thinking: { type: 'enabled' }, reasoning_effort: 'high' })
+  const offFetch = fetchFor(spec, { rows: [{ ...rows.find(row => row.id === id), effectiveEffort: 'off' }], upstream: capture })
+  await offFetch.run(url, { body: JSON.stringify({ model: id }) })
+  assert.deepEqual(wire.pop(), { model: id, thinking: { type: 'disabled' } })
+  const generic = { model: 'ernie-light-dt-1.0', reasoning_effort: 'high' }
+  await run(spec.endpoint + spec.chatPath, { body: JSON.stringify(generic) })
+  assert.deepEqual(wire.pop(), { model: generic.model }, '其他模型仍保持既有的默认请求行为')
 })
 
 test('createApiKeyFetch：effortBody 返回 undefined / 无 effort / 非 JSON 体时原样放行', async () => {
