@@ -102,6 +102,22 @@ test('guardStream：命中切断后关闭已打开块、合成 finish{stop} 并�
   assert.ok(chunks.some(c => c.type === 'block-end' && c.index === 0))
 })
 
+test('guardStream records a cut when the consumer stops reading at terminal finish', async () => {
+  let cut = 0
+  let closed = false
+  async function* upstream() {
+    try {
+      yield { type: 'block-start', index: 0, blockType: 'reasoning' }
+      for (let i = 0; i < 80; i++) yield { type: 'reasoning-delta', index: 0, text: '反复检查同一行代码有没有遗漏。' }
+    } finally { closed = true }
+  }
+  for await (const chunk of guardStream(upstream(), DEFAULT_WATCH, () => cut++)) {
+    if (chunk.type === 'finish') break
+  }
+  assert.equal(closed, true)
+  assert.equal(cut, 1)
+})
+
 test('guardStream：HOLDING 态下自然结束 reasoning 块与 finish，必须在 block-end 和 finish 之前冲刷 held 文本', async () => {
   const phrase = 'abcdefghijklmno1' // 16 chars
   async function* holdingThenEnd() {

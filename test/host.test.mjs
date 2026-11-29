@@ -324,6 +324,13 @@ test('渠道后端就绪前不得直接抛「未就绪」：首屏请求要等�
   assert.ok(throwAt > waitAt, '「未就绪」只能在等待超时之后抛出')
 })
 
+test('Qoder no-model-key diagnostic survives the host projection', () => {
+  for (const method of ['model.list', 'model.refresh']) {
+    const projected = publicResult(method, { models: [], count: 0, source: 'fallback', issue: 'no-model-key' })
+    assert.equal(projected.issue, 'no-model-key')
+  }
+})
+
 test('Qoder 未开通每日额度与零余额保留真实语义', () => {
   const claim = publicResult('credits.claimAll', { results: [{ outcome: { kind: 'inactive', actionRequired: true, message: 'secret=NEVER_DISPLAY' } }] })
   assert.equal(claim.results[0].outcome.kind, 'inactive'); assert.equal(claim.results[0].outcome.actionRequired, true)

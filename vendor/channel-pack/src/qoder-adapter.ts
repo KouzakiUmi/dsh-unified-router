@@ -33,7 +33,7 @@ import { isQoderExpired, type QoderCredential } from './qoder.js'
 import { QoderEncryptedInfer, type QoderInferMessage, type QoderInferRequest, type QoderInferTool, type QoderInferToolCall } from './qoder-wasm.js'
 import { unwrapQoderEnvelopeStream } from './qoder-envelope.js'
 import { QODER, type QoderFallbackModel, type QoderModelPromotion, type QoderProduct } from './qoder-product.js'
-import { defaultRunQoderCli, readQoderCatalog, refreshQoderCatalog, saveQoderCatalog, type QoderCliResult, type QoderCatalogIssue } from './qoder-cli.js'
+import { defaultRunQoderCli, readQoderCatalog, refreshQoderCatalog, saveQoderCatalog, qoderCachedCapabilities, type QoderCliResult, type QoderCatalogIssue } from './qoder-cli.js'
 import { QODER_MODEL_LIST_PATH, parseQoderModelList } from './qoder-model-list.js'
 import { cosyHeaders, newCosySession } from './qoder-cosy.js'
 import { defaultModelEffort, defaultModelOutputTokens, readableModelName, modelRecommendationExclusions } from '../../../lib/model-catalog.js'
@@ -624,6 +624,12 @@ export class QoderAdapter extends LlmAdapter {
     return (override ?? this.modelEntry(model)?.supportsImage) === true ? ['text', 'image'] : ['text']
   }
 
+  private outputBudget(entry: QoderFallbackModel | undefined, contextWindow: number | undefined, requested?: number) {
+    const budget = requested ?? defaultModelOutputTokens(entry?.maxTokens, contextWindow)
+    if (contextWindow === undefined || budget < contextWindow) return budget
+    return Math.max(1, Math.min(32_768, contextWindow - 1))
+  }
+
   private contextFor(model: string, entry = this.modelEntry(model)): number | undefined {
     const override = this.options.accountPool?.modelParamsFor?.(this.product.id, model)?.contextWindow
     if (override !== undefined && entry?.contextOptions?.includes(override)) return override
@@ -674,7 +680,7 @@ export class QoderAdapter extends LlmAdapter {
       return {
         id: model.id,
         name: readableModelName(model.id, qoderDisplayName(model)),
-        defaultMaxTokens: defaultModelOutputTokens(model.maxTokens, model.contextWindow),
+        defaultMaxTokens: this.outputBudget(model, model.contextWindow || undefined),
         rateBadge: qoderRateBadge(model),
         ...((model as any).subscriptionOnly === true || fallback?.subscriptionOnly === true ? { subscriptionOnly: true } : {}),
         contextWindow: model.contextWindow,
@@ -723,8 +729,7 @@ export class QoderAdapter extends LlmAdapter {
       const previous = new Map(this.cliCatalog?.map(model => [model.id, model]))
       this.cliCatalog = catalog.map(model => {
         const old = previous.get(model.id)
-        return old?.contextOptions?.length
-          ? { ...model, contextWindow: old.contextWindow, contextOptions: old.contextOptions } : model
+        return { ...model, ...qoderCachedCapabilities(old) }
       })
       this.catalogSource = 'remote'
       if (this.options.cliCatalogFile) await saveQoderCatalog(this.options.cliCatalogFile, this.cliCatalog).catch(() => {})
@@ -797,16 +802,17 @@ export class QoderAdapter extends LlmAdapter {
    */
   async resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
     const entry = this.modelEntry(model)
+    const contextWindow = this.contextFor(model, entry)
+    const override = this.options.accountPool?.modelParamsFor?.(provider, model)?.maxTokens
     const resolved: LlmResolvedModelInfo = {
       provider,
       id: model,
       name: readableModelName(model, entry?.name),
       inputModalities: this.inputModalitiesFor(model),
-      defaultMaxTokens: defaultModelOutputTokens(entry?.maxTokens, entry?.contextWindow),
+      defaultMaxTokens: this.outputBudget(entry, contextWindow, override),
     }
     // 上下文窗口：兜底表是**本地估计值**。未知模型不编造 context
     // （宁可让 DSH 用默认值，也不要报一个假的窗口大小）。
-    const contextWindow = this.contextFor(model, entry)
     if (contextWindow !== undefined) resolved.context = { contextWindow }
     // 思考档位：见 `qoderEffortsFor` 的三条口径（含「关闭思考」的追加规则）。
     if (entry !== undefined) {
@@ -930,7 +936,8 @@ export class QoderAdapter extends LlmAdapter {
 
     const fallback = this.modelEntry(options.model)
     const contextWindow = this.contextFor(options.model, fallback)
-    const maxTokens = options.maxTokens ?? defaultModelOutputTokens(fallback?.maxTokens, fallback?.contextWindow)
+    const configuredMax = this.options.accountPool?.modelParamsFor?.(this.product.id, options.model)?.maxTokens
+    const maxTokens = this.outputBudget(fallback, contextWindow, options.maxTokens ?? configuredMax)
     const reasoningEffort = options.reasoningEffort ?? (fallback && qoderDefaultEffort(fallback))
 
     /** 用给定凭据构造一次加密请求（首次与 401 重试共用，避免两处漂移）。 */

@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { registerHooks } from 'node:module'
-import { modelRecommendationExclusions } from '../lib/model-catalog.js'
+import { modelRecommendationExclusions, readableModelName } from '../lib/model-catalog.js'
 
 test('推荐按发版批次和同渠道性能倍率筛选，保留能力有差异及缺少证据的型号', () => {
   const model = (id, rate, extra = {}) => ({ id, rate, contextWindow: 1_000_000, supportsImage: true, ...extra })
@@ -57,6 +57,29 @@ test('推荐按发版批次和同渠道性能倍率筛选，保留能力有差�
       ['glm-5.3', { kind: 'older', alternative: undefined }],
     ],
   )
+})
+
+test('old badges distinguish exact Qoder generations and WorkBuddy pricing lanes', () => {
+  const rows = (...ids) => ids.map(id => ({ id, name: '同一展示名' }))
+  const qoder = modelRecommendationExclusions(rows('qmodel_38max', 'qfmodel', 'qwen3.8-plus', 'qmodel_latest', 'gmodel', 'gmodel_latest', 'gfmodel'), 'qodercn')
+  assert.equal(qoder.get('qmodel_38max')?.alternative, 'qmodel_latest')
+  assert.equal(qoder.get('qfmodel')?.kind, 'older')
+  assert.equal(qoder.get('qwen3.8-plus')?.kind, 'older')
+  assert.equal(qoder.get('gmodel')?.alternative, 'gmodel_latest')
+  for (const id of ['qmodel_latest', 'gmodel_latest', 'gfmodel']) assert.equal(qoder.has(id), false)
+  assert.equal(readableModelName('qmodel_latest'), 'Qwen 4 Max')
+  for (const provider of ['trae', 'bailian']) {
+    const result = modelRecommendationExclusions(rows('qwen3.8-max', 'qwen3.8-flash', 'qwen4-max'), provider)
+    assert.equal(result.get('qwen3.8-max')?.alternative, 'qwen4-max')
+    assert.equal(result.get('qwen3.8-flash')?.kind, 'older')
+    assert.equal(result.has('qwen4-max'), false)
+  }
+  const workbuddy = modelRecommendationExclusions([
+    { id: 'hy4flash', name: 'HY4 Flash', rate: 0.03 },
+    { id: 'hy4flash-free', name: 'HY4 Flash', rate: 0 },
+  ], 'workbuddy')
+  assert.equal(workbuddy.has('hy4flash'), false, '同版本的免费入口不是付费入口的后继')
+  assert.equal(workbuddy.has('hy4flash-free'), false)
 })
 
 test('新渠道按真实调用 ID 标注旧版，不把后继或不同用途型号标旧', () => {
@@ -164,10 +187,8 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
     const expected = {
       raccoon: { total: 7, off: ['sn-glm-5-3'], legacy: [] },
       'raccoon-pro': { total: 7, off: ['sn-glm-5-3-p'], legacy: [] },
-      // 同族旧版：kmodel（K2.8-Preview）；全平台旧版（off 且 UI 标旧版）：dmodel（DS V4 Pro）、qfmodel（Qwen3.8 Flash）、gmodel（GLM-5.3）。
-      // 11 条 = 真实 key 白名单里的模型（`Qwen4-Max`/`GLM-5.4`/`Step-5-Preview` 只有显示名、
-      // 没有可用 model key，已从目录剔除；拿显示名请求会回落默认模型且不产出思考）。
-      qodercn: { total: 13, off: ['dmodel', 'gmodel', 'kmodel', 'qfmodel'], legacy: ['kmodel'] },
+      // 新的 Qwen4 Max/GLM-5.4 与旧路线共存；恢复推荐不删除旧路线。
+      qodercn: { total: 13, off: ['dmodel', 'gmodel', 'kmodel', 'qfmodel', 'qmodel_38max'], legacy: ['kmodel'] },
       // 同族旧版：kimi-k3 / minimax-m3；全平台旧版（off 且 UI 标旧版）：DeepSeek-V4-Pro-Official / qwen3.8-flash。
       trae: { total: 20, off: ['Doubao-Seed-Code', 'kimi-k3', 'minimax-m3', 'qwen3.8-max', 'qwen3.8-flash', 'DeepSeek-V4-Pro-Official', 'glm-5.3'], legacy: ['Doubao-Seed-Code', 'kimi-k3', 'minimax-m3'] },
     }
@@ -449,6 +470,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         dispose() {},
       })
       const resolve = async () => (await adapter.resolveModel(provider, modelId)).context.contextWindow
+      const budget = async () => (await adapter.resolveModel(provider, modelId)).defaultMaxTokens
       const request = async expected => {
         await assert.rejects(async () => {
           for await (const _ of adapter.stream({ provider, model: modelId, messages: [] })) {}
@@ -482,6 +504,14 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         await pool.setModelParams(provider, modelId, { contextWindow: 500_000 })
         assert.equal(await resolve(), 200_000, 'old unadvertised override does not become the host budget')
         await request(200_000)
+        await pool.setModelParams(provider, modelId, { contextWindow: 1_000_000, maxTokens: 800_000 })
+        assert.equal(await budget(), 800_000)
+        adapter.cliCatalog[0] = { ...adapter.cliCatalog[0], maxTokens: 393_216, contextOptions: [200_000, 400_000] }
+        assert.equal(await resolve(), 200_000)
+        assert.equal(await budget(), 32_768, 'stale output override and raw catalog max must fit the new default')
+        await request(200_000)
+        assert.equal(captured.parameters.max_tokens, 32_768)
+        assert.equal(pool.modelParamsFor(provider, modelId).maxTokens, 800_000, 'runtime fallback does not rewrite preferences')
       } finally {
         await pool.setModelParams(provider, modelId, undefined)
         adapter.cliCatalog = old

@@ -224,7 +224,7 @@ test('rich Qoder context options survive a restart without inventing legacy tier
   try {
     await saveQoderCatalog(file, [
       { id: 'qfmodel', name: 'Fresh', contextWindow: 200_000, contextOptions: [200_000, 400_000] },
-      { id: 'new', name: 'New', contextWindow: 256_000, contextOptions: [256_000] },
+      { id: 'new', name: 'New', contextWindow: 256_000, contextOptions: [256_000], supportsImage: true, supportsThinking: true, efforts: ['low', 'high'], defaultEffort: 'high', supportsDisable: true },
       { id: 'old-model', name: 'Legacy', contextWindow: 200_000 },
     ])
     const [fresh, novel, legacy] = readQoderCatalog(file, fallback)
@@ -232,6 +232,21 @@ test('rich Qoder context options survive a restart without inventing legacy tier
     assert.deepEqual(fresh.contextOptions, [200_000, 400_000])
     assert.equal(novel.contextWindow, 256_000)
     assert.deepEqual(novel.contextOptions, [256_000])
+    assert.equal(novel.supportsImage, true)
+    assert.equal(novel.supportsThinking, true)
+    assert.deepEqual(novel.efforts, ['low', 'high'])
+    assert.equal(novel.defaultEffort, 'high')
+    assert.equal(novel.supportsDisable, true)
     assert.equal(legacy.contextOptions, undefined)
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('Qoder missing or malformed price never becomes the free rate', async () => {
+  const { toQoderModelRow } = await import('../vendor/channel-pack/src/qoder-model-list.ts')
+  for (const price of [undefined, null, '', '  ', false, [], -5]) {
+    assert.equal(toQoderModelRow({ key: 'fixture', price_factor: price }).priceFactor, undefined)
+  }
+  for (const price of [0, '0', 0.4, '0.4']) {
+    assert.equal(toQoderModelRow({ key: 'fixture', price_factor: price }).priceFactor, Number(price))
+  }
 })

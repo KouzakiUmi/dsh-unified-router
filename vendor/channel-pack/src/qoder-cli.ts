@@ -125,6 +125,27 @@ export function mergeQoderCatalog(
   return out
 }
 
+// Stable catalog capabilities only. Pricing may reflect a temporary promotion.
+export function qoderCachedCapabilities(row: Partial<QoderFallbackModel> | undefined): Partial<QoderFallbackModel> {
+  const validToken = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n <= 10_000_000
+  const options = Array.isArray(row?.contextOptions) ? [...new Set<number>(row.contextOptions.filter(validToken))]
+    .sort((a, b) => a - b).slice(0, 16) : []
+  const context = row?.contextWindow
+  const efforts = Array.isArray(row?.efforts)
+    ? [...new Set<string>(row.efforts.filter(e => typeof e === 'string' && /^[a-z0-9_-]{1,32}$/i.test(e)))].slice(0, 16)
+    : undefined
+  return {
+    ...(validToken(context) ? { contextWindow: context } : {}),
+    ...(validToken(context) && options.includes(context) ? { contextOptions: options } : {}),
+    ...(typeof row?.supportsImage === 'boolean' ? { supportsImage: row.supportsImage } : {}),
+    ...(typeof row?.supportsThinking === 'boolean' ? { supportsThinking: row.supportsThinking } : {}),
+    ...(typeof row?.supportsDisable === 'boolean' ? { supportsDisable: row.supportsDisable } : {}),
+    ...(efforts !== undefined ? { efforts } : {}),
+    ...(typeof row?.defaultEffort === 'string' && efforts?.includes(row.defaultEffort) ? { defaultEffort: row.defaultEffort } : {}),
+    ...(validToken(row?.maxTokens) ? { maxTokens: row.maxTokens } : {}),
+  }
+}
+
 export function readQoderCatalog(file: string, fallback: readonly QoderFallbackModel[]) {
   try {
     const rows = JSON.parse(readFileSync(file, 'utf8'))
@@ -132,14 +153,8 @@ export function readQoderCatalog(file: string, fallback: readonly QoderFallbackM
     const input = rows.filter(row => typeof row?.id === 'string' && row.id.length <= 256
       && typeof row.name === 'string' && row.name.length <= 160).slice(0, 512)
     const byId = new Map(input.map(row => [row.id, row]))
-    const catalog = mergeQoderCatalog(input, fallback).map(model => {
-      const row = byId.get(model.id)
-      const options = Array.isArray(row?.contextOptions) ? [...new Set<number>(row.contextOptions.filter(
-        n => Number.isSafeInteger(n) && n > 0 && n <= 10_000_000,
-      ))].sort((a, b) => a - b).slice(0, 16) : []
-      return options.includes(row?.contextWindow)
-        ? { ...model, contextWindow: row.contextWindow, contextOptions: options } : model
-    })
+    const catalog = mergeQoderCatalog(input, fallback).map(model =>
+      ({ ...model, ...qoderCachedCapabilities(byId.get(model.id)) }))
     return catalog.length ? catalog : null
   } catch { return null }
 }
@@ -148,8 +163,8 @@ export async function saveQoderCatalog(file: string, catalog: readonly QoderFall
   const temporary = file + '.' + randomUUID() + '.tmp'
   try {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-    await writeFile(temporary, JSON.stringify(catalog.map(({ id, name, contextWindow, contextOptions }) => ({
-      id, name, ...(contextOptions?.includes(contextWindow) ? { contextWindow, contextOptions } : {}),
+    await writeFile(temporary, JSON.stringify(catalog.map(model => ({
+      id: model.id, name: model.name, ...qoderCachedCapabilities(model),
     }))), { mode: 0o600 })
     await rename(temporary, file)
   } finally { await unlink(temporary).catch(() => {}) }

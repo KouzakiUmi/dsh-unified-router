@@ -82,7 +82,9 @@ export function toQoderModelRow(entry: unknown): QoderFallbackModel | null {
   const contextOptions = [...new Set(sizes.map(cfg => cfg.tokens))].sort((a, b) => a - b).slice(0, 16)
   const contextWindow = sizes.find(cfg => cfg.preferred && contextOptions.includes(cfg.tokens))?.tokens
     ?? contextOptions[0] ?? Number(row.max_input_tokens)
-  const priceFactor = Number(row.price_factor)
+  const rawPrice = row.price_factor
+  const priceFactor = typeof rawPrice === 'number' || (typeof rawPrice === 'string' && rawPrice.trim() !== '')
+    ? Number(rawPrice) : NaN
   return {
     id: row.key,
     name: nonEmptyString(row.display_name) ? row.display_name : row.key,
@@ -94,9 +96,9 @@ export function toQoderModelRow(entry: unknown): QoderFallbackModel | null {
     // `dfmodel` 报 `is_reasoning:false` 但实测 50/57 帧有思考，且目录给了
     // 三个档位。有档位即可思考 —— 不要用 `is_reasoning:false` 把档位选择器关掉。
     supportsThinking: row.is_reasoning === true || efforts.length > 0,
-    ...(efforts.length > 0 ? { efforts } : {}),
+    efforts,
     ...(defaultEffort !== undefined ? { defaultEffort } : {}),
-    ...(row.thinking_config?.disabled !== undefined ? { supportsDisable: true } : {}),
+    supportsDisable: row.thinking_config?.disabled !== undefined,
     // ⚠️ `0` 是合法的「免费」倍率，不能当缺失处理（`Number.isFinite` 判据）。
     ...(Number.isFinite(priceFactor) && priceFactor >= 0 ? { priceFactor } : {}),
   }

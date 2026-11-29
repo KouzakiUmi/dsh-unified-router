@@ -21,6 +21,11 @@
 
 各渠道的端点、实测时间与逐条模型事实见 [docs/APIKEY-CHANNELS.md](docs/APIKEY-CHANNELS.md)、[docs/MANAGED-CHANNELS.md](docs/MANAGED-CHANNELS.md) 与 [docs/providers.md](docs/providers.md)。
 
+## 旧版标记
+
+- Qoder 中国版：Qwen 3.8 系列列为旧版，实际调用 ID 保留；Qwen 4 Max（`qmodel_latest`）不沿用 3.8 的文案。TRAE 和百炼已有同目录的代际判断，按当前目录判定。
+- WorkBuddy：HY4 Flash 付费路由与免费路由是同代并行入口，不互为后继；免费不等于新版。
+
 ## 账号池开关存储
 
 模型启停写入 `state.json` 的 `disabledModels`。缺键使用默认值，`true` 关闭，`false` 显式启用。远端目录成功刷新时，`pool.pruneDisabledModels` 清理已下架模型的开关。
