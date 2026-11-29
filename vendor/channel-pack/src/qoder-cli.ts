@@ -129,8 +129,17 @@ export function readQoderCatalog(file: string, fallback: readonly QoderFallbackM
   try {
     const rows = JSON.parse(readFileSync(file, 'utf8'))
     if (!Array.isArray(rows)) return null
-    const catalog = mergeQoderCatalog(rows.filter(row => typeof row?.id === 'string' && row.id.length <= 256
-      && typeof row.name === 'string' && row.name.length <= 160).slice(0, 512), fallback)
+    const input = rows.filter(row => typeof row?.id === 'string' && row.id.length <= 256
+      && typeof row.name === 'string' && row.name.length <= 160).slice(0, 512)
+    const byId = new Map(input.map(row => [row.id, row]))
+    const catalog = mergeQoderCatalog(input, fallback).map(model => {
+      const row = byId.get(model.id)
+      const options = Array.isArray(row?.contextOptions) ? [...new Set<number>(row.contextOptions.filter(
+        n => Number.isSafeInteger(n) && n > 0 && n <= 10_000_000,
+      ))].sort((a, b) => a - b).slice(0, 16) : []
+      return options.includes(row?.contextWindow)
+        ? { ...model, contextWindow: row.contextWindow, contextOptions: options } : model
+    })
     return catalog.length ? catalog : null
   } catch { return null }
 }
@@ -139,7 +148,9 @@ export async function saveQoderCatalog(file: string, catalog: readonly QoderFall
   const temporary = file + '.' + randomUUID() + '.tmp'
   try {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-    await writeFile(temporary, JSON.stringify(catalog.map(({ id, name }) => ({ id, name }))), { mode: 0o600 })
+    await writeFile(temporary, JSON.stringify(catalog.map(({ id, name, contextWindow, contextOptions }) => ({
+      id, name, ...(contextOptions?.includes(contextWindow) ? { contextWindow, contextOptions } : {}),
+    }))), { mode: 0o600 })
     await rename(temporary, file)
   } finally { await unlink(temporary).catch(() => {}) }
 }

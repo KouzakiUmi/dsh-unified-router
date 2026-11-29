@@ -24,12 +24,11 @@ export interface QoderFallbackModel {
   /**
    * 上下文窗口（**总上下文**，DSH 以它 × 0.8 作压缩阈值）。
    *
-   * ⚠️ 取目录 `context_config` **档位表的最大档**，**不是** `max_input_tokens`。
-   * 两者经常自相矛盾（CN `dmodel`：`max_input_tokens` 96000、档位表却到 1M），
-   * 而官方客户端只认档位表 —— 详见 `QODER_CN_FALLBACK_MODELS` 前的长注释。
-   * `auto` 这类没有档位表的条目才退回 200K。
+   * 优先取目录给出的默认档，不作为可选档位的上限。
    */
   contextWindow: number
+  /** Only the exact sizes advertised for this model. */
+  contextOptions?: readonly number[]
   /** 是否接受图片输入（远端 `is_vl`；实测 17 个全为 true）。 */
   supportsImage?: boolean
   /** 默认禁用的备选模型；综合渠道价格、后继型号和用途判断，可手动启用。 */

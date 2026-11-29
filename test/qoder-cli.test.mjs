@@ -212,7 +212,26 @@ test('Qoder 目录解析对齐客户端：取 assistant 组、窗口取 context_
   assert.deepEqual(models.map(m => m.id), ['gmodel_latest'], 'assistant 优先')
   // 窗口取默认档 200K，而不是 max_input_tokens 的 180K（含输出预留）。
   assert.equal(models[0].contextWindow, 200_000)
+  assert.deepEqual(models[0].contextOptions, [200_000, 400_000, 1_000_000])
   assert.equal(models[0].priceFactor, 0.8)
   // 一组都没有 → null（调用方据此回退，不猜）。
   assert.equal(parseQoderModelList({ chat: [], assistant: [], developer: [] }), null)
+})
+
+test('rich Qoder context options survive a restart without inventing legacy tiers', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'qoder-context-'))
+  const file = join(root, 'catalog.json')
+  try {
+    await saveQoderCatalog(file, [
+      { id: 'qfmodel', name: 'Fresh', contextWindow: 200_000, contextOptions: [200_000, 400_000] },
+      { id: 'new', name: 'New', contextWindow: 256_000, contextOptions: [256_000] },
+      { id: 'old-model', name: 'Legacy', contextWindow: 200_000 },
+    ])
+    const [fresh, novel, legacy] = readQoderCatalog(file, fallback)
+    assert.equal(fresh.contextWindow, 200_000)
+    assert.deepEqual(fresh.contextOptions, [200_000, 400_000])
+    assert.equal(novel.contextWindow, 256_000)
+    assert.deepEqual(novel.contextOptions, [256_000])
+    assert.equal(legacy.contextOptions, undefined)
+  } finally { await rm(root, { recursive: true, force: true }) }
 })

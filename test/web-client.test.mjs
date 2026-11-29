@@ -1619,7 +1619,7 @@ test('Qoder CN 进入模型页从上次目录自动静默刷新为远端目录�
   let issue = ''
   let refreshMode = 'cached-fail'
   host.overrides.set('model.list', async payload => payload.provider === 'qodercn'
-    ? { ok: true, value: { source: sourceTag, issue, models: [{ id: 'qmodel', name: 'Qwen 3.8 Max', disabled: false }] } }
+    ? { ok: true, value: { source: sourceTag, issue, models: [{ id: 'qmodel', name: 'Qwen 3.8 Max', disabled: false, contextWindow: 200_000, contextOptions: [200_000, 400_000] }] } }
     : { ok: true, value: { models: [{ id: 'm0', name: '模型 0', disabled: false }] } })
   host.overrides.set('model.refresh', async payload => {
     if (payload.provider === 'qodercn') {
@@ -1661,6 +1661,19 @@ test('Qoder CN 进入模型页从上次目录自动静默刷新为远端目录�
     tree = render()
     assert.equal(hasText(tree, '远端目录'), true)
     assert.equal(hasText(tree, '上次目录'), false)
+
+    treeNodes(tree).find(n => n.type === 'button' && n.children.includes('参数')).props.onClick()
+    tree = render()
+    const editor = treeNodes(tree).find(n => n.type?.name === 'ModelParams')
+    assert.ok(editor, '设置页打开模型参数编辑器')
+    const tiers = treeNodes(editor.type(editor.props)).filter(n => n.props['data-tier'])
+    assert.deepEqual(tiers.map(n => n.props['data-tier']), ['200K', '400K'])
+    assert.equal(tiers[0].props['aria-pressed'], true)
+    tiers[1].props.onClick()
+    await tick(); await tick()
+    const written = host.calls.findLast(c => c.method === 'model.setParams')
+    assert.equal(written.payload.field, 'contextWindow')
+    assert.equal(written.payload.params.contextWindow, 400_000)
   } finally { react.dispose() }
 })
 

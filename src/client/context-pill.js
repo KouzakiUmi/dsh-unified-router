@@ -15,7 +15,15 @@ const CONTEXT_WINDOWS = Object.freeze([
  * @param declared 渠道自己声明的档位（`caps.contextTiers`），如 Qoder 的
  *   `200K/400K/1M`。**没声明就用默认表** —— 全局表不该被某个渠道的口径改写。
  */
-function contextWindowTiers(capacity, declared) {
+function contextWindowTiers(capacity, declared, exact) {
+  if (Array.isArray(exact) && modelTokenValue(capacity)) {
+    const sizes = exact.includes(capacity) ? exact : [capacity]
+    return sizes.map(tokens => ({
+      label: declared?.find(tier => tier.tokens === tokens)?.label
+        ?? (tokens % 1_000_000 === 0 ? `${tokens / 1_000_000}M` : tokens % 1_000 === 0 ? `${tokens / 1_000}K` : tokens.toLocaleString('zh-CN')),
+      tokens, restore: tokens === capacity,
+    }))
+  }
   const known = modelTokenValue(capacity)
   const table = Array.isArray(declared) && declared.length > 0
     ? declared.slice().sort((a, b) => a.tokens - b.tokens)
@@ -41,8 +49,8 @@ function moveContextFocus(event) {
   buttons[next].focus()
 }
 
-function ContextSegments({ capacity, override, reserve, disabled, busy, tiers: declared, onChange }) {
-  const tiers = contextWindowTiers(capacity, declared)
+function ContextSegments({ capacity, override, reserve, disabled, busy, tiers: declared, exact, onChange }) {
+  const tiers = contextWindowTiers(capacity, declared, exact)
   const custom = isCustomContext(override, tiers)
   const limitNote = modelTokenValue(reserve) && tiers.some(tier => modelTokenValue(tier.tokens) && tier.tokens <= reserve)
     ? `输出预留 ${formatTokens(reserve)}，部分档位需要更大的窗口` : undefined
@@ -110,8 +118,10 @@ async function readContextPill(call, kind, provider, modelId, signal) {
   const declared = kind === 'pack' ? row.contextWindow : row.defaultContextWindow ?? row.contextWindow
   const capacity = modelTokenValue(declared) ? declared : null
   const reserve = options.maxTokens ?? row.defaultMaxOutputLength ?? row.defaultMaxTokens ?? row.maxOutputLength
-  const override = modelTokenValue(options.contextWindow) ? options.contextWindow : null
-  return { capacity, reserve: modelTokenValue(reserve) ? reserve : null, override }
+  const exact = modelContextOptions(row.contextOptions, capacity)
+  const override = modelTokenValue(options.contextWindow) && (exact === null || exact.includes(options.contextWindow))
+    ? options.contextWindow : null
+  return { capacity, exact, tiers: exact === null ? undefined : providerCaps(provider)?.contextTiers, reserve: modelTokenValue(reserve) ? reserve : null, override }
 }
 
 function ContextTierControl({ call, kind, provider, modelId, selecting, directoryModels }) {
@@ -173,7 +183,7 @@ function ContextTierControl({ call, kind, provider, modelId, selecting, director
   }
   const error = feedback?.error === true
   const shown = busy ? pending : view.override
-  const custom = isCustomContext(shown, contextWindowTiers(view.capacity))
+  const custom = isCustomContext(shown, contextWindowTiers(view.capacity, view.tiers, view.exact))
   return h('span', { className: 'eac-context-pill', ref: section, 'data-disabled': busy || selecting,
     'data-error': error, 'data-error-message': error ? feedback.text : undefined,
     title: error ? feedback.text : custom ? `自定义 ${shown.toLocaleString('zh-CN')} tokens` : '此模型的上下文设置在会话间共享' },

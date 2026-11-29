@@ -431,6 +431,65 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       }
     })
 
+    await t.test('Qoder advertised context reaches settings RPC, host model and real payload builder', async () => {
+      const provider = 'qodercn', modelId = 'qoder-test-context'
+      const adapter = adapters.get(provider)
+      const old = adapter.cliCatalog
+      const oldOptions = { ...adapter.options }
+      const { buildQoderInferPayload } = await import('../vendor/channel-pack/src/qoder-wasm.ts')
+      let captured
+      const stop = new Error('fixture stops before network')
+      adapter.cliCatalog = [
+        { id: modelId, name: 'Fixture', contextWindow: 200_000, contextOptions: [200_000, 400_000, 1_000_000] },
+        { id: 'single', name: 'Single', contextWindow: 256_000 },
+      ]
+      adapter.options.resolveCredential = async () => ({ uid: 'fixture', access_token: 'fixture', expires_at: Date.now() + 600000 })
+      adapter.options.createEncryptedInfer = async () => ({
+        prepareInfer(ask) { captured = buildQoderInferPayload(ask, 'fixture'); throw stop },
+        dispose() {},
+      })
+      const resolve = async () => (await adapter.resolveModel(provider, modelId)).context.contextWindow
+      const request = async expected => {
+        await assert.rejects(async () => {
+          for await (const _ of adapter.stream({ provider, model: modelId, messages: [] })) {}
+        })
+        assert.equal(captured?.parameters.context_length, expected)
+        assert.equal(captured.model_config.max_input_tokens, 200_000)
+      }
+      try {
+        const result = await rpc('model.list', { provider })
+        const exposed = publicResult('model.list', result.value).models.find(model => model.id === modelId)
+        assert.equal(exposed.contextWindow, 200_000)
+        assert.deepEqual(exposed.contextOptions, [200_000, 400_000, 1_000_000])
+        const options = (contextWindow, quick = true) => rpc('model.setParams', {
+          provider, modelId, ...(quick ? { contextOnly: true } : { field: 'contextWindow' }), params: { contextWindow },
+        })
+        assert.equal(await resolve(), 200_000)
+        assert.equal((await options(400_000, false)).ok, true)
+        assert.equal(await resolve(), 400_000)
+        await request(400_000)
+        assert.equal((await options(500_000)).ok, false)
+        assert.equal((await options(1_000_000)).ok, true)
+        assert.equal(await resolve(), 1_000_000)
+        await request(1_000_000)
+        assert.equal((await rpc('model.setParams', { provider, modelId, field: 'maxTokens', params: { maxTokens: 800_000 } })).ok, true)
+        assert.equal((await options(null)).ok, false, 'default cannot fit the output reserve')
+        assert.equal((await rpc('model.setParams', { provider, modelId, field: 'maxTokens', params: { maxTokens: 8192 } })).ok, true)
+        assert.equal((await options(null)).ok, true)
+        assert.equal(await resolve(), 200_000)
+        await request(200_000)
+        assert.equal((await rpc('model.setParams', { provider, modelId: 'single', contextOnly: true, params: { contextWindow: 400_000 } })).ok, false)
+        await pool.setModelParams(provider, modelId, { contextWindow: 500_000 })
+        assert.equal(await resolve(), 200_000, 'old unadvertised override does not become the host budget')
+        await request(200_000)
+      } finally {
+        await pool.setModelParams(provider, modelId, undefined)
+        adapter.cliCatalog = old
+        Object.assign(adapter.options, oldOptions)
+        if (!Object.hasOwn(oldOptions, 'createEncryptedInfer')) delete adapter.options.createEncryptedInfer
+      }
+    })
+
     await t.test('上下文覆盖进入宿主模型信息；设置目录保留原生窗口', async () => {
       const provider = 'raccoon'
       const { id: modelId, contextWindow: reference } = (await catalog(provider)).find(row => row.id === 'sn-kimi-k3-1-pro')

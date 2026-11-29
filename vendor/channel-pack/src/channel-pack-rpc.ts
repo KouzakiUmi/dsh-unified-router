@@ -657,7 +657,7 @@ export function registerChannelPackRpc(
 export interface ModelCatalogSource {
   listAllModels(): readonly {
     id: string; name: string; isFree?: boolean; subscriptionOnly?: boolean; stale?: boolean; staleReason?: string
-    contextWindow?: number; maxTokens?: number; defaultMaxTokens?: number; efforts?: readonly string[]
+    contextWindow?: number; contextOptions?: readonly number[]; maxTokens?: number; defaultMaxTokens?: number; efforts?: readonly string[]
     defaultEffort?: string; supportsImage?: boolean; rateBadge?: ModelRateBadge
   }[]
   /**
@@ -1784,7 +1784,7 @@ function registerChannelPackEndpoints(
         // 丢过一次，表现为「设置页看不到分组」）。
         let catalog: Array<{
           id: string; name: string; isFree?: boolean; subscriptionOnly?: boolean
-          contextWindow?: number; maxTokens?: number; defaultMaxTokens?: number; stale?: boolean; staleReason?: string
+          contextWindow?: number; contextOptions?: readonly number[]; maxTokens?: number; defaultMaxTokens?: number; stale?: boolean; staleReason?: string
           efforts?: readonly string[]; defaultEffort?: string; supportsImage?: boolean; rateBadge?: ModelRateBadge
         }>
         if (all !== undefined) {
@@ -1847,6 +1847,7 @@ function registerChannelPackEndpoints(
             ...model.rateBadge === undefined ? {} : { rateBadge: model.rateBadge },
             // 能力元数据：界面据此只渲染该模型真正支持的档位（不猜、不给做不到的选项）。
             ...model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow },
+            ...model.contextOptions === undefined ? {} : { contextOptions: [...model.contextOptions] },
             ...model.maxTokens === undefined ? {} : { maxTokens: model.maxTokens },
             ...model.defaultMaxTokens === undefined ? {} : { defaultMaxTokens: model.defaultMaxTokens },
             ...model.stale === true ? { stale: true } : {},
@@ -1984,7 +1985,9 @@ function registerChannelPackEndpoints(
           const capacity = row?.contextWindow
           const output = previous?.maxTokens ?? row?.defaultMaxTokens
           const target = value ?? capacity
-          if (capacity === undefined || capacity <= 0 || target === undefined || target > capacity || (output !== undefined && target <= output)) {
+          const supported = target !== undefined && (row?.contextOptions !== undefined
+            ? row.contextOptions.includes(target) : capacity !== undefined && capacity > 0 && target <= capacity)
+          if (!supported || (target !== undefined && output !== undefined && target <= output)) {
             return { ok: false, error: { code: 'bad-request', message: '上下文窗口超出目录容量范围或小于等于输出预留' } }
           }
           const merged = { ...previous }
@@ -1998,6 +2001,18 @@ function registerChannelPackEndpoints(
           // `UNSUPPORTED_REASONING_EFFORT`。目录行拿不到时按原样放行（不猜）。
           const params = req.contextOnly === true ? undefined : req.params
           const next = field === undefined ? params : { ...previous, [field]: params?.[field] }
+          if (req.provider === 'qodercn' && (field === undefined || field === 'maxTokens')) {
+            const row = modelAdapters?.[req.provider]?.listAllModels().find(model => model.id === req.modelId)
+            const requestedContext = next?.contextWindow
+            const explicitlyWritten = field === undefined && requestedContext !== undefined
+            const supported = requestedContext !== undefined && row?.contextOptions?.includes(requestedContext)
+            const context = supported ? requestedContext : row?.contextWindow
+            const output = next?.maxTokens ?? row?.defaultMaxTokens
+            if (explicitlyWritten && !supported ||
+                context !== undefined && context > 0 && output !== undefined && output >= context) {
+              return { ok: false, error: { code: 'bad-request', message: '上下文档位未获目录确认，或窗口小于等于输出预留' } }
+            }
+          }
           const requestedEffort = field === undefined || field === 'reasoningEffort' ? next?.reasoningEffort : undefined
           if (typeof requestedEffort === 'string' && requestedEffort.length > 0) {
             const row = modelAdapters?.[req.provider]?.listAllModels().find(model => model.id === req.modelId)

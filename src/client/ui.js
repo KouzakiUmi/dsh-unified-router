@@ -168,6 +168,8 @@ function outputButtons({ choices, value, context, disabled, onChange }) {
 
 export function ModelParams({ value, model, providerId, disabled, onSave }) {
   const current = value || {}
+  const contextOverride = model.contextOptions && !model.contextOptions.includes(current.contextWindow)
+    ? null : current.contextWindow
   const outputTiers = outputTiersForModel(model, providerId)
   const efforts = Array.isArray(model.efforts) ? model.efforts : []
   // 即点即存，保存成功或失败都留在当前编辑器，便于连续调整或重试。
@@ -176,7 +178,9 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
   const vision = typeof model.supportsImage === 'boolean' ? model.supportsImage : null
   return h('div', { className: 'eac-params' },
     modelTokenValue(model.contextWindow) || modelTokenValue(current.contextWindow)
-      ? ContextWindowField({ capacity: model.contextWindow, override: current.contextWindow, reserve: current.maxTokens ?? model.defaultMaxTokens,
+      ? ContextWindowField({ capacity: model.contextWindow, exact: model.contextOptions,
+        override: contextOverride,
+        reserve: current.maxTokens ?? model.defaultMaxTokens,
         // 渠道自己声明的上下文档位（如 Qoder 的 200K/400K/1M）；没声明用默认表。
         tiers: providerCaps(providerId)?.contextTiers,
         disabled, onChange: value => set('contextWindow', value) }) : null,
@@ -184,7 +188,7 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
       h('p', { className: 'eac-group-title' }, '输出上限'),
       h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '输出上限' },
         ...outputButtons({ choices: outputChoices(outputTiers, model.defaultMaxTokens), value: current.maxTokens,
-          context: current.contextWindow ?? model.contextWindow, disabled, onChange: value => set('maxTokens', value) }))) : null,
+          context: contextOverride ?? model.contextWindow, disabled, onChange: value => set('maxTokens', value) }))) : null,
     efforts.length ? h('div', { className: 'eac-param-group' },
       h('p', { className: 'eac-group-title' }, '思考深度'),
       h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '思考深度' },

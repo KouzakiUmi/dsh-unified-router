@@ -148,7 +148,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
         if (!info || override === undefined) return info
         const next = {
           ...info,
-          ...(override.contextWindow === undefined ? {} : { context: { ...info.context, contextWindow: override.contextWindow } }),
+          ...(args[0] === 'qodercn' || override.contextWindow === undefined ? {} : { context: { ...info.context, contextWindow: override.contextWindow } }),
           ...(override.maxTokens === undefined ? {} : { defaultMaxTokens: override.maxTokens }),
         }
         const effort = override.reasoningEffort

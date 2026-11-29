@@ -45,6 +45,7 @@ interface QoderModelListRow {
   is_vl?: unknown
   is_reasoning?: unknown
   max_input_tokens?: unknown
+  context_config?: unknown
   thinking_config?: {
     enabled?: { efforts?: Record<string, { is_default?: unknown }> }
     disabled?: unknown
@@ -71,15 +72,23 @@ export function toQoderModelRow(entry: unknown): QoderFallbackModel | null {
   // ⚠️ 上下文窗口取 `context_config` 里 `is_default` 那一档（实测 200000），
   // **不是** `max_input_tokens`（实测 180000 —— 那是扣掉输出预留后的可用值）。
   // 客户端展示与档位基准都用 200K，用 180K 会让档位合并对不上、窗口少 10%。
-  const defaults = object(row.context_config) ? Object.values(row.context_config) : []
-  const preferred = Number((defaults.find(cfg => cfg?.is_default === true) ?? defaults[0])?.token_count)
-  const contextWindow = Number.isFinite(preferred) && preferred > 0 ? preferred : Number(row.max_input_tokens)
+  const sizes = object(row.context_config) ? Object.values(row.context_config).flatMap(cfg => {
+    if (!object(cfg)) return []
+    const tokens = typeof cfg.token_count === 'string' && /^\d+$/.test(cfg.token_count)
+      ? Number(cfg.token_count) : cfg.token_count
+    return typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens > 0 && tokens <= 10_000_000
+      ? [{ tokens, preferred: cfg.is_default === true }] : []
+  }) : []
+  const contextOptions = [...new Set(sizes.map(cfg => cfg.tokens))].sort((a, b) => a - b).slice(0, 16)
+  const contextWindow = sizes.find(cfg => cfg.preferred && contextOptions.includes(cfg.tokens))?.tokens
+    ?? contextOptions[0] ?? Number(row.max_input_tokens)
   const priceFactor = Number(row.price_factor)
   return {
     id: row.key,
     name: nonEmptyString(row.display_name) ? row.display_name : row.key,
     // `0` 是「未知窗口」哨兵（宿主投影按 `> 0` 过滤），不编造。
-    contextWindow: Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 0,
+    contextWindow: Number.isSafeInteger(contextWindow) && contextWindow > 0 && contextWindow <= 10_000_000 ? contextWindow : 0,
+    ...(contextOptions.length ? { contextOptions } : {}),
     supportsImage: row.is_vl === true,
     // ⚠️ 上游 `is_reasoning` 与「是否产出 reasoning_content」不完全一致：
     // `dfmodel` 报 `is_reasoning:false` 但实测 50/57 帧有思考，且目录给了

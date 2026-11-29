@@ -516,6 +516,7 @@ export interface QoderAdapterOptions {
   product?: QoderProduct
   /** 注入的 fetch（测试用）。 */
   fetchImpl?: typeof fetch
+  createEncryptedInfer?: typeof QoderEncryptedInfer.create
   /** 注入的官方 CLI 运行器（测试用）；缺省 spawn 本机官方 Qoder CLI 拉目录。 */
   runQoderCli?: () => Promise<QoderCliResult>
   cliCatalogFile?: string
@@ -623,6 +624,12 @@ export class QoderAdapter extends LlmAdapter {
     return (override ?? this.modelEntry(model)?.supportsImage) === true ? ['text', 'image'] : ['text']
   }
 
+  private contextFor(model: string, entry = this.modelEntry(model)): number | undefined {
+    const override = this.options.accountPool?.modelParamsFor?.(this.product.id, model)?.contextWindow
+    if (override !== undefined && entry?.contextOptions?.includes(override)) return override
+    return entry && entry.contextWindow > 0 ? entry.contextWindow : undefined
+  }
+
   private modelEntry(id: string) {
     return this.cliCatalog?.find(model => model.id === id) ?? this.fallbackIndex.get(id)
   }
@@ -661,7 +668,7 @@ export class QoderAdapter extends LlmAdapter {
     return { source: this.catalogSource, issue: this.catalogIssue }
   }
 
-  listAllModels(): readonly { id: string; name: string; contextWindow?: number; maxTokens?: number; defaultMaxTokens?: number; efforts?: readonly string[]; defaultEffort?: string; supportsImage?: boolean; subscriptionOnly?: boolean; stale?: boolean; staleReason?: string; rateBadge?: ModelRateBadge }[] {
+  listAllModels(): readonly { id: string; name: string; contextWindow?: number; contextOptions?: readonly number[]; maxTokens?: number; defaultMaxTokens?: number; efforts?: readonly string[]; defaultEffort?: string; supportsImage?: boolean; subscriptionOnly?: boolean; stale?: boolean; staleReason?: string; rateBadge?: ModelRateBadge }[] {
     return (this.cliCatalog ?? this.product.fallbackModels).map((model) => {
       const fallback = this.fallbackIndex.get(model.id)
       return {
@@ -670,7 +677,8 @@ export class QoderAdapter extends LlmAdapter {
         defaultMaxTokens: defaultModelOutputTokens(model.maxTokens, model.contextWindow),
         rateBadge: qoderRateBadge(model),
         ...((model as any).subscriptionOnly === true || fallback?.subscriptionOnly === true ? { subscriptionOnly: true } : {}),
-        ...(typeof (model as any).contextWindow === 'number' ? { contextWindow: (model as any).contextWindow } : {}),
+        contextWindow: model.contextWindow,
+        contextOptions: model.contextOptions ?? (model.contextWindow > 0 ? [model.contextWindow] : []),
         ...(typeof (model as any).maxTokens === 'number' ? { maxTokens: (model as any).maxTokens } : {}),
         efforts: qoderEffortsFor(model),
         defaultEffort: qoderDefaultEffort(model),
@@ -711,9 +719,15 @@ export class QoderAdapter extends LlmAdapter {
     )
     this.catalogIssue = result.issue
     if (catalog) {
-      this.cliCatalog = catalog
+      // The text list confirms IDs, not context settings. Keep the last rich per-model evidence.
+      const previous = new Map(this.cliCatalog?.map(model => [model.id, model]))
+      this.cliCatalog = catalog.map(model => {
+        const old = previous.get(model.id)
+        return old?.contextOptions?.length
+          ? { ...model, contextWindow: old.contextWindow, contextOptions: old.contextOptions } : model
+      })
       this.catalogSource = 'remote'
-      if (this.options.cliCatalogFile) await saveQoderCatalog(this.options.cliCatalogFile, catalog).catch(() => {})
+      if (this.options.cliCatalogFile) await saveQoderCatalog(this.options.cliCatalogFile, this.cliCatalog).catch(() => {})
     } else {
       this.catalogSource = this.cliCatalog ? 'cached' : 'fallback'
     }
@@ -792,7 +806,8 @@ export class QoderAdapter extends LlmAdapter {
     }
     // 上下文窗口：兜底表是**本地估计值**。未知模型不编造 context
     // （宁可让 DSH 用默认值，也不要报一个假的窗口大小）。
-    if (entry && entry.contextWindow > 0) resolved.context = { contextWindow: entry.contextWindow }
+    const contextWindow = this.contextFor(model, entry)
+    if (contextWindow !== undefined) resolved.context = { contextWindow }
     // 思考档位：见 `qoderEffortsFor` 的三条口径（含「关闭思考」的追加规则）。
     if (entry !== undefined) {
       const efforts = qoderEffortsFor(entry)
@@ -914,12 +929,13 @@ export class QoderAdapter extends LlmAdapter {
     const tools = buildQoderTools(options.tools)
 
     const fallback = this.modelEntry(options.model)
+    const contextWindow = this.contextFor(options.model, fallback)
     const maxTokens = options.maxTokens ?? defaultModelOutputTokens(fallback?.maxTokens, fallback?.contextWindow)
     const reasoningEffort = options.reasoningEffort ?? (fallback && qoderDefaultEffort(fallback))
 
     /** 用给定凭据构造一次加密请求（首次与 401 重试共用，避免两处漂移）。 */
     const buildRequest = async (c: QoderCredential): Promise<QoderInferRequest> => {
-      const client = await QoderEncryptedInfer.create({
+      const client = await (this.options.createEncryptedInfer ?? QoderEncryptedInfer.create)({
         user: {
           uid: c.uid!,
           securityOauthToken: c.security_oauth_token ?? c.access_token,
@@ -951,6 +967,7 @@ export class QoderAdapter extends LlmAdapter {
           : fallback?.supportsImage === false ? { isVl: false } : {}),
         // 官方 `model_config` 的 display_name / max_input_tokens 必须带上。
         ...(fallback?.name !== undefined ? { displayName: fallback.name } : {}),
+        ...(fallback?.contextOptions?.includes(contextWindow ?? 0) ? { contextWindow } : {}),
         ...(fallback && fallback.contextWindow > 0 ? { maxInputTokens: fallback.contextWindow } : {}),
         // ⚠️ **`business` 必填**，否则服务端把请求路由到错误的后端节点。
         //

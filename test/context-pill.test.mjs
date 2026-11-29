@@ -373,3 +373,31 @@ test('同一模型的目录刷新后会重新读取设置页写入的档位', as
   assert.equal(f.tierButtons(f.render())[0].props['aria-pressed'], true)
   f.react.dispose()
 })
+
+test('Qoder quick selector honors per-model options and restores the real default', async () => {
+  const writes = []
+  const f = setup({
+    directory: store({ current: { provider: 'qodercn', model: 'm1' } }),
+    rpc: async (method, payload) => {
+      if (method === 'model.list') return { ok: true, value: { models: [
+        { id: 'm1', contextWindow: 200_000, contextOptions: [1_000_000, 200_000, 400_000] },
+      ] } }
+      if (method === 'model.params') return { ok: true, value: { contextQuickWrite: true, params: {} } }
+      writes.push(payload.params.contextWindow)
+      return { ok: true, value: {} }
+    },
+  })
+  f.render(); await tick()
+  let buttons = f.tierButtons(f.render())
+  assert.deepEqual(buttons.map(b => b.props['data-tier']), ['200K', '400K', '1M'])
+  assert.equal(buttons[0].props['aria-pressed'], true)
+  buttons[1].props.onClick()
+  await tick()
+  buttons = f.tierButtons(f.render())
+  assert.equal(buttons[1].props['aria-pressed'], true)
+  buttons[0].props.onClick()
+  await tick()
+  assert.equal(f.tierButtons(f.render())[0].props['aria-pressed'], true)
+  assert.deepEqual(writes, [400_000, null])
+  f.react.dispose()
+})

@@ -592,6 +592,7 @@ export interface RpcModelListEntry {
   stale?: boolean
   staleReason?: string
   contextWindow?: number
+  contextOptions?: readonly number[]
   maxTokens?: number
   defaultMaxTokens?: number
   efforts?: readonly string[]
