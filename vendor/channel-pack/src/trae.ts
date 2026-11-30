@@ -1817,11 +1817,11 @@ function normalizeTraeToolCalls(calls: unknown[]): unknown[] {
       c.function = { ...(c.function_call as Record<string, unknown>) }
       delete c.function_call
     }
-    // 清理 SOLO 专属字段
+    // partial_arguments 是真正的 delta；交给逐调用累积器区分。
     if (typeof c.function === 'object' && c.function !== null) {
-      const fn = c.function as Record<string, unknown>
+      const fn = { ...(c.function as Record<string, unknown>) }
       delete fn.namespace
-      delete fn.partial_arguments
+      c.function = fn
     }
     return c
   })

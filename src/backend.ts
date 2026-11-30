@@ -117,8 +117,8 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
         if (!info || override === undefined) return info
         const next = {
           ...info,
-          ...(args[0] === 'qodercn' || override.contextWindow === undefined ? {} : { context: { ...info.context, contextWindow: override.contextWindow } }),
-          ...(args[0] === 'qodercn' || override.maxTokens === undefined ? {} : { defaultMaxTokens: override.maxTokens }),
+          ...(['qodercn', 'trae'].includes(args[0]) || override.contextWindow === undefined ? {} : { context: { ...info.context, contextWindow: override.contextWindow } }),
+          ...(['qodercn', 'trae'].includes(args[0]) || override.maxTokens === undefined ? {} : { defaultMaxTokens: override.maxTokens }),
         }
         const effort = override.reasoningEffort
         const efforts = next.reasoning?.efforts

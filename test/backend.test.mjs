@@ -452,20 +452,25 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
     })
 
     await t.test('显式启用 false 与模型参数经过真实磁盘加载仍保留', async () => {
+      const preferences = new Map()
       for (const provider of providers) {
         // TRAE 兜底表没有默认关闭（stale）条目，`off` 为空时退回目录首项：
         // 该断言只关心「显式 false」的持久化语义，不挑默认态。
-        const modelId = expected[provider].off[0] ?? (await catalog(provider))[0].id
+        const models = await catalog(provider)
+        const modelId = expected[provider].off[0] ?? models[0].id
+        const row = models.find(model => model.id === modelId)
+        const params = { contextWindow: row.contextOptions?.[0] ?? 200000, supportsImage: false }
+        preferences.set(provider, { modelId, params })
         await rpc('model.setDisabled', { provider, modelId, disabled: false })
-        await rpc('model.setParams', { provider, modelId, params: { contextWindow: 200000, supportsImage: false } })
+        assert.equal((await rpc('model.setParams', { provider, modelId, params })).ok, true)
       }
       const restored = new pool.constructor(ctx)
       const saved = JSON.parse(fs.readFileSync(path.join(scratch, 'channel-pack/state.json'), 'utf8'))
       for (const provider of providers) {
-        const modelId = expected[provider].off[0] ?? (await catalog(provider))[0].id
+        const { modelId, params } = preferences.get(provider)
         assert.equal(saved.disabledModels[provider][modelId], false)
         assert.equal(restored.listDisabledModels(provider)[modelId], false)
-        assert.deepEqual(restored.modelParamsFor(provider, modelId), { contextWindow: 200000, supportsImage: false })
+        assert.deepEqual(restored.modelParamsFor(provider, modelId), params)
         // `raccoon-pro` 的适配器拿到的是「按 plan 门控」的池视图（单池后它的
         // 真池恒为空），换成裸池会让目录可见性判定变成「没有已登录账号」→ 空目录。
         // 那是单池架构的正确行为，不是持久化缺陷，故这里只断到黑名单/参数这一层。
@@ -512,7 +517,16 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         assert.equal(wider.context_window_size, 400_000)
         assert.equal(wider.max_tokens, 32_000)
         assert.equal(wider.prompt_max_tokens, 368_000)
+        await pool.setModelParams('trae', 'trae-confirmed', { contextWindow: 256_000 })
+        assert.equal(await context('trae-confirmed'), 256_000)
+        const regular = await request('trae-confirmed', 64_000)
+        assert.equal(regular.model_auto_selection?.strategy, undefined)
+        assert.equal(regular.max_tokens, 32_000)
+        await pool.setModelParams('trae', 'trae-confirmed', { contextWindow: 500_000 })
+        assert.equal(await context('trae-confirmed'), 1_000_000, 'ignore stale undeclared tiers')
+        assert.equal((await request('trae-confirmed')).model_auto_selection.strategy, 'max')
       } finally {
+        await pool.setModelParams('trae', 'trae-confirmed', undefined)
         adapter.remoteMeta = old
         adapter.options.resolveCredential = originalCredential
         adapter.send = originalSend

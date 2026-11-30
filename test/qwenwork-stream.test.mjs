@@ -16,8 +16,32 @@ test('千问办公流解封保留分片文字、思考、原生工具、用量�
     chunk({}, 'tool_calls'), { choices: [], usage: { prompt_tokens: 11, completion_tokens: 2 } }]
   const bytes = encoder.encode(packets.map(item => frame(item)).join('') + frame('[DONE]'))
   const result = normalizeQwenWorkStream(sse(ReadableStream.from([...bytes].map(byte => Uint8Array.of(byte)))))
-  assert.deepEqual(dataOf(await result.text()), [...packets, '[DONE]'])
+  assert.deepEqual(dataOf(await result.text()), [packets[0], packets[1], chunk(packets[2].choices[0].delta, 'tool_calls'), packets[4], '[DONE]'])
   assert.equal(result.headers.get('x-internal'), null)
+})
+
+test('工具按 index 收集；累计快照去重，不合并不同工具或动作', async () => {
+  const tool = (index, args, id) => ({ index, ...(id ? { id, type: 'function' } : {}),
+    function: { ...(id ? { name: 'lookup' } : {}), arguments: args } })
+  const source = async (frames) => dataOf(await normalizeQwenWorkStream(sse(
+    frames.map(delta => frame(chunk(delta))).join('') + frame(chunk({}, 'tool_calls')) + frame('[DONE]'),
+  )).text())
+  const result = await source([
+    { tool_calls: [tool(0, '{"q":', 'call_a'), tool(1, '{"k":', 'call_b')] },
+    { tool_calls: [tool(1, '2}'), tool(0, '{"q":1}')] },
+    { tool_calls: [tool(0, '{"q":1}')] },
+  ])
+  assert.deepEqual(result[0].choices[0].delta.tool_calls.map(call => [call.id, JSON.parse(call.function.arguments)]),
+    [['call_a', { q: 1 }], ['call_b', { k: 2 }]])
+  for (const pair of [
+    [tool(0, '{"q":1}', 'call_a'), tool(0, '{"q":2}')],
+    [tool(0, '{"q":1}{"q":2}', 'call_a')],
+    [tool(0, '{}', 'call_a'), tool(0, '{}', 'call_b')],
+  ]) {
+    const rejected = await source(pair.map(call => ({ tool_calls: [call] })))
+    assert.equal(rejected.length, 1)
+    assert.match(rejected[0].error.message, /工具未执行/)
+  }
 })
 
 test('千问办公流拒绝错误信封与损坏载荷且不泄露原文', async () => {

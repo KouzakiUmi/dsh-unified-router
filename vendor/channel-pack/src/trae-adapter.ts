@@ -46,6 +46,7 @@ import { TRAE, TRAE_REFERENCE_RATES, TRAE_SUBSCRIPTION_ONLY_MODELS, type TraeFal
 import { classifyTraeError, recordsTraeRateLimit, shouldRotateTraeAccount } from './trae-errors.js'
 import { normalizeHarnessMessages } from './message-shape.js'
 import { createBlankReasoningSuppressor, createReasoningLoopDetector, hasUsableToolName, isProseTruncatedByStopString, isReasoningLoopGuardEnabled, isTruncatedArguments, normalizeToolArguments, readWithIdleTimeout, reasoningLoopFailure, resolveEmptyResponseReason, resolveToolPairing, splitThinkTaggedContent, stripBareThinkCloseTagIfEnabled, stripCourseLeakFromHistoryContent, stripCourseLeakIfEnabled } from './sse.js'
+import { traeToolArgumentDelta } from './trae-tool-args.js'
 import {
   registerAdapterIdempotent,
 } from './llm-register-compat.js'
@@ -761,8 +762,18 @@ export class TraeAdapter extends LlmAdapter {
    * 拒绝（输入被截断或 4xx）。
    */
   private contextWindowFor(model: string): number | undefined {
-    const meta = this.remoteMeta.get(model)
-    return this.maxModeContextFor(model) ?? meta?.contextWindow ?? this.fallbackIndex.get(model)?.contextWindow
+    return this.maxModeContextFor(model) ?? this.regularContextFor(model)
+  }
+
+  private regularContextFor(model: string): number | undefined {
+    return this.remoteMeta.get(model)?.contextWindow ?? this.fallbackIndex.get(model)?.contextWindow
+  }
+
+  private maxModeContextFor(model: string): number | undefined {
+    const cap = this.maxModeCapabilityFor(model)
+    const regular = this.regularContextFor(model)
+    const saved = this.options.accountPool?.modelParamsFor?.(this.product.id, model)?.contextWindow
+    return regular !== undefined && saved === regular ? undefined : cap
   }
 
   /**
@@ -776,7 +787,7 @@ export class TraeAdapter extends LlmAdapter {
    *    "Never fabricate max limits for a model the account config does not mark"）；
    * 3. 若配置了白名单，模型须在其中。
    */
-  private maxModeContextFor(model: string): number | undefined {
+  private maxModeCapabilityFor(model: string): number | undefined {
     if (this.product.maxMode !== true) return undefined
     const meta = this.remoteMeta.get(model)
     const max = meta?.maxContextWindow
@@ -906,11 +917,15 @@ export class TraeAdapter extends LlmAdapter {
       const curated = this.fallbackIndex.get(model.id)
       const reasoning = this.reasoningFor(model.id)
       const maxOutput = this.maxOutputTokensFor(model.id)
+      const maxContext = this.maxModeCapabilityFor(model.id)
+      const regularContext = this.regularContextFor(model.id)
+      const contextOptions = [...new Set([regularContext, maxContext].filter((value): value is number => value !== undefined))]
       const supportsImage = this.remoteMeta.get(model.id)?.multimodal ?? curated?.multimodal
       return {
         id: model.id,
         name: readableModelName(model.id, traeDisplayName(model)),
-        contextWindow: this.contextWindowFor(model.id),
+        contextWindow: maxContext ?? regularContext,
+        ...(contextOptions.length ? { contextOptions } : {}),
         ...(maxOutput !== undefined ? { maxTokens: maxOutput, defaultMaxTokens: maxOutput } : {}),
         ...(supportsImage !== undefined ? { supportsImage } : {}),
         rateBadge: this.rateBadgeFor(model.id),
@@ -990,7 +1005,10 @@ export class TraeAdapter extends LlmAdapter {
     const contextWindow = this.contextWindowFor(model)
     if (contextWindow !== undefined) resolved.context = { contextWindow }
     const maxTokens = this.maxOutputTokensFor(model)
-    if (maxTokens !== undefined) resolved.defaultMaxTokens = maxTokens
+    const savedOutput = this.options.accountPool?.modelParamsFor?.(provider, model)?.maxTokens
+    if (maxTokens !== undefined) {
+      resolved.defaultMaxTokens = Math.min(savedOutput ?? maxTokens, maxTokens, contextWindow !== undefined ? contextWindow - 1 : Infinity)
+    }
     // 推理强度档位：远端 `reasoning_effort_config` 权威（见 reasoningFor）。
     const reasoning = this.reasoningFor(model)
     if (reasoning !== undefined) resolved.reasoning = reasoning
@@ -1617,7 +1635,11 @@ export class TraeAdapter extends LlmAdapter {
                       const calls = delta.tool_calls as Array<Record<string, unknown>>
                       for (const call of calls) {
                         const wireIndex = typeof call.index === 'number' ? call.index : 0
-                        if (typeof call.id === 'string' && call.id.length > 0) toolIds.set(wireIndex, call.id)
+                        if (typeof call.id === 'string' && call.id.length > 0) {
+                          const previousId = toolIds.get(wireIndex)
+                          if (previousId !== undefined && previousId !== call.id) throw new LlmError('TRAE 工具调用标识冲突', 'MALFORMED_RESPONSE')
+                          toolIds.set(wireIndex, call.id)
+                        }
                         const callId = toolIds.get(wireIndex) ?? `call_${wireIndex}`
                         let block = toolCalls.get(wireIndex)
                         if (block === undefined) {
@@ -1628,9 +1650,11 @@ export class TraeAdapter extends LlmAdapter {
                         const callFn = call.function
                         const fn = typeof callFn === 'object' && callFn !== null ? callFn as Record<string, unknown> : undefined
                         if (fn !== undefined && typeof fn.name === 'string' && fn.name.length > 0) {
+                          if (block.name && block.name !== fn.name) throw new LlmError('TRAE 工具调用名称冲突', 'MALFORMED_RESPONSE')
                           block.name = fn.name
                         }
-                        const fragment = fn !== undefined && typeof fn.arguments === 'string' ? fn.arguments : ''
+                        const fragment = traeToolArgumentDelta(block.text, fn)
+                        if (fragment === null) throw new LlmError('TRAE 返回了冲突的工具参数；本轮工具未执行', 'MALFORMED_RESPONSE')
                         block.text += fragment
                         // ⚠️ **名称为空前不发射任何 chunk**（与 `openai-compat.ts` /
 

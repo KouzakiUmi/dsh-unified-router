@@ -307,6 +307,10 @@ test('Loomy 推理请求按官方客户端形态构建（防风控）', () => {
   const off = __testing.buildChatBody({ reasoning_effort: 'off' })
   assert.equal(off.reasoning_effort, 'none')
   assert.equal(off.max_tokens, 32_768)
+  const explicit = __testing.buildChatBody({ tool_choice: 'none', tools: [{ type: 'function' }], reasoning_effort: 'low' }, 'high')
+  assert.equal(Object.hasOwn(explicit, 'tools'), false)
+  assert.equal(Object.hasOwn(explicit, 'tool_choice'), false)
+  assert.equal(explicit.reasoning_effort, 'high')
   assert.equal(__testing.privateEffortFor('minimal'), 'low')
   assert.equal(__testing.privateEffortFor('max'), 'xhigh')
 

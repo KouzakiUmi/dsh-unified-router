@@ -4,6 +4,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { traeCacheCount, traeCacheUsage, TRAE_CACHE_READ_FIELDS, TRAE_CACHE_WRITE_FIELDS } from '../vendor/channel-pack/src/trae-cache.ts'
+import { traeToolArgumentDelta } from '../vendor/channel-pack/src/trae-tool-args.ts'
+
+test('TRAE tool args retain explicit fragments, shrink snapshots, reject ambiguous objects', () => {
+  assert.equal(traeToolArgumentDelta('{"a":', { partial_arguments: '1}', arguments: '{"a":1}' }), '1}')
+  assert.equal(traeToolArgumentDelta('{"a":', { arguments: '{"a":1}' }), '1}')
+  assert.equal(traeToolArgumentDelta('{"a":1}', { arguments: '{"a":1}' }), '')
+  assert.equal(traeToolArgumentDelta('{"a":1}', { arguments: '{"a":2}' }), null)
+  assert.equal(traeToolArgumentDelta('{"a":1}', { partial_arguments: '{"a":2}' }), null)
+})
 
 test('三套命名都认：Anthropic / OpenAI / DeepSeek 口径取首个有值的', () => {
   assert.equal(traeCacheCount({ cache_read_input_tokens: 4224 }, TRAE_CACHE_READ_FIELDS), 4224)

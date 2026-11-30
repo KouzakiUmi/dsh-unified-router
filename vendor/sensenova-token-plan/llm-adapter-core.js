@@ -425,7 +425,7 @@ const INERT_AUTH = {
 * @param {object} inner - the `PiAiAdapter` to wrap.
 * @returns {object} the wrapped adapter.
 */
-function withReclassifiedStream(inner, wrapStream = source => source, modelEfforts, normalizeEffort) {
+function withReclassifiedStream(inner, wrapStream = source => source, modelEfforts, normalizeEffort, modelEffortLabels = new Map()) {
 	const run = (stream, options) => {
 		// An absent selection inherits the model's default, not an empty string or "off".
 		// Keep nonempty explicit values intact so the peer can reject unsupported selections.
@@ -441,8 +441,12 @@ function withReclassifiedStream(inner, wrapStream = source => source, modelEffor
 	};
 	const describe = model => {
 		const defaultEffort = modelEfforts.get(model.id);
-		return model.reasoning && defaultEffort
-			? { ...model, reasoning: { ...model.reasoning, defaultEffort } } : model;
+		const labels = modelEffortLabels.get(model.id);
+		return model.reasoning && (defaultEffort || labels)
+			? { ...model, reasoning: { ...model.reasoning,
+				...(defaultEffort ? { defaultEffort } : {}),
+				...(labels ? { efforts: model.reasoning.efforts.map(effort => ({ ...effort, name: labels[effort.id] ?? effort.name })) } : {}),
+			} } : model;
 	};
 	const prepare = handle => handle !== null && typeof handle?.stream === "function" ? {
 		...handle,
@@ -461,7 +465,7 @@ function withReclassifiedStream(inner, wrapStream = source => source, modelEffor
 				return typeof prepared?.then === "function" ? prepared.then(prepare) : prepare(prepared);
 			};
 		}
-		if (prop === "resolveModel" && typeof value === "function" && modelEfforts.size) {
+		if (prop === "resolveModel" && typeof value === "function" && (modelEfforts.size || modelEffortLabels.size)) {
 			return async (...args) => describe(await value.apply(target, args));
 		}
 		return typeof value === "function" && prop !== "constructor" ? value.bind(target) : value;
@@ -478,7 +482,7 @@ function withReclassifiedStream(inner, wrapStream = source => source, modelEffor
 * @returns {{adapter: object, providerIds: string[]}} the adapter and the ids
 *   it owns.
 */
-function assemblePiAiAdapter({ providerId, displayName, apiKeyName, models, resolveCredential, get, requestImagePixelBudget, configuredMaxTokens = new Map(), api = openAICompletionsApi(), wrapStream, modelEfforts = new Map(), normalizeEffort }) {
+function assemblePiAiAdapter({ providerId, displayName, apiKeyName, models, resolveCredential, get, requestImagePixelBudget, configuredMaxTokens = new Map(), api = openAICompletionsApi(), wrapStream, modelEfforts = new Map(), normalizeEffort, modelEffortLabels }) {
 	assertProviderOwnership(models, providerId);
 	const supportedDefaults = new Map(models.flatMap(model => {
 		const effort = modelEfforts.get(model.id);
@@ -525,7 +529,7 @@ function assemblePiAiAdapter({ providerId, displayName, apiKeyName, models, reso
 			resolveApiKey: async () => resolveCredential(),
 			resolveAttachments: () => get?.("attachments"),
 			resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(attachments, (hostPath) => (get?.("fs"))?.processPathFromHostPath?.(hostPath), ref)
-		}), wrapStream, supportedDefaults, normalizeEffort),
+		}), wrapStream, supportedDefaults, normalizeEffort, modelEffortLabels),
 		providerIds: [providerId]
 	};
 }

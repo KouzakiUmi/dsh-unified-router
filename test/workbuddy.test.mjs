@@ -739,8 +739,12 @@ test('任意输入形状不抛未捕获异常，方法名与 provider 受校验'
     // 合法 provider 但带任意嵌套垃圾字段：不抛错，按账号已变化收编。
     await assert.rejects(manager.call('workbuddy.checkin', { provider: 'workbuddy', nested: { deep: { array: [1, { two: 2 }] } } }), /账号已变化/)
     // snapshot 只关心自身，不受 payload 形状影响。
-    const snapshot = await manager.call('workbuddy.snapshot', 'not-an-object')
-    assert.equal(Array.isArray(snapshot.accounts), true)
+    await withFetch(usageStub(), async calls => {
+      const snapshot = await manager.call('workbuddy.snapshot', 'not-an-object')
+      const account = snapshot.accounts.find(row => row.id === SEED.a.id)
+      assert.ok(account?.windows.some(window => window.name === 'Credits'))
+      assert.ok(calls.some(call => call.uid === 'u-1' && call.path.startsWith('/billing/meter/get-user-resource-summary')))
+    })
     assert.equal(WORKBUDDY_METHODS.has('workbuddy.snapshot'), true)
   } finally {
     manager.dispose()

@@ -7,8 +7,17 @@ import { createManagedChannelManager } from '../lib/managed-channel.js'
 import { createManagedAdapter, toManagedModelDescriptor } from '../lib/managed-llm.js'
 import { astudioSpec, parseAStudioCatalog, sanitizeAStudioCredential } from '../lib/managed-providers/astudio.js'
 import { createHash, createVerify, generateKeyPairSync } from 'node:crypto'
-import { codeartsSpec, createDpopJwt, signHuaweiRequest, parseCodeArtsBuiltinModels, mergeConsecutiveTurns, sanitizeCodeArtsCredential } from '../lib/managed-providers/codearts.js'
+import { applyCodeArtsThinkingVariants, codeartsSpec, createDpopJwt, signHuaweiRequest, parseCodeArtsBuiltinModels, mergeConsecutiveTurns, sanitizeCodeArtsCredential } from '../lib/managed-providers/codearts.js'
 import { acquireCodeArtsStream, codeArtsStreamGateStats } from '../lib/managed-providers/codearts-gate.js'
+
+test('CodeArts none is selectable without losing the declared wire value', () => {
+  const [row] = applyCodeArtsThinkingVariants([{ id: 'example', name: 'Example' }], {
+    example: { strengths: ['none', 'high', 'unknown'], default_strength: 'none' },
+  })
+  assert.deepEqual(row.efforts, ['off', 'high'])
+  assert.equal(row.defaultEffort, 'off')
+  assert.equal(row.meta.offEffortWire, 'none')
+})
 import { MANAGED_PROVIDERS, MANAGED_PROVIDER_IDS } from '../lib/managed-providers/index.js'
 
 test('码道兼容累计正文和旧版增量，标准帧与用量原样保留', async () => {

@@ -195,6 +195,28 @@ test('千问办公额度读取：个人版余额 + 三钱包窗口', async () =>
   assert.equal(usage.error, '')
 })
 
+test('千问办公用同源可选桌面目录补能力，401 不撤下有效旧目录', async () => {
+  for (const desktopCode of [200, 401]) {
+    const calls = []
+    const rows = await qwenworkSpec.fetchModels({
+      getCredential: async () => CREDENTIAL,
+      fetch: async (url, init) => {
+        calls.push(new URL(url).pathname)
+        assert.equal(new URL(url).origin, 'https://gateway.qwenwork.cn')
+        if (calls.length === 1) return jsonResponse(url, { data: { qwork: [
+          { key: 'flash', is_reasoning: true, max_input_tokens: 1_000_000 },
+        ] } })
+        assert.equal(init.redirect, 'error')
+        return jsonResponse(url, { schema_version: 2, catalog: [
+          { key: 'flash', thinking_policy: { default_level: 'auto', levels: { low: { effort: 'low' }, auto: {}, high: { effort: 'xhigh' } } } },
+        ] }, desktopCode)
+      },
+    }, {})
+    assert.equal(calls.length, 2)
+    assert.deepEqual(rows[0].efforts, desktopCode === 200 ? ['low', 'high'] : ['off', 'medium'])
+  }
+})
+
 test('千问办公推理请求：OpenAI 请求转换为加密 COSY 请求', async () => {
   const row = { id: 'flash', name: '标准', context: 1_000_000, output: null, attachment: false, reasoning: true }
   const ask = buildInferAsk({
@@ -234,6 +256,24 @@ test('千问办公推理请求：OpenAI 请求转换为加密 COSY 请求', asyn
 })
 
 const encoder = new TextEncoder()
+
+test('千问办公：当前会话的上下文与思考选择进入实际请求体；自动不等于关闭', () => {
+  const base = { id: 'flash', context: 1_000_000, contextWindow: 256_000, reasoning: true, vision: true }
+  const bodyFor = (policy, reasoningEffort) => buildQwenworkInferPayload(buildInferAsk(
+    { model: 'flash', messages: [], reasoning_effort: 'high' }, { ...base, thinkingPolicy: policy }, { reasoningEffort },
+  ))
+  const off = bodyFor({ toggle: true }, 'off')
+  assert.equal(off.model_config.is_reasoning, false)
+  assert.equal(off.model_config.is_vl, true)
+  assert.equal(off.model_config.max_input_tokens, 256_000)
+  assert.equal(off.parameters.context_length, 256_000)
+  assert.equal('reasoningEffort' in off, false)
+  const high = bodyFor({ controls: { low: 'low', high: 'xhigh' }, automatic: true }, 'high')
+  assert.equal(high.parameters.reasoning_effort, 'xhigh')
+  const auto = buildQwenworkInferPayload(buildInferAsk({}, { ...base, thinkingPolicy: { controls: { low: 'low', high: 'xhigh' }, automatic: true } }, {}))
+  assert.equal(auto.model_config.is_reasoning, true)
+  assert.equal('reasoningEffort' in auto, false)
+})
 const chunk = (delta, finish_reason = null) => JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta, finish_reason }] })
 const envelope = body => JSON.stringify({ statusCodeValue: 200, body })
 const sse = body => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
