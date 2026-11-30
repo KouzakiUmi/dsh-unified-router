@@ -2,6 +2,13 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.18（2026-11-30）
+
+- **浏览器登录支持复用已运行的浏览器**：新增 `UNIFIED_ROUTER_CDP_URL=ws://127.0.0.1:<port>`（只接受回环地址，配 `ssh -L <port>:127.0.0.1:<port>`）。设置后不再拉起本机 Chromium，只连对端 CDP 收割 Cookie，也不接管对端进程；无图形桌面（proot / 纯终端 / 容器）里这是唯一无需本机浏览器的自动路径。商汤的 OAuth 回调模式同样可用（找不到 `about:blank` 页时自动新建）。
+- **受限运行时自动加启动参数**：检测到 proot / 容器（`PROOT_TMPDIR` / `container` / `/.dockerenv` 等）时追加 `--no-sandbox` / `--disable-setuid-sandbox` / `--disable-dev-shm-usage` —— 此前 Chromium 沙箱起不来会立即退出，表现为「闪退」后登录一直转圈。
+- **AStudio 支持只粘网页会话**：粘贴 `ssoSessionId=…; account_id=…` Cookie 串或裸 `ssoSessionId`（UUID）即可，插件先调 `auth/bearer-token` 换取推理 Token 再校验目录；只给 `account_id` 或只给 `token` 仍不支持。
+- 无图形桌面时的报错文案改为给出两条出路（设置 `UNIFIED_ROUTER_CDP_URL` 或改用粘贴凭据 / Cookie），不再只提示「无图形桌面」。
+
 ## 0.8.17（2026-11-30）
 
 - **移除「云知声 API · 按量」卡片**（`unisound-api`）：规格、客户端卡片登记与对应测试一并删除，设置页从 18 张卡片降为 17 张（API 组 10 → 9）。云知声 U Plan 卡片、控制台会话与六个多模态工具（`lib/unisound-tools.js`）保持不变，仍用 `UNIFIED_ROUTER_UNISOUND_API_KEY`。

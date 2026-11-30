@@ -2,7 +2,7 @@ export const astudio = managedChannel({
   id: 'astudio',
   title: 'AStudio',
   authMethods: ['local', 'browser', 'credential'],
-  credentialHint: '粘贴 modelBearerToken（JWT）或 astron-session.json 内容',
+  credentialHint: '粘贴 modelBearerToken（JWT）、astron-session.json 内容，或仅 ssoSessionId（自动换取推理 Token）',
   checkin: true,
   claimRewards: true,
   extraCaps: {

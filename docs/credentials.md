@@ -59,6 +59,8 @@
 
 **控制台会话**：设置页「渠道」分区提供「控制台会话」行，支持**浏览器登录**（直达 `maas.unisound.com` 登录页并收割会话）或**粘贴 Cookie**，会话存入 `UNIFIED_ROUTER_UNISOUND_CONSOLE`，用于读取 U Plan 的积分窗口与赠送额度。凭据会话优先于环境变量 `UNIFIED_ROUTER_UNISOUND_CONSOLE_COOKIE`。
 
+**没有图形桌面时（proot / 纯终端 / 容器）**：「浏览器登录」需要本机 Chromium + CDP，这类环境里不可用。两条替代路径——① **粘贴 Cookie**（在系统浏览器登录 `maas.unisound.com` 后复制整段 Cookie）；② 设置 `UNIFIED_ROUTER_CDP_URL=ws://127.0.0.1:<port>`（只接受回环地址，配 `ssh -L <port>:127.0.0.1:<port>` 转发到已运行的浏览器），插件只收割 Cookie，不启动也不接管对端进程。
+
 **多模态工具**：「渠道」分区可独立开关 U2 SkillHub 六个模型工具（ASR / TTS / 克隆 / OCR 等），复用同一把 API Key。
 
 ## 四、千帆 Token Plan
@@ -131,7 +133,8 @@
 
 **AStudio**
 
-- **去哪里获得凭据**：三种方式——**本机导入**（读取本机 AStudio 客户端的登录文件）、**扫码登录**（微信扫码 SSO）或**粘贴凭据**（JWT / JSON）。
+- **去哪里获得凭据**：三种方式——**本机导入**（读取本机 AStudio 客户端的登录文件）、**扫码登录**（微信扫码 SSO）或**粘贴凭据**（`modelBearerToken` JWT / `astron-session.json` JSON / **仅网页会话**）。
+- **没有图形桌面时（proot、纯终端）**：扫码登录需要本机 Chromium + CDP 收割 Cookie，这类环境里不可用；改用「粘贴凭据」——在系统浏览器登录后复制 `ssoSessionId`（或整段 Cookie 串 `ssoSessionId=…; account_id=…`），插件会先调 `auth/bearer-token` 换取推理 Token，再校验目录。只给 `account_id` 或只给 `token` 都不行。
 - **在设置页哪里填**：设置 → 能力 → Unified Router → **AStudio** 卡片 → 「账号与额度」→ **添加账号**，按界面选择导入 / 扫码 / 粘贴。
 - **凭据存在哪**：账号索引 `UNIFIED_ROUTER_ASTUDIO_ACCOUNTS`，每账号凭据 `UNIFIED_ROUTER_ASTUDIO_ACCOUNT_<6 位大写十六进制>`。
 - **注意**：积分读取只认 `ssoSessionId`，仅粘贴 `modelBearerToken` 的账号读不到积分（界面显示「仅推理 Token · 不读积分」）。

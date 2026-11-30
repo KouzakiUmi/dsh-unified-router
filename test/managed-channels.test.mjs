@@ -288,6 +288,34 @@ test('AStudio：目录只报告本网关发布的模型、凭据收敛与思考 
 })
 
 
+test('AStudio：只粘网页会话（ssoSessionId / Cookie 串）时自动换取推理 Token', async () => {
+  const calls = []
+  const fetch = async (url, init) => {
+    const href = String(url)
+    calls.push({ href, headers: new Headers(init?.headers) })
+    if (href.includes('/xingchen-studio/auth/bearer-token')) {
+      return Response.json({ code: 0, data: { modelBearerToken: 'eyJhbGciOiJIUzI1NiJ9.eyJ1aWQiOiIyMjA5NDYwNDA2NiJ9.sig' } })
+    }
+    if (href.includes('/api/v1/model-manager/models')) {
+      return Response.json({ code: 0, data: { models: [{ slug: 'spark-x2.6', visibility: 'list', supported_in_api: true }] } })
+    }
+    return Response.json({ code: 0, data: {} })
+  }
+  const out = await astudioSpec.parseCredential('ssoSessionId=1c1e104c-470a-4172-b2df-778c28fb2fe7; account_id=22094604066', { fetch })
+  assert.equal(out.uid, '22094604066')
+  const exchange = calls.find(call => call.href.includes('/auth/bearer-token'))
+  assert.ok(exchange, '必须先用网页会话换取推理 Token')
+  assert.match(exchange.headers.get('cookie') ?? '', /ssoSessionId=1c1e104c-470a-4172-b2df-778c28fb2fe7/)
+  assert.ok(calls.some(call => call.href.includes('/model-manager/models')), '换到 Token 后要顺带校验目录')
+
+  // 裸 ssoSessionId（UUID）同样可用
+  const bare = await astudioSpec.parseCredential('1c1e104c-470a-4172-b2df-778c28fb2fe7', { fetch })
+  assert.equal(bare.credential.ssoSessionId, '1c1e104c-470a-4172-b2df-778c28fb2fe7')
+
+  // 既没 Token 也没会话：明确报错，不泄露内容
+  await assert.rejects(() => astudioSpec.parseCredential('garbage-input', { fetch }), /modelBearerToken 或 ssoSessionId/)
+})
+
 test('AStudio：旧幽灵目录不能恢复；业务拒绝/坏数据不是远端目录，真实空目录则是', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'astudio-gateway-catalog-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
