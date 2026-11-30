@@ -2,6 +2,11 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.17（2026-11-30）
+
+- **移除「云知声 API · 按量」卡片**（`unisound-api`）：规格、客户端卡片登记与对应测试一并删除，设置页从 18 张卡片降为 17 张（API 组 10 → 9）。云知声 U Plan 卡片、控制台会话与六个多模态工具（`lib/unisound-tools.js`）保持不变，仍用 `UNIFIED_ROUTER_UNISOUND_API_KEY`。
+- 按维护者选择**保留本机磁盘数据**：不加入 `RETIRED_CHANNEL_IDS`，已有账号、模型黑名单与目录缓存留在原处，重新接入时可复用；凭据引用 `UNIFIED_ROUTER_UNISOUND_STANDARD_API_KEY` 成为孤儿条目，不再被读取。
+
 ## 0.8.16（2026-11-30）
 
 - **AStudio 目录补齐 `clientVersion` 请求头**：上游 `model-manager/models` 不带该头时只回 6 条，带 `clientVersion`（桌面端由 `withClientVersionHeaders` 自动附加）才回完整 9 条 —— 此前 `zhipu/glm-5.3`、`zhipu/glm-5.3-flash`、`xdeepseek-flash-in` 三条整个不出现。兜底表按 2026-11-30 真拉重采为 9 条，目录缓存版本递增使旧 6 条缓存自动失效重采。

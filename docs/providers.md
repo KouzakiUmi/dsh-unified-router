@@ -120,7 +120,7 @@
 - **模型参数**：优先使用目录返回的 `context_window` 与 `max_output`；目录缺字段时用**真实 Key 拉取的目录真值**（2026-11-23 核对，`GET /anthropic/v1/models` 返 30 条）：`u2-flash` 1,048,576 / 262,144、`u2` 160,000 / 64,000、`u2-med` 262,144、`u2-radimed` 40,960。`u2-med` 与 `u2-radimed` 的上游 `max_output` 就是 `null`（**不公开**）→ 记 0，输出预算走通用推导，不编造官方值。离线兜底表用同组真值。
 - **附图**：`u2-flash`、`u2-med`、`u2-radimed` 可直接附图聊天（`u2-med` 官方产品页「输入模态：文本、图片」；`u2` 只声明文本输入）。
 - **多模态工具**：U2 SkillHub 六个模型 Skill（ASR / TTS / 克隆 / OCR 解析 / 抽取 / 医疗抽取）已移植为 Host 工具，在云知声「渠道」分区独立开关。
-- **额度 / 用量**：**官方文档没有公开余额接口**；控制台会话可读取 U Plan 的 5 小时与每周积分、赠送额度，按量计费余额走 `/manager/bd/users/remain?model=<id>`。
+- **额度 / 用量**：**官方文档没有公开余额接口**；控制台会话可读取 U Plan 的 5 小时与每周积分、赠送额度（`consoleQuota.paths` 只有 `/u-plan/subscription/current`）。
 - **限制**：目录的分页由 `after_id` 游标驱动。无 Key 时目录显示兜底表，模型提供方开关不可用。
 
 ## 千帆 Token Plan（百度千帆个人版）

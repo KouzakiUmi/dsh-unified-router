@@ -418,11 +418,11 @@ test('渠道卡片按 Agent / API 分组排布：普通 API 与 Plan 独立，Ra
   const groups = treeNodes(tree).filter(n => n.props?.className === 'eac-provider-group')
   assert.deepEqual(groups.map(g => g.props['data-group']), ['agent', 'api'])
   const tabs = treeNodes(tree).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [8, 10])
+  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [8, 9])
   assert.deepEqual(tabs.map(n => n.props['aria-label'].replace('切换到 ', '')), [
     'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'AStudio', 'CodeArts', 'Loomy',
     '千问办公', '商汤 Token Plan', 'Agnes', '云知声', '千帆 Token Plan', '阿里云百炼', 'Step Plan',
-    'StepFun API · 按量', '千帆 API · 按量', '百炼 API · 按量', '云知声 API · 按量',
+    'StepFun API · 按量', '千帆 API · 按量', '百炼 API · 按量',
   ])
   assert.equal(tabs[0].props['aria-selected'], true)
   assert.ok(tabs.every(tab => tab.props['aria-controls'] === 'eac-provider-workspace'))
@@ -1126,8 +1126,8 @@ test('Raccoon 家族卡界面：套餐徽标、合并状态、两个模型分区
   render(); await tick()
   // 卡片：一张家族卡，副行是「账号数（单池）· 模型数（两侧之和）」。
   const cards = treeNodes(render()).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-  // 18 张：Agent 8 张 + API 10 张。
-  assert.equal(cards.length, 18)
+  // 17 张：Agent 8 张 + API 9 张。
+  assert.equal(cards.length, 17)
   assert.ok(hasText(render(), '3 账号 · 6 模型'))
   let tree = render()
   assert.equal(treeNodes(tree).find(n => n.props.id === 'eac-tab-models').props['aria-selected'], true)

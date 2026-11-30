@@ -51,7 +51,7 @@
 
 ## 三、云知声
 
-**去哪里获得凭据**：[maas.unisound.com](https://maas-api.unisound.com) → **按量计费 → API Key 管理**，在该页面查看或创建 API Key。调用端点是 OpenAI 兼容的 `POST /v1/chat/completions`，Bearer 鉴权。
+**去哪里获得凭据**：登录 [maas.unisound.com](https://maas-api.unisound.com) 控制台，在 **U Plan（Token Plan）** 页面查看或创建 API Key。调用端点是 OpenAI 兼容的 `POST /v1/chat/completions`，Bearer 鉴权。「云知声 API · 按量」卡片已移除，按量 Key 与 U Plan Key[类型独立](https://maas.unisound.com/docs/token-plan/quickstart)、不通用，不要再按「按量计费 → API Key 管理」取 Key。
 
 **在设置页哪里填**：设置 → 能力 → Unified Router → **云知声** 卡片 → 「渠道」分区 → **API Key** 输入框 → 保存。保存后点「刷新目录」拉取模型列表。
 

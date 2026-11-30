@@ -109,9 +109,8 @@
 | StepFun API | 国内 `https://api.stepfun.com/v1`；标准 [模型目录](https://platform.stepfun.com/docs/zh/api-reference/models/list)，不加入 Plan 专属 Router | 普通 API Key |
 | 千帆 API | `https://qianfan.baidubce.com/v2`；[模型目录](https://cloud.baidu.com/doc/qianfan-api/s/Amwbl43sp)只注册支持 Chat Completions 的在线对话模型 | 普通千帆 API Key |
 | 百炼 API | 北京工作空间域名；[原生模型目录](https://help.aliyun.com/zh/model-studio/list-models)分页，推理使用该工作空间的 OpenAI 兼容接口 | 同一工作空间的 `llm-…:sk-…`（工作空间 ID:普通 API Key） |
-| 云知声 API | 普通和 U Plan 共用网关，但[密钥类型独立](https://maas.unisound.com/docs/token-plan/quickstart)；普通入口不读取 U Plan 控制台额度 | 普通按量 API Key |
 
-Agnes 原入口已使用普通网关。商汤普通 SenseCore 的鉴权与协议不同，现有商汤 Token Plan 不做隐式回退。
+Agnes 原入口已使用普通网关。云知声只保留 U Plan 入口（按量入口已移除，普通与 U Plan 的[密钥类型仍相互独立](https://maas.unisound.com/docs/token-plan/quickstart)，U Plan 入口不读取按量额度）。商汤普通 SenseCore 的鉴权与协议不同，现有商汤 Token Plan 不做隐式回退。
 
 ### 控制台额度与限速提醒
 

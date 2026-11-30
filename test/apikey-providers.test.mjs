@@ -12,7 +12,7 @@ test('普通 API 目录与 Plan 密钥隔离，按各家合同解析', () => {
   const step = apikeyProvider('stepfun-api')
   const qianfan = apikeyProvider('qianfan-api')
   const bailian = apikeyProvider('bailian-api')
-  for (const id of ['stepfun', 'qianfan', 'bailian', 'unisound']) {
+  for (const id of ['stepfun', 'qianfan', 'bailian']) {
     assert.notEqual(apikeyProvider(id).credentialRef, apikeyProvider(id + '-api').credentialRef)
     assert.equal(apikeyProvider(id + '-api').consoleCredentialRef, undefined)
   }
@@ -132,7 +132,6 @@ test('云知声 U Plan 只展示本账号订阅接口明确返回的已知档位
   const missing = await read({ weeklyPointsTotal: '2500', weeklyPointsRemain: '0' })
   assert.equal('plan' in projectApiKeyQuota(unknown), false)
   assert.equal('plan' in projectApiKeyQuota(missing), false, '不能按额度猜套餐')
-  assert.equal(apikeyProvider('unisound-api').consoleQuota, undefined, '普通 API 不读取订阅档位')
 })
 
 test('云知声保留窗口重置倒计时，不借用套餐结束时间', async () => {
@@ -166,9 +165,9 @@ const unisound = apikeyProvider('unisound')
 const AGNES_EFFORTS = ['off', 'low', 'medium', 'high']
 const UNISOUND_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
 
-test('注册表：五个渠道、id 顺序与冻结', () => {
-  assert.deepEqual(APIKEY_PROVIDER_IDS, ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api', 'unisound-api'])
-  assert.deepEqual(Object.keys(APIKEY_PROVIDERS), ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api', 'unisound-api'])
+test('注册表：八个渠道、id 顺序与冻结', () => {
+  assert.deepEqual(APIKEY_PROVIDER_IDS, ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api'])
+  assert.deepEqual(Object.keys(APIKEY_PROVIDERS), ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api'])
   assert.equal(apikeyProvider('agnes'), APIKEY_PROVIDERS.agnes)
   assert.equal(apikeyProvider('unisound'), APIKEY_PROVIDERS.unisound)
   assert.equal(apikeyProvider('qianfan'), APIKEY_PROVIDERS.qianfan)
