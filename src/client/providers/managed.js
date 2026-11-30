@@ -14,13 +14,26 @@ const SOURCE_LABELS = { local: '本机导入', credential: '凭据导入', brows
 // 「有问题路由」的判定集合：只有这些状态算需要重测。`unknown`（路由待核实）不算 ——
 // 刚登录、还没检测过的账号也是 unknown，算进来会让新账号一出现就挂 warn。
 // problemCount 与「重测异常」必须用同一份集合，否则按钮数量与列表对不上。
+const ROUTE_PHASE_LABELS = Object.freeze({
+  preflight: '核对目录与会话…',
+  response: '等待上游响应…',
+  ledger: '等待入账…',
+})
+
+function currentAccountRoute(state, id, account) {
+  const live = state.liveRoutes?.[id]?.[account.id]
+  if (live?.routeObservation && (!account.routeObservation || live.routeObservation.checkedAt >= account.routeObservation.checkedAt
+    || account.routeObservation.status === 'unknown')) return live.routeObservation
+  return account.routeObservation
+}
+
 const PROBLEM_ROUTE_STATUSES = new Set(['restricted', 'expired', 'exhausted', 'rate-limited', 'catalog-missing'])
 
 /** 路由检测视图：可检测账号、批量进度与「有问题」账号数（共享层只读，不写渠道名）。 */
 function routeCheckView(state, id, current) {
   const run = state.routeChecks?.[id] ?? null
   const checkable = current.accounts.filter(account => account.signedIn && account.enabled !== false && !account.error)
-  const problems = checkable.filter(account => account.routeObservation && PROBLEM_ROUTE_STATUSES.has(account.routeObservation.status))
+  const problems = checkable.filter(account => PROBLEM_ROUTE_STATUSES.has(currentAccountRoute(state, id, account)?.status))
   const running = run?.running === true
   return {
     running,
@@ -182,6 +195,9 @@ export function managedChannel({
           const routeRun = extraCaps.routeCheck && state.routeChecks?.[id]?.running ? state.routeChecks[id] : null
           const routeChecking = routeRun?.current === account.id
           const routeQueued = routeRun?.queued?.includes(account.id) === true
+          const phase = extraCaps.routeCheck && account.enabled !== false && state.liveRoutes?.[id]?.[account.id]?.phase
+          const phaseLabel = ROUTE_PHASE_LABELS[phase]
+          const routeObservation = currentAccountRoute(state, id, account)
           const quotaState = extraCaps.routeCheck ? state.quotaRefresh?.[id] : undefined
           const quotaRefreshing = quotaState?.running && account.enabled !== false
           // 数值位与标签必须说同一件事：没有读数就是「—」+「读取失败」，
@@ -211,9 +227,9 @@ export function managedChannel({
               ck?.tag,
               rw?.tag,
               quotaRefreshing && ['正在读取额度…', 'info'],
-              routeChecking && ['检测中…', 'info'],
+              (phaseLabel || routeChecking) && !routeQueued && [phaseLabel ?? '核对目录与会话…', 'info'],
               routeQueued && ['等待检测', 'info'],
-              ...(!routeChecking && !routeQueued ? extraCaps.accountTags?.(account) ?? [] : []),
+              ...(!phaseLabel && !routeChecking && !routeQueued ? extraCaps.accountTags?.({ ...account, routeObservation }) ?? [] : []),
             ],
              metric,
             groups: account.windows.length ? [{
@@ -494,7 +510,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       if (run?.running) { publish({ notice: '检测正在进行。' }); return Promise.resolve(false) }
       const ids = (entry(getState())?.accounts ?? [])
         .filter(account => account.signedIn && account.enabled !== false && !account.error
-          && account.routeObservation && PROBLEM_ROUTE_STATUSES.has(account.routeObservation.status))
+          && PROBLEM_ROUTE_STATUSES.has(currentAccountRoute(getState(), id, account)?.status))
         .map(account => account.id)
       if (!ids.length) { publish({ notice: '没有需要重测的账号。' }); return Promise.resolve(false) }
       return runRouteChecks(id, ids)

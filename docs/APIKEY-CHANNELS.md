@@ -64,6 +64,7 @@
 - **浏览器登录**（`apikey.consoleLogin`）：复用 `lib/browser-login.js` 的 `launchIsolatedBrowserCookieLogin`，独立临时 Profile **直达 `https://maas.unisound.com/login` 登录页**（而非 `/admin/subscript` SPA shell——未登录时 SPA 先下发匿名 JSESSIONID 再前端跳转，收割易抓到登录换发前的旧会话），用户扫码/验证码登录后经 CDP 收割 `maas.unisound.com` 域 Cookie，用 `GET /manager/account/info`（`errorCode '0'` 且 `result` 非空）验证。**两轮稳定复验**：首次 verify 通过只记候选，≥1.5s 后下一轮收割拿到同一会话且仍有效才接受——防登录成功瞬间服务端换发 JSESSIONID（session fixation 防护）时存到换发前短暂仍有效的旧 ID。验证通过后写入凭据引用 `UNIFIED_ROUTER_UNISOUND_CONSOLE`。登录地址经快照 `consoleLoginUrl` 透出供界面展示。
 - **粘贴 Cookie**（`apikey.setConsoleSession`）：同样先验证再存；**清除**（`apikey.clearConsoleSession`）删除凭据。
 - 额度读取（`readApiKeyQuota`）**凭据会话优先于环境变量** `UNIFIED_ROUTER_UNISOUND_CONSOLE_COOKIE`；只读 GET 也随 Cookie 带 `X-XSRF-TOKEN` 头（取自 `XSRF-TOKEN` Cookie，与浏览器行为一致）。实测 `/manager/u-plan/subscription/current` 返回的 `weeklyPointsTotal` / `weeklyPointsRemain` / `weeklyPointsUsed` 为十进制字符串（未激活 5 小时窗口时省略 `window5hLimit` / `window5hRemain`），且超出窗口时偶发负剩余字符串；读数层在未开启 5 小时窗口时按套餐档位（`U-FREE`: 500 / `U-STANDARD`: 2000 / `U-PLUS`: 12000 或 `weeklyPointsTotal / 5`）补齐完整 5 小时积分窗口，并将负剩余归零。返回另附带 `giftQuotas[]`（`modelId` / `remainAmount` / `totalAmount` / `usedAmount` / `unit`），`apiQuotaAmount` 兼容纯非负十进制字符串，`projectApiKeyQuota` 同步白名单投影 `gifts`。
+- 「当前套餐」与额度共用现有只读请求，根据 `planCode` 展示 [官方档位名称](https://maas.unisound.com/docs/token-plan/overview) Free / Standard / Plus。缺失或未知代码时不显示套餐，不从积分余额推断，也不把套餐显示在普通 API 渠道。
 - 同一接口可返回 `window5hResetIn*` 和 `weeklyResetIn*` 倒计时；额度药丸和设置页以最近采集时间为基准展示约多久后重置。未给出倒计时的窗口只显示余量，不使用套餐结束时间代替重置时间。
 - 控制台会话只发往 `maas.unisound.com`，读取禁止重定向；Cookie 原文不进任何返回值、日志与错误文案。
 
@@ -98,6 +99,19 @@
 | 模型 | `step-5-preview`（1M / 65536，多模态）、`step-3.7-flash`（256K，多模态）、`step-3.5-flash-2603`（256K）、`step-3.5-flash`（256K）、`step-router-v1` | [推理模型接入](https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api) |
 | 思考 | OpenAI 协议三档 `reasoning_effort: 'low' \| 'medium' \| 'high'`（默认 `medium`，无 `off` 档）；`step-router-v1` 不下发 | [推理模型接入](https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api) |
 | 控制台额度 | 浏览器登录直达 `https://platform.stepfun.com/step-plan`（未登录自动跳账号中心并在回跳后刷新平台域 `Oasis-Token`）或粘贴 Cookie / 裸 `Oasis-Token`（存 `UNIFIED_ROUTER_STEPFUN_CONSOLE`），调 Connect-JSON `POST /api/step.openapi.devcenter.Dashboard/QueryStepPlanRateLimit`，按 `*_left_rate`（剩余比例，0+0 视为无窗口）投影为 `window-percent` / `weekly-percent` / `monthly-percent` | 控制台协议（参考 `yetone/magpie` `stepfun_plan.go` 与 `dsh-musage-card`） |
+
+### 普通 API（按量）
+
+普通 API 有独立的提供方开关、凭据、模型目录与模型设置；默认关闭，不读取或自动复用现有 Plan 密钥。普通入口的推理可能产生按量费用，不消耗插件中的 Plan 套餐额度。
+
+| 入口 | 推理与目录 | 配置 |
+|---|---|---|
+| StepFun API | 国内 `https://api.stepfun.com/v1`；标准 [模型目录](https://platform.stepfun.com/docs/zh/api-reference/models/list)，不加入 Plan 专属 Router | 普通 API Key |
+| 千帆 API | `https://qianfan.baidubce.com/v2`；[模型目录](https://cloud.baidu.com/doc/qianfan-api/s/Amwbl43sp)只注册支持 Chat Completions 的在线对话模型 | 普通千帆 API Key |
+| 百炼 API | 北京工作空间域名；[原生模型目录](https://help.aliyun.com/zh/model-studio/list-models)分页，推理使用该工作空间的 OpenAI 兼容接口 | 同一工作空间的 `llm-…:sk-…`（工作空间 ID:普通 API Key） |
+| 云知声 API | 普通和 U Plan 共用网关，但[密钥类型独立](https://maas.unisound.com/docs/token-plan/quickstart)；普通入口不读取 U Plan 控制台额度 | 普通按量 API Key |
+
+Agnes 原入口已使用普通网关。商汤普通 SenseCore 的鉴权与协议不同，现有商汤 Token Plan 不做隐式回退。
 
 ### 控制台额度与限速提醒
 

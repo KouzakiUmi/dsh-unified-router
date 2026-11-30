@@ -76,6 +76,7 @@ test('额度药丸用当前 provider，区分 0、未知和实际额度资源', 
   assert.equal(view.children[0].children[1].children[0], '额度')
   assert.match(view.children[0].props['aria-label'], /^云知声 · 额度/)
   assert.equal(data('unisound', { value: { quota: { status: 'ready', balance: 0 } } }).summary, '¥0.00')
+  assert.equal(data('unisound', { value: { quota: { status: 'ready', plan: 'Standard', balance: 0 } } }).rows[0].plan, 'Standard')
   assert.equal(data('unisound', { value: { quota: { status: 'needs-console' } } }).empty, '未配置控制台会话')
   assert.equal(data('agnes', { value: { quota: { status: 'ready', balance: 0, windows: [{ id: 'pack-credits', remaining: 0 }] } } }).summary, '免费用户')
   assert.equal(data('agnes', { value: { balance: { used: 0, limit: null, unlimited: true, unit: 'USD' }, quota: { status: 'needs-console' } } }).summary, '免费用户')

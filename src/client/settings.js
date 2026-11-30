@@ -42,6 +42,12 @@ export function Settings({ ctx }) {
   const [enabledFirst, setEnabledFirst] = React.useState(true)
   const [selection, setSelection] = React.useState({ provider: state.provider, panel: panelsFor(state.provider)[0].id })
   const [more, setMore] = React.useState({})
+  const [accountDisplayOrder, updateAccountDisplayOrder] = React.useState(restoredAccountDisplayOrder)
+  const setAccountDisplayOrder = (providerId, ids) => {
+    const next = { ...accountDisplayOrder, [providerId]: accountOrderIds(ids) }
+    updateAccountDisplayOrder(next)
+    storeAccountDisplayOrder(next)
+  }
   const [drafts, setDrafts] = React.useState({})
   const [editParams, setEditParams] = React.useState('')
   const [importOpen, setImportOpen] = React.useState('')
@@ -84,6 +90,15 @@ export function Settings({ ctx }) {
       globalThis.removeEventListener?.('focus', onVisible)
     }
   }, [])
+  React.useEffect(() => {
+    if (panel !== 'accounts' || !providerById(state.provider)?.caps?.routeCheck || typeof document === 'undefined') return
+    // Only read ephemeral host state while this tab is visible. No upstream IO.
+    const tick = () => { if (!document.hidden) void storeRef.current?.refreshRouteStatus(state.provider) }
+    tick()
+    const timer = globalThis.setInterval(tick, 1_500)
+    document.addEventListener?.('visibilitychange', tick)
+    return () => { globalThis.clearInterval(timer); document.removeEventListener?.('visibilitychange', tick) }
+  }, [panel, state.provider])
   const invoke = (method, ...args) => storeRef.current?.[method](...args)
   const act = (method, ...args) => {
     if (method === 'toggleParams') return setEditParams(previous => previous === args[0] ? '' : args[0])
@@ -106,7 +121,8 @@ export function Settings({ ctx }) {
     : state.loading ? '读取中…' : '状态未知')
   const ui = { providerId: provider.id, invoke, act, disabled, isPending, loading: state.loading,
     failed: state.loadFailed || provider.snapshot?.failed(state), importOpen,
-    query, setQuery, page, setPage, enabledFirst, setEnabledFirst, more, drafts, setDrafts, editParams, setPanel }
+    query, setQuery, page, setPage, enabledFirst, setEnabledFirst, more, drafts, setDrafts, editParams, setPanel,
+    accountDisplayOrder, setAccountDisplayOrder }
   const providerIds = PROVIDERS.map(item => item.id)
   return h('div', { className: 'eac-settings' },
     h('nav', { className: 'eac-provider-groups', role: 'tablist', 'aria-label': '选择渠道' },
@@ -132,8 +148,9 @@ export function Settings({ ctx }) {
         h('h2', { className: 'eac-title' }, provider.title),
         h('div', { className: 'eac-header-actions' },
           h('span', { className: 'eac-status-chip', 'data-tone': toneFor(status) }, statusLabel),
-          panel === 'models' ? null : button('刷新', () => act('refreshSettings'), state.busy, {
-            'aria-label': provider.panelIds ? '刷新渠道与用量' : '刷新账号与额度' }))),
+          panel === 'models' ? null : button(
+            isPending('channel-refresh:' + provider.id) ? '刷新中…' : '刷新',
+            () => act('refreshChannel'), state.busy, { 'aria-label': provider.panelIds ? '刷新渠道与用量' : '刷新账号与额度' }))),
       h('div', { className: 'eac-panels', role: 'tablist', 'aria-label': '设置分区' },
         ...panels.map((item, index) =>
           h('button', { key: item.id, id: `eac-tab-${item.id}`, type: 'button', role: 'tab', className: 'eac-panel-tab',

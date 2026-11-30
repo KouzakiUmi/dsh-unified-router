@@ -5,6 +5,7 @@ const loomyRouteLabels = Object.freeze({
   exhausted: ['积分已用尽', 'warn'],
   'rate-limited': ['上游限流', 'warn'],
   expired: ['会话已过期', 'warn'],
+  'missing-credential': ['未配置登录凭据', 'warn'],
   unknown: ['路由未核实', 'info'],
 })
 

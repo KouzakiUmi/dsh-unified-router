@@ -46,6 +46,8 @@ test('Loomy 路由判定只认台账模型族，响应回显与旧记录都不�
   assert.equal(modelFamilyOf('spark-x2.6-low'), 'spark')
   assert.equal(modelFamilyOf('auto'), undefined)
   assert.equal(ledgerModelFamily('spark-x2.6-low'), 'spark')
+  assert.equal(ledgerModelFamily('Hy4-Flash'), 'hy4')
+  assert.equal(ledgerModelFamily('hy4flash'), 'hy4')
   assert.equal(ledgerModelFamily(''), undefined)
 
   const since = 1_800_000_000_000
@@ -63,6 +65,11 @@ test('Loomy 路由判定只认台账模型族，响应回显与旧记录都不�
   // 时间不可解析时退回按上游顺序取第一条。
   assert.equal(pickRouteRecord([{ modelName: 'glm-5.3-flash' }], since), null)
   assert.equal(pickRouteRecord([], since), null)
+  const unrelated = { modelName: 'spark-x2.6-low', createdAt: since + 3_000 }
+  const tied = { modelName: 'Hy4-Flash', createdAt: since / 1000, turnId: 'msg-fixture' }
+  assert.equal(pickRouteRecord([unrelated, tied], since, 'msg-fixture'), 'Hy4-Flash')
+  assert.equal(pickRouteRecord([unrelated], since, 'msg-fixture'), null)
+  assert.equal(pickRouteRecord([tied], 'invalid', 'msg-fixture'), null)
 })
 
 test('Loomy 台账时间：毫秒 since 与秒级 createdAt 的比较不能把刚落账判成未落账', () => {
@@ -144,6 +151,7 @@ test('Loomy 账号显式导入旧引用，提供方默认关闭，检测路由�
   let served = () => 'deepseek-v4-flash-1017'
   // 让 by-turn 直接返回一个异常响应（模拟限流 / 会话失效）。
   let bypass = null
+  let probeAt = 0
   // 台账兜底（by-turn 无结论时才读）。
   let usage = () => report({ balance: 30, dailyBalance: 70, list: [] })
   // 零积分会话探针（`/user/identity`）。
@@ -154,6 +162,7 @@ test('Loomy 账号显式导入旧引用，提供方默认关闭，检测路由�
     const route = url.pathname
     calls.push(url.pathname + url.search)
     if (route.endsWith('/chat/completions')) {
+      probeAt = Date.now()
       probes.push({ body: JSON.parse(init.body), headers: init.headers })
       return sse({ model: 'DeepSeek-V4.1-Flash', choices: [] })
     }
@@ -183,6 +192,7 @@ test('Loomy 账号显式导入旧引用，提供方默认关闭，检测路由�
   assert.equal(await check(), 'ready')
   // 目录 → 零积分会话探针 → 最小探测 → by-turn（不再赌 `points/records` 的副本新鲜度）。
   const probeTurn = probes.at(-1).headers.get('turnid')
+  assert.equal(probes.at(-1).headers.get('msgid'), probeTurn)
   assert.deepEqual(calls, ['/api/v1/models', '/api/v1/user/identity', '/api/v1/chat/completions',
     `/api/v1/points/by-turn?turnId=${probeTurn}`])
   // 探测是最小请求：max_tokens=1，且按官方客户端形态带齐防风控头。
@@ -217,6 +227,8 @@ test('Loomy 账号显式导入旧引用，提供方默认关闭，检测路由�
   listing = () => report(models)
   served = () => 'spark-x2.6-low'
   assert.equal(await check(), 'restricted')
+  served = () => 'Hy4-Flash'
+  assert.equal(await check(), 'restricted')
   served = () => 'deepseek-v4-flash-1017'
   listing = () => report(models.slice(1))
   assert.equal(await check(), 'catalog-missing')
@@ -231,10 +243,104 @@ test('Loomy 账号显式导入旧引用，提供方默认关闭，检测路由�
   served = null
   bypass = () => new Response(null, { status: 429 })
   assert.equal(await check(), 'rate-limited')
+  // 台账副本缺 ID 时不能拿同一时间的其他调用做路由结论。
+  bypass = () => new Response(null, { status: 404 })
+  usage = () => report({ list: [{ modelName: 'Hy4-Flash', createdAt: Math.floor(probeAt / 1000) }] })
+  assert.equal(await check(), 'unknown')
+  usage = () => report({ list: [{ modelName: 'Hy4-Flash', createdAt: Math.floor(probeAt / 1000),
+    turnId: probes.at(-1).headers.get('turnid') }] })
+  assert.equal(await check(), 'restricted')
+  const callsBeforeRateLimit = probes.length
+  identity = () => new Response(null, { status: 429 })
+  assert.equal(await check(), 'rate-limited')
+  assert.equal(probes.length, callsBeforeRateLimit, '会话检查明确限流不能发送探测')
   served = () => 'deepseek-v4-flash-1017'
   bypass = null
   const aborted = AbortSignal.abort()
   await assert.rejects(manager.call('managed.routeCheck', { provider: 'loomy', accountId }, aborted), { name: 'AbortError' })
+})
+
+test('Loomy normal chat finishes without waiting for ledger; examines its own turn and never sends a probe', async () => {
+  const url = loomySpec.baseUrl + '/chat/completions'
+  const calls = []
+  let releaseChat, releaseLedger, sentTurn
+  const chatGate = new Promise(resolve => { releaseChat = resolve })
+  const ledgerGate = new Promise(resolve => { releaseLedger = resolve })
+  const chatSignal = new AbortController()
+  const credential = { session: 'fixture-passive' }
+  const handle = { transportScope: {}, getCredential: async () => credential,
+    fetch: async (input, init) => {
+      const parsed = new URL(input)
+      calls.push([parsed.pathname, init.method ?? 'GET'])
+      if (parsed.pathname.endsWith('/chat/completions')) {
+        sentTurn = init.headers.get('turnid')
+        assert.equal(init.headers.get('msgid'), sentTurn)
+        await chatGate
+        return sse({ model: 'DeepSeek-V4.1-Flash', choices: [{ delta: { content: 'reply' }, finish_reason: 'stop' }] }, '[DONE]')
+      }
+      assert.ok(parsed.pathname.endsWith('/points/by-turn'))
+      assert.equal(parsed.searchParams.get('turnId'), sentTurn)
+      await ledgerGate
+      return report({ found: true, modelName: 'Hy4-Flash' })
+    } }
+  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
+  const reply = transport.fetch(url, { method: 'POST', signal: chatSignal.signal })
+  assert.equal((await loomySpec.routeStatus(handle)).phase, 'response')
+  releaseChat()
+  try {
+    assert.match(await (await reply).text(), /reply/)
+    assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger')
+    chatSignal.abort() // The user request has ended; the read-only job must finish.
+  } finally { releaseLedger() }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls.map(([path, method]) => [path.split('/').at(-1), method]), [['completions', 'POST'], ['by-turn', 'GET']])
+  assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'restricted')
+  assert.equal((await loomySpec.blockedRoute(handle)).status, 'restricted')
+  assert.equal((await loomySpec.routeStatus(handle)).phase, undefined)
+})
+
+test('Loomy passive lookup timeout/unavailable stays unknown, not a route block', async () => {
+  const url = loomySpec.baseUrl + '/chat/completions'
+  let chats = 0, reads = 0
+  const handle = { transportScope: {}, getCredential: async () => ({ session: 'fixture' }), fetch: async (input) => {
+    if (String(input) === url) { chats++; return sse({ choices: [{ delta: { content: 'reply' }, finish_reason: 'stop' }] }, '[DONE]') }
+    reads++
+    return new Response(null, { status: 401 })
+  } }
+  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
+  assert.match(await (await transport.fetch(url)).text(), /reply/)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal((await loomySpec.routeStatus(handle)).phase, undefined)
+  assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'unknown')
+  assert.equal(await loomySpec.blockedRoute(handle), undefined)
+  await (await transport.fetch(url)).text()
+  assert.equal(chats, 2)
+  assert.equal(reads, 1, 'the account cooldown suppresses a second read, not the chat')
+})
+
+test('Loomy never attributes an auto, truncated or failed chat; route progress has a strict wire projection', async () => {
+  const url = loomySpec.baseUrl + '/chat/completions'
+  const sample = [
+    ['auto', sse({ choices: [{ finish_reason: 'stop' }] }, '[DONE]')],
+    ['DeepSeek-V4.1-Flash', sse({ choices: [{ delta: { content: 'cut' } }] })],
+    ['DeepSeek-V4.1-Flash', sse({ code: 'something_else' }, '[DONE]')],
+  ]
+  for (const [modelId, response] of sample) {
+    const handle = { transportScope: {}, getCredential: async () => ({ session: 'fixture' }), fetch: async input => {
+      assert.equal(String(input), url)
+      return response
+    } }
+    const transport = await loomySpec.createTransport(handle, { modelId })
+    await (await transport.fetch(url)).text()
+    assert.equal((await loomySpec.routeStatus(handle)).phase, undefined)
+  }
+  assert.deepEqual(publicResult('managed.routeStatus', { accounts: [
+    { accountId: 'loomy-a', phase: 'ledger', turnId: 'private' },
+    { accountId: 'loomy-b', phase: 'invalid', routeObservation: { status: 'ready', checkedAt: 1, upstream: 'private' } },
+  ] }), { accounts: [
+    { accountId: 'loomy-a', phase: 'ledger' },
+    { accountId: 'loomy-b', routeObservation: { status: 'ready', checkedAt: 1 } },
+  ] })
 })
 
 test('Loomy 流只拦截已知模型族不符，后续暂缓同一凭据且不再出站', async () => {
@@ -269,13 +375,19 @@ test('Loomy 暂缓期间不发探测，期满后检测才发一次最小探测�
   try {
     const base = `${loomySpec.baseUrl}/chat/completions`
     const calls = []
-    let ledger = () => report({ availableBalance: 100, list: [{ modelName: 'deepseek-v4-flash-1017', createdAt: now }] })
+    let modelName = 'deepseek-v4-flash-1017'
+    let probe
     const handle = { transportScope: {}, getCredential: async () => ({ session: 'fixture' }),
-      fetch: async url => {
+      fetch: async (url, init) => {
         const path = new URL(url).pathname
         calls.push(path)
         if (path.endsWith('/models')) return report(models)
-        if (path.endsWith('/points/records')) return ledger()
+        if (path.endsWith('/points/by-turn')) return new Response(null, { status: 404 })
+        if (path.endsWith('/points/records')) return report({ availableBalance: 100, list: [{ modelName, ...probe }] })
+        if (path.endsWith('/chat/completions')) {
+          probe = { turnId: init.headers.get('turnid'), createdAt: Math.floor(now / 1000) }
+          now += 25_000 // upstream first event after the charge's recorded start time
+        }
         return sse({ model: 'Spark-X2.6', choices: [] })
       } }
     const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
@@ -288,7 +400,7 @@ test('Loomy 暂缓期间不发探测，期满后检测才发一次最小探测�
     assert.equal((await loomySpec.checkRoute(handle, {})).status, 'ready')
     assert.equal(calls.filter(path => path.endsWith('/chat/completions')).length, 2, '期满后才发最小探测')
     // 台账记的是 spark 族 → 判受限，即使响应回显请求的模型名。
-    ledger = () => report({ availableBalance: 100, list: [{ modelName: 'spark-x2.6-low', createdAt: now }] })
+    modelName = 'spark-x2.6-low'
     assert.equal((await loomySpec.checkRoute(handle, {})).status, 'restricted')
   } finally { Date.now = original }
 })
@@ -513,6 +625,7 @@ test('Loomy 选号前的路由闸：受限账号按开关跳过，关闭后仍�
       return sse({ model: 'DeepSeek-V4.1-Flash', choices: [] })
     }
     const modelName = token === 'fixture-b' ? 'spark-x2.6-low' : 'deepseek-v4-flash-1017'
+    if (route.endsWith('/points/by-turn')) return report({ found: true, modelName })
     return report({ availableBalance: 100, list: [{ modelName, createdAt: Date.now() }] })
   }
   const manager = createManagedChannelManager(host, loomySpec, {
@@ -570,6 +683,7 @@ test('Loomy 手动重测（force）重新取证：暂缓期内不重复探测，
       const path = new URL(input).pathname
       if (path.endsWith('/models')) return report(models)
       if (path.endsWith('/chat/completions')) return sse({ model: 'DeepSeek-V4.1-Flash', choices: [] })
+      if (path.endsWith('/points/by-turn')) return report({ found: true, modelName: ledger })
       return report({ availableBalance: 10, list: [{ modelName: ledger, createdAt: Date.now() }] })
     },
   }
@@ -581,6 +695,15 @@ test('Loomy 手动重测（force）重新取证：暂缓期内不重复探测，
   ledger = 'deepseek-v4-flash-1017'
   assert.equal((await loomySpec.checkRoute(handle, { force: true })).status, 'ready')
   assert.equal(await loomySpec.blockedRoute(handle), undefined, '重测通过必须回到自动选号')
+})
+
+test('Loomy 未配置凭据与会话过期分别报告，均不请求上游', async () => {
+  const missing = { getCredential: async () => null, fetch: async () => assert.fail('不应出站') }
+  assert.equal((await loomySpec.checkRoute(missing, {})).status, 'missing-credential')
+  assert.equal(await loomySpec.blockedRoute(missing), undefined)
+  assert.equal(publicResult('managed.routeCheck', {
+    accountId: 'loomy-aaaaaaaa', routeObservation: await loomySpec.checkRoute(missing, {}),
+  }).routeObservation.status, 'missing-credential')
 })
 
 // —— 目录并集与模型可用性选号（spec.catalogUnion；真实 transport 路径 + 离线 mock） ——

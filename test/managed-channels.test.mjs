@@ -250,7 +250,7 @@ test('通用自管多账号管理器：导入/去重/备注/删号防复活/凭�
   } finally { manager.dispose() }
 })
 
-test('AStudio：目录解析与补位规则、隐藏模型不补位、凭据收敛与思考 off→none', async () => {
+test('AStudio：目录只报告本网关发布的模型、凭据收敛与思考 off→none', async () => {
   const catalog = parseAStudioCatalog({
     data: {
       models: [
@@ -262,12 +262,12 @@ test('AStudio：目录解析与补位规则、隐藏模型不补位、凭据收�
     },
   })
   assert.equal(catalog.some(m => m.id === 'spark-x2.6-4b' && m.free === true), true)
-  assert.equal(catalog.some(m => m.id === 'xdeepseek-flash-in'), true, '目录未出现时应自动补位')
+  assert.equal(catalog.some(m => m.id === 'xdeepseek-flash-in'), false, '未发布的模型不得补位')
   assert.equal(catalog.some(m => m.id.startsWith('builtin/')), false)
   assert.equal(catalog.some(m => m.id === 'old-hidden'), false)
   assert.equal(catalog.find(m => m.id === 'valid-alt-window').context, 1_048_576)
 
-  // 若远端明确把 xdeepseek-flash-in 标为 hidden，则不得再补位
+  // 若远端明确把 xdeepseek-flash-in 标为 hidden，则不发布
   const hiddenCatalog = parseAStudioCatalog({
     data: { models: [{ slug: 'xdeepseek-flash-in', visibility: 'hidden', supported_in_api: false }] },
   })
@@ -285,6 +285,75 @@ test('AStudio：目录解析与补位规则、隐藏模型不补位、凭据收�
   }, { request: { reasoningEffort: 'off' } })
   assert.equal(sentBody.store, false)
   assert.equal(sentBody.reasoning.effort, 'none')
+})
+
+
+test('AStudio：旧幽灵目录不能恢复；业务拒绝/坏数据不是远端目录，真实空目录则是', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'astudio-gateway-catalog-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const host = memoryHost()
+  host.store.set('UNIFIED_ROUTER_ASTUDIO_ACCOUNTS', JSON.stringify([{ id: 'astudio-12345678', credentialRef: 'UNIFIED_ROUTER_ASTUDIO_ACCOUNT_ABC123' }]))
+  host.store.set('UNIFIED_ROUTER_ASTUDIO_ACCOUNT_ABC123', JSON.stringify({ modelBearerToken: 'fixture-model-token' }))
+  const catalogFile = join(dir, 'catalog.json')
+  await writeFile(catalogFile, JSON.stringify({ version: 1, scope: 'astudio', models: [{ id: 'xdeepseek-flash-in', name: 'phantom' }] }))
+  let payload = { code: '80000', data: { models: [{ slug: 'never-publish', visibility: 'list' }] } }
+  const fetch = async (url, init) => {
+    assert.equal(new URL(url).pathname, '/api/v1/model-manager/models')
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-model-token')
+    assert.equal(init.redirect, 'error')
+    return Response.json(payload)
+  }
+  const manager = createManagedChannelManager(host, astudioSpec, { catalogFile, fetch })
+  const refresh = () => manager.call('managed.refreshModels', { provider: 'astudio' })
+  try {
+    const first = await refresh()
+    assert.equal(first.source, 'fallback')
+    assert.ok(first.models.every(model => !['xdeepseek-flash-in', 'never-publish'].includes(model.id)))
+    assert.deepEqual(parseAStudioCatalog(payload), [])
+    payload = { code: 0, data: {} }
+    assert.equal((await refresh()).source, 'fallback')
+    payload = { code: 0, data: { models: [{ slug: 'xdeepseek-flash-in', visibility: 'list', supported_in_api: true }] } }
+    const live = await refresh()
+    assert.equal(live.source, 'remote')
+    assert.deepEqual(live.models.map(model => model.id), ['xdeepseek-flash-in'], '明确发布则不永久屏蔽')
+    payload = { code: 0, data: { models: [] } }
+    const empty = await refresh()
+    assert.equal(empty.source, 'remote')
+    assert.deepEqual(empty.models, [])
+  } finally { manager.dispose() }
+})
+
+test('AStudio：目录和推理鉴权错误按证据区分，不重试或泄露上游错误', async () => {
+  const token = 'fixture-model-token-long-enough'
+  for (const [reply, status, code] of [
+    [() => Response.json({ private: token }, { status: 401 }), 401, 'auth_expired'],
+    [() => Response.json({ private: token }, { status: 403 }), 403, 'auth_error'],
+    [() => Response.json({ code: '80000', message: token }), 401, 'auth_expired'],
+    [() => Response.json({ error: { code: 'permission_denied', message: token } }), 403, 'auth_error'],
+    [() => Response.json({ private: token }, { status: 503 }), 503, 'upstream_error'],
+    [() => Response.json({ code: 0, data: {} }), 200, 'upstream_error'],
+  ]) {
+    let sent = 0
+    const fetch = async (_url, init) => {
+      sent++
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer ' + token)
+      return reply()
+    }
+    const handle = { fetch, getCredential: async () => ({ modelBearerToken: token }) }
+    const usage = await astudioSpec.fetchUsage(handle, {})
+    assert.equal(usage.error, code)
+    assert.equal(usage.signedIn, status !== 401)
+    await assert.rejects(() => astudioSpec.parseCredential(token, { fetch }), error => !String(error).includes(token))
+    const transport = await astudioSpec.createTransport(handle)
+    const response = await transport.fetch(astudioSpec.baseUrl + '/responses', { method: 'POST', body: '{}' })
+    assert.equal(response.status, status)
+    if (status === 401 || status === 403) {
+      const body = await response.text()
+      assert.doesNotMatch(body, /fixture-model-token/)
+      assert.match(body, status === 401 ? /重新登录/ : /拒绝授权/)
+    }
+    assert.equal(sent, 3, '每个操作只有一次请求')
+  }
 })
 
 test('managed-llm 429 处理：单账号保留原始 429 响应体可读，三账号 A/B=429 时自动轮换至 C=200', async () => {
@@ -1071,6 +1140,25 @@ test('AStudio 额度：有 ssoSessionId 时正常读积分并按分项给出窗�
   // sparkTotalBalance 为 0 时不得编造出「星火积分」窗口。
   assert.equal(usage.windows.some(w => w.name === '星火积分'), false)
   assert.ok(requests.some(url => url.includes('/points/balance')))
+})
+
+test('AStudio 会员资料独立于额度：额度失败时保留已核实套餐，不把失败信封当套餐', async () => {
+  const fetchUsage = (balance, member) => astudioSpec.fetchUsage({
+    getCredential: async () => ({ ssoSessionId: 'fixture-sso' }),
+    fetch: async url => String(url).endsWith('/points/balance') ? balance : member,
+  }, {})
+  const partial = await fetchUsage(new Response(null, { status: 503 }), Response.json({ code: 0, data: { planName: '专业版' } }))
+  assert.equal(partial.signedIn, true)
+  assert.equal(partial.plan, '专业版')
+  assert.equal(partial.error, 'upstream_error')
+  assert.equal(partial.updatedAt, null)
+  const verifiedBalance = await fetchUsage(Response.json({ code: 0, data: { totalBalance: 0 } }),
+    Response.json({ code: 1005, data: { planName: '不可展示' } }))
+  assert.equal(verifiedBalance.plan, '')
+  assert.equal(verifiedBalance.balance, 0)
+  assert.equal(verifiedBalance.error, undefined)
+  const expired = await fetchUsage(new Response(null, { status: 503 }), Response.json({ code: '80000' }))
+  assert.deepEqual(expired, { signedIn: false, error: 'auth_expired' })
 })
 
 test('AStudio 额度：只有网页会话（无推理 Token）也能读积分', async () => {

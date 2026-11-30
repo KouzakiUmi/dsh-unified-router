@@ -183,7 +183,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
         details: [{ label: '账户类型', value: '免费用户', note: '额度读取为 0', fraction: null, primary: false, meter: false }],
       }]
     } else if (quota?.status === 'ready') {
-      rows = [{ id, label: '控制台额度', amount: quota.balance, money: true, at: quota.updatedAt,
+      rows = [{ id, label: '控制台额度', plan: quota.plan, amount: quota.balance, money: true, at: quota.updatedAt,
         details: [
           ...quota.windows.map(row => ({ label: apiQuotaLabels[row.id], fraction: remainingFraction(row.remaining, row.limit),
               note: apiQuotaResetHint(row, quota.updatedAt),

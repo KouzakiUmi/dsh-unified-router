@@ -8,6 +8,45 @@ import { projectApiKeyQuota } from '../lib/apikey-quota-projection.js'
 const SPEC_UNISOUND = apikeyProvider('unisound')
 const SPEC_AGNES = apikeyProvider('agnes')
 
+test('普通 API 目录与 Plan 密钥隔离，按各家合同解析', () => {
+  const step = apikeyProvider('stepfun-api')
+  const qianfan = apikeyProvider('qianfan-api')
+  const bailian = apikeyProvider('bailian-api')
+  for (const id of ['stepfun', 'qianfan', 'bailian', 'unisound']) {
+    assert.notEqual(apikeyProvider(id).credentialRef, apikeyProvider(id + '-api').credentialRef)
+    assert.equal(apikeyProvider(id + '-api').consoleCredentialRef, undefined)
+  }
+  assert.equal(step.catalog.request('fixture').url, 'https://api.stepfun.com/v1/models')
+  assert.equal(step.chatPath, '/v1/chat/completions')
+  const [flash] = step.catalog.parse({ data: [{ id: 'step-3.5-flash-2603' }, { id: 'step-router-v1' }, { id: 'stepaudio-fixture' }] })
+  assert.deepEqual(flash.efforts, ['low', 'high'])
+  assert.equal(step.catalog.parse({ data: [{ id: 'step-router-v1' }] }).length, 0)
+  assert.equal(qianfan.catalog.request('fixture').url, 'https://qianfan.baidubce.com/v2/models')
+  const [ernie] = qianfan.catalog.parse({ data: [
+    { id: 'ernie-5.5-flash-preview', type: 'chat', status: 'online', context_length: 262144, max_tokens: 32000,
+      max_completions_tokens: 64000, architecture: { input_modalities: ['image'] }, endpoints: ['/v2/chat/completions'] },
+    { id: 'non-chat', type: 'embedding' }, { id: 'offline', type: 'chat', status: 'offline' },
+    { id: 'responses-only', type: 'chat', endpoints: ['/v2/responses'] },
+  ] })
+  assert.equal(ernie.output, 32000)
+  assert.equal(ernie.attachment, true)
+  assert.deepEqual(qianfan.effortBody('low', ernie), { reasoning_effort: 'low' })
+  assert.throws(() => bailian.catalog.request('https://example.com:sk-fixture'), /工作空间/)
+  const request = bailian.catalog.request('llm-fixture:sk-example', 2)
+  assert.equal(new URL(request.url).origin, 'https://llm-fixture.cn-beijing.maas.aliyuncs.com')
+  assert.equal(new URL(request.url).searchParams.get('page_no'), '2')
+  assert.equal(request.headers.authorization, 'Bearer sk-example')
+  const json = { success: true, output: { total: 301, page_no: 2, page_size: 100, models: [
+    { model: 'qwen-fixture', name: 'Qwen fixture', capabilities: ['TG', 'VU'],
+      inference_metadata: { request_modality: ['Text', 'Image'] },
+      model_info: { context_window: 1000000, max_output_tokens: 32768 } },
+    { model: 'image-only', capabilities: ['IG'] },
+  ] } }
+  assert.equal(bailian.catalog.next(json), 3)
+  assert.deepEqual(bailian.catalog.parse(json), [{ id: 'qwen-fixture', name: 'Qwen fixture',
+    context: 1000000, output: 32768, attachment: true, efforts: [] }])
+})
+
 
 test('控制台额度使用独立凭据，按渠道投影且丢弃敏感字段', async () => {
   assert.deepEqual(await readApiKeyQuota(SPEC_UNISOUND, () => assert.fail('未配置不发请求'), undefined, {}), { status: 'needs-console' })
@@ -80,6 +119,22 @@ test('云知声控制台额度：兼容字符串积分与赠送额度 giftQuotas
   ])
 })
 
+test('云知声 U Plan 只展示本账号订阅接口明确返回的已知档位', async () => {
+  const read = result => readApiKeyQuota(SPEC_UNISOUND, async ({ url }) => {
+    assert.equal(url, 'https://maas.unisound.com/manager/u-plan/subscription/current')
+    return { errorCode: '0', result }
+  }, undefined, {}, 'session=fake')
+  for (const [planCode, name] of [['U-FREE', 'Free'], ['U-STANDARD', 'Standard'], ['U-PLUS', 'Plus']]) {
+    const info = await read({ planCode, weeklyPointsRemain: '0' })
+    assert.equal(projectApiKeyQuota(info).plan, name, '余额为零不影响真实套餐')
+  }
+  const unknown = await read({ planCode: 'SK-DO-NOT-RENDER', weeklyPointsTotal: '2500', weeklyPointsRemain: '100' })
+  const missing = await read({ weeklyPointsTotal: '2500', weeklyPointsRemain: '0' })
+  assert.equal('plan' in projectApiKeyQuota(unknown), false)
+  assert.equal('plan' in projectApiKeyQuota(missing), false, '不能按额度猜套餐')
+  assert.equal(apikeyProvider('unisound-api').consoleQuota, undefined, '普通 API 不读取订阅档位')
+})
+
 test('云知声保留窗口重置倒计时，不借用套餐结束时间', async () => {
   const quota = await readApiKeyQuota(SPEC_UNISOUND, async () => ({ errorCode: '0', result: {
     weeklyPointsTotal: 2500, weeklyPointsRemain: 2000, weeklyResetInDays: 2, weeklyResetInHours: 3,
@@ -112,8 +167,8 @@ const AGNES_EFFORTS = ['off', 'low', 'medium', 'high']
 const UNISOUND_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
 
 test('注册表：五个渠道、id 顺序与冻结', () => {
-  assert.deepEqual(APIKEY_PROVIDER_IDS, ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun'])
-  assert.deepEqual(Object.keys(APIKEY_PROVIDERS), ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun'])
+  assert.deepEqual(APIKEY_PROVIDER_IDS, ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api', 'unisound-api'])
+  assert.deepEqual(Object.keys(APIKEY_PROVIDERS), ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api', 'unisound-api'])
   assert.equal(apikeyProvider('agnes'), APIKEY_PROVIDERS.agnes)
   assert.equal(apikeyProvider('unisound'), APIKEY_PROVIDERS.unisound)
   assert.equal(apikeyProvider('qianfan'), APIKEY_PROVIDERS.qianfan)

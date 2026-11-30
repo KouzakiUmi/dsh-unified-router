@@ -67,6 +67,7 @@
  * `description: "每日 10:00（UTC+8）刷新，领取后 30 天有效"`）。
  */
 
+import { createHash } from 'node:crypto'
 import { roundCredits, type CheckinStatus, type ClaimOutcome, type CreditBalance, type CreditPackage } from './credits.js'
 import { QODER_BILLING_UTC_OFFSET_MS } from './model-queue.js'
 import { withQoderMachineHeadersAsync } from './qoder-machine.js'
@@ -319,34 +320,7 @@ function toPackage(
  * 那种模式不提供额度数字，只给一个外部链接（`enterpriseUsage.detailUrl`），
  * 报 0 会误导用户以为没额度。
  */
-export async function fetchQoderCreditBalance(
-  credential: QoderCredential,
-  product: QoderProduct,
-  fetcher: typeof fetch = fetch,
-): Promise<CreditBalance | null> {
-  let response: Response
-  try {
-    response = await fetcher(`${product.openApiBase}${QODER_USAGE_PATH}`, {
-      method: 'GET',
-      headers: await creditsHeaders(credential, product),
-      signal: AbortSignal.timeout(QODER_CREDITS_TIMEOUT_MS),
-    })
-  } catch {
-    // 网络失败：返回 null（与其它 provider 同语义），不抛错。
-    return null
-  }
-
-  // 401/403 是凭据问题，其它非 2xx 是服务端问题 —— 两者都返回 null，
-  // 由调用方统一显示「查询失败」原因。
-  if (!response.ok) return null
-
-  let body: unknown
-  try {
-    body = await response.json()
-  } catch {
-    return null
-  }
-
+function parseQoderCreditBalance(body: unknown): CreditBalance | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null
   const root = body as Record<string, unknown>
 
@@ -381,6 +355,84 @@ export async function fetchQoderCreditBalance(
 
   const total = roundCredits(packages.reduce((sum, pkg) => sum + pkg.remaining, 0))
   return { total, packages, expiredTotal: 0 }
+}
+
+// 同一合同和官方 Qoder CN 桌面 0.5.20 账号页的 userType → 中文套餐标签。
+const QODER_CN_PLAN_LABELS = new Map([
+  ['personal_standard', '体验版'],
+  ['personal_professional_trial', '专业试用版'],
+  ['personal_professional', '专业版'],
+  ['personal_professional_plus', '高级版'],
+  ['teams', '团队版'],
+  ['enterprise_standard', '企业标准版'],
+  ['enterprise_professional', '企业专属版'],
+])
+
+function qoderCnPlanLabel(body: unknown): string | undefined {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined
+  const userType = readString((body as Record<string, unknown>).qoderUsage, 'userType')
+  return userType !== undefined ? QODER_CN_PLAN_LABELS.get(userType.trim().toLowerCase()) : undefined
+}
+
+type QoderUsageSnapshot = { balance: CreditBalance | null; planLabel?: string }
+type QoderUsageEntry = { result?: QoderUsageSnapshot; at?: number; pending?: Promise<QoderUsageSnapshot> }
+const qoderUsageCache = new WeakMap<typeof fetch, Map<string, QoderUsageEntry>>()
+const QODER_PLAN_TTL_MS = 60_000
+// The settings jobs request account labels and points independently. Share the
+// in-flight query, or the just-completed projection; don't keep old quota for 60s.
+const QODER_USAGE_COALESCE_MS = 2_000
+
+async function fetchQoderUsageSnapshot(
+  credential: QoderCredential,
+  product: QoderProduct,
+  fetcher: typeof fetch,
+  maxAge: number,
+): Promise<QoderUsageSnapshot> {
+  const token = qoderBearerToken(credential)
+  if (!token) return { balance: null }
+  let cache = qoderUsageCache.get(fetcher)
+  if (!cache) { cache = new Map(); qoderUsageCache.set(fetcher, cache) }
+  // Token changes must never reuse another account's evidence. Cache contains
+  // only projections and a fingerprint, never the token or upstream envelope.
+  const key = product.id + ':' + createHash('sha256').update(token).digest('hex')
+  const old = cache.get(key)
+  if (old?.pending) return old.pending
+  if (old?.result && old.at !== undefined && maxAge > 0 && Date.now() - old.at < maxAge) return old.result
+  if (cache.size >= 64) {
+    for (const [previous, entry] of cache) {
+      if (!entry.pending) { cache.delete(previous); break }
+    }
+    if (cache.size >= 64 && !cache.has(key)) return { balance: null }
+  }
+  const entry: QoderUsageEntry = {}
+  cache.set(key, entry)
+  const pending = fetchQoderUsageRaw(credential, product, fetcher).then(body => {
+    const planLabel = product.id === 'qodercn' ? qoderCnPlanLabel(body) : undefined
+    const result = { balance: parseQoderCreditBalance(body), ...(planLabel ? { planLabel } : {}) }
+    entry.at = Date.now()
+    entry.result = result
+    return result
+  }).finally(() => { delete entry.pending })
+  entry.pending = pending
+  return pending
+}
+
+export async function fetchQoderCnPlanLabel(
+  credential: QoderCredential,
+  product: QoderProduct,
+  fetcher: typeof fetch = fetch,
+  { force = false } = {},
+): Promise<string | undefined> {
+  if (product.id !== 'qodercn') return undefined
+  return (await fetchQoderUsageSnapshot(credential, product, fetcher, force ? 0 : QODER_PLAN_TTL_MS)).planLabel
+}
+
+export async function fetchQoderCreditBalance(
+  credential: QoderCredential,
+  product: QoderProduct,
+  fetcher: typeof fetch = fetch,
+): Promise<CreditBalance | null> {
+  return (await fetchQoderUsageSnapshot(credential, product, fetcher, QODER_USAGE_COALESCE_MS)).balance
 }
 
 /** 把 `CreditBalance` 压成一行可读摘要（供探针与日志使用）。 */

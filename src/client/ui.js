@@ -246,7 +246,7 @@ export function displayTime(value) {
 export function remainingFraction(remaining, limit) {
   return typeof remaining === 'number' && limit > 0 ? Math.max(0, Math.min(1, remaining / limit)) : null
 }
-export function PlanKeyForm({ disabled, onSave }) {
+export function PlanKeyForm({ disabled, guide, onSave }) {
   const [apiKey, setApiKey] = React.useState('')
   return h('form', { className: 'eac-account-form', onSubmit: async event => {
     event.preventDefault()
@@ -254,6 +254,7 @@ export function PlanKeyForm({ disabled, onSave }) {
     if (saved) setApiKey('')
   } },
     h('label', { className: 'eac-field' }, h('span', null, 'API Key'), h('input', { className: 'eac-input', type: 'password', autoComplete: 'off', required: true, disabled, value: apiKey, onChange: e => setApiKey(e.target.value) })),
+    guide ? h('p', { className: 'eac-params-note' }, guide) : null,
     h('div', { className: 'eac-form-actions' }, primary('保存 API Key', undefined, disabled, { type: 'submit' })))
 }
 // 控制台会话粘贴表单：展示渠道专属字段引导，接受 Cookie / 请求头 / cURL / JSON / 阿里云 AccessKey。

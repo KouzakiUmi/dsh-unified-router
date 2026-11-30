@@ -81,8 +81,35 @@ function renderLogin(login, ui) {
       login.canCheck ? button('取消', () => ui.act('forgetLogin'), ui.disabled) : null))
 }
 
+// Display preferences are deliberately separate from account priority and quota routing.
+const ACCOUNT_DISPLAY_ORDER_KEY = 'eac-unified-router-account-display-order'
+const accountOrderIds = value => Array.isArray(value)
+  ? [...new Set(value.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 128))].slice(0, 128) : []
+
+function restoredAccountDisplayOrder() {
+  try {
+    const orders = JSON.parse(globalThis.localStorage?.getItem(ACCOUNT_DISPLAY_ORDER_KEY) || '{}')
+    return Object.fromEntries(PROVIDERS.flatMap(({ id }) => {
+      const order = accountOrderIds(orders?.[id])
+      return order.length ? [[id, order]] : []
+    }))
+  } catch { return {} }
+}
+
+function storeAccountDisplayOrder(orders) {
+  try { globalThis.localStorage?.setItem(ACCOUNT_DISPLAY_ORDER_KEY, JSON.stringify(orders)) } catch { /* In-memory still works. */ }
+}
+
+function orderAccountRows(rows, order) {
+  if (!order?.length) return rows
+  const byId = new Map(rows.map(row => [row.id, row]))
+  const known = order.flatMap(id => byId.has(id) ? [byId.get(id)] : [])
+  const ranked = new Set(order)
+  return [...known, ...rows.filter(row => !ranked.has(row.id))]
+}
+
 function AccountsPanel(view, ui) {
-  const { rows } = view
+  const rows = orderAccountRows(view.rows, ui.accountDisplayOrder?.[ui.providerId])
   const summary = []
   // 账号数与渠道卡片、额度药丸同口径：优先报「启用 / 总数」，三者对不上时
   // 用户会以为额度算错了（总数含停用账号，可计算的额度只来自启用账号）。
@@ -112,7 +139,7 @@ function AccountsPanel(view, ui) {
     h('div', { className: 'eac-route-check-copy' },
       h('span', null, routeRunning ? `正在检测 ${Math.min(route.done + 1, route.total)}/${route.total}`
         : route.done ? `已检测 ${route.done}/${route.total}` : '路由检测'),
-      routeRunning ? h('span', { className: 'eac-muted' }, '查目录、发一次探测，再核对台账。') : null,
+      h('span', { className: 'eac-muted' }, routeRunning ? '每个账号最多发一次探测。' : '聊天后自动核对；手动检测可能消耗积分。'),
       route.failed ? h('span', null, `${route.failed} 个未完成`) : null,
       h('div', { className: 'eac-route-check-actions' },
         routeRunning
@@ -150,11 +177,19 @@ function AccountsPanel(view, ui) {
           },
           onCancel: () => ui.act('toggleImportForm', ''),
         })) : null,
-      rows.length ? ListBox({ children: rows.map(row => {
+      rows.length ? ListBox({ children: rows.map((row, index) => {
         const key = `${ui.providerId}:account:${row.id}`
         const accountScope = `account:${row.id}`
         const rowDisabled = ui.loading || ui.isPending(accountScope)
-        const manageable = !!(row.groups?.length || row.form || row.actions?.length)
+        const sortable = rows.length > 1 && rows.length <= 128
+        const move = offset => {
+          const next = index + offset
+          if (next < 0 || next >= rows.length) return
+          const order = rows.map(item => item.id)
+          ;[order[index], order[next]] = [order[next], order[index]]
+          ui.setAccountDisplayOrder(ui.providerId, order)
+        }
+        const manageable = !!(sortable || row.groups?.length || row.form || row.actions?.length)
         return Row({
           key, name: row.name, avatar: avatarText(row.name), tags: renderTags(row.tags),
           meta: row.updatedAt ? `更新于 ${displayTime(row.updatedAt)}` : undefined,
@@ -168,6 +203,11 @@ function AccountsPanel(view, ui) {
             ...(row.groups ?? []).map(renderQuotaGroup),
             row.form ? h('div', { key: 'form' }, renderForm(row.form, ui, `${ui.providerId}:${row.id}`, accountScope)) : null,
             row.actions?.length ? h('div', { className: 'eac-row-links', key: 'actions' }, ...renderActions(row.actions, ui, accountScope)) : null,
+            sortable ? h('div', { className: 'eac-row-links', key: 'account-order', role: 'group', 'aria-label': '账号显示顺序' },
+              button('上移', () => move(-1), rowDisabled || index === 0,
+                { 'aria-label': `上移第 ${index + 1} 个账号：${row.name}`, title: '仅调整显示顺序' }),
+              button('下移', () => move(1), rowDisabled || index === rows.length - 1,
+                { 'aria-label': `下移第 ${index + 1} 个账号：${row.name}`, title: '仅调整显示顺序' })) : null,
             row.confirmation ? h('div', { key: 'confirm' }, renderConfirmation(row.confirmation, ui)) : null,
           ],
         })

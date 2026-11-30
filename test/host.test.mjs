@@ -833,3 +833,90 @@ test('settings.refresh 的 wait=true 等待本轮采集完成才返回', async t
     host.dispose()
   }
 })
+
+test('页头全量刷新只采集当前渠道；等待额度和真实目录，权限检查仍生效', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-full-refresh-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 }))
+  let total = 19, requested = []
+  let modelsLevel = 'cached'
+  let release
+  let waitUsage = Promise.resolve()
+  const host = fixture({
+    snapshotFile: join(dir, 'settings.json'),
+    testDeps: {
+      managedProviderIds: ['loomy', 'qwenwork'],
+      createManagedManager(_ctx, spec) {
+        return {
+          async call(method) {
+            requested.push([spec.id, method])
+            assert.equal(method, 'managed.refreshModels')
+            return { provider: spec.id, source: modelsLevel, models: [{ id: 'fixture' }] }
+          },
+          async collectSnapshot() {
+            requested.push([spec.id, 'usage'])
+            await waitUsage
+            return { accounts: [{ id: 'fixture-a', signedIn: true, plan: 'Pro', balance: total }] }
+          },
+          dispose() {},
+        }
+      },
+    },
+  })
+  try {
+    const payload = { provider: 'qwenwork', full: true, wait: true }
+    waitUsage = new Promise(resolve => { release = resolve })
+    const result = host.call('settings.refresh', payload)
+    let settled = false
+    void result.then(() => { settled = true })
+    for (let n = 0; n < 100 && requested.length < 2; n++) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(settled, false)
+    assert.deepEqual(requested.sort(), [['qwenwork', 'managed.refreshModels'], ['qwenwork', 'usage']])
+    release()
+    const partial = (await result).result
+    assert.equal(partial.ok, true)
+    assert.ok(partial.value.failed >= 1, '缓存目录不能报完整成功')
+    assert.equal((await host.call('managed.snapshot', { provider: 'qwenwork', snapshot: true })).result.value.accounts[0].plan, 'Pro')
+
+    total = 27
+    modelsLevel = 'remote'
+    requested = []
+    const next = await host.call('settings.refresh', payload)
+    assert.equal(next.result.ok, true)
+    assert.deepEqual(requested.sort(), [['qwenwork', 'managed.refreshModels'], ['qwenwork', 'usage']])
+    const latest = (await host.call('managed.snapshot', { provider: 'qwenwork', snapshot: true })).result.value
+    assert.equal(latest.accounts[0].balance, 27)
+
+    const crossOrigin = await host.route.fetch(new Request('http://dsh.internal/api/unified-router', {
+      method: 'POST', headers: { origin: 'http://not-dsh.internal', 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'forbidden', method: 'unified-router', payload: { method: 'settings.refresh', payload } }),
+    }))
+    assert.equal((await crossOrigin.json()).result.error.code, 'unified-router/forbidden')
+    assert.equal(requested.length, 2)
+  } finally { release?.(); host.dispose() }
+})
+
+test('常规采集已经在途时，页头刷新仍开启真正的新采集', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-current-refresh-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 }))
+  const flags = []
+  let began, finish
+  const running = new Promise(resolve => { began = resolve })
+  const blocked = new Promise(resolve => { finish = resolve })
+  const snapshots = createSettingsSnapshots(join(dir, 'settings.json'), new Map([['fixture', {
+    restore: value => value,
+    async collect(_signal, { fresh }) {
+      flags.push(fresh)
+      if (!fresh) { began(); await blocked }
+      return { fresh }
+    },
+  }]]))
+  try {
+    const prior = snapshots.refresh(['fixture'])
+    await running
+    const manual = snapshots.refreshFresh(['fixture'])
+    finish()
+    await Promise.all([prior, manual])
+    assert.deepEqual(flags, [false, true])
+    assert.deepEqual(snapshots.peek('fixture').value, { fresh: true })
+  } finally { finish(); snapshots.dispose() }
+})

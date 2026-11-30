@@ -415,9 +415,12 @@ export async function fetchTraePayStatus(
   credential: TraeCredential,
   _product: TraeProduct,
   fetcher: typeof fetch = fetch,
+  { force = false } = {},
 ): Promise<TraePayStatus | null> {
+  // Avoid accepting an older background request as the user's fresh sample.
+  if (force) await payStatusInFlight.get(credential.uid)
   const cached = payStatusCache.get(credential.uid)
-  if (cached !== undefined && Date.now() - cached.at < PAY_STATUS_CACHE_TTL_MS) {
+  if (!force && cached !== undefined && Date.now() - cached.at < PAY_STATUS_CACHE_TTL_MS) {
     return cached.value
   }
   const inFlight = payStatusInFlight.get(credential.uid)

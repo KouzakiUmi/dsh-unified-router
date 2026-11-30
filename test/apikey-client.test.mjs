@@ -345,6 +345,7 @@ test('渠道展示控制台额度和可到期的限速提醒', async () => {
   host.state.unisound = snapshotOf('unisound', {
     quota: {
       status: 'ready',
+      plan: 'Standard',
       windows: [
         { id: 'window-points', remaining: 300, limit: 500 },
         { id: 'weekly-points', remaining: 10000, limit: 10000 },
@@ -364,6 +365,7 @@ test('渠道展示控制台额度和可到期的限速提醒', async () => {
   treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
   const screen = render()
   const text = textOf(screen)
+  assert.match(text, /当前套餐\|Standard/)
   assert.match(text, /5 小时积分\|剩余 300 \/ 500/)
   assert.match(text, /周积分\|剩余 10,000 \/ 10,000/)
   assert.match(text, /u2-asr 赠送额度\|剩余 30 \/ 30 小时/)

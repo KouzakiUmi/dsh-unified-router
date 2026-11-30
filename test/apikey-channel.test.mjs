@@ -5,7 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createApiKeyManager, APIKEY_METHODS } from '../lib/apikey-channel.js'
+import { createApiKeyManager, APIKEY_METHODS, selectConsoleCookies } from '../lib/apikey-channel.js'
+import { apikeyProvider } from '../lib/apikey-providers.js'
 import { saveCatalogCache } from '../lib/catalog-cache.js'
 
 // 离线桩：凭据服务用 Map 假实现（与 workbuddy.test.mjs 同一套），网络用注入
@@ -15,6 +16,56 @@ import { saveCatalogCache } from '../lib/catalog-cache.js'
 const KEY_A = 'sk-test-key-aaaa-SECRET'
 const KEY_B = 'sk-test-key-bbbb-SECRET'
 const scopeOf = key => createHash('sha256').update(key).digest('hex').slice(0, 12)
+
+test('Step Plan 控制台：保留平台域的有效 Token，忽略账号域和无关 Cookie', async () => {
+  const spec = apikeyProvider('stepfun')
+  const login = spec.consoleLogin
+  const list = [
+    { domain: '.platform.stepfun.com', name: 'Oasis-Token', value: 'verified-fixture==' },
+    { domain: '.stepfun.com', name: 'Oasis-Token', value: 'anonymous-fixture' },
+    { domain: 'account.stepfun.com', name: 'Oasis-Token', value: 'account-fixture' },
+    { domain: 'platform.stepfun.com', name: 'irrelevant', value: 'rotates' },
+  ]
+  const select = cookies => selectConsoleCookies(cookies, login.cookieDomains, login)
+  assert.equal(select(list), 'Oasis-Token=verified-fixture==')
+  assert.equal(select([...list].reverse()), select(list))
+  assert.equal(select(list.slice(2)), null)
+  assert.equal(await login.verify('verified-fixture==', async ({ headers }) => {
+    assert.equal(headers['oasis-token'], 'verified-fixture==')
+    return { weekly_usage_left_rate: 0.7 }
+  }), true)
+})
+
+test('Step Plan 浏览器回跳：相同会话稳定后保存，不因快速轮询重新计时', async () => {
+  const spec = apikeyProvider('stepfun')
+  const service = credentialsFixture()
+  const cookie = [{ domain: 'platform.stepfun.com', name: 'Oasis-Token', value: 'stable-fixture' }]
+  let now = 0
+  let checks = 0
+  const manager = createApiKeyManager(context(service), spec, {
+    consoleClock: () => now,
+    async fetch(url, init) {
+      assert.equal(new URL(url).hostname, 'platform.stepfun.com')
+      assert.equal(init.headers['oasis-token'], 'stable-fixture')
+      checks++
+      return Response.json({ weekly_usage_left_rate: 0.37 })
+    },
+    async browserLogin({ onUrl, matchCookies }) {
+      onUrl('https://platform.stepfun.com/step-plan')
+      assert.equal((await manager.call('apikey.snapshot', { provider: spec.id, localOnly: true })).consoleLoginUrl,
+        'https://platform.stepfun.com/step-plan')
+      assert.equal(checks, 0, '登录状态轮询不读取目录或额度')
+      assert.equal(await matchCookies(cookie), null)
+      now = 800; assert.equal(await matchCookies(cookie), null)
+      now = 1600; return matchCookies(cookie)
+    },
+  })
+  try {
+    assert.deepEqual(await manager.call('apikey.consoleLogin', { provider: spec.id }), { signedIn: true, hasConsoleSession: true })
+    assert.equal(service.values.get(spec.consoleCredentialRef), 'Oasis-Token=stable-fixture')
+    assert.equal(checks, 3)
+  } finally { manager.dispose() }
+})
 
 function credentialsFixture(values = new Map()) {
   const operations = []
@@ -106,6 +157,39 @@ function modelSettingsStub() {
     },
   }
 }
+
+test('百炼普通 API 绑定正确工作空间，旧适配器拿不到新工作空间的密钥', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-bailian-standard-'))
+  const spec = apikeyProvider('bailian-api')
+  const service = credentialsFixture(new Map([[apikeyProvider('bailian').credentialRef, KEY_A]]))
+  const captures = []
+  const manager = createApiKeyManager(context(service, { llm: llmStub() }), spec, {
+    stateFile: join(dir, 'state.json'),
+    modelSettings: modelSettingsStub(),
+    async fetch(url, init) {
+      const expected = new URL(url).hostname.startsWith('llm-next.') ? KEY_A : KEY_B
+      assert.equal(init.headers.authorization, 'Bearer ' + expected)
+      assert.equal(init.redirect, 'error')
+      return Response.json({ success: true, output: { models: [{ model: 'qwen-fixture', capabilities: ['TG'] }] } })
+    },
+    loadLlmAdapter: async () => options => {
+      captures.push(options)
+      return { adapter: {}, providerIds: [options.providerId] }
+    },
+  })
+  try {
+    assert.equal((await manager.call('apikey.snapshot', { provider: spec.id })).hasKey, false)
+    await manager.call('apikey.setKey', { provider: spec.id, apiKey: 'llm-first:' + KEY_B })
+    assert.equal(captures.length, 0, '配置 Key 不自动启用按量推理')
+    await manager.call('apikey.setEnabled', { provider: spec.id, enabled: true })
+    assert.equal(captures[0].spec.baseUrl, 'https://llm-first.cn-beijing.maas.aliyuncs.com/compatible-mode/v1')
+    assert.equal(await captures[0].resolveKey(), KEY_B)
+    await manager.call('apikey.setKey', { provider: spec.id, apiKey: 'llm-next:' + KEY_A })
+    assert.equal(await captures[0].resolveKey(), null)
+    assert.equal(await captures[1].resolveKey(), KEY_A)
+    assert.equal(service.values.get(apikeyProvider('bailian').credentialRef), KEY_A)
+  } finally { manager.dispose(); await rm(dir, { recursive: true, force: true }) }
+})
 
 const CHAT_ROWS = [
   { id: 'agnes-3.0-flash', name: 'Agnes 3.0 Flash', context: 524_288, output: 65_536, attachment: true, reasoning: true, efforts: ['off', 'low', 'high'], defaultEffort: 'off' },

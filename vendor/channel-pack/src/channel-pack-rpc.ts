@@ -48,7 +48,7 @@ import {
   withQoderNickname,
 } from './qoder.js'
 import type { QoderCredential } from './qoder.js'
-import { claimQoderDailyCheckin, fetchQoderCheckinStatus, fetchQoderCreditBalance } from './qoder-credits.js'
+import { claimQoderDailyCheckin, fetchQoderCheckinStatus, fetchQoderCreditBalance, fetchQoderCnPlanLabel } from './qoder-credits.js'
 import { isTraeRefreshable, traeCredentialExpiresAtMs, traeDisplayNickname } from './trae.js'
 import type { TraeCredential } from './trae.js'
 import { readTokenLedger, readTokenLedgerDayMap, readTokenLedgerHistory, TOKEN_LEDGER_HISTORY_MAX_DAYS } from './token-ledger.js'
@@ -850,10 +850,16 @@ function registerChannelPackEndpoints(
    */
   const pendingLoginFailures = new Map<string, string>()
   const raccoonPlanCheckedAt = new Map<string, number>()
-  let raccoonPlanJob: Promise<boolean> | undefined
+  let raccoonPlanJob: { force: boolean; result: Promise<boolean> } | undefined
 
-  function refreshRaccoonPlans(accounts: ProviderAccountEntry[], force: boolean, signal?: AbortSignal) {
-    return raccoonPlanJob ??= collectRaccoonPlans(accounts, force, signal).finally(() => { raccoonPlanJob = undefined })
+  async function refreshRaccoonPlans(accounts: ProviderAccountEntry[], force: boolean, signal?: AbortSignal) {
+    if (force && raccoonPlanJob && !raccoonPlanJob.force) await raccoonPlanJob.result
+    signal?.throwIfAborted()
+    if (!raccoonPlanJob) {
+      const result = collectRaccoonPlans(accounts, force, signal).finally(() => { raccoonPlanJob = undefined })
+      raccoonPlanJob = { force, result }
+    }
+    return raccoonPlanJob.result
   }
 
   async function collectRaccoonPlans(accounts: ProviderAccountEntry[], force: boolean, signal?: AbortSignal) {
@@ -1023,6 +1029,20 @@ function registerChannelPackEndpoints(
           && await refreshRaccoonPlans(accounts, req.forcePlanRefresh === true, signal)) {
           accounts = await pool.listAccounts(req.provider)
         }
+        if (req.provider === QODER_CN.id && (payload as { forCheckin?: boolean }).forCheckin !== true) {
+          // 只从本账号的用量响应读取明确的 userType。与额度采集共享只读请求。
+          for (const account of accounts) {
+            signal?.throwIfAborted()
+            if (account.enabled === false) continue
+            try {
+              const credential = await pool.resolveCredentialForAccount(account.id) as QoderCredential | undefined
+              if (!credential) continue
+              const planLabel = await fetchQoderCnPlanLabel(credential, QODER_CN, fetch, { force: req.forcePlanRefresh === true })
+              if (planLabel) account.planLabel = planLabel
+            } catch { /* 只影响标签，不影响账号列表。 */ }
+          }
+          signal?.throwIfAborted()
+        }
         // TRAE：为每个启用中的账号附上订阅类型（`Free` / `Pro` / `Pro+` / `Ultra` /
         // `Express`）。只读 + 60s 缓存 + 失败静默，绝不让账号列表整体失败。
         if (req.provider === TRAE.id) {
@@ -1033,7 +1053,7 @@ function registerChannelPackEndpoints(
               const resolved = await pool.resolveCredentialForAccount(account.id)
               const credential = resolved as TraeCredential | undefined
               if (credential === undefined || typeof credential.access_token !== 'string' || credential.access_token.length === 0) continue
-              const payStatus = await fetchTraePayStatus(credential, TRAE)
+              const payStatus = await fetchTraePayStatus(credential, TRAE, fetch, { force: req.forcePlanRefresh === true })
               if (payStatus !== null) account.planLabel = payStatus.identity
             } catch {
               // 付费状态只是展示信息：拿不到就不显示，不阻塞账号列表。

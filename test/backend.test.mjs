@@ -1163,3 +1163,76 @@ test('TRAE 账号列表附带订阅类型，失败静默且不影响账号', asy
     fs.rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+test('Qoder CN uses same-account quota userType and coalesces plan with credits reads', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'router-qoder-plan-test-'))
+  const kernel = new URL('./kernel.mjs', import.meta.url).href
+  const hooks = registerHooks({ resolve(specifier, context, next) { return specifier.startsWith('@deepseek-ai/') ? { url: kernel, shortCircuit: true } : next(specifier) } })
+  const env = new Map(['DSH_HOME', 'DSH_CHANNEL_PACK_STATE_DIR', 'QODER_RUNTIME_INFO', 'QODER_MACHINE_TOKEN_PATH'].map(key => [key, process.env[key]]))
+  process.env.DSH_HOME = scratch
+  process.env.DSH_CHANNEL_PACK_STATE_DIR = scratch
+  process.env.QODER_RUNTIME_INFO = path.join(scratch, 'no-runtime')
+  process.env.QODER_MACHINE_TOKEN_PATH = path.join(scratch, 'no-token')
+  const originalFetch = globalThis.fetch
+  const cleanup = [], credentials = new Map(), calls = []
+  let userType = 'personal_professional_trial'
+  globalThis.fetch = async (url, options = {}) => {
+    if (!String(url).endsWith('/sash/api/v2/me/usage')) return Response.json({})
+    assert.equal(new URL(url).origin, 'https://openapi.qoder.com.cn')
+    assert.equal(options.method, 'GET')
+    const auth = new Headers(options.headers).get('authorization')
+    calls.push(auth)
+    const accountType = auth === 'Bearer fixture-qoder-a' ? userType : 'unrecognized-account'
+    return Response.json({ displayMode: 'qoder',
+      qoderUsage: { userType: accountType, userQuota: { total: 100, used: 30, remaining: 70, unit: 'credits' } } })
+  }
+  const services = {
+    profileContext: { home: scratch },
+    credentials: {
+      resolve: async ref => credentials.get(ref),
+      set: async (ref, value) => { credentials.set(ref, { value }) },
+      unset: async ref => credentials.delete(ref),
+    },
+    llm: { registerAdapter() {}, listProviders: () => [], listModels: async () => [] },
+    connection: { fetch: { register() { throw new Error('native-only must not mount HTTP RPC') } } },
+  }
+  const ctx = { ...services, logger: { info() {}, warn() {}, error() {}, debug() {} }, get: key => services[key],
+    on() {}, provide(key, value) { this[key] = services[key] = value },
+    effect(fn) { const stop = fn(); if (typeof stop === 'function') cleanup.push(stop) },
+    inject(deps, fn) { if (deps.every(d => services[d])) fn(this) }, emit() {} }
+  try {
+    let rpc
+    const { mountBackend } = await import('../lib/backend.js')
+    const pool = mountBackend(ctx, call => { rpc = call })
+    const add = async (id, enabled = true) => {
+      const ref = 'REF_' + id.toUpperCase()
+      credentials.set(ref, { value: JSON.stringify({ security_oauth_token: 'fixture-qoder-' + id, uid: id }) })
+      await pool.addAccount({ id: 'qodercn-' + id, provider: 'qodercn', nickname: id, enabled, credentialRef: ref, refreshable: false, createdAt: 1 })
+    }
+    await add('a')
+    await add('b')
+    const provider = 'qodercn'
+    const [listed, credits] = await Promise.all([rpc('account.list', { provider }), rpc('credits.balances', { provider })])
+    assert.equal(listed.ok, true)
+    const projected = (await import('../lib/web-host.js')).publicResult('account.list', listed.value)
+    const rows = new Map(projected.accounts.map(row => [row.id, row]))
+    assert.equal(rows.get('qodercn-a').planLabel, '专业试用版')
+    assert.equal(rows.get('qodercn-b').planLabel, undefined)
+    assert.equal(credits.value.accounts[0].balance.total, 70)
+    assert.equal(calls.length, 2, 'same account plan and quota share the verified usage read')
+    await add('off', false)
+    userType = 'personal_professional_plus'
+    const list = forcePlanRefresh => rpc('account.list', { provider, refreshPlan: true, forcePlanRefresh })
+    assert.equal((await list(false)).value.accounts[0].planLabel, '专业试用版')
+    assert.equal(calls.length, 2, 'automatic account list uses the recent plan')
+    assert.equal((await list(true)).value.accounts[0].planLabel, '高级版')
+    assert.equal(calls.length, 4, 'force refresh re-reads exactly the two enabled accounts')
+    assert.ok(!calls.includes('Bearer fixture-qoder-off'))
+  } finally {
+    for (const stop of cleanup.reverse()) await stop()
+    hooks.deregister()
+    globalThis.fetch = originalFetch
+    for (const [key, value] of env) if (value === undefined) delete process.env[key]; else process.env[key] = value
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
+})

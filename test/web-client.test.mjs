@@ -406,7 +406,7 @@ test('状态灯使用真实配色档；状态未知时渠道开关禁用且文�
   react.dispose()
 })
 
-test('渠道卡片十四张按 Agent / API 分组排布：旧豆包工作选择回到首项，Raccoon 两个模型面仍只占一张卡片', async () => {
+test('渠道卡片按 Agent / API 分组排布：普通 API 与 Plan 独立，Raccoon 仍只占一张卡片', async () => {
   const { module, react } = loadClient(undefined, {
     localStorage: { getItem: key => key === 'eac-unified-router-last-provider' ? 'doubaowork' : null },
   }); const host = hostFixture(); let Settings
@@ -418,10 +418,11 @@ test('渠道卡片十四张按 Agent / API 分组排布：旧豆包工作选择�
   const groups = treeNodes(tree).filter(n => n.props?.className === 'eac-provider-group')
   assert.deepEqual(groups.map(g => g.props['data-group']), ['agent', 'api'])
   const tabs = treeNodes(tree).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [8, 6])
+  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [8, 10])
   assert.deepEqual(tabs.map(n => n.props['aria-label'].replace('切换到 ', '')), [
     'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'AStudio', 'CodeArts', 'Loomy',
     '千问办公', '商汤 Token Plan', 'Agnes', '云知声', '千帆 Token Plan', '阿里云百炼', 'Step Plan',
+    'StepFun API · 按量', '千帆 API · 按量', '百炼 API · 按量', '云知声 API · 按量',
   ])
   assert.equal(tabs[0].props['aria-selected'], true)
   assert.ok(tabs.every(tab => tab.props['aria-controls'] === 'eac-provider-workspace'))
@@ -1125,8 +1126,8 @@ test('Raccoon 家族卡界面：套餐徽标、合并状态、两个模型分区
   render(); await tick()
   // 卡片：一张家族卡，副行是「账号数（单池）· 模型数（两侧之和）」。
   const cards = treeNodes(render()).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-  // 14 张：Agent 8 张 + API 6 张。
-  assert.equal(cards.length, 14)
+  // 18 张：Agent 8 张 + API 10 张。
+  assert.equal(cards.length, 18)
   assert.ok(hasText(render(), '3 账号 · 6 模型'))
   let tree = render()
   assert.equal(treeNodes(tree).find(n => n.props.id === 'eac-tab-models').props['aria-selected'], true)
@@ -1920,6 +1921,39 @@ function loomyHost() {
   return { call, calls, overrides }
 }
 
+test('Loomy 账号页从只读宿主状态刷新，等待上游、入账与核实结果分开', async () => {
+  const timers = new Map()
+  const { module, react } = loadClient(reactHarness(), {
+    localStorage: { getItem: key => key === 'eac-unified-router-last-provider' ? 'loomy' : null, setItem() {} },
+    document: { hidden: false }, setInterval: (fn, ms) => { timers.set(ms, fn); return ms },
+    clearInterval: ms => timers.delete(ms),
+  })
+  const host = loomyHost()
+  let Settings, route = { phase: 'response' }
+  host.overrides.set('managed.routeStatus', async () => ({ ok: true,
+    value: { accounts: [{ accountId: 'loomy-a', ...route }] } }))
+  const ctx = {
+    slots: { inject(slot, run) { if (slot === 'settings.section') run() }, register(_spec, view) { Settings = view } },
+    connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } },
+  }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  const labels = () => JSON.stringify(render())
+  try {
+    render(); await tick()
+    treeNodes(render()).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
+    render(); await tick()
+    assert.match(labels(), /等待上游响应/)
+    route = { phase: 'ledger' }
+    timers.get(1500)(); await tick()
+    assert.match(labels(), /等待入账/)
+    route = { routeObservation: { status: 'ready', checkedAt: Date.now() + 100 } }
+    timers.get(1500)(); await tick()
+    assert.match(labels(), /台账已核对/)
+    assert.ok(!host.calls.some(call => call.method === 'managed.routeCheck'))
+  } finally { react.dispose() }
+})
+
 test('Loomy 一键检测全部：串行推进、进度落进 state、完成后回写每个账号的结论', async () => {
   const { module } = loadClient(); const host = loomyHost()
   const checked = []
@@ -2048,4 +2082,98 @@ test('签到汇总区分已领、未确认积分和未收到回包', () => {
     { outcome: { kind: 'claimed', pendingReason: 'response-unconfirmed' } },
   ] }, 'qodercn')
   for (const part of ['1 个已领', '已收到回包 · 积分未确认', '签到未收到结果', '签到结果未核实', '其中 1 个积分未确认']) assert.ok(result.includes(part), part)
+})
+
+test('账号管理仅调整显示顺序：同名账号可移动，刷新或重开设置后保留，新账号追加', async () => {
+  const storage = new Map([['eac-unified-router-last-provider', 'qwenwork']])
+  const localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }
+  const host = hostFixture()
+  const managedRows = ['a', 'b', 'c'].map(id => ({
+    id: `qwenwork-${id}`, name: '同名账号', enabled: id !== 'b', signedIn: true, credentialRef: 'DO_NOT_SAVE_ME',
+  }))
+  host.overrides.set('managed.snapshot', async ({ provider }) => ({
+    ok: true, value: { provider, enabled: true, accounts: provider === 'qwenwork' ? managedRows : [] },
+  }))
+  const openSettings = async () => {
+    const { module, react } = loadClient(reactHarness(), { localStorage })
+    let Settings
+    const ctx = {
+      slots: { inject(slot, run) { if (slot === 'settings.section') run() }, register(_spec, view) { Settings = view } },
+      connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } },
+    }
+    module.apply(ctx)
+    const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+    render(); await tick()
+    treeNodes(render()).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
+    return { react, render }
+  }
+  const rows = tree => treeNodes(tree).filter(n => n.props.className === 'eac-row-item')
+  const order = tree => rows(tree).map(n => n.props.key)
+  const key = id => `qwenwork:account:qwenwork-${id}`
+  const first = await openSettings()
+  try {
+    assert.deepEqual(order(first.render()), ['a', 'b', 'c'].map(key))
+    treeNodes(rows(first.render())[0]).find(n => n.props.className === 'eac-more').props.onClick()
+    const initial = treeNodes(rows(first.render())[0])
+    assert.equal(initial.find(n => n.props['aria-label'] === '上移第 1 个账号：同名账号').props.disabled, true)
+    const before = host.calls.length
+    initial.find(n => n.props['aria-label'] === '下移第 1 个账号：同名账号').props.onClick()
+    assert.deepEqual(order(first.render()), ['b', 'a', 'c'].map(key))
+    assert.equal(host.calls.length, before, '显示排序不调用后端或改自动选号')
+    assert.deepEqual(JSON.parse(storage.get('eac-unified-router-account-display-order')),
+      { qwenwork: ['qwenwork-b', 'qwenwork-a', 'qwenwork-c'] })
+    assert.ok(treeNodes(rows(first.render())[1]).some(n => n.props['aria-label'] === '上移第 2 个账号：同名账号'),
+      '移动后仍保留所选账号的展开状态')
+  } finally { first.react.dispose() }
+
+  managedRows.unshift({ id: 'qwenwork-new', name: '新账号', enabled: true, signedIn: true })
+  const reopened = await openSettings()
+  try {
+    assert.deepEqual(order(reopened.render()), ['b', 'a', 'c', 'new'].map(key))
+  } finally { reopened.react.dispose() }
+})
+
+test('QwenWork 页头刷新等待全量信息并且立即更新计划、额度与模型', async () => {
+  const { module } = loadClient()
+  const fixture = hostFixture()
+  let fresh = false
+  let finish
+  const gate = new Promise(resolve => { finish = resolve })
+  const refreshes = []
+  const seenCursors = []
+  const store = module.createRouterStore(async (method, payload, signal) => {
+    if (method === 'settings.refresh') {
+      refreshes.push(payload)
+      await gate
+      fresh = true
+      return { ok: true, value: { updated: 5, failed: 0 } }
+    }
+    if (method === 'settings.snapshot') {
+      seenCursors.push(payload.cursor)
+      const stamp = Date.now() + 1000
+      return { ok: true, value: { cursor: fresh ? 'next' : 'old', entries: {
+        'qwenwork/managed.snapshot': { at: stamp, value: { accounts: [
+          { id: 'qwenwork-fixture', signedIn: true, name: '账号', plan: fresh ? 'Pro' : 'Free', balance: fresh ? 15 : 3 },
+        ] } },
+        'qwenwork/managed.models': { at: stamp, value: { models: [{ id: fresh ? 'new' : 'old', name: '模型' }], source: 'remote' } },
+      } } }
+    }
+    return fixture.call(method, payload, signal)
+  }, 'qwenwork')
+  try {
+    await store.readHostSnapshots()
+    assert.equal(store.getSnapshot().managed.qwenwork.accounts[0].plan, 'Free')
+    const pending = store.refreshChannel()
+    assert.equal(store.isPending('channel-refresh:qwenwork'), true)
+    assert.deepEqual(JSON.parse(JSON.stringify(refreshes)), [{ provider: 'qwenwork', full: true, wait: true }])
+    assert.equal(store.getSnapshot().managed.qwenwork.accounts[0].balance, 3)
+    assert.equal(await store.refreshChannel(), false)
+    finish()
+    assert.equal(await pending, true)
+    assert.equal(store.getSnapshot().managed.qwenwork.accounts[0].plan, 'Pro')
+    assert.equal(store.getSnapshot().managed.qwenwork.accounts[0].balance, 15)
+    assert.equal(store.getSnapshot().managed.qwenwork.models[0].id, 'new')
+    assert.equal(store.getSnapshot().notice, '渠道信息已更新。')
+    assert.equal(seenCursors.at(-1), null)
+  } finally { finish(); store.dispose() }
 })

@@ -3,6 +3,8 @@
 > 覆盖 AStudio、CodeArts（华为云码道）、Loomy（科大讯飞）和千问办公（QwenWork），共用 `lib/managed-channel.js` / `lib/managed-models.js` / `lib/managed-llm.js` 与 `src/client/providers/managed.js`。
 >
 > 历史说明：AStudio 曾于 2026-11-24 因上游积分回报异常短暂停用，现已恢复；其积分读取限制（只认 `ssoSessionId`）见下表。
+>
+> AStudio 的网页套餐、模型网关目录和模型推理各自有独立的权限证据。目录成功不证明推理获批；推理 401 提示重新登录或导入有效凭据，403 提示检查模型访问权限。失败信封不会覆盖已知目录或构造「实时」条目。
 
 ## 1. 四层模块化结构
 
@@ -19,7 +21,7 @@
 
 | 渠道 | 登录方式 | 模型目录与推理 | 额度与自动化 | 已知限制 |
 |---|---|---|---|---|
-| **AStudio** (`astudio`) | 本机导入（读取 `astron-session.json` / `config.toml`）、微信扫码 SSO、粘贴 JWT/JSON | 目录 `GET .../api/v1/model-manager/models`（自动补位 `xdeepseek-flash-in`）；推理走 `POST .../model-gateway/v1/responses`（`store:false`，关闭思考发 `reasoning.effort:"none"`） | 余额 `points/balance` + `membership/me`（字段 `totalBalance` / `activityTotal+activityBalance` / `memberTotal+memberBalance` / `buyTotal+buyBalance` / `sparkTotalBalance`，实测口径 `totalBalance` = 各分项余额之和）；每日签到（先查北京时间 `points/details` GRANT 流水零写判重，无则 `init-app` + 关闭 `DAILY_REWARD_DIALOG`）；`claimRewards` 领取新人弹窗 | **积分只认 `ssoSessionId`**：实测 `points/balance` 单独带 `account_id`、单独带 `token`、或两者同带都回 `code 80000`，只有 `ssoSessionId` 能通。故仅粘贴 `modelBearerToken` 的账号读不到积分，报 `no_web_session`（界面显示「仅推理 Token · 不读积分」），不再显示「额度待更新」或误判登录失效 |
+| **AStudio** (`astudio`) | 本机导入（读取 `astron-session.json` / `config.toml`）、微信扫码 SSO、粘贴 JWT/JSON | 目录 `GET .../api/v1/model-manager/models`（只发布网关目录中的 API 可用条目，不以桌面客户端名单补位）；推理走 `POST .../model-gateway/v1/responses`（`store:false`，关闭思考发 `reasoning.effort:"none"`） | 余额 `points/balance` + `membership/me`（字段 `totalBalance` / `activityTotal+activityBalance` / `memberTotal+memberBalance` / `buyTotal+buyBalance` / `sparkTotalBalance`，实测口径 `totalBalance` = 各分项余额之和）；每日签到（先查北京时间 `points/details` GRANT 流水零写判重，无则 `init-app` + 关闭 `DAILY_REWARD_DIALOG`）；`claimRewards` 领取新人弹窗 | **积分只认 `ssoSessionId`**：实测 `points/balance` 单独带 `account_id`、单独带 `token`、或两者同带都回 `code 80000`，只有 `ssoSessionId` 能通。故仅粘贴 `modelBearerToken` 的账号读不到积分，报 `no_web_session`（界面显示「仅推理 Token · 不读积分」），不再显示「额度待更新」或误判登录失效 |
 | **CodeArts** (`codearts`) | 本机导入（Windows 同用户 DPAPI + AES-256-GCM 解密 `%APPDATA%\codearts\secretStorage`，兼容 JSON 字符串形态的 DPoP JWK；导入与推理按账号单飞自动刷新）、浏览器 OAuth（PKCE 128-hex + ES256 DPoP，`127.0.0.1:>=10000/oauth/callback`，同时兼容 `code` 与 `secret` ticket 回调）、粘贴 JSON 凭据 | `GET /v1/model/builtin` + 免费权益 `opengw.../gateway/config`（`SDK-HMAC-SHA256` 签名）；推理走 `/api/v2/chat/completions`（输出上限按 v2 `RANGE_VALIDATOR` 夹取 `65536`、合并相邻同角色消息、免费模型带 `maas_type:benefit`，遇 `APIG.0602` 令牌过期自动刷新重签重试一次） | `snap-manager/v1/statistics/plugin` + 免费日池 `user/tokens/balance`；每日签到（`events/trigger user.login` + `ops/delivery?channel=DESKTOP` + `claim` + `confirm`）；`claimRewards` 领取可领活动福利 | `refresh_token` 为一次性轮换，与本机桌面端共用同一会话刷新会导致对端需要重新登录；本机导入账号在刷新失败或缺失 DPoP 密钥时回退重读本机 `secretStorage` 自愈 |
 
 | **千问办公** (`qwenwork`) | 浏览器设备码授权（PKCE S256，`gateway.qwenwork.cn/device/selectAccounts`，插件打开系统浏览器并每秒轮询，404 = 尚未授权继续等，窗口 5 分钟）；粘贴 JSON / 裸 device token 凭据 | 目录 `GET /algo/api/v2/model/list?Encode=1`（COSY 签名，模型在 `qwork` 桶）；推理 `POST /algo/api/v2/service/pro/sse/agent_chat_generation?Encode=1`（请求体由 `qoder-auth-wasm` 加密，响应为嵌套信封 SSE，`qwenwork-stream.js` 解包为标准 OpenAI SSE） | 个人版 `GET /api/v1/adapter/user/wallets`（每日 / 月度 / 长期三档）+ `GET /api/v1/adapter/user/account-context` 的剩余积分；无签到（上游对签到端点回 404，日额度自动发放）；device token 过期用 `refresh_token` 静默续期（401/403 为终态） | 无离线兜底目录（未做真实采样，不编造模型清单）；企业 / 商务账号不读钱包，仅展示套餐名；`Cosy-Version` 当前用生态实测可用的 `1.1.32` |
@@ -46,8 +48,12 @@
 
 ## 4. Loomy 路由检测
 
-- 在「账号与额度」展开账号「管理」，可选「检测路由」。检测分四步：① 只读拉目录（会话失效、限流、目录缺参考型号 `deepseek-v4.1-flash` 直接定论）；② **零积分会话探针** `GET /user/identity`（实测前后 `availableBalance` 分文未动、45–134ms），会话已失效的账号在这里就定论，**不再花积分**发付费探测；③ 发一条 `max_tokens=1` 的最小探测请求，**同时铸一个独立 `TurnId` 随请求发出**（只为让上游把真实出站模型连同这个 turnId 落账，**不读回复内容**）；④ 用该 `TurnId` 调 `GET /points/by-turn?turnId=`，把回执的 `modelName` 与请求模型族比对：同族判「路由正常」，异族判「上游改路由或限制调用」，未落账则判「路由待核实」。一次成功检测共扣 **1 积分**（仅第③步）。
-- **判据只认台账的 `modelName`**：上游把请求静默降级到 `spark-x2.6-low` 时响应体照旧谎报请求的模型名，模型回显不能作为账号恢复的证据。**但台账要用「按 turnId 精确回溯」的那条**：`/points/records` 是分页副本，实测探测后 10 分钟仍看不到该笔记录，且 `pageSize=10` 这一格会命中上游边缘缓存页（返回几小时前的整页）。`by-turn` 才是权威；`/points/records` 只在 `by-turn` 拿不到结论时兜底，并须按秒级 `createdAt` 与该笔的时间下限比较（毫秒 `since` 直接比会把刚落账判成未落账）。
+- 正常聊天成功结束后，宿主复用该轮的 TurnId 异步读积分台账，不另发推理请求、不影响回复。对可识别模型族按请求与实际服务的模型族比对；「自动」或未知模型族没有固定参照，不自动作结论。每个账号最多一个在途核实，最近一次核实结束后 15 秒内合并后续聊天。
+- 待入账、短暂网络错误使用有上限的只读查询；只有可关联的台账记录才能确认实际模型。核实失败就显示「未核实」，不会仅因台账查询失败而停用账号。
+- 只有手动「检测路由 / 检测全部 / 重测异常」发一条最小探测，可能消耗积分；设置页的本地只读状态分开显示预检、等待上游响应和等待入账。
+
+- 在「账号与额度」展开账号「管理」，可选「检测路由」。检测分四步：① 只读拉目录（会话失效、限流、目录缺参考型号 `deepseek-v4.1-flash` 直接定论）；② **零积分会话探针** `GET /user/identity`（实测前后 `availableBalance` 分文未动、45–134ms），会话已失效、明确限流或积分耗尽的账号在这里就定论，**不再花积分**发付费探测；③ 发一条 `max_tokens=1` 的最小探测请求，**同时铸一个独立 `TurnId` 随请求发出**（只为让上游把真实出站模型连同这个 turnId 落账，**不读回复内容**）；④ 用该 `TurnId` 调 `GET /points/by-turn?turnId=`，把回执的 `modelName` 与请求模型族比对：同族判「路由正常」，异族判「上游改路由或限制调用」，未落账则判「路由待核实」。一次成功检测共扣 **1 积分**（仅第③步）。
+- **判据只认台账的 `modelName`**：上游把请求静默降级到 `spark-x2.6-low` 时响应体照旧谎报请求的模型名，模型回显不能作为账号恢复的证据。**但台账要用「按 turnId 精确回溯」的那条**：`/points/records` 是分页副本，实测探测后 10 分钟仍看不到该笔记录，且 `pageSize=10` 这一格会命中上游边缘缓存页（返回几小时前的整页）。`by-turn` 才是权威；`/points/records` 只在 `by-turn` 拿不到结论时兜底，只认相同的 turnId，且记录时间不早于发出探测（按秒级时间比较）。副本无关联 ID、只有时间接近时保持「路由未核实」，不拿其他会话的记录判受限。
 - **代理请求形态以本机客户端源码为准**（`resources/app.asar.unpacked/electron/`，0.9.39）：chat 同时发 `Authorization: Bearer` 与 `token`（session 模式客户端就是两个都发）、`Accept: application/json`、UA 是内嵌 opencode(Bun) 那一串（不是账号网关的 `Loomy|Desktop|Electron|macOS`）、`ChatId`/`MsgId`/`TurnId` **每请求新建**且 `TurnId` 与 `MsgId` 同值、**不发 `X-Session-Affinity`**（那个头属于账号网关）。业务端点（`/models`、`/points/*`）只发 `token`（`/models` 另带 `Accept` + `Content-Type`），**不发 `Authorization` 与 UA**。「会话级固定 ChatId + 每请求新 MsgId」会被上游判成同一对话并发/重放。
 - 暂缓期内（正常推理发现异族模型后 3 天）不发探测；期满后的检测才发一次最小探测重新取证。最小探测会消耗该账号少量积分。
 - **手动检测是显式动作**：`managed.routeCheck` 带 `force`，跳过暂缓直接重新取证；判受限时把结论落进暂缓标记（否则「界面显示受限、选号照旧挑它」），判通过时清掉标记，账号立刻回到自动选号。

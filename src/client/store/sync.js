@@ -35,6 +35,11 @@ export function createHostSync({
     return readHostSnapshots({ key: `${provider}/${method}`, scope })
   }
 
+  async function readRefreshedChannel(scope) {
+    if (hostRead) await hostRead
+    return readHostSnapshots({ scope })
+  }
+
   async function readSnapshots(quotaRefresh) {
     const controller = new AbortController()
     const mutation = getWriteRevision(), selection = getReadRevision()
@@ -90,7 +95,7 @@ export function createHostSync({
         if (packAllowed(next.provider) && (accounts || credits || patch.params || patch.models || patch.modelSource)) cache.rememberChannel(next.provider, next)
         else cache.persistCards(next)
       }
-      return quotaRefresh ? snapshots[quotaRefresh.key] ?? null : true
+      return quotaRefresh?.key ? snapshots[quotaRefresh.key] ?? null : true
     } catch { return false } finally {
       if (lightController === controller) lightController = null
     }
@@ -129,6 +134,7 @@ export function createHostSync({
     resetCursor,
     readHostSnapshots,
     readRefreshedQuota,
+    readRefreshedChannel,
     prefetchCards,
     abort,
     isReadingLight: () => !!lightController,

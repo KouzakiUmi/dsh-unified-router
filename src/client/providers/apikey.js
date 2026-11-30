@@ -49,6 +49,7 @@ function apiQuotaRows(quota, consoleUrl, capabilities, balance) {
   if (quota.status !== 'ready') return [{ id: 'console-quota', name: '控制台额度', href: consoleUrl,
     meta: { 'needs-console': '未配置控制台会话', unavailable: '暂无额度数据', expired: '控制台会话已过期', error: '读取失败' }[quota.status] }]
   return [
+    ...(quota.plan ? [{ id: 'console-plan', name: '当前套餐', href: consoleUrl, tags: [[quota.plan, 'info']] }] : []),
     ...quota.windows.map(row => ({ id: row.id, name: apiQuotaLabels[row.id],
       meta: [apiQuotaValueText(row, true), apiQuotaResetHint(row, quota.updatedAt)].filter(Boolean).join(' · '),
       metric: percentMetric(remainingFraction(row.remaining, row.limit)) })),
@@ -94,6 +95,8 @@ export function apiKeyChannel({
   consoleFormGuide = '',
   freeTier = false,
   preferCreditsWindows = false,
+  metered = false,
+  keyGuide,
 }) {
   const entry = state => state.apikeys?.[id]
   // 能力声明打包一次：共享渲染层只看这两个布尔，不认识渠道名。
@@ -179,9 +182,9 @@ export function apiKeyChannel({
           toggle: [id + 'SetEnabled', !current?.registerProvider],
           tags: [current && !current.hasApiKey && ['先配置 API Key', 'warn'],
             current?.registerProvider && current.hasApiKey && !current.providerRegistered && ['待注册', 'warn']] },
-        { id: 'key', name: 'API Key', meta: host,
+        { id: 'key', name: metered ? '普通 API Key' : 'API Key', meta: metered ? `${host} · 按量计费，不使用套餐额度` : host,
           tags: [[current?.hasApiKey ? '已配置' : '待配置', current?.hasApiKey ? 'success' : undefined]],
-          form: { kind: 'key', call: [id + 'SetKey'] } },
+          form: { kind: 'key', call: [id + 'SetKey'], guide: keyGuide } },
         // 多模态能力工具（语音转写/合成/克隆、文档解析/抽取）：独立开关，
         // 与模型提供方互不影响；需要 Key 才能注册。
         ...(current?.toolsSupported ? [{
@@ -195,10 +198,11 @@ export function apiKeyChannel({
         // 控制台会话：额度读取的凭据。桌面端支持浏览器自动收割；手机或无头环境可直接打开控制台并粘贴 Cookie / cURL / AK:SK。
         ...(current && 'hasConsoleSession' in current ? [{
           id: 'console', name: '控制台会话',
-          meta: signingIn ? '浏览器登录进行中，可取消；完成后自动保存' : consoleMeta,
+          meta: signingIn ? '正在等待浏览器登录并验证额度。请停留在官方页面，验证完成后会自动保存。' : consoleMeta,
           tags: [[current.hasConsoleSession ? '已配置' : '待配置', current.hasConsoleSession ? 'success' : undefined]],
           actions: signingIn ? [
             { label: '取消登录', call: [id + 'CancelConsoleLogin'] },
+            ...(current.consoleLoginUrl ? [{ label: '打开登录页', href: current.consoleLoginUrl }] : []),
           ] : [
             { label: current.hasConsoleSession ? '重新登录' : '浏览器登录', call: [id + 'ConsoleLogin'], primary: !current.hasConsoleSession },
             ...(current.consoleQuotaUrl ? [{ label: '打开控制台', href: current.consoleQuotaUrl }] : []),
@@ -304,7 +308,7 @@ function createApiKeyActions(provider, { getState, publish, mutate, request }) {
       const poll = async () => {
         if (!polling || getState().provider !== id) return
         try {
-          const value = await request('apikey.snapshot', { provider: id }, controller.signal)
+          const value = await request('apikey.snapshot', { provider: id, localOnly: true }, controller.signal)
           const url = typeof value?.consoleLoginUrl === 'string' ? value.consoleLoginUrl : ''
           if (polling && url && getState().provider === id) {
             const state = getState(), current = state.apikeys?.[id]

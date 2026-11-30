@@ -496,6 +496,31 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     }
   }
 
+  async function refreshChannel() {
+    if (disposed) return false
+    // Older hosts without the settings snapshot protocol still support a normal reload.
+    if (!sync.hasSnapshots()) return load()
+    const target = state.provider
+    const selection = revision
+    const scope = 'channel-refresh:' + target
+    if (pending.has(scope)) return false
+    const release = pending.enter(scope)
+    const stillSelected = () => !disposed && state.provider === target && selection === revision
+    let notice = '渠道刷新失败，显示上次结果。'
+    let ok = false
+    try {
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(75_000)])
+      const result = await request('settings.refresh', { provider: target, full: true, wait: true }, signal)
+      if (stillSelected() && await sync.readRefreshedChannel(scope)) {
+        ok = Number.isSafeInteger(result?.updated) && result.updated > 0 && result?.failed === 0
+        notice = ok ? '渠道信息已更新。' : result?.updated > 0 ? '部分渠道信息未能更新，已显示可用结果。' : notice
+      }
+    } catch { /* Keep the last useful data. */ }
+    finally { release() }
+    if (stillSelected()) publish({ notice })
+    return ok
+  }
+
   /**
    * 账号页「刷新额度」：请求宿主**同步等待**重新采集当前渠道的额度/账号资源，
    * 完成后立即重读宿主快照更新界面。
@@ -572,6 +597,29 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
    * - 每完成一个账号就发布一次进度，界面显示「2/5」与当前账号名。
    */
   const routeControllers = new Map()
+  let routeStatusRead = null
+
+  async function refreshRouteStatus(provider = state.provider) {
+    if (disposed || provider !== state.provider || !providerById(provider)?.caps?.routeCheck || routeStatusRead) return
+    const ticket = revision
+    const task = request('managed.routeStatus', { provider }, lifetime.signal)
+    routeStatusRead = task
+    try {
+      const value = await task
+      if (disposed || ticket !== revision || state.provider !== provider || !Array.isArray(value?.accounts)) return
+      const entries = value.accounts.slice(0, 16).flatMap(row => {
+        if (typeof row?.accountId !== 'string' || !row.accountId) return []
+        const phase = projectRoutePhase(row.phase)
+        const routeObservation = projectRouteObservation(row.routeObservation)
+        return [[row.accountId, { phase, routeObservation }]]
+      })
+      const next = Object.fromEntries(entries)
+      if (JSON.stringify(next) !== JSON.stringify(state.liveRoutes?.[provider])) {
+        publish({ liveRoutes: { ...state.liveRoutes, [provider]: next } })
+      }
+    } catch { /* Older hosts do not expose live route phase. */ }
+    finally { if (routeStatusRead === task) routeStatusRead = null }
+  }
 
   function routeProgress(provider, patch) {
     if (disposed) return
@@ -623,6 +671,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       release()
       routeProgress(provider, { running: false, current: null, queued: [], done, failed, total: list.length })
       if (!disposed && sync.hasSnapshots()) void sync.readHostSnapshots()
+      void refreshRouteStatus(provider)
     }
     if (!disposed && state.provider === provider) {
       const normal = results.filter(status => status === 'ready').length
@@ -732,6 +781,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     load,
     readHostSnapshots: () => sync.readHostSnapshots(),
     refreshSettings,
+    refreshChannel,
     refreshQuota,
     refreshLight,
     prefetchCards: () => sync.prefetchCards(),
@@ -739,6 +789,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     autoRefreshModels() { return autoRefreshCatalog() },
     runRouteChecks,
     cancelRouteChecks,
+    refreshRouteStatus,
     ...Object.assign({}, ...PROVIDERS.map(item => item.createActions?.({
       getState: () => state, isDisposed: () => disposed, hasSnapshots: () => sync.hasSnapshots(),
       request, publish, mutate, planMutate, loadManaged, loginUrlTimers, writes,
