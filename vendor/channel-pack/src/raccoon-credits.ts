@@ -89,12 +89,19 @@ async function requestJson(
   const timeout = AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)
   let receivedResponse = false
   try {
+    const headers = raccoonHeaders(credential, {
+      platform: product.clientPlatform,
+      version: product.clientVersion,
+    })
+    // "personal" is the desktop identity marker, not a real organization.
+    // Points endpoints reject it as an org code; preserve genuine org scopes.
+    if (url.startsWith(product.apiBase + RACCOON_POINTS_PREFIX + '/')
+      && (!credential.office_identity || credential.office_identity === 'personal')) {
+      delete headers['X-Org-Code']
+    }
     const response = await fetcher(url, {
       method: init.method,
-      headers: raccoonHeaders(credential, {
-        platform: product.clientPlatform,
-        version: product.clientVersion,
-      }),
+      headers,
       ...init.body === undefined ? {} : { body: init.body },
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
@@ -237,17 +244,17 @@ function billKey(item: Record<string, unknown>): string {
 }
 
 /**
- * 是否是「签到类」发放账单：当天、正积分、且 `biz_type` 属于发放类。
- *
- * ⚠️ `biz_type` 为空也算 —— 实测有记录不带该字段，靠「当天 + 正积分」已足够
- * 区分（充值/消费账单的 `points` 为负或另有 `biz_type`）。
+ * 签到账单须有每日发放的明确信号。通用 reward_grant 也可能是一次性登录礼包。
  */
 function isDailyGrantBill(item: Record<string, unknown>, today: string): boolean {
   const points = readNumber(item.points)
   if (points === undefined || points <= 0) return false
   if (String(item.created_at ?? '').slice(0, 10) !== today) return false
   const biz = String(item.biz_type ?? '')
-  return biz.length === 0 || biz === 'daily_grant' || biz === 'reward_grant'
+  const name = typeof item.event_name === 'string' ? item.event_name.trim() : ''
+  if (name === RACCOON_LOGIN_REWARD_EVENT_NAME) return false
+  return biz === 'daily_grant' || ((biz === '' || biz === 'reward_grant')
+    && ['每日积分发放', '每日签到奖励', '连续签到奖励'].includes(name))
 }
 
 /** 读账单明细；失败返回 `null`（调用方据此放弃金额判定，绝不编造）。 */
@@ -264,7 +271,8 @@ async function readBills(
     fetcher,
   )
   if (!envelope.ok || envelope.data === undefined) return null
-  const items = Array.isArray(envelope.data.items) ? envelope.data.items : []
+  if (!Array.isArray(envelope.data.items)) return null
+  const items = envelope.data.items
   return items.filter(
     (raw): raw is Record<string, unknown> => typeof raw === 'object' && raw !== null && !Array.isArray(raw),
   )
@@ -330,7 +338,8 @@ export async function checkInRaccoon(
   for (const item of after) {
     if (!isDailyGrantBill(item, today)) continue
     if (beforeKeys.has(billKey(item))) continue
-    credit += Math.floor(readNumber(item.points) ?? 0)
+    beforeKeys.add(billKey(item))
+    credit += readNumber(item.points) ?? 0
     const event = String(item.event_name ?? '')
     if (event.length > 0 && !names.includes(event)) names.push(event)
   }

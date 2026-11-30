@@ -849,6 +849,41 @@ function registerChannelPackEndpoints(
    * 而不是继续等待十分钟直到超时。
    */
   const pendingLoginFailures = new Map<string, string>()
+  const raccoonPlanCheckedAt = new Map<string, number>()
+  let raccoonPlanJob: Promise<boolean> | undefined
+
+  function refreshRaccoonPlans(accounts: ProviderAccountEntry[], force: boolean, signal?: AbortSignal) {
+    return raccoonPlanJob ??= collectRaccoonPlans(accounts, force, signal).finally(() => { raccoonPlanJob = undefined })
+  }
+
+  async function collectRaccoonPlans(accounts: ProviderAccountEntry[], force: boolean, signal?: AbortSignal) {
+    const present = new Set(accounts.map(account => account.id))
+    for (const id of raccoonPlanCheckedAt.keys()) if (!present.has(id)) raccoonPlanCheckedAt.delete(id)
+    const changes = await Promise.all(accounts.map(async account => {
+      if (account.enabled === false || (account.expiresAt != null && account.expiresAt <= Date.now())) return false
+      if (!force && Date.now() - (raccoonPlanCheckedAt.get(account.id) ?? 0) < 45_000) return false
+      try {
+        const credential = await pool.resolveCredentialForAccount(account.id) as RaccoonCredential | undefined
+        if (!credential || signal?.aborted) return false
+        const plan = await requireRaccoonFamily(RACCOON.id).auth.fetchPlan(credential, signal)
+        if (signal?.aborted) return false
+        raccoonPlanCheckedAt.set(account.id, Date.now())
+        // An unavailable or unrecognized response is not a downgrade.
+        const current = pool.findAccount(account.id)
+        if (plan === 'unknown' || current?.credentialRef !== account.credentialRef || current.plan === plan) return false
+        await pool.updateAccount(account.id, { plan })
+        return true
+      } catch { return false }
+    }))
+    if (changes.some(Boolean)) {
+      broadcastCatalogChanged(ctx)
+      await Promise.allSettled(raccoonFamily.map(async ({ product }) => {
+        await modelAdapters?.[product.id]?.refreshRemoteModels?.()
+      }))
+      broadcastCatalogChanged(ctx)
+    }
+    return changes.some(Boolean)
+  }
 
   /**
    * 用量徽标的显示偏好（`$DSH_HOME/channel-pack/ui-preferences.json`）。
@@ -982,8 +1017,12 @@ function registerChannelPackEndpoints(
     }
     switch (method) {
       case 'account.list': {
-        const req = payload as RpcListAccountsRequest
-        const accounts = await pool.listAccounts(req.provider)
+        const req = payload as RpcListAccountsRequest & { refreshPlan?: boolean; forcePlanRefresh?: boolean }
+        let accounts = await pool.listAccounts(req.provider)
+        if (req.provider === RACCOON.id && req.refreshPlan === true
+          && await refreshRaccoonPlans(accounts, req.forcePlanRefresh === true, signal)) {
+          accounts = await pool.listAccounts(req.provider)
+        }
         // TRAE：为每个启用中的账号附上订阅类型（`Free` / `Pro` / `Pro+` / `Ultra` /
         // `Express`）。只读 + 60s 缓存 + 失败静默，绝不让账号列表整体失败。
         if (req.provider === TRAE.id) {

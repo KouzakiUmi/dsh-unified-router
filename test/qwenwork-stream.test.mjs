@@ -36,11 +36,45 @@ test('工具按 index 收集；累计快照去重，不合并不同工具或动�
   for (const pair of [
     [tool(0, '{"q":1}', 'call_a'), tool(0, '{"q":2}')],
     [tool(0, '{"q":1}{"q":2}', 'call_a')],
-    [tool(0, '{}', 'call_a'), tool(0, '{}', 'call_b')],
+    [tool(0, '{}', 'call_a'), tool(1, '{}', 'call_a')],
   ]) {
     const rejected = await source(pair.map(call => ({ tool_calls: [call] })))
     assert.equal(rejected.length, 1)
     assert.match(rejected[0].error.message, /工具未执行/)
+  }
+})
+
+test('上游复用工具 index 时按 ID 分开，完整前序之后允许无 ID 续传', async () => {
+  const tool = (index, args, id, name) => ({ index, ...(id ? { id, type: 'function' } : {}),
+    function: { ...(name ? { name } : {}), arguments: args } })
+  const source = async (frames) => dataOf(await normalizeQwenWorkStream(sse(
+    frames.map(tool_calls => frame(chunk({ tool_calls }))).join('') + frame(chunk({}, 'tool_calls')) + frame('[DONE]'),
+  )).text())
+  const callsOf = result => result[0].choices[0].delta.tool_calls
+    .map(call => [call.index, call.id, call.function.name, JSON.parse(call.function.arguments)])
+
+  assert.deepEqual(callsOf(await source([
+    [tool(0, '{"a":', 'call_a', 'lookupA')],
+    [tool(0, '1}')],
+    [tool(0, '', 'call_b', 'lookupB'), tool(1, '{}', 'call_c', 'lookupC')],
+    [tool(0, '{"b":')],
+    [tool(0, '2}')],
+  ])), [[0, 'call_a', 'lookupA', { a: 1 }], [1, 'call_b', 'lookupB', { b: 2 }], [2, 'call_c', 'lookupC', {}]])
+
+  assert.deepEqual(callsOf(await source([
+    [tool(0, '{"a":', 'call_a', 'lookupA'), tool(0, '{"b":', 'call_b', 'lookupB')],
+    [tool(0, '1}', 'call_a'), tool(0, '2}', 'call_b')],
+  ])), [[0, 'call_a', 'lookupA', { a: 1 }], [1, 'call_b', 'lookupB', { b: 2 }]])
+
+  for (const frames of [
+    [[tool(0, '{"a":', 'call_a', 'lookupA'), tool(0, '{"b":', 'call_b', 'lookupB')], [tool(0, '2}')]],
+    [[tool(0, '{}', 'call_a', 'lookupA'), tool(0, '', 'call_b', 'lookupB')], [tool(0, '{}')]],
+    [[tool(0, '{}', 'call_a', 'lookupA'), tool(0, '{}{}', 'call_b', 'lookupB')]],
+    [[tool(0, '{}', 'call_a', 'lookupA'), tool(0, '{}', 'call_a', 'lookupB')]],
+  ]) {
+    const result = await source(frames)
+    assert.equal(result.length, 1)
+    assert.match(result[0].error.message, /工具未执行/)
   }
 })
 

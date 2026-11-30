@@ -293,7 +293,10 @@ function isPaidPlanType(planType: string): boolean {
 export function parseRaccoonPlan(payload: unknown): RaccoonPlan {
   const root = asRecord(payload)
   if (root === undefined) return 'unknown'
-  const blocks = [root.office, root.data, root.result, root.code, root]
+  if ((typeof root.code === 'number' || typeof root.code === 'string') && root.code !== 0 && root.code !== '0') return 'unknown'
+  const containers = [root, root.data, root.result, root.code].map(asRecord)
+  const office = containers.map(block => asRecord(block?.office)).filter(Boolean)
+  const blocks = (office.length ? office : containers)
     .map(asRecord)
     .filter((block): block is Record<string, unknown> => block !== undefined)
   let explicitFree = false
@@ -649,7 +652,7 @@ export class RaccoonAuth extends Service {
    * （登录成功后才探测），探测失败不能让用户看到「登录失败」——那会让一个
    * 只是拿不到套餐信息的账号被反复重登。调用方把 `'unknown'` 归到免费侧。
    */
-  async fetchPlan(credential: RaccoonCredential): Promise<RaccoonPlan> {
+  async fetchPlan(credential: RaccoonCredential, signal?: AbortSignal): Promise<RaccoonPlan> {
     if (typeof credential?.access_token !== 'string' || credential.access_token.length === 0) return 'unknown'
     try {
       const response = await this.fetchImpl(
@@ -659,10 +662,12 @@ export class RaccoonAuth extends Service {
           headers: {
             Accept: 'application/json',
             Authorization: `Bearer ${credential.access_token}`,
-            'X-Org-Code': credential.office_identity ?? '',
+            ...(credential.office_identity && credential.office_identity !== 'personal'
+              ? { 'X-Org-Code': credential.office_identity } : {}),
             'X-Raccoon-Language': 'zh',
           },
-          signal: AbortSignal.timeout(20_000),
+          redirect: 'error',
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6_000)]) : AbortSignal.timeout(6_000),
         },
       )
       // 403（无权益端点权限）/ 404 / 5xx：没有结论，不猜。

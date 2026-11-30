@@ -348,6 +348,56 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       }
     })
 
+    await t.test('小浣熊已登录账号随权益更新归组，短时合并且查失败不降级', async () => {
+      const raccoon = ctx.raccoonAuth
+      const originalFetch = globalThis.fetch
+      const originalPlan = raccoon.fetchPlan
+      const originalResolve = pool.resolveCredentialForAccount
+      let nestedPlan = true
+      let failed = false
+      let checks = 0
+      const check = force => rpc('account.list', { provider: 'raccoon', refreshPlan: true, forcePlanRefresh: force })
+      const planOf = response => response.value.accounts.find(row => row.id === 'raccoon-fixture')?.plan
+      try {
+        // Give the second account an unknown result throughout; keep its known Pro plan.
+        pool.resolveCredentialForAccount = async id => ({
+          access_token: id === 'raccoon-fixture' ? 'first-fixture-token' : 'second-fixture-token',
+          office_identity: 'personal',
+        })
+        raccoon.fetchPlan = (credential, signal) => credential.access_token === 'first-fixture-token'
+          ? originalPlan.call(raccoon, credential, signal) : Promise.resolve('unknown')
+        globalThis.fetch = async (url, init) => {
+          if (String(url).endsWith('/model_catalog')) return Response.json({})
+          assert.match(String(url), /\/entitlement_info$/)
+          assert.equal(init.method, 'GET')
+          assert.equal(init.headers['X-Org-Code'], undefined)
+          checks += 1
+          return failed ? new Response('', { status: 503 })
+            : Response.json({ code: 0, data: { office: { pro_enable: nestedPlan,
+              active_plan: { type: nestedPlan ? 'one_time_purchase' : 'free' } } } })
+        }
+        assert.equal(planOf(await check(false)), 'pro')
+        assert.equal((await adapters.get('raccoon-pro').options.nextAccount('', new Set())).accountId, 'raccoon-fixture')
+        assert.equal(planOf(await check(false)), 'pro')
+        assert.equal(checks, 1)
+        failed = true
+        const [one, two] = await Promise.all([check(true), check(true)])
+        assert.equal(planOf(one), 'pro')
+        assert.equal(planOf(two), 'pro')
+        assert.equal(checks, 2)
+        failed = false
+        nestedPlan = false
+        assert.equal(planOf(await check(true)), 'free')
+        assert.equal((await adapters.get('raccoon').options.nextAccount('', new Set())).accountId, 'raccoon-fixture')
+        assert.equal((await adapters.get('raccoon-pro').options.nextAccount('', new Set())).accountId, 'raccoon-pro-fixture')
+      } finally {
+        globalThis.fetch = originalFetch
+        raccoon.fetchPlan = originalPlan
+        pool.resolveCredentialForAccount = originalResolve
+        await pool.updateAccount('raccoon-fixture', { plan: 'free' })
+      }
+    })
+
     await t.test('登录一律进 raccoon 池，并按套餐探测结果自动打 plan 标', async () => {
       // 桩掉「登录流程 + 凭据落盘」两个外部边界，只验证本插件负责的那段：
       // 占位账号入池 → persistLogin → fetchPlan → updateAccount({ plan })。

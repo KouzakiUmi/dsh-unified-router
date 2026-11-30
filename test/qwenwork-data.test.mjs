@@ -57,6 +57,18 @@ test('千问办公目录不把活动中的零值前置倍率当成免费', () =>
   assert.equal(row.rate, null)
 })
 
+test('千问办公只展示上游实际声明的上下文选项，不把上限当成档位', () => {
+  const windows = [200_000, 400_000]
+  const rows = parseQwenWorkCatalog({ qwork: [
+    { key: 'windows-only', available_context_windows: windows },
+    { key: 'ceiling', max_input_tokens: 500_000, available_context_windows: windows },
+    { key: 'declared', max_input_tokens: 500_000, default_context_window: 200_000, available_context_windows: windows },
+  ] })
+  assert.deepEqual(rows.map(({ context, contextOptions }) => [context, contextOptions]), [
+    [400_000, windows], [400_000, windows], [200_000, windows],
+  ])
+})
+
 test('千问办公设置能保存、读取、拒绝未知档并恢复自动', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'router-qw-policy-'))
   try {

@@ -43,7 +43,7 @@ function installSourceHooks() {
 }
 
 installSourceHooks()
-const { checkInRaccoon } = await import('../vendor/channel-pack/src/raccoon-credits.ts')
+const { checkInRaccoon, fetchRaccoonCreditBalance } = await import('../vendor/channel-pack/src/raccoon-credits.ts')
 const { RACCOON } = await import('../vendor/channel-pack/src/raccoon-product.ts')
 
 /** 北京时间（UTC+8）的「今天」——与被测函数的口径一致。 */
@@ -83,6 +83,29 @@ const grant = (points, extra = {}) => ({
   biz_type: 'daily_grant',
   event_name: '每日积分发放',
   ...extra,
+})
+
+test('余额始终只读，个人不发组织头，组织账号保持原组织范围', async () => {
+  for (const identity of [undefined, 'personal', 'org-code-fixture']) {
+    const balance = await fetchRaccoonCreditBalance(RACCOON, { ...credential, office_identity: identity }, async (url, init) => {
+      assert.match(String(url), /\/points\/v1\/balance$/)
+      assert.equal(init.method, 'GET')
+      assert.equal(init.headers['X-Org-Code'], identity === 'org-code-fixture' ? identity : undefined)
+      return json({ code: 0, data: { available_points: 570, daily_points: 469, reward_points: 101 } })
+    })
+    assert.equal(balance.total, 570)
+    assert.equal(balance.packages.find(p => p.name === '每日积分').remaining, 469)
+  }
+})
+
+test('签到：一次性登录奖励既不算已签到，也不计入本次发放', async () => {
+  const login = grant(3000, { biz_type: 'reward_grant', event_name: '桌面端登录奖励' })
+  const unknown = grant(500, { biz_type: '', event_name: '' })
+  const daily = grant(300.25, { biz_type: '', event_name: '每日积分发放' })
+  const onlyRewards = stubFetcher({ before: [login], after: [login, unknown] })
+  assert.equal((await checkInRaccoon(RACCOON, credential, onlyRewards.fetcher)).kind, 'pending')
+  const mixed = stubFetcher({ before: [], after: [daily, daily, login, unknown] })
+  assert.equal((await checkInRaccoon(RACCOON, credential, mixed.fetcher)).credit, 300.25)
 })
 
 test('签到：账单新增即按差值回报 claimed 与金额，且请求带桌面端头', async () => {

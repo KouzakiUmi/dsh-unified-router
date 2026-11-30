@@ -256,6 +256,7 @@ test('AStudio：目录解析与补位规则、隐藏模型不补位、凭据收�
       models: [
         { slug: 'spark-x2.6-4b', display_name: 'Spark-X2.6-Lite', visibility: 'list', supported_in_api: true, context_window: 1048576, max_output_tokens: 110000, supported_reasoning_levels: [{ effort: 'none' }, { effort: 'high' }], default_reasoning_level: 'high', badge: { text: { en: 'Free' } } },
         { slug: 'builtin/hidden', visibility: 'list', supported_in_api: true },
+        { slug: 'valid-alt-window', visibility: 'list', context_window: 0, max_context_window: 1_048_576 },
         { slug: 'old-hidden', visibility: 'hidden', supported_in_api: true },
       ],
     },
@@ -264,6 +265,7 @@ test('AStudio：目录解析与补位规则、隐藏模型不补位、凭据收�
   assert.equal(catalog.some(m => m.id === 'xdeepseek-flash-in'), true, '目录未出现时应自动补位')
   assert.equal(catalog.some(m => m.id.startsWith('builtin/')), false)
   assert.equal(catalog.some(m => m.id === 'old-hidden'), false)
+  assert.equal(catalog.find(m => m.id === 'valid-alt-window').context, 1_048_576)
 
   // 若远端明确把 xdeepseek-flash-in 标为 hidden，则不得再补位
   const hiddenCatalog = parseAStudioCatalog({
