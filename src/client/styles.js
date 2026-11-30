@@ -154,7 +154,7 @@ export const CLIENT_STYLES = `
 .eac-row-head{display:flex;align-items:center;flex-wrap:wrap;gap:var(--eac-s1) var(--eac-s2);min-width:0}
 .eac-row-name{font-size:var(--eac-fs);font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .eac-row-meta{display:flex;align-items:center;flex-wrap:wrap;gap:var(--eac-s1) var(--eac-s2);color:var(--eac-faint);font-size:var(--eac-fs-xs);line-height:1.45;overflow-wrap:anywhere}
-.eac-provider-risk{color:color-mix(in srgb,var(--eac-text) 72%,var(--eac-warn));overflow-wrap:anywhere}
+.eac-provider-risk{display:inline-block;max-width:100%;color:color-mix(in srgb,var(--eac-danger) 80%,var(--eac-text));background:color-mix(in srgb,var(--eac-danger) 10%,transparent);border:1px solid color-mix(in srgb,var(--eac-danger) 36%,transparent);border-left:3px solid var(--eac-danger);border-radius:var(--eac-r-sm);padding:var(--eac-s1) var(--eac-s2);font-weight:600;line-height:1.5;overflow-wrap:anywhere}
 .eac-row-credit{display:flex;justify-content:flex-end;align-items:baseline;gap:var(--eac-s1);color:var(--eac-text);font-size:var(--eac-fs-lg);font-weight:640;font-variant-numeric:tabular-nums;line-height:1.2;flex-wrap:wrap}
 .eac-row-credit small{color:var(--eac-faint);font-size:var(--eac-fs-xs);font-weight:500}
 .eac-row-credit.is-unknown{color:var(--eac-faint);font-size:var(--eac-fs-sm);font-weight:500}

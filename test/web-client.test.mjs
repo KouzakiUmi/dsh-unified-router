@@ -1054,7 +1054,7 @@ test('风控提示只关联 Agent 模型提供方开关，覆盖小浣熊两个�
   const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
   render(); await tick()
   try {
-    for (const [title, count] of [['Raccoon', 2], ['Qoder 中国版', 1], ['TRAE', 1], ['WorkBuddy', 1], ['AStudio', 1], ['CodeArts', 1], ['Loomy', 1], ['Agnes', 0]]) {
+    for (const [title, count] of [['Raccoon', 2], ['Qoder 中国版', 1], ['TRAE', 1], ['WorkBuddy', 1], ['AStudio', 1], ['CodeArts', 1], ['Loomy', 1], ['千问办公', 1], ['Agnes', 0]]) {
       treeNodes(render()).find(n => n.props['aria-label'] === `切换到 ${title}`).props.onClick()
       render(); await tick()
       treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
@@ -1062,12 +1062,17 @@ test('风控提示只关联 Agent 模型提供方开关，覆盖小浣熊两个�
       const warnings = nodes.filter(n => n.props.className === 'eac-provider-risk')
       assert.equal(warnings.length, count, title)
       for (const warning of warnings) {
-        assert.match(warning.children.join(''), /风控.*封禁账号/)
+        assert.match(warning.children.join(''), /极有可能.*风控.*封号/, `${title} 警告要点明极有可能被封号/风控`)
+        assert.match(warning.children.join(''), /使用后果自负/, `${title} 警告要写明使用后果自负`)
         const toggle = nodes.find(node => node.props['aria-describedby'] === warning.props.id)
         assert.equal(toggle?.props.role, 'switch', title)
         assert.equal(toggle.props['aria-checked'], false, title)
       }
     }
+    const styles = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
+    assert.match(styles, /\.eac-provider-risk\{[^}]*--eac-danger[^}]*\}/, '风险提示用警示红（--eac-danger）')
+    assert.match(styles, /\.eac-provider-risk\{[^}]*border-left:3px solid var\(--eac-danger\)[^}]*\}/, '风险提示带左侧红色警示条')
+    assert.match(styles, /\.eac-provider-risk\{[^}]*background:color-mix\(in srgb,var\(--eac-danger\)[^}]*\}/, '风险提示带红色底纹')
   } finally { react.dispose() }
 })
 

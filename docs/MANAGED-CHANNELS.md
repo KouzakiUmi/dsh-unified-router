@@ -31,6 +31,7 @@
 - **`clientVersion` 是目录完整性的必要条件**：同一账号实测（2026-11-30，桌面端 3.7.1 对照），不带该头时 `model-manager/models` 只回 6 条，带 `clientVersion`（或 `studioVersion`）才回完整 9 条 —— 少掉的正是 `zhipu/glm-5.3`、`zhipu/glm-5.3-flash`、`xdeepseek-flash-in`。桌面端由 `withClientVersionHeaders` 自动附加，插件在 `readModelCatalog` 显式补齐；目录缓存版本随该行为递增，旧缓存自动失效重采。
 - **账号级永久失效与凭据过期分开**：上游对个别账号返回 `401` + `{"code":"API_KEY_DISABLED"}`（账号因违反平台使用规范被停用，重新登录也解不开）。`spec.accountFailure(response)` 是推理层与渠道之间的契约：返回 `{ retryMs }` 表示这次失败属于账号自身，`lib/managed-llm.js` 按该窗口冷却该账号（写 `rateLimitedUntil`）并换到下一个可用账号；返回 `null` 表示不属于账号自身，保持原有「直接返回响应」的行为（普通 401/403 不换号）。换号不消耗 429 的 3 轮预算，终止由已试账号集合保证（池上限 8）。
 - 该标记只在推理出站链路上生效（响应头 `x-unified-router-astudio-account-dead` 不进入任何公开投影）；账号行的额度读取仍走网页会话，被封账号的余额照常显示。
+- **风险**：通过第三方客户端调用，**极有可能触发平台风控、限制调用或封号**；`API_KEY_DISABLED` 是永久停用，重新登录也解不开。使用后果自负。
 
 ### CodeArts 模型积分倍率
 
@@ -71,6 +72,7 @@
 - 目录以远端聊天列表为准，只取 `type:"chat"` 的行；**视频与生图模型按 id/显示名词表过滤**（`seedance` / `seedream` / `video` / `image` / `flux` 等），上游对这类行可能不下发 `type`，列进选择器就是让用户选中一个必然失败的东西。成功返回空目录时从模型选择器撤下，不恢复历史模型。网络错误保留最近成功结果。思考档以目录和已知出站协议的交集为准；上游有效的中档默认不会被强制改成高档。
 - 「账号与额度」提供[签到与领取指引](https://loomy.xunfei.cn/docs/user-guide/credits#daily-check-in)。在 Loomy 客户端签到或领取后，可回设置页刷新每日和永久积分。现行签到按钮对应的写入契约尚未核实，DSH 不提交领取请求。
 - **登录与防风控**：推理请求必须携带 `traceparent`（每请求新生成，缺失会挂死）、`ChatId`/`MsgId`/`TurnId`、`X-Loomy-Request-Purpose: chat.message`、`InvokeOrigin`、`loomy-version`、`X-Session-Affinity`、官方客户端 UA 以及 `token`+`Authorization` 双头；请求体带 `$comment` 与 `stream_options`（简化 body 会被上游 429）。业务端点（目录/积分）同样双头 + 官方 UA。登录失效码为 `100002`/`020002`（可能是 HTTP 200 + 信封）。
+- **风险**：通过第三方客户端调用，**极有可能触发平台风控、限制调用或封号**；这些头只为对齐真实客户端形态，不是解封手段，风控主要看出口 IP。使用后果自负。
 - [科大讯飞产品文档](https://loomy.xunfei.cn/docs/introduction)确认产品定位；接口形状参考本仓库历史观测、被删的 vendor 实现与 magpie 最新插件（npm `magpie-plugin-loomy-auth` 0.1.36）。当前已做隔离回归，尚无本次真实推理或账号恢复记录。
 
 ## 5. 千问办公协议要点
