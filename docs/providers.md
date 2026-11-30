@@ -60,7 +60,8 @@
 
 ## AStudio
 
-- **模型目录来源**：上游 `GET .../api/v1/model-manager/models`，带自动补位条目 `xdeepseek-flash-in`；推理走 `POST .../model-gateway/v1/responses`（`store:false`，关闭思考发 `reasoning.effort:"none"`）。
+- **模型目录来源**：上游 `GET .../api/v1/model-manager/models`，**必须带 `clientVersion` 头**（与桌面端 `withClientVersionHeaders` 一致）——不带时同一账号只回 6 条，带 `clientVersion` 才回完整 9 条（含 `zhipu/glm-5.3`、`zhipu/glm-5.3-flash`、`xdeepseek-flash-in`）。推理走 `POST .../model-gateway/v1/responses`（`store:false`，关闭思考发 `reasoning.effort:"none"`）。
+- **账号被封**：上游对个别账号返回 `401 API_KEY_DISABLED`（账号因违反平台使用规范被停用，重新登录也解不开）。该账号被冷却 10 分钟并在选号时跳过，推理自动换到下一个可用账号；普通凭据过期仍是原来的 401，不触发换号。
 - **思考档位**：模型行「参数」入口按上游声明显示。
 - **额度 / 用量**：余额 `points/balance` + 会员 `membership/me`（实测口径 `totalBalance` = 各分项余额之和）；积分包在「账号与额度」分区展开显示。
 - **签到与奖励**：每日签到（先查北京时间 `points/details` GRANT 流水零写判重，无则 `init-app` + 关闭 `DAILY_REWARD_DIALOG`）；`claimRewards` 领取新人弹窗。

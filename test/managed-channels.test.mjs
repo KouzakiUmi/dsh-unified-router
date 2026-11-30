@@ -295,12 +295,16 @@ test('AStudio：旧幽灵目录不能恢复；业务拒绝/坏数据不是远端
   host.store.set('UNIFIED_ROUTER_ASTUDIO_ACCOUNTS', JSON.stringify([{ id: 'astudio-12345678', credentialRef: 'UNIFIED_ROUTER_ASTUDIO_ACCOUNT_ABC123' }]))
   host.store.set('UNIFIED_ROUTER_ASTUDIO_ACCOUNT_ABC123', JSON.stringify({ modelBearerToken: 'fixture-model-token' }))
   const catalogFile = join(dir, 'catalog.json')
-  await writeFile(catalogFile, JSON.stringify({ version: 1, scope: 'astudio', models: [{ id: 'xdeepseek-flash-in', name: 'phantom' }] }))
+  await writeFile(catalogFile, JSON.stringify({ version: 1, scope: 'astudio', models: [{ id: 'ghost-phantom', name: 'phantom' }] }))
   let payload = { code: '80000', data: { models: [{ slug: 'never-publish', visibility: 'list' }] } }
+  // 断言必须留在桩外：`managed-channel` 对 `spec.fetchModels` 抛出的任何错误都是
+  // `catch {}` 后换下一个账号，桩内断言会被吞掉，回归只会在后面的 `source` 断言上
+  // 以 `'fallback' !== 'remote'` 的形式暴露，指不到根因。
+  let sentHeaders = null
+  let sentRedirect = null
   const fetch = async (url, init) => {
-    assert.equal(new URL(url).pathname, '/api/v1/model-manager/models')
-    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-model-token')
-    assert.equal(init.redirect, 'error')
+    sentHeaders = new Headers(init.headers)
+    sentRedirect = init.redirect
     return Response.json(payload)
   }
   const manager = createManagedChannelManager(host, astudioSpec, { catalogFile, fetch })
@@ -308,7 +312,14 @@ test('AStudio：旧幽灵目录不能恢复；业务拒绝/坏数据不是远端
   try {
     const first = await refresh()
     assert.equal(first.source, 'fallback')
-    assert.ok(first.models.every(model => !['xdeepseek-flash-in', 'never-publish'].includes(model.id)))
+    // 目录请求必须带 `clientVersion`：不带时上游只回 6 条（少 3 条 5.3 / 4.1-Flash）。
+    assert.equal(sentHeaders.get('authorization'), 'Bearer fixture-model-token')
+    assert.equal(sentHeaders.get('clientversion'), '3.7.1')
+    assert.equal(sentRedirect, 'error')
+    assert.ok(first.models.every(model => !['ghost-phantom', 'never-publish'].includes(model.id)))
+    // 兜底表 = 2026-11-30 真拉的 9 条，5.3 系列与 4.1-Flash 必须在列。
+    assert.ok(first.models.some(model => model.id === 'zhipu/glm-5.3'), '兜底表应含真拉的 GLM-5.3')
+    assert.ok(first.models.some(model => model.id === 'xdeepseek-flash-in'), '兜底表应含真拉的 DeepSeek-V4.1-Flash')
     assert.deepEqual(parseAStudioCatalog(payload), [])
     payload = { code: 0, data: {} }
     assert.equal((await refresh()).source, 'fallback')
@@ -421,6 +432,112 @@ test('managed-llm 429 处理：单账号保留原始 429 响应体可读，三�
   assert.deepEqual(triedOrder, ['A', 'B', 'C'])
   assert.equal(multiRes.status, 200)
   assert.equal(await multiRes.text(), 'ok-from-C')
+})
+
+test('managed-llm 账号级永久失败：渠道声明 accountFailure 时冷却该号并换号，不整轮 401', async () => {
+  const makePeers = () => {
+    let capturedFetch = null
+    return {
+      getFetch: () => capturedFetch,
+      assemblePiAiAdapter: ({ api }) => ({ providerIds: ['demo'], adapter: { api } }),
+      openAICompletionsApi: () => ({
+        stream: (_model, _ctx, opts) => { capturedFetch = opts.fetch; return [] },
+        streamSimple: (_model, _ctx, opts) => { capturedFetch = opts.fetch; return [] },
+      }),
+      anthropicMessagesApi: () => ({}),
+      openAIResponsesApi: null,
+    }
+  }
+  const spec = {
+    id: 'demo', title: 'Demo', protocol: 'openai-completions', baseUrl: 'https://demo.invalid/v1',
+    accountFailure: response => response?.headers?.get?.('x-demo-account-dead') ? { retryMs: 5_000 } : null,
+  }
+  const rows = [{ id: 'm1', name: 'M1', enabled: true, contextWindow: 128_000, maxOutputLength: 8192, efforts: [] }]
+  const peers = makePeers()
+  const tried = []
+  const marked = []
+  const built = await createManagedAdapter({
+    spec, rows,
+    selectTransport: async (_m, _r, exclude) => {
+      const pick = ['A', 'B'].find(id => !exclude?.has(id))
+      if (!pick) throw new Error('exhausted')
+      return {
+        accountId: pick,
+        markRateLimited(ms) { marked.push([pick, ms]) },
+        fetch: async () => {
+          tried.push(pick)
+          if (pick === 'A') return new Response('{"code":"API_KEY_DISABLED"}', {
+            status: 401,
+            headers: { 'x-demo-account-dead': '1' },
+          })
+          return new Response('ok-from-B', { status: 200 })
+        },
+      }
+    },
+  }, peers)
+  built.adapter.api.stream({ id: 'm1', api: 'openai-completions' }, {}, {})
+  const res = await peers.getFetch()('https://demo.invalid/v1/chat/completions', { method: 'POST' })
+  assert.deepEqual(tried, ['A', 'B'], '坏号必须被跳过后换到下一个账号')
+  assert.deepEqual(marked, [['A', 5_000]], '按渠道给的窗口冷却该账号')
+  assert.equal(res.status, 200)
+  assert.equal(await res.text(), 'ok-from-B')
+})
+
+test('AStudio：API_KEY_DISABLED 标记为账号级永久失败，普通 401 保持原样', async () => {
+  const token = 'fixture-model-token-long-enough'
+  const handle = dead => ({
+    getCredential: async () => ({ modelBearerToken: token }),
+    fetch: async () => Response.json({ code: dead ? 'API_KEY_DISABLED' : '1002', message: 'x' }, { status: 401 }),
+  })
+  const deadTransport = await astudioSpec.createTransport(handle(true))
+  const deadRes = await deadTransport.fetch(astudioSpec.baseUrl + '/responses', { method: 'POST', body: '{}' })
+  assert.equal(deadRes.status, 401)
+  assert.deepEqual(astudioSpec.accountFailure(deadRes), { retryMs: 10 * 60_000 })
+  assert.match((await deadRes.json()).error.message, /已被平台封禁/)
+
+  const plainTransport = await astudioSpec.createTransport(handle(false))
+  const plainRes = await plainTransport.fetch(astudioSpec.baseUrl + '/responses', { method: 'POST', body: '{}' })
+  assert.equal(plainRes.status, 401)
+  assert.equal(astudioSpec.accountFailure(plainRes), null, '普通凭据失效不得触发换号')
+})
+
+test('AStudio：账号被封（API_KEY_DISABLED）经适配器换号，不把 401 抛给会话', async () => {
+  let capturedFetch = null
+  const peers = {
+    assemblePiAiAdapter: ({ api }) => ({ providerIds: ['astudio'], adapter: { api } }),
+    openAICompletionsApi: () => ({}),
+    anthropicMessagesApi: () => ({}),
+    openAIResponsesApi: () => ({
+      stream: (_m, _c, o) => { capturedFetch = o.fetch; return [] },
+      streamSimple: (_m, _c, o) => { capturedFetch = o.fetch; return [] },
+    }),
+  }
+  const token = 'fixture-model-token-long-enough'
+  const trA = await astudioSpec.createTransport({
+    getCredential: async () => ({ modelBearerToken: token }),
+    fetch: async () => Response.json({ code: 'API_KEY_DISABLED', message: 'banned' }, { status: 401 }),
+  })
+  const trB = await astudioSpec.createTransport({
+    getCredential: async () => ({ modelBearerToken: token }),
+    fetch: async () => new Response('data: [DONE]\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  })
+  const order = []
+  const built = await createManagedAdapter({
+    spec: astudioSpec,
+    rows: [{ id: 'spark-x2.6', name: 'Spark-X2.6', enabled: true, contextWindow: 1_048_576, maxOutputLength: 100_000, efforts: ['off', 'high'] }],
+    selectTransport: async (_m, _r, exclude) => {
+      const pick = exclude?.has('acc-A') ? { id: 'acc-B', tr: trB } : { id: 'acc-A', tr: trA }
+      order.push(pick.id)
+      return { accountId: pick.id, markRateLimited() {}, fetch: pick.tr.fetch }
+    },
+  }, peers)
+  built.adapter.api.stream({ id: 'spark-x2.6', api: 'openai-responses' }, {}, {})
+  const res = await capturedFetch('https://astronstudio-api-volces-prod.xf-yun.com/model-gateway/v1/responses', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'spark-x2.6', input: 'hi' }),
+  })
+  assert.deepEqual(order, ['acc-A', 'acc-B'], '被封账号必须被跳过后换到下一个账号')
+  assert.equal(res.status, 200)
 })
 
 test('自管管理器异步注册竞态与多账号故障切换：删号/dispose 不复活注册，单号失败自动切下一个号', async t => {
