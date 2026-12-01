@@ -2,6 +2,16 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.30（2026-12-02）
+
+- **全渠道模型规格系统性核对（真实凭据只读拉取，非逐个等报障）**：用本机凭据拉取 StepFun / 千帆 / 百炼 / Agnes / 云知声五家目录，逐条比对上游字段与插件产出。
+- **StepFun（Plan + 按量）**：`stepfunRow()` 改为**上游字段优先**（`max_input_tokens` / `max_output_tokens` / `enable_vision_input` / `reasoning_effort_support_list`）。旧实现只读本地 `STEPFUN_SPECS`：`step-5-preview` 上下文被写成 1048576（上游 1024000）、输出 65536（上游 64000）；`step-5` 不在表里故 ctx/out 记 0、五档思考被砍成三档。`reasoning` 不再由 `efforts.length` 反推（`enable_reason=true` 但无档位表的 `step-gui` / `step-router-v1` 会思考）。`positiveInt` 改为 **function declaration**（提升）——原先 `const` 箭头函数在模块初始化阶段被 `fallback.map` 调用会 TDZ 报错，导致**全部 API Key 渠道无法加载**。
+- **千帆按量**：精确排除专用 OCR `unlimited-ocr-2`（官方确有 chat 端点，但只服务文档解析），不扩大 type 过滤。
+- **百炼按量**：精确排除决策专用 `decision-model` / `decision-model-preview`（官方明确不生成文本），不按 `TG` 标签扩大过滤。
+- **Agnes**：`supported_endpoint_types` 为 `["systemone"]` 的内部模型（`agnes-sys1-1.0`）不再误纳入；空数组仍挡。
+- 回归：新增 `test/stepfun-key-quota.test.mjs` 等；`test/apikey-*` 共 105 条全过。
+
+
 ## 0.8.29（2026-12-02）
 
 - **Step Plan 登录拿不到 token → 套餐额度改用推理 Key 查（真实事故）**：浏览器登录依赖收割平台域 `Oasis-Token`，但上游登录态也可经服务端会话成立（官网 bundle 有 `userInfo` 探针与 `/auth/callback`），收割不到就一直等到超时。官方另有[《查询套餐用量》](https://platform.stepfun.com/docs/zh/step-plan/usage)：`GET https://api.stepfun.com/step_plan/v1/usage`，Bearer 鉴权，**用推理 API Key 本身即可读套餐额度**。现在 `stepfun` 规格声明 `keyQuota`（`credential: 'apiKey'`），`readApiKeyQuota()` 支持按 Key 取数，控制台会话与 `consoleLogin` 一并移除（粘贴兜底仍保留）。
@@ -345,3 +355,4 @@
 
 - **插件改名为 `dsh-unified-router`**：包名、插件 id、RPC 服务名与命名空间统一为 `unified-router`，路由为 `/api/unified-router`，凭据引用统一为 `UNIFIED_ROUTER_*`。
 - **旧名读取回退**：改名前的引用名与状态目录保留回退读取，新值只写入新名字；旧名称下只允许「清除」类写动作，状态目录搬迁失败时本次运行继续读写旧目录并在下次启动重试。
+
