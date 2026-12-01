@@ -1,0 +1,46 @@
+// 小浣熊统一模型模式的标题回归：合并后不显示「体验版」类型后缀。
+//
+// 用户报障：合并后卡片标题仍是「Raccoon 体验版」，额度药丸标题同样带后缀。
+// 合并的语义是「一个模型面」，标题里留套餐后缀会让人以为只服务免费账号。
+//
+// 规则：渠道可用 `caps.unifiedTitle` 声明统一模式标题，provider 暴露
+// `titleFor(state)`；设置页卡片/页头与额度药丸都走它。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { raccoon } from '../src/client/providers/raccoon.js'
+import { packSettings } from '../src/client/providers/pack.js'
+import { channelSpec } from '../lib/channel-specs.js'
+
+const spec = channelSpec('raccoon')
+const provider = packSettings(raccoon)
+const unifiedState = {
+  automation: {
+    unifiedModelProviders: ['raccoon'],
+    config: { raccoonUnifiedModels: true },
+  },
+}
+const splitState = {
+  automation: {
+    unifiedModelProviders: [],
+    config: { raccoonUnifiedModels: false },
+  },
+}
+
+test('统一模型模式：卡片标题去掉「体验版」后缀', () => {
+  assert.equal(provider.titleFor(unifiedState), 'Raccoon')
+  assert.notEqual(provider.titleFor(unifiedState), spec.title, '不得沿用带套餐后缀的规格标题')
+})
+
+test('独立模式：标题回落到 provider 原标题', () => {
+  assert.equal(provider.titleFor(splitState), raccoon.title)
+})
+
+test('caps.unifiedTitle 只在统一模式生效，不改写规格表', () => {
+  assert.equal(raccoon.caps.unifiedTitle, 'Raccoon')
+  assert.equal(spec.title, 'Raccoon 体验版', '规格表标题不受影响（额度药丸等表面仍按规格取）')
+})
+
+test('没有声明 unifiedTitle 的渠道：titleFor 回落原标题', () => {
+  const plain = packSettings({ id: 'qodercn', title: 'Qoder 中国版' })
+  assert.equal(plain.titleFor(unifiedState), 'Qoder 中国版')
+})

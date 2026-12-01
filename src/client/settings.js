@@ -133,11 +133,13 @@ export function Settings({ ctx }) {
             const index = providerIds.indexOf(item.id)
             const value = item.statusFrom(state)
             const selected = state.provider === item.id
+            // 标题可被渠道按状态改写（小浣熊统一模型模式去掉「体验版」后缀）。
+            const title = item.titleFor ? item.titleFor(state) : item.title
             return h('button', { key: item.id, id: `eac-provider-${item.id}`, type: 'button', role: 'tab', className: 'eac-provider',
-              'aria-selected': selected, tabIndex: selected ? 0 : -1, 'aria-label': `切换到 ${item.title}`, 'aria-controls': 'eac-provider-workspace',
+              'aria-selected': selected, tabIndex: selected ? 0 : -1, 'aria-label': `切换到 ${title}`, 'aria-controls': 'eac-provider-workspace',
               onClick: () => { if (!selected) selectProvider(item.id) },
               onKeyDown: event => tabKeys(event, index, providerIds, id => { if (id !== state.provider) selectProvider(id) }) },
-              h('span', { className: 'eac-provider-name' }, item.title),
+              h('span', { className: 'eac-provider-name' }, title),
               h('span', { className: 'eac-provider-meta' },
                 h('span', { className: 'eac-provider-dot', 'data-tone': toneFor(value) }),
                 value ? value.cardMeta ?? (value.closed ? '已关闭' : `${value.totalAccounts ?? value.accounts ?? '—'} 账号 · ${value.models ?? '—'} 模型`) : '待读取'))
@@ -145,7 +147,7 @@ export function Settings({ ctx }) {
     GlobalSettingsPanel(state, ui, settingsNotice(state.globalSettingsNotice, () => act('clearGlobalSettingsNotice'))),
     h('div', { className: 'eac-workspace', 'data-panel': panel, role: 'tabpanel', id: 'eac-provider-workspace', 'aria-labelledby': `eac-provider-${state.provider}` },
       h('header', { className: 'eac-header' },
-        h('h2', { className: 'eac-title' }, provider.title),
+        h('h2', { className: 'eac-title' }, provider.titleFor ? provider.titleFor(state) : provider.title),
         h('div', { className: 'eac-header-actions' },
           h('span', { className: 'eac-status-chip', 'data-tone': toneFor(status) }, statusLabel),
           panel === 'models' ? null : button(

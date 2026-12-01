@@ -2,6 +2,11 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.28（2026-12-02）
+
+- **小浣熊合并后仍显示「体验版」（真实事故）**：统一模型模式开启后，卡片标题仍是「Raccoon 体验版」，额度药丸标题同样带套餐后缀。合并的语义是「一个模型面」，标题里留套餐后缀会让人以为只服务免费账号（账号行的「体验版」标签本就有 `!unifiedModelsOn` 守卫，标题这条漏了）。现在渠道可用 `caps.unifiedTitle` 声明统一模式标题，provider 暴露 `titleFor(state)`，设置页卡片/页头与额度药丸都走它；规格表标题不变（共用模式仍需区分两侧）。
+- 回归：新增 `test/raccoon-unified-title.test.mjs`（4 条）。
+
 ## 0.8.27（2026-12-02）
 
 - **模型选择器显示裸 id 而非显示名（真实事故）**：设置页与模型选择器都按 `model.name` 渲染，而 API Key 渠道的行构造器（`agnesRow` / `qianfanRow` / `bailianRow` / `stepfunRow`）在策展表查不到时回落 `name: id`，于是选择器出现 `agnes-9.9-new`、`step-1o-turbo-vision`、`lingdt-3.0-flash` 这类技术串。本机快照实测 name==id 的比例：bailian-api 100/110、qianfan-api 12/18、stepfun-api 5/9。现在统一回落 `readableModelName(id)`（与 `lib/apikey-channel.js` 的目录缓存兜底同一口径）；千帆的 `model_name`、百炼的 `name` 仍优先。WorkBuddy 与自管渠道本就 `readableModelName(id, name)`，不受影响。

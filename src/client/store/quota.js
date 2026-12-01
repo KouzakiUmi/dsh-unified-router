@@ -7,7 +7,9 @@ const quotaRoute = id => {
   const kind = channelSpec(id)?.kind ?? channelSpec(pool)?.kind ?? 'managed'
   const type = kind === 'apikey' ? 'api' : kind === 'workbuddy' ? 'buddy' : kind
   // 家族成员（`raccoon-pro`）不在 `PROVIDERS` 里（没有卡片），标题要从全部注册渠道取。
-  return { provider: pool, type, title: registeredById(id)?.title ?? provider.title }
+  // `unifiedTitle`：统一模型模式下的标题（去掉「体验版」这类套餐后缀）。
+  return { provider: pool, type, title: registeredById(id)?.title ?? provider.title,
+    unifiedTitle: provider.caps?.unifiedTitle ?? '' }
 }
 
 const quotaResources = {
@@ -252,5 +254,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
   const at = Number.isFinite(viewed?.at) && viewed.at > 0 && viewed.at <= Date.now() ? viewed.at : null
   return { rows, serving, viewed, pool, showPool: showPoolPopover, accountMetrics, ...pill, at,
     stale: staleOf(primary), detailStale: staleOf(viewed),
+    // 统一模型模式下标题去掉套餐后缀（与设置页卡片同一口径）。
+    title: unified && caps?.unifiedTitle ? caps.unifiedTitle : '',
     empty: empty || (snapshot.loading ? '读取中…' : snapshot.failed || first?.stale || second?.stale ? '读取失败' : '暂无额度数据') }
 }

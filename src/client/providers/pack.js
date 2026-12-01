@@ -11,6 +11,10 @@ export function packSettings(provider) {
     && state.automation?.config?.raccoonUnifiedModels)
   return {
     ...provider,
+    // 卡片标题：统一模型模式下**不带套餐类型后缀**（「Raccoon 体验版」→「Raccoon」）。
+    // 合并后是一个模型面，标题里还留着「体验版」会让人以为只服务免费账号。
+    titleFor: state => unifiedModelsOn(state) && caps.unifiedTitle
+      ? caps.unifiedTitle : provider.title,
     statusFrom(state) {
       const parts = sides.map(side => state.statuses[side.id]).filter(Boolean)
       if (parts.length === 0) return null

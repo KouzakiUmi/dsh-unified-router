@@ -18,6 +18,8 @@ export const raccoon = {
   caps: {
     accountPlan: true, onboarding: true, rewardLabel: '领登录奖励',
     unifiedModels: true, dailyReward: false, autoCheckin: true,
+    // 统一模型模式下的卡片标题（去掉「体验版」后缀）。
+    unifiedTitle: 'Raccoon',
     familySide: 'free',
     quotaExtraResources: ['automation.status'],
     permanentPackageNames: ['奖励积分'],

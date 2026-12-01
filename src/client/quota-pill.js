@@ -74,13 +74,15 @@ function QuotaPill({ provider, route, store, sessionId, model, call }) {
     void read()
     return () => { alive = false; clearInterval(timer); running?.abort(); globalThis.document?.removeEventListener?.('visibilitychange', read) }
   }, [sessionId, provider, model, call, route.type, refreshVersion, open])
-  const { rows, serving, viewed, pool, showPool, accountMetrics, summary, windowSummary, tight, tone: pillTone, metrics, at, stale, detailStale, empty } = quotaPillData(provider, route.type, snapshot, selection, viewedId, model)
+  const { rows, serving, viewed, pool, showPool, accountMetrics, summary, windowSummary, tight, tone: pillTone, metrics, at, stale, detailStale, empty, title } = quotaPillData(provider, route.type, snapshot, selection, viewedId, model)
+  // 标题可被渠道按状态改写（小浣熊统一模型模式去掉「体验版」后缀）。
+  const routeTitle = title || route.title
   const tone = quotaTone(pillTone ?? tight)
   const detailMetric = accountMetrics.get(viewed)
   const detailTone = quotaTone(detailMetric?.tone ?? detailMetric?.tight ?? null)
   const headline = viewed && detailStale && (viewed.amount !== null || viewed.details.length) ? '显示上次结果' : ''
   const label = summary || '额度'
-  const tip = [route.title, label, serving?.label,
+  const tip = [routeTitle, label, serving?.label,
     metrics.length === 1 ? metrics[0]?.label : windowSummary,
     showPool && pool?.hasPackages ? pool.splitText : '',
     stale && summary ? '额度数据有更新延迟' : ''].filter(Boolean).join(' · ')
@@ -96,14 +98,14 @@ function QuotaPill({ provider, route, store, sessionId, model, call }) {
       'data-stale': !!summary && stale, title: tip },
     metrics.length ? quotaMiniBars(metrics) : null,
     h('span', { className: 'eac-quota-trigger-text' }, label)),
-    h('div', { className: 'eac-quota-popover', id: panelId, popover: 'auto', role: 'dialog', 'aria-label': `${route.title}额度详情`, 'data-tone': detailTone,
+    h('div', { className: 'eac-quota-popover', id: panelId, popover: 'auto', role: 'dialog', 'aria-label': `${routeTitle}额度详情`, 'data-tone': detailTone,
       onToggle: event => {
         const next = event.nativeEvent?.newState === 'open' || event.currentTarget.matches(':popover-open')
         setOpen(next)
         if (!next) setViewedId('')
       } },
       h('header', { className: 'eac-quota-header' },
-        h('strong', null, route.title), viewed?.plan && viewed === serving ? h('span', { className: 'eac-quota-plan' }, viewed.plan) : null),
+        h('strong', null, routeTitle), viewed?.plan && viewed === serving ? h('span', { className: 'eac-quota-plan' }, viewed.plan) : null),
       serving ? QuotaDetail({ detail: {
         label: selection?.live === true ? '当前调用账号' : '最近调用账号', value: serving.label,
       } }) : null,
