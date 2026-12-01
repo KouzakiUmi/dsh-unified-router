@@ -2,6 +2,13 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.25（2026-12-02）
+
+- **千帆 API 模型列表参数不对（真实事故，两个缺陷）**：2026-12-02 用真实 Key 拉 `/v2/models`（27 条）逐条核对，发现：
+  - **`context_length` 是「输入+输出」的总预算，不是纯上下文窗口**。`ctx - max_tokens` 逐条恰好等于原厂窗口（1179648-131072=1048576、1441792-393216=1048576、294912-32768=262144、2097152-1048576=1048576、407552-65536=342016、248832-65536=183296）。旧实现直接拿 `context_length` 当窗口，**高估了一个输出预算**（1.375M 而非 1M），设置页的上下文分段与预算校验随之偏松。新增 `qianfanContextWindow()` 做减法，`max_tokens` 为 null 时退回原值（不编造）。
+  - **`type` 词表比「chat」宽**。实测分布：`chat`(11) / `multimodal`(3) / `image2text`(4) / `embeddings`(6) / `text2image`(1) / `video`(2)。`multimodal`（`glm-5.3-flash`、`deepseek-v4.1-flash-1017`）与 `image2text`（`qwen3.5` 系列）**都是 `/v2/chat/completions` 上的对话模型**，旧实现只认 `chat` 会把它们整条丢掉 —— 27 条里只剩 11 条。现在 `QIANFAN_CHAT_TYPES = {chat, multimodal, image2text}`，embeddings / text2image / video 仍被挡。
+- 回归：新增 `test/qianfan-catalog-params.test.mjs`（5 条，含真拉数值的减法断言与 type 分组断言）。
+
 ## 0.8.24（2026-12-02）
 
 - **百炼 API · 按量无法保存 API Key（真实事故，真正的根因）**：官方[《Base URL 总览》](https://help.aliyun.com/zh/model-studio/base-url)明确按量付费有 DashScope 共享域名（`dashscope.aliyuncs.com`，接受**任意工作空间**的 API Key）与业务空间专属域名（`<workspace-id>.cn-beijing.maas.aliyuncs.com`）两种。旧实现**只**接受 `工作空间 ID:API Key` 形态，于是最常见的裸 `sk-…` Key 被本地校验直接挡掉；校验提示又被宿主通用 catch 吞成「操作失败。」，用户反复重填同一个格式也永远存不上。现在 `bailianWorkspaceConnection()` 两种形态都接受：裸 `sk-…` → DashScope 共享域名，`llm-…:sk-…` / `ws-…:sk-…` → 业务空间专属域名；错误文案改为「请输入百炼 API Key（形如 sk-…）」，并同步进宿主白名单。
