@@ -89,33 +89,10 @@ function createQuotaSnapshotStore(call, visible = globalThis.document, focus = g
   }
 }
 
-const quotaPercent = fraction => `${fraction > 0 && fraction < 0.01 ? '<1' : Math.floor(fraction * 100 + 1e-9)}%`
-const quotaValue = (value, unit) => `${displayNumber(value)}${unit ? ` ${unit}` : ''}`
 /**
- * 把一个额度窗口渲染成详情行。渠道差异全部来自 `caps.quotaWindow`：
- * - `creditUnit`：单位要归一（上游给的是 credits / 点数这类原始文本）
- * - `noFraction`：算不出可信百分比 → 不画进度条、不占主位、值只显示剩余量
- * - `resetKind`：这一刻算「重置」还是「周期结束」，或干脆不显示（`none`）
+ * 额度窗口的统一渲染入口已移到 core.js：设置页账号详情与输入栏药丸共用
+ * 同一套 remaining / limit / unit / fraction / reset 规则。
  */
-function quotaWindow(window, caps) {
-  const style = caps?.quotaWindow ?? {}
-  const { limit, used, unit } = window
-  const unitText = style.creditUnit ? displayCreditUnit(unit) : unit
-  const remaining = windowRemainingAmount(window)
-  const fraction = style.noFraction ? null : (remainingFraction(remaining, limit) ?? (used === null ? null : Math.min(1, Math.max(0, 1 - used / 100))))
-  const expiry = window.expiresAt || (style.noFraction ? window.resetsAt : '') || window.runsOutAt
-  const resetKind = style.resetKind ?? 'reset'
-  return {
-    label: window.name, fraction, primary: !style.noFraction && !window.aside, meter: !style.noFraction && Number.isFinite(fraction),
-    value: style.noFraction
-      ? (remaining !== null ? quotaValue(remaining, unitText || '积分') : window.display || '')
-      : (remaining !== null ? `${displayNumber(remaining)}${limit > 0 ? ` / ${quotaValue(limit, unitText)}` : unitText ? ` ${unitText}` : ''}`
-        : fraction !== null ? quotaPercent(fraction) : window.display ? `已用 ${window.display}` : ''),
-    reset: resetKind === 'reset' ? window.resetsAt : '',
-    cycleEnd: resetKind === 'cycleEnd' ? window.resetsAt : '', expires: expiry,
-    expiringAmount: expiry === window.runsOutAt && window.runsOut > 0 ? quotaValue(window.runsOut, unitText) : '',
-  }
-}
 
 function quotaShortWindowLabel(label) {
   const tail = String(label || '').split(' · ').at(-1).trim()
@@ -128,13 +105,18 @@ function quotaShortWindowLabel(label) {
 
 function quotaAccountSummary(row) {
   const primaryMetrics = (row?.details ?? []).filter(item => item.primary !== false && Number.isFinite(item.fraction))
-  const tight = primaryMetrics.length ? Math.min(...primaryMetrics.map(item => item.fraction)) : null
-  const summary = tight !== null ? quotaPercent(tight) : Number.isFinite(row?.amount)
+  const amountMode = row?.summaryMode === 'amount' && Number.isFinite(row?.amount)
+  const tight = amountMode ? (Number.isFinite(row?.toneFraction) ? row.toneFraction : null)
+    : primaryMetrics.length ? Math.min(...primaryMetrics.map(item => item.fraction)) : null
+  const amount = Number.isFinite(row?.amount)
     ? row.money ? apikeyMoney(row.amount, 'CNY') : quotaValue(row.amount, row.unit)
-    : row?.plan || ''
-  const metrics = primaryMetrics.slice(0, 3)
-  const windowSummary = metrics.length > 1
-    ? metrics.map(item => `${quotaShortWindowLabel(item.label)} ${quotaPercent(item.fraction)}`).join(' · ')
+    : ''
+  const summary = amountMode && amount ? amount : tight !== null ? quotaPercent(tight) : amount || row?.plan || ''
+  const metrics = amountMode
+    ? Number.isFinite(row?.toneFraction) ? [{ label: '积分', fraction: row.toneFraction }] : []
+    : primaryMetrics.slice(0, 3)
+  const windowSummary = primaryMetrics.length > 1
+    ? primaryMetrics.map(item => `${quotaShortWindowLabel(item.label)} ${quotaPercent(item.fraction)}`).join(' · ')
     : ''
   const tone = tight ?? (Number.isFinite(row?.toneFraction) ? row.toneFraction : null)
   return { tight, tone, summary, windowSummary, metrics }
@@ -161,7 +143,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
         return { id: account.id, label: account.nickname, at: bal?.updatedAt, stale: bal?.stale,
           // 订阅类型文案优先（TRAE 的 Free/Pro/…）；Raccoon 家族回落到 plan 枚举映射。
           plan: unified ? '' : (account.planLabel || (account.plan === 'free' ? '体验版' : account.plan === 'pro' ? '订阅' : '')),
-          amount: bal?.total ?? null, unit: '积分', packages, details: shownPackages.map(pkg => ({
+          amount: bal?.total ?? null, unit: '积分', summaryMode: 'amount', packages, details: shownPackages.map(pkg => ({
             label: pkg.name || '额度包', value: pkg.remaining === null ? '' : quotaValue(pkg.remaining, pkg.unit),
             expires: pkg.active === false ? null : pkg.expiresAt, note: pkg.active === false ? '已失效' : '',
           })) }
@@ -185,12 +167,12 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
         details: [{ label: '账户类型', value: '免费用户', note: '额度读取为 0', fraction: null, primary: false, meter: false }],
       }]
     } else if (quota?.status === 'ready') {
-      rows = [{ id, label: '控制台额度', plan: quota.plan, amount: quota.balance, money: true, at: quota.updatedAt,
+      rows = [{ id, label: '账户额度', plan: quota.plan, amount: quota.balance, money: true, summaryMode: quota.balance !== null ? 'amount' : 'tightestPercent', at: quota.updatedAt,
         details: [
           ...quota.windows.map(row => ({ label: apiQuotaLabels[row.id], fraction: remainingFraction(row.remaining, row.limit),
               note: apiQuotaResetHint(row, quota.updatedAt),
               primary: !caps?.preferCreditsWindows || !row.id.endsWith('-requests') || !quota.windows.some(item => item.id.endsWith('-credits') && item.limit > 0),
-              value: apiQuotaValueText(row, false) })),
+              value: apiQuotaValueText(row, false, caps?.creditMillions ? { ...caps, creditDetail: true } : caps) })),
           ...(quota.gifts ?? []).filter(row => row.modelId === model).map(row => ({ label: '模型赠送额度', primary: false,
             value: row.remaining === null ? `已用 ${quotaValue(row.used, row.unit)}` : quotaValue(row.remaining, row.unit) })),
         ] }]
@@ -231,8 +213,11 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
       }
       const pkgBalances = windows.map(windowRemainingAmount).filter(value => Number.isFinite(value))
       const derivedAmount = wbCredits?.amount ?? account.balance ?? (windowsAsCredits && pkgBalances.length ? pkgBalances.reduce((a, b) => a + b, 0) : null)
+      const summaryMode = accountStyle.summaryMode === 'modelAmount'
+        ? (gatedModel?.free === false ? 'amount' : 'tightestPercent')
+        : accountStyle.summaryMode ?? 'tightestPercent'
       return { id: account.id, label: account.name, plan: account.planLabel || account.plan,
-        amount: modelUnknown || gatedModel?.free ? null : derivedAmount,
+        amount: modelUnknown || gatedModel?.free ? null : derivedAmount, summaryMode,
         toneFraction: wbCredits?.fraction ?? null,
         packages: windowsAsCredits ? windows : (wbCredits?.packages ?? []),
         unit: wbCredits?.unit || account.unit || '积分', at: account.updatedAt, stale: Boolean(account.error), details }
@@ -242,7 +227,8 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
   const primary = serving ?? (rows.length === 1 ? rows[0] : null)
   const viewed = rows.find(row => row.id === viewedId) ?? serving ?? rows[0] ?? null
   const accountMetrics = new Map(rows.map(row => [row, quotaAccountSummary(row)]))
-  const isCreditPool = type === 'pack' || caps?.quotaAccount?.windowsAsCredits === true
+  const isCreditPool = type === 'pack' || caps?.quotaAccount?.poolMode === 'sumAmounts'
+    || caps?.quotaAccount?.windowsAsCredits === true
     || (type === 'buddy' && rows.some(row => Number.isFinite(row.amount)))
   const pool = isCreditPool ? summarizePoolCredits(rows, id) : null
   const showPoolTrigger = !serving && pool?.known && (rows.length > 1 || (type === 'pack' && pool.hasPackages))
@@ -251,7 +237,9 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
     ? { summary: quotaValue(pool.total, pool.unit), windowSummary: '', tight: null, tone: null, metrics: [] }
     : (accountMetrics.get(primary) ?? { summary: rows.length > 1 ? `${rows.length} 个账号` : '', windowSummary: '', tight: null, tone: null, metrics: [] })
   const staleOf = row => !!(snapshot.failed || (type === 'pack' ? second?.stale : first?.stale) || (row ? row.stale : rows.some(item => item.stale)))
-  const at = Number.isFinite(viewed?.at) && viewed.at > 0 && viewed.at <= Date.now() ? viewed.at : null
+  const viewedAt = Number.isFinite(viewed?.at) && viewed.at > 0 && viewed.at <= Date.now() ? viewed.at : null
+  const poolTimes = rows.map(row => row.at).filter(value => Number.isFinite(value) && value > 0 && value <= Date.now())
+  const at = showPoolTrigger && poolTimes.length ? Math.min(...poolTimes) : viewedAt
   return { rows, serving, viewed, pool, showPool: showPoolPopover, accountMetrics, ...pill, at,
     stale: staleOf(primary), detailStale: staleOf(viewed),
     // 统一模型模式下标题去掉套餐后缀（与设置页卡片同一口径）。

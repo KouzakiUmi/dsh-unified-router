@@ -14,6 +14,7 @@ export const loomy = managedChannel({
   credentialHint: 'Loomy 会话凭据 JSON，或 ref:LOOMY_ACCOUNT_…（推荐使用浏览器扫码 / 手机验证码登录）',
   accountLinks: [{ label: '签到与领取指引', href: 'https://loomy.xunfei.cn/docs/user-guide/credits#daily-check-in' }],
   extraCaps: {
+    quotaAccount: { summaryMode: 'amount', poolMode: 'sumAmounts' },
     routeCheck: true,
     accountTags: account => {
       const observation = account.routeObservation

@@ -10,6 +10,6 @@ export const astudio = managedChannel({
     // 强行算 fraction 会画出错误的进度条，所以不画、不占主位、也不显示重置时刻。
     quotaWindow: { noFraction: true, resetKind: 'none' },
     // 该渠道的额度以「窗口列表」本身就是积分包（没有独立的 packages 数组）。
-    quotaAccount: { windowsAsCredits: true },
+    quotaAccount: { windowsAsCredits: true, summaryMode: 'amount', poolMode: 'sumAmounts' },
   },
 })

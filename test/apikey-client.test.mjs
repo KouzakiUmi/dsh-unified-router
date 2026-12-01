@@ -460,6 +460,33 @@ test('云知声控制台登录可取消，在途时禁用粘贴且渠道页提�
   } finally { react.dispose() }
 })
 
+test('Step Plan 真实 Credit 额度按 M 显示，百分比窗口仍按百分比显示', async () => {
+  const { module, react } = loadClient(); const host = hostFixture(); let Settings
+  const now = Date.now()
+  host.state.stepfun = snapshotOf('stepfun', {
+    quota: { status: 'ready', plan: 'Token-Pro-季付-官方原价', windows: [
+      { id: 'monthly-credits', used: 2000000000, limit: 8000000000, remaining: 6000000000, resetInMs: 10 * 86_400_000 },
+      { id: 'weekly-percent', used: 25, limit: 100, remaining: 75, resetInMs: 3 * 86_400_000 },
+      { id: 'pack-credits', used: 5999000, limit: 6000000, remaining: 1000 },
+    ], balance: null, updatedAt: now },
+  })
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } },
+    connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  try {
+    render(); await tick()
+    treeNodes(render()).find(n => n.props['aria-label'] === '切换到 Step Plan').props.onClick(); await tick()
+    treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+    const text = JSON.stringify(render())
+    assert.match(text, /月度 Credits/)
+    assert.match(text, /剩余 6,000M \/ 8,000M · 75%/)
+    assert.match(text, /剩余 75%/)
+    assert.match(text, /剩余 <0\.01M \/ 6M · <0\.1%/)
+    assert.doesNotMatch(text, /剩余 6,000,000,000/)
+  } finally { react.dispose() }
+})
+
 test('千帆与阿里云百炼卡片：控制台会话行、月度额度与百分比窗口正常渲染', async () => {
   const { module, react } = loadClient(); const host = hostFixture(); let Settings
   const now = Date.now()

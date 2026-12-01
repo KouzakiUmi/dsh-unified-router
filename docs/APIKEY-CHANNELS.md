@@ -98,7 +98,7 @@
 | 目录 | `GET /step_plan/v1/models`（实测无 Key 返回 401，端点存在），过滤 `stepaudio*`/`step-tts*`/`step-asr*`/`step-1x*`/`step-video*`，空表回落官方兜底清单 | 2026-11-26 端点探针 + 官方文档 |
 | 模型 | `step-5-preview`（1M / 65536，多模态）、`step-3.7-flash`（256K，多模态）、`step-3.5-flash-2603`（256K）、`step-3.5-flash`（256K）、`step-router-v1` | [推理模型接入](https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api) |
 | 思考 | OpenAI 协议三档 `reasoning_effort: 'low' \| 'medium' \| 'high'`（默认 `medium`，无 `off` 档）；`step-router-v1` 不下发 | [推理模型接入](https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api) |
-| 控制台额度 | 浏览器登录直达 `https://platform.stepfun.com/step-plan`（未登录自动跳账号中心并在回跳后刷新平台域 `Oasis-Token`）或粘贴 Cookie / 裸 `Oasis-Token`（存 `UNIFIED_ROUTER_STEPFUN_CONSOLE`），调 Connect-JSON `POST /api/step.openapi.devcenter.Dashboard/QueryStepPlanRateLimit`，按 `*_left_rate`（剩余比例，0+0 视为无窗口）投影为 `window-percent` / `weekly-percent` / `monthly-percent` | 控制台协议（参考 `yetone/magpie` `stepfun_plan.go` 与 `dsh-musage-card`） |
+| 套餐额度 | 推理 API Key Bearer 调 `GET /step_plan/v1/usage`，不需要控制台 Cookie；`credit_buckets` 的 `total` / `remaining` 优先投影为 `monthly-credits` / `pack-credits`，界面按 M Credits 显示真实余量与总额度，只有缺绝对额度时才回退 `monthly-percent` | 2026-12-02 真拉响应与 [查询套餐用量](https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api) |
 
 ### 普通 API（按量）
 

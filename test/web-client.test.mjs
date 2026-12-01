@@ -1800,7 +1800,7 @@ test('各渠道设置页统一展示积分单位、同名包聚合、总计汇�
     assert.match(allText(t), /总计 500\.25 积分（临时 0\.25 · 永久 500）/)
     const caMore = treeNodes(t).find(n => n.props.className === 'eac-more')
     caMore.props.onClick(); t = render()
-    assert.match(allText(t), /剩余 500\.25 \/ 600 积分/)
+    assert.match(allText(t), /500\.25 \/ 600 积分 · 83\.4%/)
 
     // 3. WorkBuddy：顶部展示总计积分，账号行优先展示积分数（保留剩余进度条），展开展示剩余 / 上限与剩余百分比
     treeNodes(render()).find(n => n.props['aria-label'] === '切换到 WorkBuddy').props.onClick()
@@ -1811,8 +1811,7 @@ test('各渠道设置页统一展示积分单位、同名包聚合、总计汇�
     assert.match(allText(t), /800\|积分/)
     const wbMore = treeNodes(t).find(n => n.props.className === 'eac-more')
     wbMore.props.onClick(); t = render()
-    assert.match(allText(t), /800 \/ 1,000\| 积分/)
-    assert.match(allText(t), /剩余 80%/)
+    assert.match(allText(t), /800 \/ 1,000 积分 · 80%/)
   } finally { react.dispose() }
 })
 

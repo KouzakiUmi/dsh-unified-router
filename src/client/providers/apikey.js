@@ -5,22 +5,34 @@ const EMPTY_APIKEY = Object.freeze({ hasApiKey: false, registerProvider: false, 
   catalogSource: 'fallback', catalogError: false, updatedAt: null, models: [], balance: null })
 
 function apikeyMoney(value, unit) {
-  return typeof value === 'number' ? `${unit === 'CNY' ? '¥' : '$'}${value.toFixed(2)}` : '—'
+  return typeof value === 'number' && Number.isFinite(value)
+    ? `${unit === 'CNY' ? '¥' : '$'}${value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : '—'
 }
 
 const apiQuotaLabels = {
   'weekly-points': '周积分', 'window-points': '5 小时积分', 'monthly-credits': '月度 Credits',
   'monthly-tokens': '月度 Token', 'window-credits': '5 小时 Credits', 'pack-credits': '积分包 Credits',
-  'window-percent': '5 小时额度', 'weekly-percent': '周额度', 'monthly-percent': '月度额度',
+  'window-percent': '5 小时额度', 'weekly-percent': '周额度', 'monthly-percent': '月度额度', 'pack-percent': '积分包额度',
   'weekly-requests': '每周请求数', 'window-requests': '5 小时请求数',
 }
 
-function apiQuotaValueText(row, prefix = true) {
-  if (row.id?.endsWith('-percent')) {
+function apiQuotaMillions(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return displayNumber(value)
+  const millions = Math.round(value / 1e6 * 100) / 100
+  return `${millions === 0 && value > 0 ? '<0.01' : displayNumber(millions)}M`
+}
+
+function apiQuotaValueText(row, prefix = true, capabilities = {}) {
+  const percent = row.id?.endsWith('-percent')
+  if (percent) {
     if (row.remaining !== null) return `${prefix ? '剩余 ' : ''}${displayNumber(row.remaining)}%`
     return `已用 ${displayNumber(row.used)}%`
   }
-  return `${row.remaining === null ? `已用 ${displayNumber(row.used)}` : `${prefix ? '剩余 ' : ''}${displayNumber(row.remaining)}`}${row.limit === null ? '' : ` / ${displayNumber(row.limit)}`}`
+  const format = capabilities.creditDetail ? displayNumber : capabilities.creditMillions ? apiQuotaMillions : displayNumber
+  const value = `${row.remaining === null ? `已用 ${format(row.used)}` : `${prefix ? '剩余 ' : ''}${format(row.remaining)}`}${row.limit === null ? '' : ` / ${format(row.limit)}`}`
+  const fraction = remainingFraction(row.remaining, row.limit)
+  return capabilities.creditMillions && fraction !== null ? `${value} · ${quotaPercentText(fraction)}` : value
 }
 
 function apiQuotaResetHint(row, at, now = Date.now()) {
@@ -51,7 +63,7 @@ function apiQuotaRows(quota, consoleUrl, capabilities, balance) {
   return [
     ...(quota.plan ? [{ id: 'console-plan', name: '当前套餐', href: consoleUrl, tags: [[quota.plan, 'info']] }] : []),
     ...quota.windows.map(row => ({ id: row.id, name: apiQuotaLabels[row.id],
-      meta: [apiQuotaValueText(row, true), apiQuotaResetHint(row, quota.updatedAt)].filter(Boolean).join(' · '),
+      meta: [apiQuotaValueText(row, true, capabilities), apiQuotaResetHint(row, quota.updatedAt)].filter(Boolean).join(' · '),
       metric: percentMetric(remainingFraction(row.remaining, row.limit)) })),
     ...(Array.isArray(quota.gifts) ? quota.gifts.map(row => ({ id: `gift-${row.modelId}`, name: `${row.modelId} 赠送额度`,
       meta: `${row.remaining === null ? `已用 ${displayNumber(row.used)}` : `剩余 ${displayNumber(row.remaining)}`}${row.limit === null ? '' : ` / ${displayNumber(row.limit)}`}${row.unit ? ` ${row.unit}` : ''}`,
@@ -95,19 +107,20 @@ export function apiKeyChannel({
   consoleFormGuide = '',
   freeTier = false,
   preferCreditsWindows = false,
+  creditMillions = false,
   metered = false,
   keyGuide,
 }) {
   const entry = state => state.apikeys?.[id]
-  // 能力声明打包一次：共享渲染层只看这两个布尔，不认识渠道名。
-  const capabilities = Object.freeze({ freeTier, preferCreditsWindows })
+  // 能力声明打包一次：共享渲染层只看这些布尔，不认识渠道名。
+  const capabilities = Object.freeze({ freeTier, preferCreditsWindows, creditMillions })
   const withEntry = (state, next) => ({ apikeys: { ...state.apikeys, [id]: next } })
   const provider = {
     id, title,
     // 能力声明统一走 `caps`：共享层（core.js 的 providerCaps / 额度药丸）只读
     // 声明，不必知道具体渠道名。与账号池与自管渠道的形状保持一致。
     caps: {
-      freeTier, preferCreditsWindows,
+      freeTier, preferCreditsWindows, creditMillions,
       // 有独立的模型设置文件（`<id>-models.json`）→ 消费「默认输出上限」设置。
       defaultMaxOutput: true,
     },

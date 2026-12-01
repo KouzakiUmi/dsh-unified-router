@@ -5,10 +5,6 @@ const EMPTY_MANAGED = Object.freeze({
   accounts: [], models: [], modelSource: undefined, loginUrl: '',
 })
 
-function managedRemaining(window) {
-  return window.used !== null ? Math.min(1, Math.max(0, 1 - window.used / 100)) : null
-}
-
 const SOURCE_LABELS = { local: '本机导入', credential: '凭据导入', browser: '浏览器登录' }
 
 // 「有问题路由」的判定集合：只有这些状态算需要重测。`unknown`（路由待核实）不算 ——
@@ -187,7 +183,7 @@ export function managedChannel({
         ],
         rows: current.accounts.map(account => {
           const name = account.name || account.uid || account.id
-          const remaining = isAStudio ? [] : account.windows.map(managedRemaining).filter(value => value !== null)
+          const remaining = account.windows.map(window => quotaWindow(window, extraCaps.quotaWindow).fraction).filter(value => value !== null)
           const lowest = remaining.length ? Math.min(...remaining) : null
           const confirmation = state.pendingDelete?.accountId === account.id && state.pendingDelete.provider === id
           const ck = checkin ? checkinEntry(state, id, account.id) : null
@@ -234,22 +230,7 @@ export function managedChannel({
              metric,
             groups: account.windows.length ? [{
               title: isAStudio ? '额度包' : '额度窗口',
-              items: account.windows.map(window => {
-                const fraction = isAStudio ? null : managedRemaining(window)
-                const unitLabel = window.unit || (isAStudio ? '积分' : '')
-                return {
-                  label: window.name, fraction,
-                  value: fraction === null ? (window.balance ?? window.display) : Math.round(fraction * 100),
-                  unit: fraction === null ? (window.unit || (isAStudio ? '积分' : undefined)) : '% 剩余',
-                  notes: [
-                    fraction !== null && windowRemainingNote(window, unitLabel),
-                    window.amount !== null && `已用 ${displayNumber(window.amount)} ${window.unit}`.trim(),
-                    (window.expiresAt || isAStudio && window.resetsAt) && `到期 ${displayTime(window.expiresAt || window.resetsAt)}`,
-                    !isAStudio && window.resetsAt && `${id === 'codearts' ? '周期结束' : '重置'} ${displayTime(window.resetsAt)}`,
-                    window.runsOutAt && `预计用尽 ${displayTime(window.runsOutAt)}`,
-                  ],
-                }
-              }),
+              items: account.windows.map(window => quotaWindowItem(window, extraCaps.quotaWindow)),
             }] : [],
             form: { kind: 'account', account: { id: account.id, nickname: name, enabled: account.enabled !== false }, call: [`${id}UpdateAccount`] },
             actions: [

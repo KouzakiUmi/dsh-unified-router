@@ -147,13 +147,13 @@ test('云知声控制台额度：兼容字符串积分与赠送额度 giftQuotas
   }), undefined, {}, 'session=fake')
   assert.equal(u.status, 'ready')
   assert.deepEqual(u.windows, [
-    { id: 'window-points', used: null, limit: 2000, remaining: 2000 },
+    { id: 'window-points', used: 0, limit: 2000, remaining: 2000 },
     { id: 'weekly-points', used: 0, limit: 10000, remaining: 10000 },
   ])
   const projected = projectApiKeyQuota(u)
   assert.equal(projected.status, 'ready')
   assert.deepEqual(projected.windows, [
-    { id: 'window-points', used: null, limit: 2000, remaining: 2000 },
+    { id: 'window-points', used: 0, limit: 2000, remaining: 2000 },
     { id: 'weekly-points', used: 0, limit: 10000, remaining: 10000 },
   ])
   assert.deepEqual(projected.gifts, [
@@ -166,14 +166,14 @@ test('云知声控制台额度：兼容字符串积分与赠送额度 giftQuotas
     errorCode: '0',
     result: { planCode: 'U-FREE', weeklyPointsTotal: '2500', weeklyPointsUsed: '100', weeklyPointsRemain: '2400' },
   }), undefined, {}, 'session=fake')
-  assert.deepEqual(freeIdle.windows[0], { id: 'window-points', used: null, limit: 500, remaining: 500 })
+  assert.deepEqual(freeIdle.windows[0], { id: 'window-points', used: 0, limit: 500, remaining: 500 })
   const clamped = await readApiKeyQuota(SPEC_UNISOUND, async () => ({
     errorCode: '0',
     result: { window5hLimit: '500', window5hRemain: '-3.5', weeklyPointsTotal: 10000, weeklyPointsRemain: -1 },
   }), undefined, {}, 'session=fake')
   assert.deepEqual(clamped.windows, [
-    { id: 'window-points', used: null, limit: 500, remaining: 0 },
-    { id: 'weekly-points', used: null, limit: 10000, remaining: 0 },
+    { id: 'window-points', used: 500, limit: 500, remaining: 0 },
+    { id: 'weekly-points', used: 10000, limit: 10000, remaining: 0 },
   ])
 })
 
@@ -866,7 +866,8 @@ test('Step Plan 套餐额度：用推理 Key 查 /step_plan/v1/usage（不再需
   const projected = projectApiKeyQuota(quota)
   // 套餐名含连字符，旧字符类会静默丢弃。
   assert.equal(projected.plan, 'Token-Pro-季付-官方原价')
-  assert.deepEqual(projected.windows.map(w => [w.id, w.used, w.remaining]), [['monthly-percent', 25, 75]])
+  assert.deepEqual(projected.windows.map(w => [w.id, w.used, w.limit, w.remaining]),
+    [['monthly-credits', 2000000000, 8000000000, 6000000000]])
   assert.ok(projected.windows[0].resetInMs > 14 * 86_400_000)
   // 没有推理 Key → unavailable（不是 needs-console），不发请求。
   assert.deepEqual(await readApiKeyQuota(stepfun, async () => assert.fail('不应发请求'), undefined, {}, null, null), { status: 'unavailable' })
@@ -874,6 +875,20 @@ test('Step Plan 套餐额度：用推理 Key 查 /step_plan/v1/usage（不再需
   assert.deepEqual(await readApiKeyQuota(stepfun, async () => {
     throw Object.assign(new Error('upstream'), { status: 401 })
   }, undefined, {}, null, 'sk-FAKESTEPKEY'), { status: 'expired' })
+})
+
+test('API Key 额度投影：越界值归一且坏行不挤掉合法窗口', async () => {
+  const { projectApiKeyQuota } = await import('../lib/apikey-quota-projection.js')
+  const windows = [
+    ...Array.from({ length: 9 }, () => ({ id: 'unknown', used: 1, limit: 1, remaining: 0 })),
+    { id: 'monthly-credits', used: 150, limit: 100, remaining: 120 },
+    { id: 'monthly-percent', used: 120, limit: 100, remaining: 80 },
+  ]
+  const projected = projectApiKeyQuota({ status: 'ready', windows })
+  assert.deepEqual(projected.windows, [
+    { id: 'monthly-credits', used: 0, limit: 100, remaining: 100 },
+    { id: 'monthly-percent', used: 20, limit: 100, remaining: 80 },
+  ])
 })
 
 test('阿里云百炼 AccessKey（ACS3-HMAC-SHA256）免浏览器额度读取与过期自动重签', async () => {

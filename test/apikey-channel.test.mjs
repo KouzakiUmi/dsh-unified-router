@@ -55,7 +55,8 @@ test('Step Plan 快照：套餐额度用推理 Key 读，控制台登录已移�
     const snapshot = await manager.call('apikey.snapshot', { provider: spec.id })
     assert.equal(snapshot.hasKey, true)
     assert.equal(snapshot.quota.status, 'ready')
-    assert.deepEqual(snapshot.quota.windows.map(row => [row.id, row.used, row.remaining]), [['monthly-percent', 25, 75]])
+    assert.deepEqual(snapshot.quota.windows.map(row => [row.id, row.used, row.limit, row.remaining]),
+      [['monthly-credits', 2000000000, 8000000000, 6000000000]])
     // 控制台会话相关字段不再出现。
     assert.equal('hasConsoleSession' in snapshot, false)
     assert.equal(spec.consoleLogin, undefined)

@@ -90,7 +90,7 @@ function QuotaPill({ provider, route, store, sessionId, model, call }) {
   const activeId = viewed?.id ?? ''
   const list = rows.length > 1 ? QuotaAccountList({ rows: other, accountMetrics, activeId, viewedId, onView: setViewedId }) : null
   const viewedBadge = !serving && viewed
-    ? [viewedId && viewedId !== rows[0]?.id ? '查看中' : rows.length > 1 ? '当前账号' : '', viewed.plan].filter(Boolean).join(' · ')
+    ? [viewedId && viewedId !== rows[0]?.id ? '查看中' : rows.length > 1 ? '默认查看' : '', viewed.plan].filter(Boolean).join(' · ')
     : viewed?.plan
   return h('span', { className: 'eac-quota-pill', 'data-tone': tone },
     h('button', { className: 'eac-quota-trigger', type: 'button', popoverTarget: panelId,

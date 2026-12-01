@@ -241,7 +241,7 @@ export function displayNumber(value) {
 export function displayTime(value) {
   const date = new Date(value)
   if (!value || !Number.isFinite(date.getTime())) return '—'
-  return date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  return date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
 }
 export function remainingFraction(remaining, limit) {
   return typeof remaining === 'number' && limit > 0 ? Math.max(0, Math.min(1, remaining / limit)) : null

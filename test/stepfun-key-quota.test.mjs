@@ -36,7 +36,24 @@ test('Step Plan：keyQuota 用推理 Key 读，不需要控制台会话', async 
   assert.equal(calls[0].url, 'https://api.stepfun.com/step_plan/v1/usage')
   assert.equal(calls[0].headers.authorization, 'Bearer sk-FAKESTEPKEY')
   assert.equal(quota.status, 'ready')
-  assert.deepEqual(quota.windows.map(row => [row.id, row.used, row.remaining]), [['monthly-percent', 0, 100]])
+  assert.deepEqual(quota.windows.map(row => [row.id, row.used, row.limit, row.remaining]),
+    [['monthly-credits', 0, 8000000000, 8000000000]])
+})
+
+test('Step Plan：缺少绝对额度时才回退百分比', () => {
+  const quota = spec.keyQuota.read([{ quota: { credit_buckets: [
+    { type: 'subscription', used_percent: 12.5 },
+  ] } }])
+  assert.deepEqual(quota.windows.map(row => [row.id, row.used, row.limit, row.remaining]),
+    [['monthly-percent', 12.5, 100, 87.5]])
+})
+
+test('Step Plan：积分包只有百分比时使用独立 pack-percent 窗口', () => {
+  const quota = spec.keyQuota.read([{ quota: { credit_buckets: [
+    { type: 'pack', used_percent: 12.5 },
+  ] } }])
+  const projected = projectApiKeyQuota({ ...quota, status: 'ready', updatedAt: Date.now() })
+  assert.deepEqual(projected.windows.map(row => [row.id, row.used, row.remaining]), [['pack-percent', 12.5, 87.5]])
 })
 
 test('Step Plan：套餐名含连字符也保留（旧字符类会静默丢弃）', async () => {

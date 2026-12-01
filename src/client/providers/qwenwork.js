@@ -5,4 +5,7 @@ export const qwenwork = managedChannel({
   title: '千问办公',
   authMethods: ['browser', 'credential'],
   credentialHint: '粘贴含 device_token / refresh_token 的 JSON 凭据（或直接粘贴 device token）',
+  extraCaps: {
+    quotaAccount: { summaryMode: 'amount', poolMode: 'sumAmounts' },
+  },
 })

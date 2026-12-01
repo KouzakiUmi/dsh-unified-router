@@ -57,6 +57,7 @@ test('WorkBuddy：used 已是百分比，缺失时按绝对已用量换算', () 
     'workbuddy/workbuddy.snapshot': { value: { accounts: [
       { id: 'workbuddy-1', name: 'WB', windows: [
         { name: 'Total credits', used: 51, amount: 510, limit: 1000, resetsAt: '2026-11-30T15:59:59.000Z' },
+        { name: 'Credits', used: 100, aside: true },
         { name: 'Tokens', used: null, amount: 31.13, limit: 500 },
         { name: 'Percent only', used: 100, limit: null },
       ] },
@@ -67,6 +68,7 @@ test('WorkBuddy：used 已是百分比，缺失时按绝对已用量换算', () 
   assert.equal(quota.percent, 51)
   assert.equal(payload.quotas[1].percent, 6.2)
   assert.equal(payload.quotas[2].status, 'rate-limited')
+  assert.equal(payload.quotas.length, 3, '参考窗口不进入接收端限流判断')
   assert.equal(quota.resetsAt, '2026-11-30T15:59:59.000Z')
   assert.equal(quota.poolScope, 'independent')
 })

@@ -1,7 +1,3 @@
-function buddyRemaining(window) {
-  return window.used !== null ? Math.min(1, Math.max(0, 1 - window.used / 100)) : null
-}
-
 // 模型负载（上游 `POST /v2/chat/busy` 的 `busy_level`）→ 徽标文案与色调。
 // 与 dsh-connect-workbuddy 的 `busy-icon.tsx` 同词表：绿→黄→橙→红→灰。
 // `unknown` 不挂徽标：上游答了但读不懂，给不出可行动的信息。
@@ -29,7 +25,8 @@ export const workbuddy = {
     // WorkBuddy 的签到走 `workbuddy.checkin`，共享层只读能力声明。
     autoCheckin: true,
     // 它的积分单位需要归一（上游给 credits / 点数等原始文本）。
-    quotaWindow: { creditUnit: true },
+    quotaWindow: { creditUnit: true, expiryKind: 'runsOut' },
+    quotaAccount: { summaryMode: 'amount', poolMode: 'sumAmounts' },
     // 有独立的模型设置文件（`workbuddy-models.json`）→ 消费「默认输出上限」设置。
     defaultMaxOutput: true,
   },
@@ -88,7 +85,8 @@ export const workbuddy = {
       actions: [{ label: '添加账号', call: ['workbuddyLogin'], primary: true }],
       rows: state.workbuddy.accounts.map(account => {
         const name = account.name || account.uid || account.id
-        const remaining = account.windows.filter(window => !window.aside).map(buddyRemaining).filter(value => value !== null)
+        const remaining = account.windows.filter(window => !window.aside)
+          .map(window => quotaWindow(window, workbuddy.caps.quotaWindow).fraction).filter(value => value !== null)
         const lowest = remaining.length ? Math.min(...remaining) : null
         const credits = workbuddyAccountCredits(account.windows)
         const confirmation = state.pendingDelete?.accountId === account.id && state.pendingDelete.provider === 'workbuddy'
@@ -110,25 +108,10 @@ export const workbuddy = {
             checkin?.tag,
           ],
           metric: credits
-            ? { value: credits.amount, unit: credits.unit, ...(lowest !== null ? { fraction: lowest } : {}) }
+            ? { value: credits.amount, unit: credits.unit, ...(credits.fraction !== null ? { fraction: credits.fraction } : {}) }
             : (percentMetric(lowest) ?? { value: account.error || state.workbuddyStale ? '—' : '额度待更新' }),
-          groups: account.windows.length ? [{ title: '额度窗口', items: account.windows.map(window => {
-            const fraction = buddyRemaining(window)
-            const unitText = displayCreditUnit(window.unit)
-            const rem = windowRemainingAmount(window)
-            return {
-              label: window.name, fraction,
-              value: rem !== null ? (window.limit > 0 ? `${displayNumber(rem)} / ${displayNumber(window.limit)}` : rem)
-                : fraction === null ? window.balance : Math.round(fraction * 100),
-              unit: rem !== null ? (unitText || '积分') : (fraction === null ? (unitText || window.unit) : '% 剩余'),
-              notes: [
-                rem !== null ? (fraction !== null && `剩余 ${Math.round(fraction * 100)}%`) : (fraction !== null && windowRemainingNote(window, unitText)),
-                window.amount !== null && `已用 ${displayNumber(window.amount)} ${unitText}`.trim(),
-                window.resetsAt && `重置 ${displayTime(window.resetsAt)}`,
-                window.runsOutAt && `到期 ${displayTime(window.runsOutAt)}${window.runsOut > 0 ? ` · ${displayNumber(window.runsOut)} ${unitText}`.trimEnd() : ''}`,
-              ],
-            }
-          }) }] : [],
+          groups: account.windows.length ? [{ title: '额度窗口', items: account.windows.map(window =>
+            quotaWindowItem(window, workbuddy.caps.quotaWindow)) }] : [],
           actions: [
             account.signedIn && { label: '签到', accessible: `为 ${name} 签到`, call: ['workbuddyCheckin', account.id], disabled: checkin?.locked || account.enabled === false },
             { label: '退出登录', accessible: `退出 ${name}`, call: ['requestDelete', account.id], danger: true },

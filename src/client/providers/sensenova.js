@@ -80,7 +80,7 @@ export const sensenova = {
       id: `pool-${index}-${detailIndex}`,
       name: pools.length === 1 ? detail.label : `${pool.name || '积分池'} · ${detail.label}`,
       meta: [
-        Number.isFinite(detail.fraction) ? `剩余 ${detail.value}` : detail.value,
+        Number.isFinite(detail.fraction) ? `${detail.value} · ${quotaPercentText(detail.fraction)}` : detail.value,
         displayTime(detail.reset) !== '—' ? `重置 ${displayTime(detail.reset)}` : '',
         displayTime(detail.expires) !== '—' ? `到期 ${displayTime(detail.expires)}${detail.expiringAmount ? ` · ${detail.expiringAmount}` : ''}` : '',
       ].filter(Boolean).join(' · '),

@@ -6,14 +6,14 @@ import { createQuotaCallAccounts } from '../lib/quota-call-account.js'
 import { publicResult } from '../lib/web-host.js'
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  .replace('return { name: \'dsh-unified-router\'', 'return { quotaPillData, quotaRoute, createQuotaSnapshotStore, displayCreditPackages, balancesFrom, name: \'dsh-unified-router\'')
+  .replace('return { name: \'dsh-unified-router\'', 'return { quotaPillData, quotaRoute, createQuotaSnapshotStore, displayCreditPackages, balancesFrom, workbuddyAccountFrom, name: \'dsh-unified-router\'')
 let plugin
 const React = { createElement: (type, props, ...children) => ({ type, props, children }),
   useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useCallback: fn => fn,
   useId: () => 'fixture', useState: initial => [initial, () => {}], useEffect() {} }
 vm.runInNewContext(source, { AbortController, setTimeout, clearTimeout, setInterval, clearInterval, URL,
   window: { __ModuleLoader__: { load: module => { plugin = module.factory(() => React) } } } })
-const { quotaPillData, quotaRoute, createQuotaSnapshotStore } = plugin
+const { quotaPillData, quotaRoute, createQuotaSnapshotStore, workbuddyAccountFrom } = plugin
 const data = (id, ...entries) => quotaPillData(id, quotaRoute(id).type, { entries, failed: false, loading: false })
 const modelData = (id, model, ...entries) => quotaPillData(id, quotaRoute(id).type, { entries }, null, '', model)
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -83,6 +83,15 @@ test('额度药丸用当前 provider，区分 0、未知和实际额度资源', 
   assert.equal(data('agnes', { value: { balance: { used: 2.5, limit: 10, unlimited: false, unit: 'USD' }, quota: { status: 'needs-console' } } }).summary, '75%')
 })
 
+test('Step Plan 额度药丸只显示百分比，展开显示完整 Credit 数字', () => {
+  const usage = data('stepfun', { value: { quota: { status: 'ready', windows: [
+    { id: 'monthly-credits', used: 2000000000, limit: 8000000000, remaining: 6000000000 },
+  ] } } })
+  assert.equal(usage.summary, '75%')
+  assert.equal(usage.rows[0].details[0].value, '6,000,000,000 / 8,000,000,000 · 75%')
+  assert.equal(usage.tight, 0.75)
+})
+
 test('小浣熊按实际套餐分流，停用账号不进入摘要', () => {
   const accounts = [
     { id: 'free', plan: 'free', nickname: '免费账号' }, { id: 'pro', plan: 'pro', nickname: '订阅账号' },
@@ -121,7 +130,7 @@ test('单账号直接显示额度，多账号纯余额只显示账号数', () =>
   assert.ok(Math.abs(usage.tight - .3) < Number.EPSILON)
   assert.equal(usage.metrics.length, 2)
   assert.equal(usage.rows[0].details[1].reset, '2026-11-24T12:00:00Z')
-  assert.equal(data('codearts', { value: { accounts: [{ ...row, windows: [] }, { ...row, id: 'other', windows: [] }] } }).summary, '2 个账号')
+  assert.equal(data('codearts', { value: { accounts: [{ ...row, windows: [] }, { ...row, id: 'other', windows: [] }] } }).summary, '100 积分')
   assert.equal(data('unisound', { value: { quota: { status: 'ready', windows: [{ id: 'weekly-points', remaining: 0, limit: 100 }] } } }).summary, '0%')
   assert.equal(data('unisound', { value: { quota: { status: 'ready', windows: [{ id: 'weekly-points', used: 39.5, limit: 100 }] } } }).rows[0].details[0].value, '60.5 / 100')
 })
@@ -232,8 +241,9 @@ test('WorkBuddy 窗口遵守模型范围，参考额度不主导摘要，数值�
   const snapshot = { value: publicResult('workbuddy.snapshot', { accounts }) }
   const paid = modelData('workbuddy', 'paid', snapshot)
   assert.equal(paid.summary, '90 积分')
-  assert.equal(paid.viewed.details[0].value, '90 / 100 积分')
-  assert.equal(paid.metrics.length, 0)
+  assert.equal(paid.viewed.details[0].value, '90 / 100 积分 · 90%')
+  assert.equal(paid.metrics.length, 1)
+  assert.equal(paid.metrics[0].label, '积分')
   assert.equal(paid.tone, 0.9)
   assert.equal(paid.viewed.details.length, 2)
   const free = modelData('workbuddy', 'free', snapshot)
@@ -260,9 +270,9 @@ test('CodeArts 使用当前模型积分池，重置与到期字段不混用', ()
   ] }] } }
   const catalog = { value: { models: [{ id: 'free', free: true }, { id: 'paid', free: false }] } }
   const paid = modelData('codearts', 'paid', code, catalog)
-  assert.equal(paid.summary, '98%')
-  assert.equal(paid.metrics[0].cycleEnd, when)
-  assert.equal(paid.metrics[0].reset, '')
+  assert.equal(paid.summary, '180 积分')
+  assert.equal(paid.viewed.details[0].cycleEnd, when)
+  assert.equal(paid.viewed.details[0].reset, '')
   assert.equal(modelData('codearts', 'free', code, catalog).summary, '75%')
   assert.equal(modelData('codearts', 'unknown', code, catalog).summary, '')
 })
@@ -407,7 +417,7 @@ test('药丸渲染与设置页共用总积分与数字展示契约（去渠道�
     assert.match(raccoonPopText, /总积分\|1,500 积分/)
     assert.match(raccoonPopText, /临时额度\|300 积分/)
     assert.match(raccoonPopText, /永久额度\|1,200 积分/)
-    assert.match(raccoonPopText, /号一\|当前账号 · 1,200 积分|号一\|当前账号/)
+    assert.match(raccoonPopText, /号一\|默认查看 · 1,200 积分|号一\|默认查看/)
     // 账号身份信息（订阅类型）在药丸里可见。
     assert.match(raccoonPopText, /Pro/)
 
@@ -515,5 +525,43 @@ test('多笔同名积分包聚合并统一 credits 单位为积分；多窗口 W
   assert.equal(wbPool.showPool, true)
   assert.equal(wbPool.accountMetrics.get(wbPool.rows[0]).summary, '4,125.3 积分')
   assert.equal(wbPool.accountMetrics.get(wbPool.rows[1]).summary, '1,000 积分')
-  assert.equal(wbPool.rows[0].details[2].value, '4,125.3 / 5,500 积分')
+  assert.equal(wbPool.rows[0].details[2].value, '4,125.3 / 5,500 积分 · 75%')
+})
+
+test('Loomy 与千问办公优先显示真实积分，多账号汇总并取最旧更新时间', () => {
+  const accounts = [
+    { id: 'a', name: '甲', signedIn: true, balance: 120, unit: '积分', updatedAt: 100,
+      windows: [{ name: '每日赠送', balance: 20, limit: 100, unit: '积分' }] },
+    { id: 'b', name: '乙', signedIn: true, balance: 80, unit: '积分', updatedAt: 200, windows: [] },
+  ]
+  for (const id of ['loomy', 'qwenwork']) {
+    const single = data(id, { value: { accounts: [accounts[0]] } })
+    assert.equal(single.summary, '120 积分')
+    const pool = data(id, { value: { accounts } })
+    assert.equal(pool.summary, '200 积分')
+    assert.equal(pool.showPool, true)
+    assert.equal(pool.at, 100)
+  }
+})
+
+test('WorkBuddy Token 窗口不冒充积分，估算与转付费状态完整透传', () => {
+  const snapshot = publicResult('workbuddy.snapshot', { accounts: [{
+    id: 'a', name: '甲', signedIn: true, freeTierExhausted: true,
+    windows: [{ name: '免费额度（token 窗口）', used: 100, limit: 100, balance: 0, unit: '', estimate: true }],
+  }] })
+  const account = workbuddyAccountFrom(snapshot.accounts[0])
+  assert.equal(account.freeTierExhausted, true)
+  assert.equal(account.windows[0].estimate, true)
+  const usage = data('workbuddy', { value: snapshot })
+  assert.equal(usage.summary, '0%')
+  assert.doesNotMatch(usage.viewed.details[0].value, /积分/)
+  assert.equal(usage.viewed.details[0].note, '估算')
+})
+
+test('额度提示枚举全部窗口，迷你条最多三根', () => {
+  const windows = Array.from({ length: 5 }, (_, index) => ({ name: `窗口${index + 1}`, used: 90 - index * 10 }))
+  const usage = data('workbuddy', { value: { accounts: [{ id: 'a', signedIn: true, windows }] } })
+  assert.equal(usage.metrics.length, 3)
+  assert.match(usage.windowSummary, /窗口4/)
+  assert.match(usage.windowSummary, /窗口5/)
 })

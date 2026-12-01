@@ -116,6 +116,61 @@ export function windowRemainingNote(window, unitText = window?.unit || '') {
   return `剩余 ${displayNumber(remaining)}${window.limit > 0 ? ` / ${displayNumber(window.limit)}` : ''}${unitText ? ` ${unitText}` : ''}`
 }
 export const displayCreditUnit = unit => /^credits?$/i.test(String(unit || '').trim()) ? '积分' : String(unit || '').trim()
+export function quotaPercent(fraction) {
+  return `${fraction > 0 && fraction < 0.01 ? '<1' : Math.floor(fraction * 100 + 1e-9)}%`
+}
+export function quotaPercentText(fraction) {
+  if (!Number.isFinite(fraction)) return ''
+  if (fraction <= 0) return '0%'
+  if (fraction < 0.001) return '<0.1%'
+  const percent = Math.round(Math.min(1, fraction) * 1000) / 10
+  return `${displayNumber(fraction < 1 ? Math.min(99.9, percent) : percent)}%`
+}
+export function quotaValue(value, unit) {
+  return `${displayNumber(value)}${unit ? ` ${unit}` : ''}`
+}
+export function quotaWindow(window, caps = {}) {
+  const style = caps.quotaWindow ?? caps
+  const { limit, used, unit } = window
+  const unitText = (style.creditUnit ? displayCreditUnit(unit) : unit) || (style.noFraction ? '积分' : '')
+  const remaining = windowRemainingAmount(window)
+  const fraction = style.noFraction ? null : (remainingFraction(remaining, limit) ?? (used === null ? null : Math.min(1, Math.max(0, 1 - used / 100))))
+  const expiry = window.expiresAt || (style.noFraction ? window.resetsAt : '') || window.runsOutAt
+  const resetKind = style.resetKind ?? 'reset'
+  const number = value => typeof value === 'number' && Number.isFinite(value) ? displayNumber(Math.round(value * 100) / 100) : displayNumber(value)
+  let value
+  if (remaining !== null) {
+    value = `${number(remaining)}${limit > 0 ? ` / ${number(limit)}${unitText ? ` ${unitText}` : ''}` : unitText ? ` ${unitText}` : ''}`
+    if (!style.noFraction && Number.isFinite(fraction) && limit > 0) value += ` · ${quotaPercentText(fraction)}`
+  } else if (Number.isFinite(fraction)) {
+    value = quotaPercentText(fraction)
+  } else if (style.noFraction && window.display) {
+    value = window.display
+  } else {
+    value = window.display ? `已用 ${window.display}` : ''
+  }
+  return {
+    label: window.name, fraction, primary: !style.noFraction && !window.aside, meter: !style.noFraction && Number.isFinite(fraction),
+    value,
+    note: window.estimate ? '估算' : '',
+    reset: resetKind === 'reset' ? window.resetsAt : '',
+    cycleEnd: resetKind === 'cycleEnd' ? window.resetsAt : '', expires: expiry,
+    expiringAmount: expiry === window.runsOutAt && window.runsOut > 0 ? quotaValue(window.runsOut, unitText) : '',
+  }
+}
+export function quotaWindowItem(window, caps = {}) {
+  const detail = quotaWindow(window, caps)
+  const style = caps.quotaWindow ?? caps
+  const unitText = (style.creditUnit ? displayCreditUnit(window.unit) : window.unit) || (style.noFraction ? '积分' : '')
+  const notes = [
+    window.estimate ? '估算' : '',
+    Number.isFinite(window.amount) ? `已用 ${displayNumber(Math.round(window.amount * 100) / 100)}${unitText ? ` ${unitText}` : ''}` : '',
+    detail.reset ? `重置 ${displayTime(detail.reset)}` : '',
+    detail.cycleEnd ? `周期结束 ${displayTime(detail.cycleEnd)}` : '',
+    detail.expires ? `${(caps.quotaWindow ?? caps)?.expiryKind === 'runsOut' ? '预计用尽' : '到期'} ${displayTime(detail.expires)}${detail.expiringAmount ? ` · ${detail.expiringAmount}` : ''}` : '',
+  ].filter(Boolean)
+  return { label: detail.label, fraction: detail.fraction, value: detail.value, notes }
+}
 export function balancesFrom(value) {
   return (Array.isArray(value?.accounts) ? value.accounts : []).filter(a => a && typeof a.accountId === 'string').map(a => ({
     accountId: a.accountId, nickname: text(a.nickname, 80) || '未命名账号', total: number(a.balance?.total),
@@ -260,6 +315,7 @@ export function workbuddyWindowFrom(value) {
     models: Array.isArray(value.models) ? value.models.slice(0, 256).map(id => text(id, 256)).filter(Boolean) : [],
     notModels: Array.isArray(value.notModels) ? value.notModels.slice(0, 256).map(id => text(id, 256)).filter(Boolean) : [],
     runsOutAt: text(value.runsOutAt, 40), runsOut: number(value.runsOut),
+    estimate: value.estimate === true,
   }
   return window.name ? window : null
 }
@@ -284,6 +340,7 @@ export function workbuddyAccountFrom(value) {
     enabled: value.enabled !== false,
     signedIn: value.signedIn === true, plan: text(value.plan, 160),
     signIn: text(value.signIn, 20) === 'renewed' ? 'renewed' : 'kept',
+    freeTierExhausted: value.freeTierExhausted === true,
     windows: Array.isArray(value.windows) ? value.windows.slice(0, 16).map(workbuddyWindowFrom).filter(Boolean) : [],
     updatedAt: number(value.updatedAt),
     error: WORKBUDDY_ERROR_CODES.has(rawError) ? rawError : '',
@@ -303,7 +360,9 @@ export function workbuddySnapshotFrom(value, previous) {
     const old = (previous?.accounts ?? []).find(row => row.id === account.id)
     if (softFailed && old?.signedIn && account.signedIn && old.windows.length) {
       stale = true
-      return { ...account, plan: account.plan || old.plan, windows: old.windows }
+      const retained = old.windows.filter(window => !window.estimate || !window.resetsAt || Date.parse(window.resetsAt) > Date.now())
+      return { ...account, plan: account.plan || old.plan, windows: retained.length ? retained : account.windows,
+        updatedAt: retained.length ? old.updatedAt : account.updatedAt }
     }
     return account
   })
@@ -654,7 +713,7 @@ export function sanitizeCardSnapshots(parsed) {
 }
 
 export const percentMetric = fraction => typeof fraction === 'number' && Number.isFinite(fraction)
-  ? { value: Math.round(fraction * 100), unit: '% 剩余', fraction }
+  ? { value: quotaPercentText(fraction), fraction }
   : undefined
 
 /**
@@ -699,7 +758,7 @@ export function isPermanentCreditPackage(pkg, providerId) {
 
 export function workbuddyAccountCredits(windows) {
   const list = Array.isArray(windows) ? windows : []
-  const creditWindows = list.filter(win => win && (!win.unit || /^credits?$/i.test(win.unit)) && windowRemainingAmount(win) !== null)
+  const creditWindows = list.filter(win => win && /^credits?$/i.test(String(win.unit || '').trim()) && windowRemainingAmount(win) !== null)
   if (!creditWindows.length) return null
   const totalWin = creditWindows.find(win => /^(?:Total credits|总 Credits)$/i.test(win.name))
   const creditsWin = creditWindows.find(win => /^Credits$/i.test(win.name))
