@@ -2,6 +2,11 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.27（2026-12-02）
+
+- **模型选择器显示裸 id 而非显示名（真实事故）**：设置页与模型选择器都按 `model.name` 渲染，而 API Key 渠道的行构造器（`agnesRow` / `qianfanRow` / `bailianRow` / `stepfunRow`）在策展表查不到时回落 `name: id`，于是选择器出现 `agnes-9.9-new`、`step-1o-turbo-vision`、`lingdt-3.0-flash` 这类技术串。本机快照实测 name==id 的比例：bailian-api 100/110、qianfan-api 12/18、stepfun-api 5/9。现在统一回落 `readableModelName(id)`（与 `lib/apikey-channel.js` 的目录缓存兜底同一口径）；千帆的 `model_name`、百炼的 `name` 仍优先。WorkBuddy 与自管渠道本就 `readableModelName(id, name)`，不受影响。
+- 回归：新增 `test/apikey-display-name.test.mjs`（4 条，含「所有 API Key 渠道都不产出 name==id」的兜底断言）。
+
 ## 0.8.26（2026-12-02）
 
 - **StepFun API 按量模型列表参数不对（真实事故，两个缺陷）**：2026-12-02 用真实 Key 拉 `/v1/models`（39 条）逐条核对，发现：

@@ -316,7 +316,9 @@ test('Agnes parse：规格合并、图片/视频与无端点决策模型过滤�
   assert.equal(fresh.context, 0)
   assert.equal(fresh.output, 0)
   assert.equal(fresh.attachment, false)
-  assert.equal(fresh.name, 'agnes-9.9-new', '表外 id 用 id 本身作展示名')
+  // 表外 id 也要有可读展示名（模型选择器按 name 显示，回落裸 id 会让选择器
+  // 出现 `agnes-9.9-new` 这种技术串）。
+  assert.equal(fresh.name, 'Agnes 9.9 New')
   // 所有聊天文本模型统一思考档位（实测 reasoning_effort，默认关思考）。
   assert.ok(rows.every(row => row.reasoning === true))
   assert.ok(rows.every(row => assert.deepEqual(row.efforts, AGNES_EFFORTS) === undefined))
