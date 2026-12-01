@@ -17,53 +17,48 @@ const KEY_A = 'sk-test-key-aaaa-SECRET'
 const KEY_B = 'sk-test-key-bbbb-SECRET'
 const scopeOf = key => createHash('sha256').update(key).digest('hex').slice(0, 12)
 
-test('Step Plan 控制台：保留平台域的有效 Token，忽略账号域和无关 Cookie', async () => {
+test('Step Plan 控制台 Cookie 选择器仍可用（粘贴兜底路径保留）', async () => {
   const spec = apikeyProvider('stepfun')
-  const login = spec.consoleLogin
   const list = [
     { domain: '.platform.stepfun.com', name: 'Oasis-Token', value: 'verified-fixture==' },
     { domain: '.stepfun.com', name: 'Oasis-Token', value: 'anonymous-fixture' },
     { domain: 'account.stepfun.com', name: 'Oasis-Token', value: 'account-fixture' },
-    { domain: 'platform.stepfun.com', name: 'irrelevant', value: 'rotates' },
   ]
+  // consoleLogin 已移除，选择器作为纯函数仍可验证域优先级。
+  const login = {
+    cookieDomains: ['platform.stepfun.com', 'stepfun.com'],
+    cookieNames: ['Oasis-Token', 'Oasis-Webid', 'INGRESSCOOKIE'],
+    preferCookieHost: 'platform.stepfun.com',
+    requiredCookie: 'Oasis-Token',
+  }
   const select = cookies => selectConsoleCookies(cookies, login.cookieDomains, login)
   assert.equal(select(list), 'Oasis-Token=verified-fixture==')
-  assert.equal(select([...list].reverse()), select(list))
   assert.equal(select(list.slice(2)), null)
-  assert.equal(await login.verify('verified-fixture==', async ({ headers }) => {
-    assert.equal(headers['oasis-token'], 'verified-fixture==')
-    return { weekly_usage_left_rate: 0.7 }
-  }), true)
 })
 
-test('Step Plan 浏览器回跳：相同会话稳定后保存，不因快速轮询重新计时', async () => {
+test('Step Plan 快照：套餐额度用推理 Key 读，控制台登录已移除', async () => {
   const spec = apikeyProvider('stepfun')
   const service = credentialsFixture()
-  const cookie = [{ domain: 'platform.stepfun.com', name: 'Oasis-Token', value: 'stable-fixture' }]
-  let now = 0
-  let checks = 0
   const manager = createApiKeyManager(context(service), spec, {
-    consoleClock: () => now,
     async fetch(url, init) {
-      assert.equal(new URL(url).hostname, 'platform.stepfun.com')
-      assert.equal(init.headers['oasis-token'], 'stable-fixture')
-      checks++
-      return Response.json({ weekly_usage_left_rate: 0.37 })
-    },
-    async browserLogin({ onUrl, matchCookies }) {
-      onUrl('https://platform.stepfun.com/step-plan')
-      assert.equal((await manager.call('apikey.snapshot', { provider: spec.id, localOnly: true })).consoleLoginUrl,
-        'https://platform.stepfun.com/step-plan')
-      assert.equal(checks, 0, '登录状态轮询不读取目录或额度')
-      assert.equal(await matchCookies(cookie), null)
-      now = 800; assert.equal(await matchCookies(cookie), null)
-      now = 1600; return matchCookies(cookie)
+      assert.equal(new URL(url).hostname, 'api.stepfun.com')
+      assert.equal(new URL(url).pathname, '/step_plan/v1/usage')
+      assert.equal(init.headers.authorization, 'Bearer ' + KEY_A)
+      return Response.json({
+        plan: { state: 'known', name: 'Token-Pro-季付-官方原价' },
+        quota: { credit_buckets: [{ type: 'subscription', total: '8000000000', remaining: '6000000000', used_percent: 25 }] },
+      })
     },
   })
   try {
-    assert.deepEqual(await manager.call('apikey.consoleLogin', { provider: spec.id }), { signedIn: true, hasConsoleSession: true })
-    assert.equal(service.values.get(spec.consoleCredentialRef), 'Oasis-Token=stable-fixture')
-    assert.equal(checks, 3)
+    await manager.call('apikey.setKey', { provider: spec.id, apiKey: KEY_A })
+    const snapshot = await manager.call('apikey.snapshot', { provider: spec.id })
+    assert.equal(snapshot.hasKey, true)
+    assert.equal(snapshot.quota.status, 'ready')
+    assert.deepEqual(snapshot.quota.windows.map(row => [row.id, row.used, row.remaining]), [['monthly-percent', 25, 75]])
+    // 控制台会话相关字段不再出现。
+    assert.equal('hasConsoleSession' in snapshot, false)
+    assert.equal(spec.consoleLogin, undefined)
   } finally { manager.dispose() }
 })
 

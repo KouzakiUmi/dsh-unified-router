@@ -2,6 +2,12 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.29（2026-12-02）
+
+- **Step Plan 登录拿不到 token → 套餐额度改用推理 Key 查（真实事故）**：浏览器登录依赖收割平台域 `Oasis-Token`，但上游登录态也可经服务端会话成立（官网 bundle 有 `userInfo` 探针与 `/auth/callback`），收割不到就一直等到超时。官方另有[《查询套餐用量》](https://platform.stepfun.com/docs/zh/step-plan/usage)：`GET https://api.stepfun.com/step_plan/v1/usage`，Bearer 鉴权，**用推理 API Key 本身即可读套餐额度**。现在 `stepfun` 规格声明 `keyQuota`（`credential: 'apiKey'`），`readApiKeyQuota()` 支持按 Key 取数，控制台会话与 `consoleLogin` 一并移除（粘贴兜底仍保留）。
+- 顺带修 `apiQuotaPlan()` 的字符类：套餐名常含连字符（`Token-Pro-季付-官方原价`），旧正则不含 `-`，整条套餐名被静默丢弃。
+- 回归：新增 `test/stepfun-key-quota.test.mjs`（4 条，含 2026-12-02 真拉响应脱敏样本）；`test/apikey-providers.test.mjs`、`test/apikey-channel.test.mjs` 的 Step Plan 用例改为新口径。
+
 ## 0.8.28（2026-12-02）
 
 - **小浣熊合并后仍显示「体验版」（真实事故）**：统一模型模式开启后，卡片标题仍是「Raccoon 体验版」，额度药丸标题同样带套餐后缀。合并的语义是「一个模型面」，标题里留套餐后缀会让人以为只服务免费账号（账号行的「体验版」标签本就有 `!unifiedModelsOn` 守卫，标题这条漏了）。现在渠道可用 `caps.unifiedTitle` 声明统一模式标题，provider 暴露 `titleFor(state)`，设置页卡片/页头与额度药丸都走它；规格表标题不变（共用模式仍需区分两侧）。

@@ -822,7 +822,10 @@ test('Step Plan：静态字段、非聊天模型过滤与三档 reasoning_effort
   assert.equal(stepfun.baseUrl, 'https://api.stepfun.com/step_plan/v1')
   assert.equal(stepfun.chatPath, '/step_plan/v1/chat/completions')
   assert.equal(stepfun.credentialRef, 'UNIFIED_ROUTER_STEPFUN_API_KEY')
-  assert.equal(stepfun.consoleCredentialRef, 'UNIFIED_ROUTER_STEPFUN_CONSOLE')
+  // 套餐额度改用推理 Key 查（keyQuota），不再需要控制台会话。
+  assert.equal(stepfun.consoleCredentialRef, undefined)
+  assert.equal(stepfun.consoleLogin, undefined)
+  assert.equal(stepfun.keyQuota.credential, 'apiKey')
   const parsed = stepfun.catalog.parse({
     data: [
       { id: 'step-5-preview' }, { id: 'step-3.7-flash' }, { id: 'step-router-v1' },
@@ -840,42 +843,37 @@ test('Step Plan：静态字段、非聊天模型过滤与三档 reasoning_effort
   assert.equal(stepfun.effortBody('high', parsed[2]), undefined)
 })
 
-test('Step Plan 控制台额度：Connect-JSON 剩余比例解析、跳过 0+0 空窗口、支持 Cookie 与裸 Token', async () => {
+test('Step Plan 套餐额度：用推理 Key 查 /step_plan/v1/usage（不再需要控制台会话）', async () => {
   const { readApiKeyQuota } = await import('../lib/apikey-quota.js')
   const { projectApiKeyQuota } = await import('../lib/apikey-quota-projection.js')
   const stepfun = apikeyProvider('stepfun')
-  const nowSec = Math.floor(Date.now() / 1000)
+  const nowMs = Date.now()
   const quota = await readApiKeyQuota(stepfun, async req => {
-    assert.equal(req.method, 'POST')
-    assert.equal(req.url, 'https://platform.stepfun.com/api/step.openapi.devcenter.Dashboard/QueryStepPlanRateLimit')
-    assert.equal(req.headers['oasis-token'], 'tok-abc')
-    assert.equal(req.headers['oasis-webid'], 'web-1')
+    assert.equal(req.url, 'https://api.stepfun.com/step_plan/v1/usage')
+    assert.equal(req.headers.authorization, 'Bearer sk-FAKESTEPKEY')
     return {
-      five_hour_usage_left_rate: 0.6,
-      five_hour_usage_reset_time: String(nowSec + 3600),
-      weekly_usage_left_rate: 0,
-      weekly_usage_reset_time: '0', // 无周窗口：0 + 0 跳过不显示成用尽
-      plan_credit_rate_limit: {
-        subscription_credit_left_rate: 0.875,
-        subscription_credit_reset_time: String(nowSec + 15 * 86400),
+      schema_version: 1,
+      observed_at_ms: nowMs,
+      scope: 'personal_account',
+      plan: { state: 'known', family: 'token', name: 'Token-Pro-季付-官方原价', subscription: { id: '68245', expires_at_ms: nowMs + 15 * 86400000 } },
+      quota: {
+        state: 'known', allowed: true, reason: null, windows: [],
+        credit_buckets: [{ type: 'subscription', total: '8000000000', remaining: '6000000000', used_percent: 25, resets_at_ms: nowMs + 15 * 86400000, expires_at_ms: nowMs + 30 * 86400000 }],
       },
     }
-  }, undefined, {}, 'Oasis-Token=tok-abc; Oasis-Webid=web-1')
+  }, undefined, {}, null, 'sk-FAKESTEPKEY')
   assert.equal(quota.status, 'ready')
   const projected = projectApiKeyQuota(quota)
-  assert.deepEqual(projected.windows.map(w => [w.id, w.used, w.limit, w.remaining]), [
-    ['window-percent', 40, 100, 60],
-    ['monthly-percent', 12.5, 100, 87.5],
-  ])
-  assert.ok(projected.windows[1].resetInMs > 14 * 86_400_000)
-  // 裸 Oasis-Token 同样可用，unauthenticated 判 expired
-  const expired = await readApiKeyQuota(stepfun, async req => {
-    assert.equal(req.headers['oasis-token'], 'bare-token')
-    return { code: 'unauthenticated' }
-  }, undefined, {}, 'bare-token')
-  assert.equal(expired.status, 'expired')
-  assert.equal(await stepfun.consoleLogin.verify('bare-token', async () => ({ plan_credit_rate_limit: {} })), true)
-  assert.equal(await stepfun.consoleLogin.verify('bad-token', async () => ({ code: 'unauthenticated' })), false)
+  // 套餐名含连字符，旧字符类会静默丢弃。
+  assert.equal(projected.plan, 'Token-Pro-季付-官方原价')
+  assert.deepEqual(projected.windows.map(w => [w.id, w.used, w.remaining]), [['monthly-percent', 25, 75]])
+  assert.ok(projected.windows[0].resetInMs > 14 * 86_400_000)
+  // 没有推理 Key → unavailable（不是 needs-console），不发请求。
+  assert.deepEqual(await readApiKeyQuota(stepfun, async () => assert.fail('不应发请求'), undefined, {}, null, null), { status: 'unavailable' })
+  // 401 判 expired。
+  assert.deepEqual(await readApiKeyQuota(stepfun, async () => {
+    throw Object.assign(new Error('upstream'), { status: 401 })
+  }, undefined, {}, null, 'sk-FAKESTEPKEY'), { status: 'expired' })
 })
 
 test('阿里云百炼 AccessKey（ACS3-HMAC-SHA256）免浏览器额度读取与过期自动重签', async () => {
