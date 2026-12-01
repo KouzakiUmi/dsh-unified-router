@@ -32,14 +32,18 @@ const KEEP_RENEWED_MS = 60 * 1000 // how long a refresh's result answers for the
 // max forced when it says supportsReasoning without a list (auto and
 // mimo-v2.6-pro), plus "none" when the model isn't onlyReasoning
 // (deepseek-v4-pro) or canDisableThinking lets it off (deepseek-v4.1-flash,
-// glm-5.2, kimi-k3-1, kimi-k2.8-preview). "Hy4 flash (FREE)" is the
-// duplicate-name suffix liveModels gives hy4flash-free. The config lists no
-// "custom:" models on this build. A model here takes images unless textOnly
-// says the site drops them, as before.
+// glm-5.2, kimi-k3-1, kimi-k2.8-preview).
+//
+// ⚠️ 免费档不是一条独立模型。这里曾有一行 `hy4flash-free`（"Hy4 flash (FREE)"），
+// 把同一模型的免费入口和付费入口摆成两条 —— 上游 2026-10-21 起已不再下发这条记录
+// （dsh-connect-workbuddy 5.35.1 同结论：免费档改为 app 渠道文档里的促销徽标
+// `夜间免费`，价格由 `priceOf` 的 `discountedCredits` 现算）。所以只留付费行，
+// 免费与否是**该行的价格事实**（rate 0 / rateWas / 促销），不是第二个 id。
+// The config lists no "custom:" models on this build. A model here takes images
+// unless textOnly says the site drops them, as before.
 const CN_MODELS = [
   ["auto", "Auto", 256000, ["low", "high", "max"], 32000],
   ["hy4std", "Hy4", 960000, ["high"], 64000],
-  ["hy4flash-free", "Hy4 flash (FREE)", 960000, ["high"], 64000],
   ["hy4flash", "Hy4 flash", 960000, ["high"], 64000],
   ["deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", 1000000, ["none", "low", "high", "max"], 128000],
   ["glm-5.3", "GLM-5.3", 1000000, ["low", "high", "max"], 64000],
@@ -3954,6 +3958,63 @@ function variants(efforts) {
 // model supportsImages (read 2026-11-01), and a chat to WorkBuddy AI's
 // kimi-k3 with a two-colour PNG named both colours (plugins#572). Declared
 // text-only, as before, every model read as one that can't see.
+// 模型负载探针（对齐 dsh-connect-workbuddy 5.35.1 的 `src/busy.ts`）。
+//
+// 上游 `POST /v2/chat/busy` 一次回答最多 50 个模型 id 的「此刻有多忙」，
+// 只读且不计费（实测 CN 三域在 CLI / app 两种 UA 下逐字节同答）。它**不属于**
+// 任何目录文档：目录是能跨重启存活的事实，负载是测量那一分钟的事实，因此
+// 只挂在内存里的目录行上，不落盘（与 connect 同口径）。
+//
+// ⚠️ 国际网关没有这条路由（实测 `www.workbuddy.ai` 回 404 Route Not Found），
+// 所以调用方必须容忍抛错：拿不到就发布不带负载的目录，绝不阻塞目录本身。
+const MODEL_BUSY_PATH = "/v2/chat/busy"
+
+/** 上游枚举，顺序与其自身 bundle 声明一致。 */
+const WORKBUDDY_BUSY_LEVELS = ["idle", "normal", "busy", "congested", "unavailable", "unknown"]
+
+/** 收敛单个 `busy_level`；枚举之外一律 `unknown`（上游答了但读不懂，仍是事实）。 */
+function normalizeBusyLevel(value) {
+  return typeof value === "string" && WORKBUDDY_BUSY_LEVELS.includes(value) ? value : "unknown"
+}
+
+/**
+ * 读一份探针答复 → model id → level。
+ *
+ * 容错：不是对象、没写 model 的条目跳过；不认识的 level 记 `unknown` 而不是丢弃。
+ */
+function parseBusyLevels(entries) {
+  const levels = new Map()
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (typeof entry !== "object" || entry === null) continue
+    const raw = entry
+    const id = typeof raw["model"] === "string" ? raw["model"] : ""
+    if (id === "") continue
+    levels.set(id, normalizeBusyLevel(raw["busy_level"]))
+  }
+  return levels
+}
+
+/** 切批：去重且保序（目录 id 可能与用户保留 id 重复，上游按问到的计）。 */
+function batchModelIds(ids, size = 50) {
+  const unique = [...new Set(ids.filter((id) => id !== ""))]
+  const batches = []
+  for (let index = 0; index < unique.length; index += size) batches.push(unique.slice(index, index + size))
+  return batches
+}
+
+/**
+ * 把 level 挂到目录行上。
+ *
+ * 探针没答的模型保持原样（新发现的目录行本来就什么都没有）。模型是复制而非原地改：
+ * 目录行与设置卡保存的快照共享。
+ */
+function attachBusyLevels(models, levels) {
+  return models.map((model) => {
+    const level = levels.get(model.id)
+    return level === void 0 || level === model.busyLevel ? model : { ...model, busyLevel: level }
+  })
+}
+
 function configModels(site) {
   return Object.fromEntries(site.models.map(([id, name, context, efforts, output]) => [id, {
     name,
@@ -5009,4 +5070,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, MODEL_BUSY_PATH, WORKBUDDY_BUSY_LEVELS, normalizeBusyLevel, parseBusyLevels, batchModelIds, attachBusyLevels, freeWindowOf, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }

@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { registerTools, registerSenseNovaTools } from '../lib/image-tools.js'
+import {
+  registerTools, registerSenseNovaTools, registerUnifiedImageTool, registerImageProvider,
+} from '../lib/image-tools.js'
+import { __resetImageProviders } from '../lib/image-registry.js'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -16,7 +19,8 @@ const ok = () => Response.json({ data: [{ b64_json: PNG.toString('base64') }] })
 function fixture(fetcher = ok, key = 'test-key', register = registerTools) {
   const calls = [], read = [], saves = []
   let definition, removed = false
-  const dispose = register({
+  __resetImageProviders()
+  const options = {
     tools: { register(tool) { definition = tool; return () => { removed = true } } },
     defineTool: value => value, resolveKey: async () => key,
     attachments: {
@@ -24,7 +28,11 @@ function fixture(fetcher = ok, key = 'test-key', register = registerTools) {
       async saveImage(data) { saves.push(data); return output },
     },
     async fetchImpl(url, options) { calls.push({ url, options, body: JSON.parse(options.body) }); return fetcher(url, options) },
-  })
+  }
+  // 渠道只声明数据；统一工具由宿主注册一份（这里手动注册以驱动 execute）。
+  const disposeData = register(options)
+  const disposeTool = registerUnifiedImageTool({ ...options, isEnabled: () => true })
+  const dispose = () => { disposeTool(); disposeData() }
   const execute = (args, session, signal = new AbortController().signal) => definition.execute(args, { signal, agent: { session } })
   return { execute, calls, read, saves, definition, dispose, removed: () => removed }
 }
@@ -33,7 +41,7 @@ test('Agnes 文生图发送官方字段，并给模型与结果卡片返回图�
   const f = fixture()
   try {
     const result = await f.execute({ prompt: '画一个球' })
-    assert.equal(f.definition.name, 'agnes_image_generate')
+    assert.equal(f.definition.name, 'image_generate')
     assert.deepEqual(f.calls[0].body, { model: 'agnes-image-2.5-flash', prompt: '画一个球', size: '1K', ratio: '1:1', return_base64: true })
     assert.equal(f.calls[0].url, 'https://api.agnes-ai.cn/v1/images/generations')
     assert.equal(f.calls[0].options.redirect, 'error')
@@ -53,7 +61,7 @@ test('商汤 Token Plan 生图和编辑使用各自的路径与尺寸', async ()
   try {
     await f.execute({ prompt: '画图' })
     await f.execute({ prompt: '改图', size: '2K', ratio: '16:9', references: [first.attachmentId] }, renderImages(first))
-    assert.equal(f.definition.name, 'sensenova_image_generate')
+    assert.equal(f.definition.name, 'image_generate')
     assert.equal(f.calls[0].url, 'https://token.sensenova.cn/v1/images/generations')
     assert.equal(f.calls[1].url, 'https://token.sensenova.cn/v1/images/edits')
     assert.equal(f.calls[0].body.size, '1024x1024')
@@ -98,12 +106,13 @@ test('Agnes 脱敏上游错误，关闭工具会取消进行中的生成', async
   finally { missing.dispose() }
 })
 
-test('Agnes 恢复工具开关后重新注册，关闭不改变聊天提供方', async () => {
+test('Agnes 恢复工具开关后重新登记图像数据，关闭不改变聊天提供方', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agnes-image-settings-'))
-  let registered = null
+  const { __resetImageProviders, listImageProviders } = await import('../lib/image-registry.js')
+  __resetImageProviders()
   const context = {
     credentials: { resolve: async () => ({ value: 'test-key' }) },
-    tools: { register(definition) { registered = definition; return () => { registered = null } } },
+    tools: { register() { return () => {} } },
     attachments: { async readImage() {}, async saveImage() {} },
   }
   const setup = () => createApiKeyManager(context, apikeyProvider('agnes'), {
@@ -118,15 +127,16 @@ test('Agnes 恢复工具开关后重新注册，关闭不改变聊天提供方',
     assert.equal(before.toolsEnabled, false)
     assert.equal(before.registered, false)
     assert.deepEqual(await manager.call('apikey.setToolsEnabled', { ...payload, enabled: true }), { toolsEnabled: true, toolsRegistered: true })
-    assert.equal(registered.name, 'agnes_image_generate')
+    // 渠道只登记**数据**（模型清单等），工具由宿主统一注册一份。
+    assert.deepEqual(listImageProviders().map(provider => provider.id), ['agnes'])
     manager.dispose()
-    assert.equal(registered, null)
+    assert.deepEqual(listImageProviders(), [], 'dispose 要撤销登记')
     manager = setup()
     const revived = await manager.call('apikey.snapshot', payload)
     assert.equal(revived.toolsRegistered, true)
     assert.equal(revived.registered, false)
     await manager.call('apikey.setToolsEnabled', { ...payload, enabled: false })
-    assert.equal(registered, null)
+    assert.deepEqual(listImageProviders(), [], '关开关要撤销登记')
   } finally { manager.dispose(); await rm(dir, { recursive: true, force: true }) }
 })
 
@@ -187,9 +197,12 @@ test('生图工具的说明明确要求先调 image_read 取句柄', async () =>
 
 test('百炼图像生成：DashScope 协议、图生图 image 在前、b64_json 直出', async () => {
   const { registerBailianTools } = await import('../lib/image-tools.js')
+  const { __resetImageProviders } = await import('../lib/image-registry.js')
+  const { registerUnifiedImageTool } = await import('../lib/image-tools.js')
+  __resetImageProviders()
   const calls = []
   let definition
-  const dispose = registerBailianTools({
+  const options = {
     tools: { register(tool) { definition = tool; return () => {} } },
     defineTool: value => value,
     resolveKey: async () => 'sk-sp-test',
@@ -202,9 +215,12 @@ test('百炼图像生成：DashScope 协议、图生图 image 在前、b64_json 
       calls.push({ url, body: JSON.parse(options.body) })
       return Response.json({ output: { choices: [{ message: { role: 'assistant', content: [{ image: `data:image/png;base64,${PNG.toString('base64')}` }] } }] } })
     },
-  })
+  }
+  const disposeData = registerBailianTools(options)
+  const disposeTool = registerUnifiedImageTool({ ...options, isEnabled: () => true })
+  const dispose = () => { disposeTool(); disposeData() }
   try {
-    assert.equal(definition.name, 'bailian_image_generate')
+    assert.equal(definition.name, 'image_generate')
     // 文生图
     await definition.execute({ prompt: '一只橘猫', size: '2K', ratio: '16:9' }, { signal: new AbortController().signal })
     const gen = calls[0]
@@ -256,9 +272,12 @@ function pngChunkTypes(bytes) {
 test('PNG 输出单份保真：去元数据让宿主直通 PNG，不再另存原图', async () => {
   const upstream = pngWithText(PNG, 'AIGC', 'generated-content-label')
   assert.ok(pngChunkTypes(upstream).includes('tEXt'), '上游 PNG 带元数据块')
+  const { __resetImageProviders } = await import('../lib/image-registry.js')
+  const { registerUnifiedImageTool } = await import('../lib/image-tools.js')
+  __resetImageProviders()
   const calls = []
   let definition
-  const dispose = registerTools({
+  const options = {
     tools: { register(tool) { definition = tool; return () => {} } },
     defineTool: value => value,
     resolveKey: async () => 'k',
@@ -269,7 +288,10 @@ test('PNG 输出单份保真：去元数据让宿主直通 PNG，不再另存原
       async readImage() { throw new Error('本轮无参考图') },
     },
     async fetchImpl() { return Response.json({ data: [{ b64_json: upstream.toString('base64') }] }) },
-  })
+  }
+  const disposeData = registerTools(options)
+  const disposeTool = registerUnifiedImageTool({ ...options, isEnabled: () => true })
+  const dispose = () => { disposeTool(); disposeData() }
   try {
     const value = await definition.execute({ prompt: '画个茶杯' }, { signal: new AbortController().signal })
     assert.deepEqual(calls.map(c => c[0]), ['saveImage'], '只存一份，不再 saveFile 留原图')
@@ -283,9 +305,12 @@ test('PNG 输出单份保真：去元数据让宿主直通 PNG，不再另存原
 })
 
 test('宿主仍转码时（超尺寸/字节上限）：扩展名跟随宿主类型，依旧单份保存', async () => {
+  const { __resetImageProviders } = await import('../lib/image-registry.js')
+  const { registerUnifiedImageTool } = await import('../lib/image-tools.js')
+  __resetImageProviders()
   const calls = []
   let definition
-  const dispose = registerTools({
+  const options = {
     tools: { register(tool) { definition = tool; return () => {} } },
     defineTool: value => value,
     resolveKey: async () => 'k',
@@ -295,7 +320,10 @@ test('宿主仍转码时（超尺寸/字节上限）：扩展名跟随宿主类�
       async readImage() { throw new Error('本轮无参考图') },
     },
     async fetchImpl() { return Response.json({ data: [{ b64_json: PNG.toString('base64') }] }) },
-  })
+  }
+  const disposeData = registerTools(options)
+  const disposeTool = registerUnifiedImageTool({ ...options, isEnabled: () => true })
+  const dispose = () => { disposeTool(); disposeData() }
   try {
     const value = await definition.execute({ prompt: '画个茶杯' }, { signal: new AbortController().signal })
     assert.equal(value.image.mediaType, 'image/jpeg', '以宿主返回的真实类型为准')

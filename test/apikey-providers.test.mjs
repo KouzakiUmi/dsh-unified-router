@@ -30,6 +30,7 @@ test('普通 API 目录与 Plan 密钥隔离，按各家合同解析', () => {
   ] })
   assert.equal(ernie.output, 32000)
   assert.equal(ernie.attachment, true)
+  // 官方三档合法；单参数策略（不双发 thinking + reasoning_effort）。
   assert.deepEqual(qianfan.effortBody('low', ernie), { reasoning_effort: 'low' })
   assert.throws(() => bailian.catalog.request('https://example.com:sk-fixture'), /工作空间/)
   const request = bailian.catalog.request('llm-fixture:sk-example', 2)
@@ -45,6 +46,57 @@ test('普通 API 目录与 Plan 密钥隔离，按各家合同解析', () => {
   assert.equal(bailian.catalog.next(json), 3)
   assert.deepEqual(bailian.catalog.parse(json), [{ id: 'qwen-fixture', name: 'Qwen fixture',
     context: 1000000, output: 32768, attachment: true, efforts: [] }])
+})
+
+// 三个按量渠道「拉不到模型」的回归：目录端点普遍省略可选字段，解析不得因此丢行。
+test('按量目录：可选字段缺失不得丢行，字符串分页不得拼错页', () => {
+  const qianfan = apikeyProvider('qianfan-api')
+  const step = apikeyProvider('stepfun-api')
+  const bailian = apikeyProvider('bailian-api')
+  // 千帆 `type` / `status` / `endpoints` 官方均标可选：缺省按 chat 处理。
+  const rows = qianfan.catalog.parse({ data: [
+    { id: 'no-type' },
+    { id: 'no-endpoints', type: 'chat' },
+    { id: 'empty-endpoints', type: 'chat', endpoints: [] },
+    { id: 'chat-no-slash', type: 'chat', endpoints: ['chat/completions'] },
+    { id: 'responses-only', type: 'chat', endpoints: ['/v2/responses'] },
+    { id: 'responses-only-string', type: 'chat', endpoints: '/v2/responses' },
+    { id: 'embedding', type: 'embedding' },
+  ] })
+  assert.deepEqual(rows.map(row => row.id),
+    ['no-type', 'no-endpoints', 'empty-endpoints', 'chat-no-slash', 'responses-only-string'])
+  // StepFun 目录只有 id：自家规格表给了 `step-3.7-flash` 的上下文，而 pi-ai 索引
+  // 不覆盖上游/规格表已有的值；完全未知的 id 保持 0，不编造。
+  const [known, unknown] = step.catalog.parse({ data: [{ id: 'step-3.7-flash' }, { id: 'step-router-v9' }] })
+  assert.equal(known.context, 262144)
+  assert.equal(unknown.context, 0)
+  assert.equal(unknown.output, 0)
+  // 百炼分页字段回成字符串时（实测 `page_no: "1"`）必须归一化再运算，
+  // 否则 `"1" + 1 === "11"`，永远翻不到第 2 页。
+  const page = (total, pageNo, size) => ({ success: true, output: { total, page_no: pageNo, page_size: size, models: [] } })
+  assert.equal(bailian.catalog.next(page(301, '1', '100')), 2)
+  assert.equal(bailian.catalog.next(page('301', 1, 100)), 2)
+  // 第 3 页已覆盖 300 < 301，还有第 4 页；第 4 页起没有下一页。
+  assert.equal(bailian.catalog.next(page(301, 3, 100)), 4)
+  assert.equal(bailian.catalog.next(page(301, 4, 100)), undefined)
+})
+
+// ERNIE Flash 的官方思考口径：三档合法、默认 high；显式 off 才关。
+test('千帆按量 ERNIE Flash：思考三档并显式声明 thinking', () => {
+  const qianfan = apikeyProvider('qianfan-api')
+  const [ernie] = qianfan.catalog.parse({ data: [{ id: 'ernie-5.5-flash-preview', type: 'chat' }] })
+  assert.deepEqual(ernie.efforts, ['low', 'medium', 'high'])
+  assert.equal(ernie.defaultEffort, 'high')
+  // 官方三档合法；单参数策略（不双发 thinking + reasoning_effort）。
+  // 默认档 high 显式发开启字段，不依赖服务端默认值。
+  assert.deepEqual(qianfan.effortBody('low', ernie), { reasoning_effort: 'low' })
+  assert.deepEqual(qianfan.effortBody('medium', ernie), { reasoning_effort: 'medium' })
+  assert.deepEqual(qianfan.effortBody('high', ernie), { thinking: { type: 'enabled' } })
+  assert.deepEqual(qianfan.effortBody(undefined, ernie), { thinking: { type: 'enabled' } })
+  assert.deepEqual(qianfan.effortBody('off', ernie), { thinking: { type: 'disabled' } })
+  // 未声明档位的模型走通用方言，不受影响。
+  const [other] = qianfan.catalog.parse({ data: [{ id: 'deepseek-v4-pro', type: 'chat' }] })
+  assert.deepEqual(qianfan.effortBody('high', other), undefined)
 })
 
 

@@ -46,3 +46,6 @@ pack.json
 *.swp
 *.tmp
 *.bak
+
+# Local architecture snapshots (may embed a nested git repo and package caches)
+.archify/

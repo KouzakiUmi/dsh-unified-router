@@ -21,6 +21,12 @@ function GlobalSettingsPanel(state, ui, notice) {
     id: 'quota-ingest', name: '向 subusage 推送额度',
     meta: '每 60 秒按渠道推送已采集的额度',
     enabled: config.quotaIngest, toggle: save({ quotaIngest: !config.quotaIngest }),
+  }, {
+    // 全局图像开关：所有会生图的渠道共用一个 `image_generate` 工具，
+    // 单渠道的「渠道模型开关」仍各自保留（需两者同时成立）。
+    id: 'image-generation', name: '图像生成',
+    meta: '统一一个生图工具，按已启用渠道的模型清单出图',
+    enabled: config.imageGeneration, toggle: save({ imageGeneration: !config.imageGeneration }),
   }] : []
   if (config && quotaProviders?.length) rows.push({
     id: 'routing-mode', name: '智能选号模式', value: config.routingMode,

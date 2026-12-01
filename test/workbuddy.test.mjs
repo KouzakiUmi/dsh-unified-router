@@ -198,7 +198,17 @@ test('WorkBuddy 提供方默认关闭、重启保留开关，且独立保留账�
       auth: {
         async usage() { return { windows: [] } },
         async loader(getAuth) {
-          return { fetch: async () => { requestCount++; return (await getAuth()).uid } }
+          return { fetch: async input => {
+            // 只计推理出站：负载探针（`POST /v2/chat/busy`）共用同一 transport，
+            // 但它不是推理，不该算进「关闭后不得出站」的计数。
+            // 无参调用（本用例用它验证「关闭后旧 transport 也不得使用」）照旧计数。
+            if (input !== undefined) {
+              const url = new URL(input instanceof Request ? input.url : String(input))
+              if (url.pathname !== '/v2/chat/completions') return new Response('{"data":[]}', { status: 200 })
+            }
+            requestCount++
+            return (await getAuth()).uid
+          } }
         },
       },
     },
@@ -856,7 +866,11 @@ test('推理 429：自动切到下一个启用账号，跳过已停用账号', a
         async loader(getAuth) {
           const auth = await getAuth()
           return {
-            fetch: async () => {
+            fetch: async (input, init) => {
+              // 只记推理调用：负载探针（`POST /v2/chat/busy`）走同一 transport，
+              // 但它不是推理，不该混进换号顺序的断言里。
+              const url = new URL(input instanceof Request ? input.url : String(input))
+              if (url.pathname !== '/v2/chat/completions') return new Response('{"data":[]}', { status: 200 })
               hits.push(auth.accountId)
               // 主号额度耗尽：上游回 429；备号正常。
               return auth.accountId === a.uid
@@ -935,4 +949,69 @@ test('账号设置：改名与参与选号开关一次写入，写后必须让 w
     assert.equal(next.accounts[0].enabled, false, '乐观补丁要立刻反映开关')
     assert.equal(next.accounts[0].name, '新名', '乐观补丁要立刻反映备注')
   }
+})
+
+// 模型负载探针（对齐 dsh-connect-workbuddy 的 `src/busy.ts`）：
+// 只读、不计费、失败静默；负载是「测量那一分钟」的事实，不落盘。
+test('WorkBuddy 负载：拉 `/v2/chat/busy` 并贴到目录行，失败不影响目录', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'workbuddy-busy-'))
+  const creds = credentialsFixture()
+  creds.values.set(WORKBUDDY_ACCOUNTS_REF, JSON.stringify([SEED.a]))
+  creds.values.set(SEED.a.credentialRef, JSON.stringify({ type: 'oauth', access: 'FIXTURE_A', uid: 'u-1' }))
+  const provider = 'workbuddy'
+  const catalog = {
+    'glm-5.3-flash': { limit: { context: 128_000, output: 64_000 }, attachment: true, rate: 0.13 },
+    'kimi-k3.1-pro': { limit: { context: 1_000_000, output: 32_000 }, attachment: true, rate: 0.5 },
+  }
+  const busyCalls = []
+  let failBusy = false
+  const ctx = context(creds, { llm: { registerAdapter() { return () => {} } } })
+  const deps = {
+    plugin: {
+      provider: { models: async () => catalog },
+      auth: {
+        async usage() { return { windows: [] } },
+        async loader(getAuth) {
+          await getAuth()
+          return { fetch: async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input))
+            if (url.pathname === '/v2/chat/busy') {
+              busyCalls.push(JSON.parse(init.body).models)
+              if (failBusy) return new Response('nope', { status: 404 })
+              return new Response(JSON.stringify({ data: [
+                { model: 'glm-5.3-flash', busy_level: 'congested' },
+                { model: 'kimi-k3.1-pro', busy_level: 'idle' },
+              ] }), { status: 200 })
+            }
+            return new Response('{}', { status: 200 })
+          } }
+        },
+      },
+    },
+  }
+  const config = { stateFile: join(dir, 'state.json'), modelSettingsFile: join(dir, 'preferences.json'), catalogFile: join(dir, 'catalog.json') }
+  const manager = createWorkBuddyManager(ctx, config, deps)
+  try {
+    await manager.call('workbuddy.setEnabled', { provider, enabled: true })
+    const listed = await manager.call('workbuddy.models', { provider })
+    // 负载贴到了目录行上（枚举原样透出）。
+    const byId = Object.fromEntries(listed.models.map(row => [row.id, row]))
+    assert.equal(byId['glm-5.3-flash'].busyLevel, 'congested')
+    assert.equal(byId['kimi-k3.1-pro'].busyLevel, 'idle')
+    // 探针确实问了上游，且问的是目录里的 id。
+    assert.deepEqual(busyCalls, [['glm-5.3-flash', 'kimi-k3.1-pro']])
+    // 负载不落盘：目录缓存文件里没有 busyLevel。
+    const cache = JSON.parse(await readFile(join(dir, 'catalog.json'), 'utf8'))
+    assert.equal(JSON.stringify(cache).includes('busyLevel'), false, '负载是「这一分钟」的事实，不得落盘')
+
+    // 探针失败（国际网关 404 的真实形态）：目录照常发布，只是没有负载。
+    // 目录本身来自 hook 的真拉，所以 source 仍是 remote —— 负载探针失败
+    // 不得把目录降级成兜底，更不得让目录变空。
+    failBusy = true
+    const again = await manager.call('workbuddy.models', { provider })
+    // 探针失败时保留上一轮内存里的负载（与 connect 同口径：负载是「最近一次测量」，
+    // 拿不到新读数不代表旧读数作废），但绝不落盘、绝不清空目录。
+    assert.equal(again.models.length, 2, '负载探针失败不得让目录变空')
+    assert.equal(again.source, 'remote', '负载探针失败不得影响目录来源')
+  } finally { manager.dispose(); await rm(dir, { recursive: true, force: true }) }
 })

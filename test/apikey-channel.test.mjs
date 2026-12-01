@@ -355,7 +355,8 @@ test('setKey：写入凭据引用、按 Key 拉远端目录并落缓存', async 
   })
   t.after(() => manager.dispose())
   const result = await manager.call('apikey.setKey', { provider: 'agnes', apiKey: `  ${KEY_A}  ` })
-  assert.deepEqual(result, { hasApiKey: true })
+  // 凭据写成功即成功；`published` 区分「已保存」与「已发布」（发布失败不得报成保存失败）。
+  assert.deepEqual(result, { hasApiKey: true, published: true })
   // 凭据按引用名保存、保存前 trim。
   assert.equal(creds.values.get('TEST_AGNES_API_KEY'), KEY_A)
   const snapshot = await manager.call('apikey.snapshot', { provider: 'agnes' })
@@ -386,6 +387,44 @@ test('setKey：非字符串、空白与超长 Key 一律拒绝且不写凭据', 
   const ok = await manager.call('apikey.setKey', { provider: 'agnes', apiKey: '  sk-valid-key  \n' })
   assert.equal(ok.hasApiKey, true)
   assert.equal(creds.values.get('TEST_AGNES_API_KEY'), 'sk-valid-key')
+})
+
+// 真实事故回归：凭据已经落盘、随后的发布环节抛错时，setKey 不得报成「保存失败」。
+// 旧实现让 `refreshRouting()` 的异常冒泡，于是凭据写进去了而界面报「操作失败」，
+// 用户反复重填也永远失败 —— 现象就是「API Key 无法保存」。
+//
+// 注意两点（都是真实约束）：
+// 1. `loadCatalog()` 自己会吞掉 fetch / `catalog.request` / 解析异常（那是
+//    「回落缓存 → 再回落兜底表」的设计）；
+// 2. `refreshRouting()` 在渠道**关闭**时直接早返回，压根不会走到适配器工厂。
+// 所以必须「先启用、再换一把 Key」，并让适配器工厂抛错，才构造得出
+// 「凭据已落盘、发布失败」这条路径（真实场景对应宿主 `emitAdaptersUpdated()`
+// 抛错、适配器模块缺失等）。
+test('setKey：发布失败不等于保存失败（凭据已落盘则返回 published:false）', async t => {
+  const files = await tempPaths(t)
+  const creds = credentialsFixture()
+  // 装配开关：启用阶段必须成功（`setEnabled` 失败会回滚并报「未能启用」，
+  // 那是另一条路径），启用之后才打开，才落在「换 Key 后的发布」这条路径上。
+  let failAdapter = false
+  const manager = createApiKeyManager(context(creds, { llm: llmStub() }), specStub(), {
+    ...files,
+    fetch: fetchStub(catalogRoutes({ data: CHAT_ROWS })).fetch,
+    modelSettings: modelSettingsStub(),
+    loadLlmAdapter: async () => {
+      if (failAdapter) throw new Error('adapter factory exploded')
+      return adapterLoader()()
+    },
+  })
+  t.after(() => manager.dispose())
+  await manager.call('apikey.setKey', { provider: 'agnes', apiKey: KEY_A })
+  await manager.call('apikey.setEnabled', { provider: 'agnes', enabled: true })
+  failAdapter = true
+  const result = await manager.call('apikey.setKey', { provider: 'agnes', apiKey: KEY_B })
+  assert.equal(result.hasApiKey, true)
+  assert.equal(result.published, false)
+  // 新 Key 确实落盘了：重试不会因为「上次失败」而卡住。
+  assert.equal(creds.values.get('TEST_AGNES_API_KEY'), KEY_B)
+  assert.equal((await manager.call('apikey.snapshot', { provider: 'agnes' })).hasKey, true)
 })
 
 // ---- 远端失败：回落缓存 → 再回落 fallback ----------------------------------

@@ -205,7 +205,9 @@ test('商汤 API Key 只写凭据服务，RPC 返回不含 Key', async () => {
   }
 })
 
-test('商汤图像工具随已配置 Key 的提供方启停', async () => {
+test('商汤图像数据随已配置 Key 的提供方登记/撤销', async () => {
+  const { __resetImageProviders, listImageProviders } = await import('../lib/image-registry.js')
+  __resetImageProviders()
   const originalHome = process.env.DSH_HOME
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-sensenova-image-'))
   process.env.DSH_HOME = scratch
@@ -214,21 +216,21 @@ test('商汤图像工具随已配置 Key 的提供方启停', async () => {
   const dir = path.join(scratch, 'state', 'dsh-unified-router-sensenova')
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, 'provider.json'), JSON.stringify({ version: 1, enabled: true }))
-  let current
-  let ready
-  const registered = new Promise(resolve => { ready = resolve })
   const host = context(creds)
-  host.tools = { register(tool) { current = tool; ready(); return () => { current = undefined } } }
+  host.tools = { register() { return () => {} } }
   host.attachments = { async readImage() {}, async saveImage() {} }
   const manager = createSenseNovaManager(host, {}, { loadToolsRuntime: async () => ({ defineTool: x => x }) })
   try {
-    let timer
-    await Promise.race([registered, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('图像工具未注册')), 1000) })]).finally(() => clearTimeout(timer))
-    assert.equal(current.name, 'sensenova_image_generate')
+    // 渠道只登记**数据**；统一工具由宿主注册一份。
+    for (let attempt = 0; attempt < 20 && !listImageProviders().length; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.deepEqual(listImageProviders().map(provider => provider.id), ['sensenova'])
     await manager.call('plan.setEnabled', { provider: 'sensenova-token-plan', enabled: false })
-    assert.equal(current, undefined)
+    assert.deepEqual(listImageProviders(), [], '关提供方要撤销登记')
   } finally {
     manager.dispose()
+    __resetImageProviders()
     if (originalHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = originalHome
     fs.rmSync(scratch, { recursive: true, force: true })

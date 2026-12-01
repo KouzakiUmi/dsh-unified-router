@@ -110,6 +110,20 @@
 | 千帆 API | `https://qianfan.baidubce.com/v2`；[模型目录](https://cloud.baidu.com/doc/qianfan-api/s/Amwbl43sp)只注册支持 Chat Completions 的在线对话模型 | 普通千帆 API Key |
 | 百炼 API | 北京工作空间域名；[原生模型目录](https://help.aliyun.com/zh/model-studio/list-models)分页，推理使用该工作空间的 OpenAI 兼容接口 | 同一工作空间的 `llm-…:sk-…`（工作空间 ID:普通 API Key） |
 
+三个按量渠道的目录端点普遍只回 id（千帆回 `type`/`status`/`endpoints`，百炼回 `model_info`，StepFun 只回 id），缺上下文/输出是常态而非异常。解析结果一律过 `lib/pi-ai-catalog.js` 的 `withPiAiModelSpec()`：用宿主自带的 `@earendil-works/pi-ai`（`dist/providers/data/*.json`）按**原厂口径**补齐上游缺的字段，上游给了值的不覆盖，表里也没有的记 0 不编造。该表由 `scripts/gen-pi-ai-catalog.cjs` 从本机 asar 生成（一行 = 一个真实 endpoint 的完整规格，**不跨 provider 逐字段取最大**，避免拼出没有任何 endpoint 真在提供的组合）。
+
+三个已修的解析缺陷（都会表现为「拉不到模型」）：
+
+- **千帆 `type` 是可选字段**（官方模型列表文档标可选）：旧实现写 `type === 'chat'`，把省略该字段的在线对话模型整条丢掉；现改为「只有明确写了别的类型才排除」。
+- **千帆 `endpoints` 形态不定**（文档标 string、响应示例是数组）：旧实现用 `includes('/chat/completions')` 子串匹配，既漏判只写 `chat/completions` 的合法形态，也误收 `…/chat/completions-extra`；现按规范化路径尾段比对，缺失/空数组不挡。
+- **百炼分页字段可能是字符串**（实测 `page_no: "1"`）：旧实现 `page + 1` 是字符串拼接得 `"11"`，永远翻不到第 2 页；现先归一化再运算。
+
+`attachment` 在上游缺席时**不写该键**（而不是 `false`），索引才能按原厂口径补图；写成 `false` 等于声明「上游明确不支持」，会把补图挡在门外。
+
+**Key 保存与发布分离**：`apikey.setKey` 先写凭据、再拉目录与发布适配器。凭据写成功即返回 `{hasApiKey, published}`；后续发布失败只记警告并回 `published: false`，不再让整个调用抛错 —— 旧实现会把「凭据已落盘但发布失败」报成「保存失败」，用户反复重填也无效。
+
+**千帆按量 ERNIE Flash 思考方言**（官方口径 2026-12-01 直接读官方 HTML 核实）：`ernie-5.5-flash-preview` 支持 `low/medium/high`、默认 `high`、默认开启思考；官方指南不建议同时使用多个思维链控制参数。故按量走**单参数**：默认档 `high` 只发 `thinking: {type:'enabled'}`（不依赖服务端默认值），`low`/`medium` 只发 `reasoning_effort`，`off` 才发 `thinking: {type:'disabled'}`。不复用 Token Plan 的 `requestBody` 分支（它会折叠 low/medium、允许 disabled、并带套餐输出封顶）。
+
 Agnes 原入口已使用普通网关。云知声只保留 U Plan 入口（按量入口已移除，普通与 U Plan 的[密钥类型仍相互独立](https://maas.unisound.com/docs/token-plan/quickstart)，U Plan 入口不读取按量额度）。商汤普通 SenseCore 的鉴权与协议不同，现有商汤 Token Plan 不做隐式回退。
 
 ### 控制台额度与限速提醒

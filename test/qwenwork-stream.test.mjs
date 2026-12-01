@@ -111,3 +111,43 @@ test('千问办公流取消会释放上游读取器', async () => {
   assert.equal(cancelled, true)
   assert.equal(upstream.locked, false)
 })
+
+// 真实事故回归：上游以 `stop`/`length`/`function_call` 收尾但工具参数完整时，
+// 旧实现只认 `finish_reason === 'tool_calls'`，把整轮判成「损坏的工具参数」
+// （宿主侧显示为 PI_AI_ERROR）。pi-ai 的 `mapStopReason` 本身把
+// `tool_calls` 与 `function_call` 都映射成 `toolUse`，这里沿用同一词表，
+// 并在产出工具时把收尾原因归一成 `tool_calls`。
+test('千问办公流：工具参数完整时按收尾原因宽容处理，并归一成 tool_calls', async () => {
+  const tool = (index, args, id, name) => ({ index, ...(id ? { id, type: 'function' } : {}),
+    function: { ...(name ? { name } : {}), arguments: args } })
+  const run = async frames => dataOf(await normalizeQwenWorkStream(sse(
+    frames.join('') + frame('[DONE]'),
+  )).text())
+
+  for (const reason of ['stop', 'length', 'function_call', 'tool_calls']) {
+    const out = await run([frame(chunk({ tool_calls: [tool(0, '{"a":1}', 'call_a', 'lookup')] }, reason))])
+    assert.equal(out.some(packet => packet?.error), false, `finish_reason=${reason} 不应报错`)
+    assert.deepEqual(out[0].choices[0].delta.tool_calls.map(call => [call.id, JSON.parse(call.function.arguments)]),
+      [['call_a', { a: 1 }]], `finish_reason=${reason} 应保留工具`)
+    assert.equal(out[0].choices[0].finish_reason, 'tool_calls', '产出工具后收尾原因要归一')
+  }
+
+  // 分片参数 + stop 收尾：同样保留（旧实现会拒）。
+  const split = await run([
+    frame(chunk({ tool_calls: [tool(0, '{"a":', 'call_a', 'lookup')] })),
+    frame(chunk({ tool_calls: [tool(0, '1}')] }, 'stop')),
+  ])
+  assert.equal(split.some(packet => packet?.error), false)
+  assert.deepEqual(split[0].choices[0].delta.tool_calls.map(call => JSON.parse(call.function.arguments)), [{ a: 1 }])
+
+  // 明确以工具调用收尾但参数残缺/缺 id：仍然必须拒（不能把坏调用放出去）。
+  for (const frames of [
+    [frame(chunk({ tool_calls: [tool(0, '{"a":', 'call_a', 'lookup')] }, 'tool_calls'))],
+    [frame(chunk({ tool_calls: [tool(0, '{"a":1}')] }, 'tool_calls'))],
+    [frame(chunk({ tool_calls: [tool(0, '{"a":1}', 'call_a')] }, 'function_call'))],
+  ]) {
+    const out = await run(frames)
+    assert.equal(out.length, 1)
+    assert.match(out[0].error.message, /工具未执行/)
+  }
+})

@@ -2,6 +2,17 @@ function buddyRemaining(window) {
   return window.used !== null ? Math.min(1, Math.max(0, 1 - window.used / 100)) : null
 }
 
+// 模型负载（上游 `POST /v2/chat/busy` 的 `busy_level`）→ 徽标文案与色调。
+// 与 dsh-connect-workbuddy 的 `busy-icon.tsx` 同词表：绿→黄→橙→红→灰。
+// `unknown` 不挂徽标：上游答了但读不懂，给不出可行动的信息。
+const BUDDY_BUSY_TAGS = Object.freeze({
+  idle: ['空闲', 'success'],
+  normal: ['正常', 'info'],
+  busy: ['轻微拥堵', 'warn'],
+  congested: ['极度拥堵', 'warn'],
+  unavailable: ['不可用', 'warn'],
+})
+
 function workbuddyPoolSummary(accounts) {
   const pool = summarizePoolCredits(
     (accounts ?? []).filter(account => account?.signedIn)
@@ -91,6 +102,8 @@ export const workbuddy = {
             account.plan && [account.plan, 'info'],
             account.enabled === false && ['已停用'],
             !account.signedIn && ['待登录', 'warn'],
+            // 免费额度用尽：已自动转付费，不是「不可用」。与「读取失败」分开表达。
+            account.freeTierExhausted && ['免费额度已用尽 · 已转付费', 'info'],
             // 「读取失败」与数值位的「—」是同一件事：没有读数。不要在同一行里
             // 一边写「额度读取失败」一边把数值位写成「额度待更新」（自相矛盾）。
             (account.error || state.workbuddyStale) && [account.windows.length ? '上次额度' : '读取失败', 'warn'],
@@ -139,8 +152,15 @@ export const workbuddy = {
       rows: models.map(model => ({
         ...model, key: modelKey('workbuddy', model.id),
         toggle: ['workbuddySetModelEnabled', model.id, !model.enabled],
-         defaults: baseModelSummary(model),
-        tags: [model.rate ? [model.rate.label, model.rate.tone] : model.free && ['免费', 'success']],
+        defaults: baseModelSummary(model),
+        // 免费档是**这一行此刻的价格**，不是并列的第二个模型：免费额度用尽后
+        // 自动按付费价继续，并在账号行提示（见 accounts() 的 freeTierExhausted）。
+        tags: [
+          model.rate ? [model.rate.label, model.rate.tone]
+            : model.free ? ['免费额度', 'success', '免费额度用尽后自动按付费价继续，并会提醒。'] : undefined,
+          // 模型负载：只读探针的实时值，不落盘。`unknown` 与缺席都不挂。
+          BUDDY_BUSY_TAGS[model.busyLevel],
+        ],
         editor: { kind: 'numeric', call: ['workbuddySetModelParams', model.id] },
       })),
     }] }

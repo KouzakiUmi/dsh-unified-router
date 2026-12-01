@@ -2,6 +2,18 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.20（2026-12-01）
+
+- **百炼 API Key 无法保存（真实事故）**：`apikey.setKey` 先写凭据、再拉目录/发布适配器；发布环节抛错会让整个调用失败，于是**凭据已落盘却报「操作失败」**，用户反复重填也无效。现在「已保存」与「已发布」分开：凭据写成功即返回 `{hasApiKey, published}`，发布失败只记警告并回 `published: false`。
+- **三个按量 API 渠道（StepFun / 千帆 / 百炼）拉不到模型**：目录端点普遍只回 id，缺上下文/输出是常态。新增 `lib/pi-ai-catalog.js`（宿主 `@earendil-works/pi-ai` 的 38 条原厂规格，由 `scripts/gen-pi-ai-catalog.cjs` 从 asar 生成）按「只补上游缺的字段、不跨 provider 逐字段取最大」核对。同时修掉三处解析缺陷：千帆 `type` 是可选字段（旧写法把省略该字段的在线对话模型整条丢掉）、千帆 `endpoints` 形态不定（旧 `includes` 子串匹配既漏判也误收）、百炼分页字段回字符串时 `page + 1` 得 `"11"`（永远翻不到第 2 页）。
+- **千帆 ERNIE Flash 思考方言**：官方口径（2026-12-01 直读官方 HTML）为三档 `low/medium/high`、默认 `high`、默认开启思考，且不建议同时使用多个思维链控制参数。按量渠道改为**单参数**：默认档只发 `thinking:{type:'enabled'}`（不依赖服务端默认值），`low`/`medium` 只发 `reasoning_effort`，`off` 才发 `disabled`。
+- **WorkBuddy 免费档不是第二个模型**：免费是**该行此刻的价格**（上游 `credits` 为 `x0.00` / 促销 `discountedCredits`），不是并列的 `*-free` id —— 兜底表里的 `hy4flash-free` 已删（dsh-connect-workbuddy 5.35.1 同结论）。免费额度用尽后自动按付费价继续并提示，账号行显示「免费额度已用尽 · 已转付费」。
+- **WorkBuddy 模型负载**：目录刷新后顺带问一次上游 `POST /v2/chat/busy`，把 `idle`/`normal`/`busy`/`congested`/`unavailable` 贴到设置页模型行。**只存内存、不落盘**（目录是跨重启的事实，负载是那一分钟的事实）；探针失败静默（国际网关实测 404），目录照常发布。选择器徽标槽只放倍率/免费，负载不进。
+- **千问办公「PI-AI Error 返回了错误的工具参数」（真实事故）**：流规范化只在 `finish_reason === 'tool_calls'` 时导出工具，上游以 `stop`/`length` 收尾（千问办公实测会）就把整轮判成损坏。现在收尾词表与 pi-ai 的 `mapStopReason` 对齐（`tool_calls` 与 `function_call` 都算），参数完整时无论上游给什么都导出并把收尾改写成 `tool_calls`；明确以工具收尾但参数残缺仍必须拒。
+- **生图工具合并为一个 `image_generate`**：原先 Agnes / 百炼 / 商汤各注册一个工具（`agnes_image_generate` / `bailian_image_generate` / `sensenova_image_generate`），工具数随渠道线性增长。新增 `lib/image-registry.js` 作为渠道侧图像能力注册表，渠道只声明**数据**（模型 / 尺寸档 / 比例档 / 请求构造），宿主注册唯一工具，`model` 参数形如 `provider/model` 并按当前可用渠道现算。**两个开关同时成立才出图**：全局「图像生成」+ 单渠道「渠道模型开关」。
+- **图片卸载（IMAGE_OFFLOAD_REQUIRED）透传审计**：核对宿主 `@deepseek-ai/dsh-compaction-image-offload` 契约，确认本仓库各包装层均原样透传 `failure.offloadImages`（全树无 `new LlmError(` 重建点），并补 4 条回归锁死该契约。详见 [IMAGE-OFFLOAD-REQUIRED.md](IMAGE-OFFLOAD-REQUIRED.md)。
+- 回归：新增 `test/image-generate-unified.test.mjs`（5 条）、`test/image-offload-passthrough.test.mjs`（4 条），扩充 `test/apikey-channel.test.mjs`、`test/apikey-providers.test.mjs`、`test/qwenwork-stream.test.mjs`、`test/workbuddy.test.mjs`、`test/agnes-image-tool.test.mjs`。
+
 ## 0.8.19（2026-11-30）
 
 - **Agent 渠道风险提示升级为警示红**：所有 Agent 渠道的「模型提供方」开关统一改为红色警示块（`--eac-danger` 文字 + 淡红底 + 左侧红条），文案改为「通过第三方客户端调用，极有可能触发平台风控、限制调用或封号，使用后果自负。」AStudio 与 Loomy 依赖网页会话和模拟客户端形态，风险最高；风险提示只有一条全局文案，不按渠道分级，API 组仍不显示该提示。
