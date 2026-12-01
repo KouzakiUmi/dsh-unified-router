@@ -2,6 +2,13 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.26（2026-12-02）
+
+- **StepFun API 按量模型列表参数不对（真实事故，两个缺陷）**：2026-12-02 用真实 Key 拉 `/v1/models`（39 条）逐条核对，发现：
+  - **chat 判据用的是词元黑名单，而非上游权威字段**。上游每条带 `model_type`（`大语言模型` / `语音合成` / `语音识别` / `实时语音`）与 `supported_protocols`。旧实现的黑名单误伤 `step-gui`（`大语言模型` + `supported_protocols:["chat","messages","responses"]`，被 `gui` 词元挡掉），也漏判无 `model_type` 的 `dr-search-api` / `search-image`。现在**上游字段最先判**：`model_type` 非「大语言模型」→ 排除；`supported_protocols` 明确列出时必须含 `chat`；两者都缺时才退回本地清单与词元表。
+  - **完全忽略上游规格字段**。上游逐条给 `max_input_tokens` / `max_output_tokens` / `enable_reason` / `reasoning_effort_support_list` / `enable_vision_input`，旧实现只用本地策展表，于是表外模型（如 `step-1o-turbo-vision` 实测 32K 上下文 + 支持图片）ctx/out 记 0、图片能力丢失。现在**上游字段优先**，缺字段才回落策展表（不记 0）。
+- 回归：新增 `test/stepfun-catalog-params.test.mjs`（6 条，含真拉字段断言）；`test/apikey-providers.test.mjs` 的 `step-3.5-flash-2603` 档位断言按上游真值更新为三档。
+
 ## 0.8.25（2026-12-02）
 
 - **千帆 API 模型列表参数不对（真实事故，两个缺陷）**：2026-12-02 用真实 Key 拉 `/v2/models`（27 条）逐条核对，发现：

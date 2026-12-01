@@ -19,7 +19,9 @@ test('普通 API 目录与 Plan 密钥隔离，按各家合同解析', () => {
   assert.equal(step.catalog.request('fixture').url, 'https://api.stepfun.com/v1/models')
   assert.equal(step.chatPath, '/v1/chat/completions')
   const [flash] = step.catalog.parse({ data: [{ id: 'step-3.5-flash-2603' }, { id: 'step-router-v1' }, { id: 'stepaudio-fixture' }] })
-  assert.deepEqual(flash.efforts, ['low', 'high'])
+  // 上游真拉（2026-12-02）该 id 声明 reasoning_effort_support_list 为 low/medium/high；
+  // 无上游字段时回落到策展表的 STEPFUN_EFFORTS（同为三档）。
+  assert.deepEqual(flash.efforts, ['low', 'medium', 'high'])
   assert.equal(step.catalog.parse({ data: [{ id: 'step-router-v1' }] }).length, 0)
   assert.equal(qianfan.catalog.request('fixture').url, 'https://qianfan.baidubce.com/v2/models')
   const [ernie] = qianfan.catalog.parse({ data: [
