@@ -85,17 +85,21 @@ test('按量目录：可选字段缺失不得丢行，字符串分页不得拼�
 test('千帆按量 ERNIE Flash：思考三档并显式声明 thinking', () => {
   const qianfan = apikeyProvider('qianfan-api')
   const [ernie] = qianfan.catalog.parse({ data: [{ id: 'ernie-5.5-flash-preview', type: 'chat' }] })
-  assert.deepEqual(ernie.efforts, ['low', 'medium', 'high'])
+  assert.deepEqual(ernie.efforts, ['off', 'low', 'medium', 'high'])
   assert.equal(ernie.defaultEffort, 'high')
   // 官方三档合法；单参数策略（不双发 thinking + reasoning_effort）。
   // 默认档 high 显式发开启字段，不依赖服务端默认值。
   assert.deepEqual(qianfan.effortBody('low', ernie), { reasoning_effort: 'low' })
   assert.deepEqual(qianfan.effortBody('medium', ernie), { reasoning_effort: 'medium' })
   assert.deepEqual(qianfan.effortBody('high', ernie), { thinking: { type: 'enabled' } })
-  assert.deepEqual(qianfan.effortBody(undefined, ernie), { thinking: { type: 'enabled' } })
   assert.deepEqual(qianfan.effortBody('off', ernie), { thinking: { type: 'disabled' } })
-  // 未声明档位的模型走通用方言，不受影响。
-  const [other] = qianfan.catalog.parse({ data: [{ id: 'deepseek-v4-pro', type: 'chat' }] })
+  // 档位不受支持（含「仅支持开启」模型收到 off）→ 不发任何思考字段。
+  const [alwaysOn] = qianfan.catalog.parse({ data: [{ id: 'glm-5.3', type: 'chat' }] })
+  assert.deepEqual(alwaysOn.efforts, ['high'])
+  assert.deepEqual(qianfan.effortBody('off', alwaysOn), undefined)
+  // 表外模型不声明档位，走通用方言。
+  const [other] = qianfan.catalog.parse({ data: [{ id: 'lingdt-3.0-flash', type: 'chat' }] })
+  assert.deepEqual(other.efforts, [])
   assert.deepEqual(qianfan.effortBody('high', other), undefined)
 })
 

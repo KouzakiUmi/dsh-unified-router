@@ -2,6 +2,12 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.23（2026-12-02）
+
+- **模型行的输出上限在自管 / API Key 渠道被静默丢弃**：`modelWire` / `modelView` 只认 `maxTokens`，而这两类渠道的 `modelTokenBudget()` 产出的是 `maxOutputLength` —— 字段名不一致导致输出上限**不报错地消失**，设置页看不到这一项。现在契约层两个字段名都接受（`maxTokens` 优先，回退 `maxOutputLength`）。
+- **三个按量渠道的思考档位为空**：目录解析都没声明 `efforts`，设置页因此没有思考档位可选。现在千帆按量按官方《深度思考》支持清单逐条声明（`QIANFAN_API_EFFORTS`）：ERNIE Flash 含 off + 三档、ernie-light-dt-1.0 四档、deepseek 系列 high/max、glm-5.3 / 5.3-flash 仅开；表外模型保持无档位（不猜）。StepFun 按量沿用自家规格表；百炼按量官方未给逐模型档位表，保持不声明。
+- 回归：`test/apikey-providers.test.mjs` 的 ERNIE 用例改为覆盖 off / 三档 / 「仅支持开启」模型收到 off 不发字段 / 表外模型无档位。
+
 ## 0.8.22（2026-12-02）
 
 - **百炼 API Key 无法保存（真实事故，0.8.20 未修净）**：根因不在凭据写入，而在**宿主把所有异常压成「操作失败。」** —— 百炼按量要求「工作空间 ID:API Key」形态，`bailianWorkspaceConnection()` 抛出的可行动提示被通用 catch 吞掉，用户只看到「操作失败。」，反复重填同一个格式错误的值，永远保存不上（本机快照实测 `bailian-api` 的 `hasApiKey` 为 `false`）。现在宿主按**白名单前缀**透出本插件自己的输入校验文案（不含凭据、不含上游响应），其余错误仍走通用文案。
