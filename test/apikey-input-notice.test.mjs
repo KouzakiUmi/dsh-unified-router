@@ -52,18 +52,24 @@ test('宿主透出本插件自己的输入校验文案，但仍吞掉其它错�
   // 白名单前缀必须存在，且按前缀匹配而不是原样透传 error.message。
   assert.match(hostSource, /SAFE_INPUT_NOTICE_PREFIXES/)
   assert.match(hostSource, /safeInputNotice\(error\)/)
-  assert.match(hostSource, /请输入百炼北京工作空间 ID/)
+  assert.match(hostSource, /请输入百炼 API Key/)
   // 兜底仍是通用文案：不得直接把 error.message 塞进响应。
   assert.match(hostSource, /message\.length > 200\) return '操作失败。'/)
   assert.match(hostSource, /return SAFE_INPUT_NOTICE_PREFIXES\.some\(prefix => message\.startsWith\(prefix\)\) \? message : '操作失败。'/)
 })
 
-test('百炼按量：非 `工作空间 ID:API Key` 形态被拒且文案可行动', () => {
+test('百炼按量：裸 Key 与工作空间形态都接受，坏形态给可行动提示', () => {
   const spec = apikeyProvider('bailian-api')
-  // 裸 Key 走 resolveConnection 会抛我们自己的提示（不是上游错误）。
-  assert.throws(() => spec.resolveConnection('sk-FAKEKEY123'), /请输入百炼北京工作空间 ID/)
-  // 合规形态通过。
-  const connection = spec.resolveConnection('llm-abc:sk-FAKEKEY123')
-  assert.equal(connection.apiKey, 'sk-FAKEKEY123')
-  assert.match(connection.endpoint, /^https:\/\/llm-abc\.cn-beijing\.maas\.aliyuncs\.com$/)
+  // 裸 Key → 官方 DashScope 共享域名（按量付费的合法入口，接受任意工作空间的 Key）。
+  const bare = spec.resolveConnection('sk-FAKEKEY123')
+  assert.equal(bare.endpoint, 'https://dashscope.aliyuncs.com')
+  assert.equal(bare.apiKey, 'sk-FAKEKEY123')
+  // `工作空间 ID:API Key` → 业务空间专属域名。
+  const scoped = spec.resolveConnection('llm-abc:sk-FAKEKEY123')
+  assert.equal(scoped.apiKey, 'sk-FAKEKEY123')
+  assert.match(scoped.endpoint, /^https:\/\/llm-abc\.cn-beijing\.maas\.aliyuncs\.com$/)
+  // 坏形态被拒且文案可行动（不是上游原文、不含 Key）。
+  for (const bad of ['sk-aaaa bbbb', 'https://x:sk-y', '']) {
+    assert.throws(() => spec.resolveConnection(bad), /请输入百炼 API Key/)
+  }
 })

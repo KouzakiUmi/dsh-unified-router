@@ -2,6 +2,11 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.24（2026-12-02）
+
+- **百炼 API · 按量无法保存 API Key（真实事故，真正的根因）**：官方[《Base URL 总览》](https://help.aliyun.com/zh/model-studio/base-url)明确按量付费有 DashScope 共享域名（`dashscope.aliyuncs.com`，接受**任意工作空间**的 API Key）与业务空间专属域名（`<workspace-id>.cn-beijing.maas.aliyuncs.com`）两种。旧实现**只**接受 `工作空间 ID:API Key` 形态，于是最常见的裸 `sk-…` Key 被本地校验直接挡掉；校验提示又被宿主通用 catch 吞成「操作失败。」，用户反复重填同一个格式也永远存不上。现在 `bailianWorkspaceConnection()` 两种形态都接受：裸 `sk-…` → DashScope 共享域名，`llm-…:sk-…` / `ws-…:sk-…` → 业务空间专属域名；错误文案改为「请输入百炼 API Key（形如 sk-…）」，并同步进宿主白名单。
+- 回归：`test/apikey-input-notice.test.mjs` 改为覆盖「裸 Key / 工作空间形态都接受 + 坏形态给可行动提示」。
+
 ## 0.8.23（2026-12-02）
 
 - **模型行的输出上限在自管 / API Key 渠道被静默丢弃**：`modelWire` / `modelView` 只认 `maxTokens`，而这两类渠道的 `modelTokenBudget()` 产出的是 `maxOutputLength` —— 字段名不一致导致输出上限**不报错地消失**，设置页看不到这一项。现在契约层两个字段名都接受（`maxTokens` 优先，回退 `maxOutputLength`）。
