@@ -1,20 +1,25 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildQuotaData, modelSelectionFromEvents, registerGoQuota } from '../lib/go-quota.js'
+import { buildQuotaData, goQuotaView, modelSelectionFromEvents, registerGoQuota } from '../lib/go-quota.js'
 
 const doc = entries => ({ version: 1, entries: Object.fromEntries(Object.entries(entries).map(([key, value]) => [key, { value, at: 1000, stale: false }])) })
 
 test('Step Plan 摘要显示百分比，详情显示完整 Credit 数字', () => {
   const data = buildQuotaData(doc({ 'stepfun/apikey.snapshot': { quota: { status: 'ready', plan: 'Token-Pro', windows: [{ id: 'monthly-credits', used: 2000000000, limit: 8000000000, remaining: 6000000000 }] } } }), { provider: 'stepfun', model: 'step-5' })
   assert.equal(data.summary, '75%')
-  assert.match(data.details[0][1], /6,000,000,000.*8,000,000,000.*75%/)
+  assert.equal(data.plan, 'Token-Pro')
+  assert.deepEqual(data.details, [
+    ['月度 Credit · 剩余', '6,000,000,000 Credit'],
+    ['月度 Credit · 总额', '8,000,000,000 Credit'],
+    ['月度 Credit · 比例', '75%'],
+  ])
 })
 
 test('WorkBuddy Token 窗口不冒充积分', () => {
   const data = buildQuotaData(doc({ 'workbuddy/workbuddy.snapshot': { accounts: [{ id: 'a', name: '甲', signedIn: true, windows: [{ name: '免费额度（token 窗口）', used: 100, limit: 100, balance: 0, unit: '', estimate: true }] }] } }), { provider: 'workbuddy', model: 'm' })
   assert.equal(data.summary, '0%')
   assert.doesNotMatch(data.details[0][1], /积分/)
-  assert.match(data.details[0][1], /估算/)
+  assert.ok(data.details.some(([label, value]) => label.endsWith('来源') && value === '估算'))
 })
 
 test('WorkBuddy 多账号汇总真实积分', () => {
@@ -50,6 +55,14 @@ test('账号池按昵称匹配余额并汇总', () => {
   }), { provider: 'trae', model: 'm' })
   assert.equal(data.summary, '300 积分')
   assert.equal(data.accounts.length, 2)
+})
+
+test('Go 面板布局：套餐名作 caption，详情分行，无空列表卡片', () => {
+  const view = goQuotaView()
+  const metric = view.children.find(node => node.type === 'metric')
+  assert.deepEqual(metric.caption, { $: 'data.plan' })
+  assert.equal(view.children.some(node => node.type === 'callout' || node.type === 'list'), false)
+  assert.ok(view.children.some(node => node.type === 'keyValue'))
 })
 
 test('模型选择从会话事件还原，pending 优先于 lastUsed', () => {
