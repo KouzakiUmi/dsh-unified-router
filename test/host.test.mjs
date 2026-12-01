@@ -200,9 +200,10 @@ test('额度账号 RPC 仅返回命中的会话和模型，不写入设置快照
     assert.equal((await f.call('quota.account', route)).result.error.code, 'unified-router/forbidden')
   } finally { f.dispose(); await rm(dir, { recursive: true, force: true, maxRetries: 3 }) }
 })
-test('安装清单仅提供 Web 设置客户端，没有原生胶囊或面板贡献', async () => {
+test('安装清单同时提供 Web 设置客户端与 DSH Go 原生额度面板', async () => {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.dshGo, undefined); assert.equal(pkg.main, 'lib/web-host.js')
+  assert.equal(pkg.dshGo.v, 1); assert.equal(pkg.main, 'lib/web-host.js')
+  assert.deepEqual(pkg.dshGo.contributes.panels.map(panel => panel.id), ['quota'])
   assert.equal(pkg.exports['./client'], './lib/client.js'); assert.equal(pkg.dsh.client.platform, 'web')
   // Raccoon 家族在**模型层**是两个 provider（免费面 / 订阅面），宿主仍按两个 id
   // 做 provider.status 与模型 RPC；账号只有一个池（`raccoon`），卡片也只有一张。
