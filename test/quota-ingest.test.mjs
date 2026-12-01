@@ -23,7 +23,8 @@ test('账号池渠道：一张卡一个渠道，balance.total 变成 amount 元�
   const [quota] = payload.quotas
   assert.equal(quota.type, 'amount')
   assert.equal(quota.role, 'balance')
-  assert.equal(quota.label, '账号一')
+  assert.equal(quota.label, '余额')
+  assert.equal(quota.poolLabel, '账号一')
   assert.equal(quota.amount.value, 2196.998)
   assert.equal(quota.amount.unitKind, 'credit')
   assert.match(quota.id, /^unified-router:trae:[0-9a-z]+$/)
@@ -203,6 +204,55 @@ test('按接收端分别限制 16 个窗口和 40 个其他元素，截断标 pa
   assert.equal(trae.quotas.length, 40)
   assert.equal(trae.coverage, 'partial')
   assert.equal(trae.receivedAt, NOW, '被截断项的数据时间不影响已推送结果')
+})
+
+test('API Key 窗口使用可读名称，不重复渠道前缀', () => {
+  const payload = card({
+    'stepfun/apikey.snapshot': { value: { quota: { status: 'ready', updatedAt: NOW, windows: [
+      { id: 'monthly-credits', used: 1, limit: 10, remaining: 9 },
+    ] } } },
+  }, 'unified-router-stepfun')
+  assert.equal(payload.quotas[0].label, '月度 Credit')
+  assert.equal(payload.quotas[0].poolLabel, 'Step Plan')
+})
+
+test('云知声赠送额度是次要金额，不作为可耗尽窗口', () => {
+  const payload = card({
+    'unisound/apikey.snapshot': { value: { quota: { status: 'ready', updatedAt: NOW, windows: [
+      { id: 'window-points', used: 0, limit: 100, remaining: 100 },
+      { id: 'weekly-points', used: 10, limit: 100, remaining: 90 },
+    ], gifts: [
+      { modelId: 'u2-radimed', used: 10, limit: 10, remaining: 0, unit: 'TOKEN' },
+    ] } } },
+  }, 'unified-router-unisound')
+  assert.deepEqual(payload.quotas.filter(row => row.type === 'window').map(row => row.label), ['5 小时积分', '周积分'])
+  const gift = payload.quotas.find(row => row.type === 'amount')
+  assert.equal(gift.role, 'bonus')
+  assert.equal(gift.label, 'u2-radimed 赠送')
+  assert.equal(gift.amount.value, 0)
+  assert.equal(gift.amount.unit, 'Token')
+  assert.equal(gift.status, undefined)
+})
+
+test('账号与窗口标签只保留本地名称，池标题不重复账号', () => {
+  const payload = card({
+    'workbuddy/workbuddy.snapshot': { value: { accounts: [{ id: 'w1', name: '主号', windows: [
+      { name: 'Total credits', used: 10, limit: 100, unit: 'credits' },
+    ] }] } },
+  }, 'unified-router-workbuddy')
+  assert.equal(payload.quotas[0].poolLabel, '主号')
+  assert.equal(payload.quotas[0].label, 'Total credits')
+})
+
+test('商汤赠送积分是 bonus，不进入主余额', () => {
+  const payload = card({
+    'sensenova-token-plan/plan.snapshot': { value: { quota: { status: 'ready', updatedAt: NOW, pools: [
+      { name: '通用池', window5h: { limit: 100, remaining: 50 }, grantBalance: 0 },
+    ] } } },
+  }, 'unified-router-sensenova-token-plan')
+  const bonus = payload.quotas.find(row => row.type === 'amount')
+  assert.equal(bonus.role, 'bonus')
+  assert.equal(bonus.label, '赠送')
 })
 
 test('receivedAt 取保留项里最旧的数据时间（新快照不能把旧数据洗成 fresh）', () => {
