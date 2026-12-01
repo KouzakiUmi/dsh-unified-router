@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildQuotaData } from '../lib/go-quota.js'
+import { buildQuotaData, modelSelectionFromEvents, registerGoQuota } from '../lib/go-quota.js'
 
 const doc = entries => ({ version: 1, entries: Object.fromEntries(Object.entries(entries).map(([key, value]) => [key, { value, at: 1000, stale: false }])) })
 
@@ -50,6 +50,47 @@ test('账号池按昵称匹配余额并汇总', () => {
   }), { provider: 'trae', model: 'm' })
   assert.equal(data.summary, '300 积分')
   assert.equal(data.accounts.length, 2)
+})
+
+test('模型选择从会话事件还原，pending 优先于 lastUsed', () => {
+  const events = [
+    { type: 'request/header', data: { header: { config: { provider: 'stepfun', model: 'step-5' } } } },
+    { type: 'model/selection', data: { provider: 'workbuddy', model: 'hy4flash' } },
+  ]
+  assert.deepEqual(modelSelectionFromEvents(events), { provider: 'workbuddy', model: 'hy4flash' })
+  assert.deepEqual(modelSelectionFromEvents([...events, { type: 'request/header', data: { header: { config: { provider: 'workbuddy', model: 'hy4flash' } } } }]), { provider: 'workbuddy', model: 'hy4flash' })
+})
+
+test('Go 面板跟随会话模型切换事件', () => {
+  let events = [{ type: 'model/selection', data: { provider: 'stepfun', model: 'step-5' } }]
+  let panel, sessionEvent, cleanup
+  const session = { id: 's1', snapshotEvents: () => events }
+  const ctx = {
+    inject(_names, callback) { callback({ dshGo: { panel(_id, value) { panel = value } }, effect(fn) { cleanup = fn } }) },
+    get(name) { return name === 'sessions' ? { get: id => id === 's1' ? session : null } : undefined },
+    on(name, callback) { if (name === 'session/event') sessionEvent = callback },
+  }
+  registerGoQuota(ctx)
+  const emitted = []
+  const stop = panel.data({ sessionId: 's1' }, data => emitted.push(data))
+  assert.equal(emitted.at(-1).providerLabel, 'Step Plan')
+  events = [{ type: 'request/header', data: { header: { config: { provider: 'workbuddy', model: 'hy4flash' } } } }]
+  sessionEvent(session, events[0])
+  assert.equal(emitted.at(-1).providerLabel, 'WorkBuddy')
+  stop(); cleanup()
+})
+
+test('全部渠道概览不截掉 Step Plan', () => {
+  const entries = {
+    'trae/account.list': { accounts: [{ id: 't', nickname: 'T' }] },
+    'trae/credits.balances': { accounts: [{ accountId: 't', total: 1 }] },
+    'workbuddy/workbuddy.snapshot': { accounts: [{ id: 'w', name: 'W', signedIn: true, windows: [{ name: 'Total credits', used: 1, limit: 10, unit: 'credits' }] }] },
+    'loomy/managed.snapshot': { accounts: [{ id: 'l', name: 'L', signedIn: true, balance: 1, unit: '积分' }] },
+    'sensenova-token-plan/plan.snapshot': { quota: { status: 'ready', pools: [{ name: 'P', window5h: { limit: 10, remaining: 5 } }] } },
+  }
+  for (const id of ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun']) entries[`${id}/apikey.snapshot`] = { quota: { status: 'ready', windows: [{ id: 'monthly-percent', used: 10, limit: 100, remaining: 90 }] } }
+  const data = buildQuotaData(doc(entries), { provider: 'other', model: 'm' })
+  assert.ok(data.details.some(([label]) => label === 'Step Plan'))
 })
 
 test('非 Unified Router 模型显示全部渠道摘要', () => {
