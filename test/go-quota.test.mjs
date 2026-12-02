@@ -29,6 +29,7 @@ test('WorkBuddy 多账号汇总真实积分', () => {
   ] } }), { provider: 'workbuddy', model: 'm' })
   assert.equal(data.summary, '1,800 积分')
   assert.equal(data.accounts.length, 2)
+  assert.deepEqual(data.details, [['甲', '800 积分'], ['乙', '1,000 积分']])
 })
 
 test('Loomy 显示总积分而不是赠送比例', () => {
@@ -55,6 +56,54 @@ test('账号池按昵称匹配余额并汇总', () => {
   }), { provider: 'trae', model: 'm' })
   assert.equal(data.summary, '300 积分')
   assert.equal(data.accounts.length, 2)
+  assert.deepEqual(data.details, [['甲', '100 积分'], ['乙', '200 积分']])
+})
+
+test('单账号额度包只显示分项，不重复顶部总积分', () => {
+  const data = buildQuotaData(doc({
+    'trae/account.list': { accounts: [{ id: 'a', nickname: '甲' }] },
+    'trae/credits.balances': { accounts: [{ accountId: 'a', total: 300, packages: [
+      { name: '签到奖励', remaining: 100 }, { name: '每月赠送', remaining: 200 },
+    ] }] },
+  }), { provider: 'trae', model: 'm' })
+  assert.equal(data.summary, '300 积分')
+  assert.deepEqual(data.details, [['签到奖励', '100'], ['每月赠送', '200']])
+})
+
+test('WorkBuddy 单账号不重复顶部剩余积分', () => {
+  const data = buildQuotaData(doc({ 'workbuddy/workbuddy.snapshot': { accounts: [{ id: 'a', name: '甲', signedIn: true, windows: [
+    { name: 'Total credits', amount: 200, limit: 1000, unit: 'credits', resetsAt: '2027-01-01T00:00:00Z' },
+  ] }] } }), { provider: 'workbuddy', model: 'm' })
+  assert.equal(data.summary, '800 积分')
+  assert.deepEqual(data.details, [['总额积分', '1,000'], ['重置', '2027/01/01 08:00']])
+})
+
+test('CodeArts 多账号只显示账号余额，不混入首号窗口', () => {
+  const data = buildQuotaData(doc({ 'codearts/managed.snapshot': { accounts: [
+    { id: 'a', name: '甲', signedIn: true, balance: 100, unit: '积分', windows: [{ name: '总积分包', balance: 100, limit: 100, unit: '积分' }] },
+    { id: 'b', name: '乙', signedIn: true, balance: 200, unit: '积分', windows: [{ name: '总积分包', balance: 200, limit: 200, unit: '积分' }] },
+  ] } }), { provider: 'codearts', model: 'paid' })
+  assert.equal(data.summary, '300 积分')
+  assert.deepEqual(data.details, [['甲', '100 积分'], ['乙', '200 积分']])
+})
+
+test('云知声多窗口标签可读且不重复单位', () => {
+  const data = buildQuotaData(doc({ 'unisound/apikey.snapshot': { quota: { status: 'ready', windows: [
+    { id: 'window-points', remaining: 1850, limit: 2000 },
+    { id: 'weekly-points', remaining: 9094, limit: 10000 },
+  ] } } }), { provider: 'unisound', model: 'u2' })
+  assert.deepEqual(data.details, [
+    ['5 小时 · 剩余积分', '1,850'], ['5 小时 · 总额积分', '2,000'],
+    ['周 · 剩余积分', '9,094'], ['周 · 总额积分', '10,000'],
+  ])
+})
+
+test('商汤单窗口不重复窗口名', () => {
+  const data = buildQuotaData(doc({ 'sensenova-token-plan/plan.snapshot': { quota: { status: 'ready', pools: [
+    { name: '通用池', window5h: { limit: 100, remaining: 50, resetAt: 1900000000 } },
+  ] } } }), { provider: 'sensenova-token-plan', model: 'm' })
+  assert.equal(data.summary, '50%')
+  assert.deepEqual(data.details, [['剩余积分', '50'], ['总额积分', '100'], ['重置', '2030/03/18 01:46']])
 })
 
 test('Go 面板布局：套餐名作 caption，详情分行，无空列表卡片', () => {
