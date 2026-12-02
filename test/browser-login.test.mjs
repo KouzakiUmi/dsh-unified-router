@@ -116,6 +116,28 @@ test('isConfinedRuntime：proot / 容器标记命中', () => {
   assert.equal(isConfinedRuntime({ container: 'podman' }), true)
 })
 
+test('无图形桌面时回传官方登录页，调用方可改走系统浏览器 + 手工粘贴', async () => {
+  const keys = ['DISPLAY', 'WAYLAND_DISPLAY', BROWSER_CDP_ENV]
+  const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]))
+  for (const key of keys) delete process.env[key]
+  let unavailable
+  try {
+    await assert.rejects(launchIsolatedBrowserCookieLogin({
+      url: 'https://maas.unisound.com/login',
+      matchCookies: () => null,
+      onUnavailable(url, reason) { unavailable = { url, reason } },
+      timeoutMs: 1000,
+    }), /无图形桌面/)
+    assert.equal(unavailable.url, 'https://maas.unisound.com/login')
+    assert.match(unavailable.reason, /粘贴凭据/)
+  } finally {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  }
+})
+
 test('远程 CDP：无图形桌面也能收割 Cookie', async () => {
   const cdp = await startFakeCdp()
   const previous = process.env[BROWSER_CDP_ENV]

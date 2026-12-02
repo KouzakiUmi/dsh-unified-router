@@ -63,6 +63,18 @@ test('Step Plan 快照：套餐额度用推理 Key 读，控制台登录已移�
   } finally { manager.dispose() }
 })
 
+test('无浏览器环境控制台登录返回官方登录页与手工提示', async t => {
+  const spec = apikeyProvider('unisound')
+  const { manager } = await makeManager(t, { spec, browserLogin: async options => {
+    options.onUnavailable(options.url)
+    throw new Error('no browser')
+  } })
+  try {
+    const result = await manager.call('apikey.consoleLogin', { provider: spec.id })
+    assert.deepEqual(result, { signedIn: false, manual: true, consoleLoginUrl: spec.consoleLogin.url })
+  } finally { manager.dispose() }
+})
+
 function credentialsFixture(values = new Map()) {
   const operations = []
   return {
@@ -252,7 +264,7 @@ async function tempPaths(t) {
   }
 }
 
-function makeManager(t, { spec, fetch, llm, credentials, loadLlmAdapter, modelSettings } = {}) {
+function makeManager(t, { spec, fetch, llm, credentials, loadLlmAdapter, modelSettings, browserLogin } = {}) {
   const paths = {}
   return (async () => {
     const files = await tempPaths(t)
@@ -268,6 +280,7 @@ function makeManager(t, { spec, fetch, llm, credentials, loadLlmAdapter, modelSe
         fetch: net.fetch,
         modelSettings: modelSettings ?? modelSettingsStub(),
         loadLlmAdapter: loadLlmAdapter ?? adapterLoader(builds),
+        ...(browserLogin ? { browserLogin } : {}),
       },
     )
     return { manager, creds, net, builds, files, llm: llm ?? null }

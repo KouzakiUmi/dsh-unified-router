@@ -340,6 +340,21 @@ test('云知声动作：工具开关/控制台会话粘贴/清除/浏览器登�
   } finally { store.dispose() }
 })
 
+test('云知声控制台登录无浏览器时显示官方登录页与粘贴提示', async () => {
+  const { module } = loadClient(); const host = hostFixture()
+  host.state.unisound = snapshotOf('unisound', { hasConsoleSession: false })
+  host.overrides.set('apikey.consoleLogin', async () => ({ ok: true, value: {
+    signedIn: false, manual: true, consoleLoginUrl: 'https://maas.unisound.com/login',
+  } }))
+  const store = module.createRouterStore(host.call, 'unisound')
+  try {
+    await store.load('unisound')
+    assert.equal(await store.unisoundConsoleLogin(), true)
+    assert.equal(store.getSnapshot().apikeys.unisound.consoleLoginUrl, 'https://maas.unisound.com/login')
+    assert.match(store.getSnapshot().notice, /打开登录页后粘贴 Cookie/)
+  } finally { store.dispose() }
+})
+
 test('渠道展示控制台额度和可到期的限速提醒', async () => {
   const { module, react } = loadClient(); const host = hostFixture(); let Settings
   host.state.unisound = snapshotOf('unisound', {
