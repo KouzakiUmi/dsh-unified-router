@@ -94,6 +94,46 @@ test('商汤 OAuth 回调验证 PKCE，续期令牌轮换与模型 Key 分离', 
   } finally { session.dispose() }
 })
 
+test('商汤账号密码登录免浏览器：grant 落盘、密码不落盘、空凭据拒绝', async () => {
+  const creds = credentialsFixture()
+  let loginArgs = null
+  const session = createSenseNovaConsole(() => creds, {
+    authLogin: async (account) => {
+      loginArgs = account
+      return { accessToken: 'pw-access', refreshToken: 'pw-refresh', expiresIn: 3600 }
+    },
+    fetchQuota: async (_url, init) => {
+      assert.equal(init.headers.authorization, 'Bearer pw-access')
+      return Response.json({ pools: [] })
+    },
+  })
+  try {
+    await assert.rejects(session.loginWithPassword({ username: '', password: 'x' }), /账号和密码/)
+    await assert.rejects(session.loginWithPassword({ username: 'u', password: '  ' }), /账号和密码/)
+    assert.equal(loginArgs, null, '空凭据不得触发登录')
+    const quota = await session.loginWithPassword({ username: ' 13800000000 ', password: 'secret-pw' })
+    assert.equal(quota.status, 'ready')
+    assert.deepEqual(loginArgs, { username: '13800000000', password: 'secret-pw' }, '账号 trim，密码原样')
+    const grant = JSON.parse(creds.values.get(SENSENOVA_CONSOLE_REF))
+    assert.equal(grant.accessToken, 'pw-access')
+    assert.equal(grant.refreshToken, 'pw-refresh')
+    assert.ok(grant.expiresAt > Date.now())
+    assert.doesNotMatch(JSON.stringify([...creds.values.values()]), /secret-pw/, '密码绝不落盘')
+  } finally { session.dispose() }
+})
+
+test('商汤密码登录失败不写凭据，登录中拒绝并发', async () => {
+  const creds = credentialsFixture()
+  const session = createSenseNovaConsole(() => creds, {
+    authLogin: async () => { throw new Error('账号或密码错误') },
+    fetchQuota: async () => Response.json({ pools: [] }),
+  })
+  try {
+    await assert.rejects(session.loginWithPassword({ username: 'u', password: 'bad' }), /账号或密码错误/)
+    assert.equal(creds.values.has(SENSENOVA_CONSOLE_REF), false, '失败不得落盘')
+  } finally { session.dispose() }
+})
+
 test('独立浏览器先订阅回调，阻断回调页请求后才把授权码交给宿主', async () => {
   const messages = []
   let ws
@@ -197,6 +237,31 @@ test('商汤 API Key 只写凭据服务，RPC 返回不含 Key', async () => {
     assert.equal(creds.values.get('UNIFIED_ROUTER_SENSENOVA_API_KEY'), 'sk-SECRET_NEVER_DISPLAY')
     assert.equal(creds.values.has('SENSENOVA_API_KEY'), false, '不得覆盖参考插件的 Key')
     assert.doesNotMatch(JSON.stringify(result), /SECRET_NEVER_DISPLAY/)
+  } finally {
+    manager.dispose()
+    if (originalHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = originalHome
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('商汤 plan.loginWithPassword 经管理器路由到密码登录并投影额度', async () => {
+  const originalHome = process.env.DSH_HOME
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-sensenova-pw-'))
+  process.env.DSH_HOME = scratch
+  const creds = credentialsFixture()
+  const manager = createSenseNovaManager(context(creds), {}, {
+    authLogin: async account => {
+      assert.equal(account.username, '13800000000')
+      return { accessToken: 'mgr-access', refreshToken: 'mgr-refresh', expiresIn: 3600 }
+    },
+    fetchQuota: async () => Response.json({ plan: { name: 'Token Plan' }, pools: [] }),
+  })
+  try {
+    const result = await manager.call('plan.loginWithPassword', { provider: 'sensenova-token-plan', username: '13800000000', password: 'pw' })
+    assert.equal(result.quota.status, 'ready')
+    assert.equal(JSON.parse(creds.values.get(SENSENOVA_CONSOLE_REF)).accessToken, 'mgr-access')
+    await assert.rejects(manager.call('plan.loginWithPassword', { provider: 'other', username: 'u', password: 'p' }), /渠道/)
   } finally {
     manager.dispose()
     if (originalHome === undefined) delete process.env.DSH_HOME

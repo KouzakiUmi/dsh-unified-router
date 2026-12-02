@@ -97,6 +97,9 @@ export const sensenova = {
           { label: plan?.quota?.status === 'ready' ? '重新登录' : '浏览器登录', call: ['planConsoleLogin'], primary: plan?.quota?.status !== 'ready' },
           { label: '打开控制台', href: 'https://platform.sensenova.cn/' },
         ] },
+      { id: 'console-password', name: '账号密码登录（免浏览器）', scope: 'console-actions:sensenova-token-plan',
+        meta: '手机/无桌面推荐：填控制台账号密码，令牌自动续期',
+        form: { kind: 'password', call: ['planLoginWithPassword'], disabled: signingIn } },
       ...quotaRows,
     ]
   },
@@ -120,6 +123,20 @@ function createSenseNovaActions({ getState, publish, planMutate }) {
       }).finally(() => { consoleLogin = null })
     },
     planCancelConsoleLogin() { consoleLogin?.abort() },
+    planLoginWithPassword(username, password) {
+      if (typeof username !== 'string' || !username.trim() || typeof password !== 'string' || !password.trim()) {
+        publish({ notice: '请输入商汤控制台账号和密码。' }); return Promise.resolve(false)
+      }
+      return planMutate('plan.loginWithPassword', { username: username.trim(), password }, {
+        scope: 'console-login:sensenova-token-plan',
+        progress: '正在用账号密码登录商汤控制台…', failure: '商汤控制台登录失败。',
+        message: value => value?.quota?.status === 'ready' ? '商汤控制台已连接，令牌将自动续期。' : '登录成功，额度暂未读取。',
+        result(value) {
+          const plan = getState().plan
+          if (plan) publish({ plan: { ...plan, quota: value.quota ?? null } })
+        },
+      })
+    },
     planResetModels() {
       return planMutate('plan.resetModels', {}, { message: '已恢复推荐模型。', result(value) {
         const plan = getState().plan

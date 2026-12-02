@@ -257,6 +257,20 @@ export function PlanKeyForm({ disabled, guide, onSave }) {
     guide ? h('p', { className: 'eac-params-note' }, guide) : null,
     h('div', { className: 'eac-form-actions' }, primary('保存 API Key', undefined, disabled, { type: 'submit' })))
 }
+// 控制台账号密码登录表单（免浏览器）：密码仅本次提交，不落盘；宿主换 refresh token 自动续期。
+export function PlanPasswordForm({ disabled, guide, onSave }) {
+  const [username, setUsername] = React.useState('')
+  const [password, setPassword] = React.useState('')
+  return h('form', { className: 'eac-account-form', onSubmit: async event => {
+    event.preventDefault()
+    const saved = await onSave(username, password)
+    if (saved) setPassword('')
+  } },
+    h('label', { className: 'eac-field' }, h('span', null, '控制台账号'), h('input', { className: 'eac-input', type: 'text', autoComplete: 'username', required: true, disabled, placeholder: '手机号 / 邮箱', value: username, onChange: e => setUsername(e.target.value) })),
+    h('label', { className: 'eac-field' }, h('span', null, '控制台密码'), h('input', { className: 'eac-input', type: 'password', autoComplete: 'current-password', required: true, disabled, value: password, onChange: e => setPassword(e.target.value) })),
+    h('p', { className: 'eac-params-note' }, guide || '密码仅用于本次登录、绝不保存；登录后令牌自动续期。账号若需短信/扫码验证码，请改用浏览器登录。'),
+    h('div', { className: 'eac-form-actions' }, primary('账号密码登录', undefined, disabled, { type: 'submit' })))
+}
 // 控制台会话粘贴表单：展示渠道专属字段引导，接受 Cookie / 请求头 / cURL / JSON / 阿里云 AccessKey。
 export function ConsoleCookieForm({ disabled, hint, guide, onSave }) {
   const [cookie, setCookie] = React.useState('')
