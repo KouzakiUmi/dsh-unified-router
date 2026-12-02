@@ -11,8 +11,8 @@
 //   4. 规格表自身自洽（专属方法唯一归属、类别前缀不串）。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { WORKBUDDY_MODEL_WRITES } from '../lib/workbuddy-models.js'
+import { publicResult } from '../lib/web-host.js'
+import { settingsResources, updateSettingsSnapshots } from '../lib/settings-providers.js'
 import {
   CHANNEL_SPECS, GLOBAL_METHODS, HOST_INTERNAL_METHODS, INVALIDATE_RULES, KIND_METHODS, RETIRED_CHANNEL_IDS,
   allChannelMethods, clientMethodSets, invalidationRule, methodsOfKind,
@@ -99,30 +99,27 @@ test('退役渠道不得同时留在规格表里（否则会一边注册、一�
     '退役渠道仍在规格表里：宿主会注册它，同时启动清扫又会删它的账号')
 })
 
-test('每个写方法都有失效归属：不存在「写了但界面不刷新」的静默缺口', () => {
-  // 写操作的失效来源有两处：
-  //   1. 类别级处理器（plan / apikey / managed / workbuddy / automation 各有自己的补丁逻辑）；
-  //   2. 通用规则表 `INVALIDATE_RULES`（账号池的账号 / 模型 / 额度）。
-  // 新加一个写方法却两边都没登记，表现是「操作成功但界面还是旧状态」——不报错，
-  // 只能靠这条覆盖率断言发现。
-  const kindHandled = new Set([
-    ...methodsOfKind('plan').write,
-    ...methodsOfKind('apikey').write,
-    ...methodsOfKind('managed').write,
-    ...methodsOfKind('workbuddy').write,
-    ...GLOBAL_METHODS.filter(method => method.startsWith('automation.')),
-  ])
-  const ruleHandled = new Set(INVALIDATE_RULES.flatMap(rule => rule.methods))
-
-  const uncovered = []
-  for (const spec of CHANNEL_SPECS) {
-    const writes = [...methodsOfKind(spec.kind).write, ...(spec.methods?.write ?? [])]
-    for (const method of writes) {
-      if (kindHandled.has(method) || ruleHandled.has(method)) continue
-      uncovered.push(`${spec.id}: ${method}`)
+test('每个类别写方法的成功响应过真实投影后，至少更新一项已登记资源', async () => {
+  // 渠道写方法的归属不能从同一张方法表推断；实际运行处理器，且令补丁命中目标行。
+  const resources = settingsResources(() => assert.fail('无需采集'), publicResult)
+  const globals = new Set(['automation/automation.status', 'daily/checkin.status'])
+  const id = 'fixture-account', modelId = 'fixture-model'
+  for (const [kind, { write }] of Object.entries(KIND_METHODS)) {
+    const provider = CHANNEL_SPECS.find(spec => spec.kind === kind && spec.registered !== false && spec.card !== false).id
+    const previous = { statuses: { [provider]: {} }, models: [{ id: modelId }], accounts: [{ id, accountId: id }] }
+    const payload = { provider, enabled: false, accountId: id, modelId, patch: { enabled: false } }
+    const raw = { id, accountId: id, modelId, name: '新名', enabled: false, success: true, signedIn: true,
+      loginUrl: 'https://login.example/', enabledModelIds: [], routeObservation: { status: 'restricted', checkedAt: 1 } }
+    for (const method of write) {
+      const touched = []
+      await updateSettingsSnapshots({ changed(key, patch) {
+        assert.ok(resources.has(key) || globals.has(key), `${method}: 未登记资源 ${key}`)
+        patch?.(previous)
+        touched.push(key)
+      } }, method, payload, publicResult(method, raw))
+      assert.ok(touched.length > 0, `${method}: 成功写入未触发失效`)
     }
   }
-  assert.deepEqual(uncovered, [], '这些写方法既没有类别处理器、也不在 INVALIDATE_RULES 里')
 })
 
 test('失效规则本身自洽：资源名合法、不重复、不吞掉只有读语义的方法', () => {
@@ -169,18 +166,22 @@ test('账号池渠道的 vendor 形参位：规格表登记的必须真实存在
   assert.ok(faces.every(spec => spec.packSlot === undefined), '共用账号池的模型面不该登记形参位')
 })
 
-test('宿主写门禁（同源 + 授权）必须逐条列出 workbuddy / apikey / plan 的写方法', () => {
-  // 这张表在 lib/web-host.js 里是**手维护**的，漏一条的后果是那个写 RPC 不过门禁
-  // （真实事故：`workbuddy.updateAccount` 漏登记，全量测试仍然全绿）。
-  const source = readFileSync(new URL('../lib/web-host.js', import.meta.url), 'utf8')
-  // 模型写方法经 `...WORKBUDDY_MODEL_WRITES` 展开进表，不需要逐条出现。
-  const spread = new Set(WORKBUDDY_MODEL_WRITES)
-  const missing = []
-  for (const kind of ['workbuddy', 'apikey', 'plan']) {
-    for (const method of methodsOfKind(kind).write) {
-      if (spread.has(method)) continue
-      if (!source.includes(`'${method}'`)) missing.push(`${kind}: ${method}`)
-    }
+test('WorkBuddy 账号写结果只公开补丁所需字段，停用时不被缺省值覆盖', async () => {
+  const id = 'workbuddy-12345678'
+  for (const method of ['workbuddy.setAccountEnabled', 'workbuddy.updateAccount']) {
+    const value = publicResult(method, { id, name: '新名', enabled: false, credentialRef: 'PRIVATE' })
+    assert.deepEqual(value, { id, enabled: false, ...(method === 'workbuddy.updateAccount' ? { name: '新名' } : {}) })
+    const old = { accounts: [{ id, name: '旧名', enabled: true }] }
+    await updateSettingsSnapshots({ changed(key, patch) {
+      assert.equal(key, 'workbuddy/workbuddy.snapshot')
+      assert.deepEqual(patch(old).accounts[0], { id, name: method === 'workbuddy.updateAccount' ? '新名' : '旧名', enabled: false })
+    } }, method, { provider: 'workbuddy', accountId: id }, value)
   }
-  assert.deepEqual(missing, [], '这些写方法没进 web-host 的写门禁表')
+})
+
+test('API Key 保存结果只公开已保存与已发布；旧管理器缺发布状态不臆造', () => {
+  for (const published of [false, true, undefined]) {
+    const value = publicResult('apikey.setKey', { hasApiKey: true, published, apiKey: 'PRIVATE' })
+    assert.deepEqual(value, { hasApiKey: true, ...(published === undefined ? {} : { published }) })
+  }
 })

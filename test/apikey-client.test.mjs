@@ -154,6 +154,18 @@ test('保存 Key：提供方未启用时自动启用；空 Key 不发请求', as
   } finally { store.dispose() }
 })
 
+test('已启用提供方换 Key：凭据已保存但重新发布失败，提示区分两个结果', async () => {
+  const { module } = loadClient(); const host = hostFixture()
+  host.overrides.set('apikey.setKey', () => ({ ok: true, value: { hasApiKey: true, published: false } }))
+  const store = module.createRouterStore(host.call, 'agnes')
+  try {
+    await store.load('agnes')
+    assert.equal(await store.agnesSetKey('fixture'), true)
+    assert.match(store.getSnapshot().notice, /已保存，模型提供方未能刷新/)
+    assert.equal(host.calls.some(call => call.method === 'apikey.setEnabled'), false)
+  } finally { store.dispose() }
+})
+
 test('保存 Key：提供方已启用时不重复启用', async () => {
   const { module } = loadClient(); const host = hostFixture()
   const store = module.createRouterStore(host.call, 'unisound')
@@ -416,7 +428,7 @@ test('无限额度、免费用户与读取失败的用量行', async () => {
 test('重进设置页：卡片快照从本地缓存恢复，只含公开字段', async () => {
   const storage = memoryStorage()
   const first = loadClient({ localStorage: storage }); const host = hostFixture()
-  host.state.agnes = snapshotOf('agnes', { balance: { used: 2, limit: 10, unlimited: false, unit: 'USD' } })
+  host.state.agnes = snapshotOf('agnes', { consoleLoginUrl: 'https://example.test/NEVER_DISPLAY', balance: { used: 2, limit: 10, unlimited: false, unit: 'USD' } })
   const store = first.module.createRouterStore(host.call, 'agnes')
   try { await store.load('agnes') } finally { store.dispose() }
   const raw = storage.getItem('eac-unified-router-cache-v1')

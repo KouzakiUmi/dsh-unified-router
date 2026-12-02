@@ -41,7 +41,7 @@ dsh plugin --profile <profile> add <路径>
 ## 功能
 
 - **统一设置页**：账号池渠道与自管账号渠道用「模型」「账号与额度」「渠道」，API Key 渠道用「模型」「渠道」。各渠道的账号、模型与设置使用同一套操作入口。
-- **DSH Go 原生额度面板**：安装后在下拉出的「插件」面板、对话详情与全部功能中提供「统一额度」，跟随当前会话模型显示真实积分或剩余比例；只读公开快照，不额外请求上游。
+- **DSH Go 原生额度面板**：安装后在下拉出的「插件」面板、对话详情与全部功能中提供「统一额度」，聊天中默认显示当前模型的剩余额度；全部功能中按渠道查看，可点进明细或复制带更新时间的摘要。重读失败保留上次结果，只读当前 Profile 的公开快照，不额外请求上游。
 - **账号池渠道的多账号轮换与每日签到**：Raccoon、Qoder 中国版、TRAE 各自使用账号池，多账号按顺序轮换，提供方开关、额度与模型目录分渠道管理。Qoder 中国版、TRAE、WorkBuddy、AStudio、CodeArts、Raccoon 支持每日签到，自动签到与手动签到共用同一份记录。
 - **账号订阅类型**：账号行与额度药丸展示每个账号的订阅类型（TRAE 的 `Free` / `Pro` / `Pro+` / `Ultra` / `Express`，WorkBuddy 与自管渠道的上游套餐文案，Raccoon 的体验版/订阅）。无数据源的渠道不显示，不编造。
 - **付费专用模型标注**：仅付费订阅可用的模型挂「订阅限定」徽标，与倍率/免费徽标并存。TRAE 的 Qwen4、GLM-5.4、Kimi-K3.1 系列已核实为付费专用。
@@ -57,7 +57,7 @@ dsh plugin --profile <profile> add <路径>
 
 ## 支持清单
 
-顶部 **Agent** 组八张卡片，**API** 组六张卡片。
+顶部 **Agent** 组八张卡片，**API** 组九张卡片（含三个独立的按量 API 渠道）。
 
 | 渠道 | 类型 | 登录或鉴权方式 | 额度或用量 | 签到 | 模型目录来源 |
 |---|---|---|---|---|---|
@@ -75,6 +75,7 @@ dsh plugin --profile <profile> add <路径>
 | 千帆 Token Plan | API Key | 渠道页填 API Key；控制台会话读额度 | 控制台按月度积分 / Token 制展示 | 无 | 上游 `GET /v2/tokenplan/personal/models`（OpenAI 兼容） |
 | 阿里云百炼 | API Key | 渠道页填 API Key；控制台会话读额度 | 5 小时 / 周 / 月度百分比窗口 | 无 | 上游 `GET /compatible-mode/v1/models`（OpenAI 兼容） |
 | Step Plan | API Key | 渠道页填 API Key；推理 Key 直接读额度 | M Credits 与百分比；详情显示完整数字 | 无 | 上游 `GET /step_plan/v1/models`（OpenAI 兼容） |
+| StepFun API、千帆 API、百炼 API（按量，各一张卡） | API Key | 各自的按量 API 凭据，与同厂 Token Plan 分开 | 不显示同厂订阅额度 | 无 | 各渠道的模型列表 |
 
 只做 CN 版：WorkBuddy AI、Trae Global、Qoder 国际版、Step Plan 海外版不接入。各渠道的目录来源、思考档位方言、模型参数与限制见 [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md)。
 

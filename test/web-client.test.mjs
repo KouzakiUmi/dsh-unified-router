@@ -1361,10 +1361,21 @@ test('Raccoon 家族卡：两侧目录各自刷新、来源各自记录，只刷
     assert.equal(await store.refreshModels(), true)
     assert.deepEqual(host.calls.filter(c => c.method === 'model.refresh').map(c => c.payload.provider),
       ['raccoon', 'raccoon-pro', 'raccoon', 'raccoon-pro'])
-    // 主机失败时不谎报来源：该侧保持上次结论。
-    host.overrides.set('model.refresh', async () => ({ ok: false, error: { code: 'bad-request', message: 'x' } }))
-    assert.equal(await store.refreshModels('raccoon-pro'), true)
+    // 读得到旧目录不等于本轮刷新成功。失败面保留内容和来源；部分成功只更新成功面。
+    host.overrides.set('model.list', async ({ provider }) => ({ ok: true, value: { source: 'remote', models: [{ id: `${provider}-new` }] } }))
+    host.overrides.set('model.refresh', async ({ provider }) => provider === 'raccoon-pro'
+      ? { ok: false, error: { code: 'bad-request', message: 'NEVER_DISPLAY' } } : { ok: true, value: { source: 'remote' } })
+    const previous = store.getSnapshot().models
+    assert.equal(await store.refreshModels('raccoon-pro'), false)
+    assert.match(store.getSnapshot().notice, /刷新未完成/)
+    assert.equal(store.getSnapshot().models, previous)
+    assert.equal(await store.refreshModels(), false)
+    assert.match(store.getSnapshot().notice, /部分模型面.*未完成/)
     assert.equal(store.getSnapshot().modelSource['raccoon-pro'], 'fallback')
+    assert.deepEqual(Array.from(store.getSnapshot().models, m => m.id), [
+      'raccoon-new', ...previous.filter(m => m.provider === 'raccoon-pro').map(m => m.id),
+    ])
+    assert.doesNotMatch(store.getSnapshot().notice, /NEVER_DISPLAY/)
   } finally { store.dispose() }
 })
 
@@ -1599,6 +1610,45 @@ test('设置批量读取宿主快照，切换时恢复额度并静默更新当�
     assert.equal(store.getSnapshot().busy, false)
     assert.equal(store.getSnapshot().loading, false)
   } finally { store.dispose() }
+})
+
+test('并行保存全局设置触发的旧快照不能回滚刚保存的模型设置或推进游标', async t => {
+  const key = 'trae:trae-m0', saved = { 'trae-m0': { contextWindow: 500_000 } }
+  for (const spec of [
+    { id: 'trae', resource: 'model.params', method: 'model.setParams',
+      before: { params: {} }, response: { params: saved }, expected: 500_000,
+      write: store => store.setModelParams(key, saved['trae-m0']), read: state => state.params[key]?.contextWindow },
+    { id: 'sensenova-token-plan', resource: 'plan.snapshot', method: 'plan.setModelEnabled',
+      before: { models: [{ id: 'm0', enabled: true }] }, response: { modelId: 'm0', enabled: false }, expected: false,
+      write: store => store.planSetModelEnabled('m0', false), read: state => state.plan.models[0]?.enabled },
+  ]) await t.test(spec.id, async () => {
+    const { module } = loadClient(), host = snapshotHost({ at: 100 })
+    const save = deferred(), stale = deferred(), cursors = []
+    const snapshot = cursor => ({ ok: true, value: { cursor, entries: {
+      [`${spec.id}/${spec.resource}`]: { at: 100, value: spec.before },
+    } } })
+    host.overrides.set(spec.method, () => save.promise)
+    host.overrides.set('settings.snapshot', ({ cursor }) => {
+      cursors.push(cursor)
+      return cursors.length === 1 ? snapshot('initial') : cursors.length === 2 ? stale.promise : { ok: true, value: { cursor: 'current' } }
+    })
+    const store = module.createRouterStore(host.call, spec.id)
+    try {
+      await store.load(spec.id, false)
+      await store.readHostSnapshots()
+      const writing = spec.write(store)
+      await store.setAutomationConfig({ quotaIngest: true }, { globalNotice: true })
+      assert.deepEqual(cursors, [null, 'initial'], '另一操作域完成会在模型保存期间读取快照')
+      save.resolve({ ok: true, value: spec.response })
+      assert.equal(await writing, true)
+      assert.equal(spec.read(store.getSnapshot()), spec.expected)
+      stale.resolve(snapshot('unrelated-update'))
+      await tick()
+      assert.equal(spec.read(store.getSnapshot()), spec.expected, '不撤销写入')
+      assert.equal(await store.readHostSnapshots(), true)
+      assert.equal(cursors.at(-1), 'initial', '被丢弃的读取不推进游标')
+    } finally { store.dispose() }
+  })
 })
 
 test('输入栏写入的账号池模型参数同步到设置页，恢复默认会移除覆盖', async () => {

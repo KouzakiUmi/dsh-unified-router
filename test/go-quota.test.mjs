@@ -82,7 +82,7 @@ test('CodeArts 多账号只显示账号余额，不混入首号窗口', () => {
   const data = buildQuotaData(doc({ 'codearts/managed.snapshot': { accounts: [
     { id: 'a', name: '甲', signedIn: true, balance: 100, unit: '积分', windows: [{ name: '总积分包', balance: 100, limit: 100, unit: '积分' }] },
     { id: 'b', name: '乙', signedIn: true, balance: 200, unit: '积分', windows: [{ name: '总积分包', balance: 200, limit: 200, unit: '积分' }] },
-  ] } }), { provider: 'codearts', model: 'paid' })
+  ] }, 'codearts/managed.models': { models: [{ id: 'paid', free: false }] } }), { provider: 'codearts', model: 'paid' })
   assert.equal(data.summary, '300 积分')
   assert.deepEqual(data.details, [['甲', '100 积分'], ['乙', '200 积分']])
 })
@@ -100,18 +100,18 @@ test('云知声多窗口标签可读且不重复单位', () => {
 
 test('商汤单窗口不重复窗口名', () => {
   const data = buildQuotaData(doc({ 'sensenova-token-plan/plan.snapshot': { quota: { status: 'ready', pools: [
-    { name: '通用池', window5h: { limit: 100, remaining: 50, resetAt: 1900000000 } },
+    { name: '通用池', modelIds: ['m'], window5h: { limit: 100, remaining: 50, resetAt: 1900000000 } },
   ] } } }), { provider: 'sensenova-token-plan', model: 'm' })
   assert.equal(data.summary, '50%')
   assert.deepEqual(data.details, [['剩余积分', '50'], ['总额积分', '100'], ['重置', '2030/03/18 01:46']])
 })
 
-test('Go 面板布局：套餐名作 caption，详情分行，无空列表卡片', () => {
+test('Go 面板布局：摘要在首位，列表和状态只在有内容时出现', () => {
   const view = goQuotaView()
-  const metric = view.children.find(node => node.type === 'metric')
-  assert.deepEqual(metric.caption, { $: 'data.plan' })
-  assert.equal(view.children.some(node => node.type === 'callout' || node.type === 'list' || node.type === 'progress'), false)
-  assert.ok(view.children.some(node => node.type === 'keyValue'))
+  assert.equal(view.children[0].type, 'metric')
+  assert.deepEqual(view.children[0].caption, { $: 'data.caption' })
+  assert.deepEqual(view.children[1].children, { $: 'data.body' })
+  assert.equal(view.children.at(-1).type, 'actions')
 })
 
 test('模型选择从会话事件还原，pending 优先于 lastUsed', () => {
@@ -132,7 +132,7 @@ test('Go 面板跟随会话模型切换事件', () => {
     get(name) { return name === 'sessions' ? { get: id => id === 's1' ? session : null } : undefined },
     on(name, callback) { if (name === 'session/event') sessionEvent = callback },
   }
-  registerGoQuota(ctx)
+  registerGoQuota(ctx, { load: async () => doc({}) })
   const emitted = []
   const stop = panel.data({ sessionId: 's1' }, data => emitted.push(data))
   assert.equal(emitted.at(-1).providerLabel, 'Step Plan')

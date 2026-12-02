@@ -253,7 +253,9 @@ function createApiKeyActions(provider, { getState, publish, mutate, request }) {
       // 与宿主同口径：trim 后仍含空白（粘贴夹带的空格/换行/全角空格）的 Key 必然鉴权失败，
       // 本地先拒并给出可操作提示，不发请求也不存坏 Key。
       if (/\s/.test(apiKey.trim())) { publish({ notice: `${title} API Key 含空格或换行，请检查粘贴内容后重试。` }); return false }
-      const saved = await mutate('apikey.setKey', { apiKey }, { progress: `正在保存 ${title} API Key…`, message: `${title} API Key 已保存。` })
+      const saved = await mutate('apikey.setKey', { apiKey }, { progress: `正在保存 ${title} API Key…`,
+        message: result => result?.published === false && getState().apikeys?.[id]?.registerProvider
+          ? `${title} API Key 已保存，模型提供方未能刷新。` : `${title} API Key 已保存。` })
       // 保存 Key 就是要用这个渠道：提供方仍是关闭状态时顺手启用。
       if (saved && getState().provider === id && getState().apikeys?.[id]?.registerProvider === false) {
         await mutate('apikey.setEnabled', { enabled: true }, { progress: `正在启用 ${title} 模型提供方…`, message: `${title} API Key 已保存，模型提供方已启用。` })

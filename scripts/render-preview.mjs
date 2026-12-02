@@ -167,7 +167,7 @@ const body = html(render())
 const dark = theme === 'dark'
 const page = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
 html,body{margin:0;background:${dark ? '#14161a' : '#eef0f3'};font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-.frame{box-sizing:border-box;width:${width}px;padding:16px;background:${dark ? '#191b20' : '#fff'};color:${dark ? '#f2f4f7' : '#182230'}}
+.frame{box-sizing:border-box;width:100%;max-width:${width}px;padding:16px;background:${dark ? '#191b20' : '#fff'};color:${dark ? '#f2f4f7' : '#182230'}}
 ${css}</style></head><body><div class="frame" data-theme="${theme}">${body}</div></body></html>`
 const outDir = join(root, 'assets', 'preview')
 mkdirSync(outDir, { recursive: true })

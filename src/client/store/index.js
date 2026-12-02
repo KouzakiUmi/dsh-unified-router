@@ -399,35 +399,35 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     const release = silent ? () => {} : pending.enter(scope)
     if (!silent) publish({ notice: '正在向上游拉取模型目录…' })
     try {
-      const results = await Promise.allSettled(sides.map(side => request('model.refresh', { provider: side }, controller.signal)))
-      if (disposed || controller.signal.aborted) return false
-      const sources = {}
-      sides.forEach((side, index) => {
-        const result = results[index]
-        if (result.status !== 'fulfilled' || !result.value || typeof result.value !== 'object') return
-        sources[side] = CACHE_MODEL_SOURCES.has(result.value.source) ? result.value.source : 'fallback'
-      })
-      // 写后重读必须走实时路径（live: true），否则会读回宿主旧快照里的 `cached` 覆盖刚刷新的 `remote`。
-      const fresh = await Promise.all(sides.map(side => request('model.list', { provider: side, live: true }, controller.signal)))
+      // 每个面要先刷新成功，再实时读回目录；旧列表的 source 不能证明本轮刷新成功。
+      const results = await Promise.allSettled(sides.map(async side => {
+        const refreshed = await request('model.refresh', { provider: side }, controller.signal)
+        const list = await request('model.list', { provider: side, live: true }, controller.signal)
+        return { side, source: CACHE_MODEL_SOURCES.has(refreshed?.source) ? refreshed.source : list?.source,
+          issue: refreshed?.issue, rows: modelsFrom(list, side) }
+      }))
       if (disposed || controller.signal.aborted || state.provider !== channel) return false
+      const completed = results.filter(result => result.status === 'fulfilled').map(result => result.value)
+      if (!completed.length) {
+        if (!silent) publish({ notice: catalogNotice(sides, {}) })
+        return false
+      }
+      const sources = Object.fromEntries(completed.filter(row => CACHE_MODEL_SOURCES.has(row.source)).map(row => [row.side, row.source]))
+      const refreshed = new Map(completed.map(row => [row.side, row.rows]))
       const refreshedAt = Date.now()
-      for (const side of sides) newestModelRead.set(side, refreshedAt)
-      sides.forEach((side, index) => {
-        if (!sources[side] && CACHE_MODEL_SOURCES.has(fresh[index]?.source)) sources[side] = fresh[index].source
-      })
-      const refreshed = new Map(sides.map((side, index) => [side, modelsFrom(fresh[index], side)]))
+      for (const side of refreshed.keys()) newestModelRead.set(side, refreshedAt)
+      const complete = completed.length === sides.length
       publish({
         models: modelProvidersOf(channel).flatMap(side => refreshed.has(side)
           ? refreshed.get(side) : state.models.filter(model => model.provider === side)),
         ...(Object.keys(sources).length ? { modelSource: { ...state.modelSource, ...sources } } : {}),
-        ...(silent ? {} : { notice: providerById(channel)?.caps?.cliCatalog && results[0]?.status === 'fulfilled' && sources[channel]
-          ? '' : catalogNotice(sides, sources) }),
-        ...(providerCaps(channel)?.catalogIssue && results[0]?.status === 'fulfilled'
-          && !(silent && sources[channel] === 'cached')
-          ? { qoderCatalogIssue: results[0].value?.issue ?? '' } : {}),
+        ...(silent ? {} : { notice: !complete ? '部分模型面刷新未完成，可点「刷新目录」重试。'
+          : providerCaps(channel)?.cliCatalog && sources[channel] ? '' : catalogNotice(sides, sources) }),
+        ...(providerCaps(channel)?.catalogIssue && refreshed.has(channel) && !(silent && sources[channel] === 'cached')
+          ? { qoderCatalogIssue: completed.find(row => row.side === channel)?.issue ?? '' } : {}),
       })
       cache.rememberChannel(channel, state)
-      return true
+      return complete
     } catch {
       if (!silent && !disposed && !controller.signal.aborted && state.provider === channel) {
         publish({ notice: '模型目录刷新未完成，可稍后点「刷新目录」重试。' })
@@ -716,6 +716,8 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     publish({ notice: options.progress || '正在应用，请稍候…' })
     try {
       const result = await request(method, { provider: targetProvider, ...payload }, controller.signal)
+      // 其他操作域可能在本次写入等待期间发起快照读取；提交前取到的值不能迟到覆盖写结果。
+      writeRevision++
       try { await options.result?.(result, targetProvider) }
       catch (error) {
         if (!disposed && state.provider === channel) publish({ notice: typeof error?.message === 'string' && error.message ? error.message : '操作未完成，请刷新确认状态后重试。' })
@@ -754,6 +756,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     publish({ notice: options.progress || '正在应用商汤设置…' })
     try {
       const result = await request(method, { provider: PLAN_PROVIDER_ID, ...payload }, controller.signal)
+      writeRevision++ // 与 mutate 一样，丢弃保存期间取到的旧快照。
       if (disposed || state.provider !== PLAN_PROVIDER_ID) return true
       if (options.result) {
         options.result(result)

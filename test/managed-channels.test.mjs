@@ -140,6 +140,37 @@ test('自管目录并发刷新：晚到的旧目录不得覆盖适配器、设�
   } finally { manager.dispose() }
 })
 
+test('自管推理：已选号但尚未发出的请求，停用或退出该账号后不得出站', async t => {
+  for (const method of ['managed.updateAccount', 'managed.logout']) await t.test(method, async () => {
+    const provider = 'demo', host = memoryHost(), sent = []
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const manager = createManagedChannelManager(host, {
+      id: provider, title: 'Demo', fallbackModels: [{ id: 'm' }],
+      parseCredential: async uid => ({ uid, credential: { uid } }),
+      createTransport: async handle => ({ async fetch() {
+        // 模拟选号后的异步装配或并发排队（例如 CodeArts）；只在最后才真正使用凭据。
+        if (handle.entry.uid === 'first') { entered.resolve(); await release.promise }
+        return handle.fetch('https://demo.invalid', { method: 'POST', body: handle.entry.uid })
+      } }),
+    }, { fetch: async (_url, init) => { sent.push(init.body); return Response.json({}) },
+      createAdapter: async ({ selectTransport }) => ({ adapter: { selectTransport } }),
+    })
+    try {
+      const first = await manager.call('managed.importCredential', { provider, credential: 'first' })
+      await manager.call('managed.importCredential', { provider, credential: 'second' })
+      await manager.call('managed.setEnabled', { provider, enabled: true })
+      const route = await host.registered[0].adapter.selectTransport('m', {})
+      assert.equal(route.accountId, first.id)
+      const pending = route.fetch()
+      await entered.promise
+      try { await manager.call(method, { provider, accountId: first.id, patch: { enabled: false } }) } finally { release.resolve() }
+      await assert.rejects(pending, /停用|移除/)
+      await (await host.registered[0].adapter.selectTransport('m', {})).fetch()
+      assert.deepEqual(sent, ['second'])
+    } finally { release.resolve(); manager.dispose() }
+  })
+})
+
 test('CodeArts 额度：空值不推导为满额或耗尽，零与已知用量保留', async () => {
   const fetchUsage = (remain, used, tokenUsed) => codeartsSpec.fetchUsage({
     getCredential: async () => ({ accessKey: 'fixture', secretKey: 'fixture', securityToken: 'fixture' }),

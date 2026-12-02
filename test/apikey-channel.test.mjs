@@ -453,7 +453,9 @@ test('setKey：发布失败不等于保存失败（凭据已落盘则返回 publ
   assert.equal(result.published, false)
   // 新 Key 确实落盘了：重试不会因为「上次失败」而卡住。
   assert.equal(creds.values.get('TEST_AGNES_API_KEY'), KEY_B)
-  assert.equal((await manager.call('apikey.snapshot', { provider: 'agnes' })).hasKey, true)
+  const snapshot = await manager.call('apikey.snapshot', { provider: 'agnes' })
+  assert.equal(snapshot.hasKey, true)
+  assert.equal(snapshot.registered, false, '新套餐发布失败时不可继续发布旧套餐的目录')
 })
 
 // ---- 远端失败：回落缓存 → 再回落 fallback ----------------------------------
@@ -653,6 +655,35 @@ test('换 Key：旧缓存隔离，新 Key 远端失败时回落自身 fallback',
   assert.equal(snapshot.catalogSource, 'fallback')
   assert.equal(snapshot.catalogError, true)
   assert.deepEqual(snapshot.models.map(row => row.id), ['fallback-flash'])
+})
+
+test('换 Key 后迟到的目录不得串入新套餐的适配器或覆盖磁盘缓存', async t => {
+  const llm = llmStub()
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let holdOld = false
+  const fetch = { async fetch(_url, init) {
+    const old = init.headers.authorization === `Bearer ${KEY_A}`
+    if (old && holdOld) { entered.resolve(); await release.promise }
+    return Response.json({ data: [{ id: old ? 'old-plan-only' : 'new-plan-only' }] })
+  } }
+  const { manager, files } = await makeManager(t, { llm, fetch })
+  t.after(() => manager.dispose())
+  const key = apiKey => manager.call('apikey.setKey', { provider: 'agnes', apiKey })
+  await key(KEY_A)
+  await manager.call('apikey.setEnabled', { provider: 'agnes', enabled: true })
+  const oldResolve = llm.registrations[0].adapter.resolveKey
+  holdOld = true
+  manager.invalidate()
+  const pending = manager.collectSnapshot()
+  await entered.promise
+  try { assert.equal((await key(KEY_B)).published, true) } finally { release.resolve() }
+  await assert.rejects(pending, /目录已变化/)
+  const active = llm.registrations.filter(entry => !entry.released)
+  assert.equal(active.length, 1)
+  assert.deepEqual(active[0].adapter.rows.map(row => row.id), ['new-plan-only'])
+  assert.equal(JSON.parse(readFileSync(files.catalogFile, 'utf8')).scope, scopeOf(KEY_B))
+  assert.equal(await oldResolve(), null, '旧目录构建的适配器不能取得新套餐的 Key')
+  assert.deepEqual((await manager.collectSnapshot()).models.map(row => row.id), ['new-plan-only'])
 })
 
 // ---- 模型写操作 -------------------------------------------------------------

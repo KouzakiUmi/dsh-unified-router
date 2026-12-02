@@ -9,7 +9,8 @@ import { WORKBUDDY_ACCOUNTS_REF, WORKBUDDY_ACCOUNT_REF_PREFIX, WORKBUDDY_LEGACY_
 import { guardedRpc, PROVIDERS, loginUrl } from '../lib/rpc.js'
 import { createSettingsSnapshots, SNAPSHOT_INTERVAL_MS } from '../lib/settings-snapshots.js'
 import { createDailyCheckin } from '../lib/daily-checkin.js'
-import { settingsCheckinAdapters } from '../lib/settings-providers.js'
+import { settingsCheckinAdapters, settingsResources } from '../lib/settings-providers.js'
+import { HOST_INTERNAL_METHODS, KIND_METHODS } from '../lib/channel-specs.js'
 
 function fixture({ autoCollect = false, snapshotFile, balance, testDeps, requestRejection, subUsage, credentials = {}, logger } = {}) {
   const routes = new Map(); const calls = []; const cleanup = []; let disposed = false
@@ -414,6 +415,50 @@ test('商汤 Plan RPC 走独立白名单，快照只投影公开字段', async (
   assert.equal(projected.quotaError, undefined)
   assert.equal(projected.pools, undefined)
   assert.doesNotMatch(JSON.stringify(projected), /NEVER_DISPLAY|Bearer|password/)
+})
+
+test('公开写方法与敏感读方法均服从主机授权；内部调度方法不开放给 Web', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-rpc-policy-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const f = fixture({ snapshotFile: join(dir, 'settings.json'), requestRejection: () => 403 })
+  try {
+    const gated = new Set([...Object.values(KIND_METHODS).flatMap(group => group.write),
+      'automation.setConfig', 'automation.run', 'automation.query', 'settings.refresh',
+      'plan.snapshot', 'workbuddy.snapshot', 'managed.snapshot', 'managed.models', 'quota.account'])
+    for (const method of gated) {
+      assert.equal((await f.call(method, {})).result.error?.code, 'unified-router/forbidden', method)
+    }
+    for (const method of HOST_INTERNAL_METHODS) {
+      assert.equal((await f.call(method, {})).result.error?.code, 'unified-router/bad-request', method)
+    }
+    assert.equal((await f.call('settings.snapshot', {})).result.ok, true, '公开只读快照仍可读')
+    assert.deepEqual(f.calls, [])
+  } finally { f.dispose() }
+})
+
+test('API Key 临时登录地址只供即时轮询，采集和恢复均不保留', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-console-address-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const provider = 'unisound', consoleLoginUrl = 'https://console.example/login?flow=fixture'
+  const raw = { provider, consoleLoginUrl, hasConsoleSession: false }
+  const resource = settingsResources(async () => raw, publicResult).get(`${provider}/apikey.snapshot`)
+  for (const value of [await resource.collect(), resource.restore(raw), resource.restore({ ...raw, consoleLoginUrl: 'invalid' })]) {
+    assert.equal(value.hasConsoleSession, false)
+    assert.equal('consoleLoginUrl' in value, false)
+  }
+  const f = fixture({ snapshotFile: join(dir, 'settings.json'), testDeps: {
+    createApiKeyManager: () => ({
+      collectSnapshot: () => assert.fail('临时登录轮询不该采集额度'),
+      call(method, payload) {
+        assert.equal(method, 'apikey.snapshot'); assert.equal(payload.localOnly, true)
+        return { consoleLoginUrl }
+      },
+    }),
+  } })
+  try {
+    const result = (await f.call('apikey.snapshot', { provider, localOnly: true })).result
+    assert.equal(result.value?.consoleLoginUrl, consoleLoginUrl)
+  } finally { f.dispose() }
 })
 
 test('商汤 Plan 写操作拒绝跨 Origin 请求，不触发后端或旧渠道', async () => {

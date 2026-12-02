@@ -298,7 +298,7 @@ export function apikeySnapshotsFrom(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
   return Object.fromEntries(Object.entries(value).filter(([id, entry]) => allowed(id) && providerById(id)?.rpcMethods === APIKEY_METHODS
     && entry && typeof entry === 'object' && !Array.isArray(entry))
-    .map(([id, entry]) => [id, apikeySnapshotFrom(entry)]))
+    .map(([id, entry]) => [id, apikeySnapshotFrom({ ...entry, consoleLoginUrl: '' })]))
 }
 
 // WorkBuddy 用量快照：白名单字段收编（窗口、套餐、登录地址），凭据与上游

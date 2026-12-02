@@ -11,7 +11,7 @@
 import { VENDOR_SLOTS } from '../../../lib/pack-slots.js'
 import { CHANNEL_SPECS } from '../../../lib/channel-specs.js'
 import type { ProviderContext } from './context.js'
-import type { PackSlot } from './pack-bridge.js'
+import type { PackSlot } from '../pack-bridge.js'
 import { mountQoderCN } from './qodercn.js'
 import { mountRaccoon } from './raccoon.js'
 import { mountTrae } from './trae.js'
