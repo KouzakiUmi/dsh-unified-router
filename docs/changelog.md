@@ -2,6 +2,14 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.8.39（2026-12-02）
+
+- **百炼控制台凭据保存修复**：支持网站实际复制的「AK 换行 SK」、阿里云 CSV、带标签（AccessKeyId/AccessKeySecret）格式，归一化为 AK:SK；此前这些形态被丢弃导致永远保存失败。
+- **CLI 网关参数修复**：AK 路径补上 `cornerstoneParam`（此前缺失，即使权限齐全网关也回 Bad Request）。
+- **拒绝原因透出**：mint 与网关的上游错误码映射为可读中文指引——`NoPermission` 指明缺 `GenerateCLIAccessToken`，`NotAuthorised` 列出 Token Plan 完整三项授权（AliyunTokenPlanReadOnlyAccess + AliyunBSSReadOnlyAccess + 百炼账号管理页权限），`InvalidAccessKeyId`/`SignatureDoesNotMatch` 分别提示 Id/Secret 问题；不再笼统报「会话无效或已过期」。
+- **verify 收紧**：错误信封（successResponse:true 但 data.success:false / 带 errorCode）不再误判为会话有效。
+- 回归：新增归一化多形态、网关参数、错误信封拒绝、NotAuthorised/NoPermission 指引与保存路径透出测试，全部 731 项测试通过。
+
 ## 0.8.38（2026-12-02）
 
 - **DSH Go 全渠道额度面板去冗余**：账号池与 WorkBuddy 多账号不再重复顶部总积分，只列账号余额；CodeArts / 千问办公多账号不再混入首号窗口明细。

@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { APIKEY_PROVIDERS, APIKEY_PROVIDER_IDS, apikeyProvider } from '../lib/apikey-providers.js'
+import { APIKEY_PROVIDERS, APIKEY_PROVIDER_IDS, apikeyProvider, parseAliyunAccessKey } from '../lib/apikey-providers.js'
 import { detectApiKeyRateLimit, readApiKeyQuota } from '../lib/apikey-quota.js'
 import { projectApiKeyQuota } from '../lib/apikey-quota-projection.js'
+import { normalizeConsoleCookieInput, extractAliyunAccessKeyPair } from '../lib/apikey-channel.js'
 
 // 规格对象就是额度执行器的入参：渠道差异全在规格里，执行器不含渠道名。
 const SPEC_UNISOUND = apikeyProvider('unisound')
@@ -936,4 +937,79 @@ test('阿里云百炼 AccessKey（ACS3-HMAC-SHA256）免浏览器额度读取与
   assert.equal(normalizeConsoleCookieInput('Host: platform.stepfun.com\nOasis-Token: tok-99\nAccept: */*'), 'tok-99')
   assert.equal(normalizeConsoleCookieInput('{"cookie":"k=v"}'), 'k=v')
   assert.equal(normalizeConsoleCookieInput('LTAI5tDemo:Sec'), 'LTAI5tDemo:Sec')
+})
+
+test('百炼控制台凭据归一化：网站复制的 AK换行SK / CSV / 带标签都解析为 AK:SK', () => {
+  const id = 'LTAI5tDemoKeyId', secret = 'DemoSecret1234567890'
+  // 网站实际复制形态：AK 换行 SK
+  assert.equal(normalizeConsoleCookieInput(`${id}\n${secret}`), `${id}:${secret}`)
+  assert.deepEqual(parseAliyunAccessKey(normalizeConsoleCookieInput(`${id}\n${secret}`)), { id, secret })
+  // 阿里云下载的 CSV（表头 + 数据行）
+  assert.equal(normalizeConsoleCookieInput(`AccessKeyId,AccessKeySecret\n${id},${secret}`), `${id}:${secret}`)
+  // 带标签（中英文冒号 / 等号，单行或多行）
+  assert.equal(normalizeConsoleCookieInput(`AccessKeyId：${id} AccessKeySecret：${secret}`), `${id}:${secret}`)
+  assert.equal(normalizeConsoleCookieInput(`AccessKeyId=${id}\nAccessKeySecret=${secret}`), `${id}:${secret}`)
+  // 普通多行文本不得误判为凭据
+  assert.equal(extractAliyunAccessKeyPair('你好\n世界'), null)
+  assert.equal(normalizeConsoleCookieInput('第一行说明\n第二行说明'), '')
+})
+
+test('百炼 CLI 网关 params 必须带 cornerstoneParam，否则网关回 Bad Request', async () => {
+  const bailian = apikeyProvider('bailian')
+  let capturedParams = null
+  const fetchJson = async req => {
+    if (req.url.includes('generateAccessToken')) return { cliAccessToken: 'cli-tok' }
+    capturedParams = JSON.parse(new URLSearchParams(req.body).get('params'))
+    return { code: '200', successResponse: true, data: { DataV2: { data: { success: true, data: { per1MonthPercentage: 0.1 } } } } }
+  }
+  await bailian.consoleLogin.verify('LTAI5tDemoKeyId:DemoSecret123', fetchJson, undefined)
+  assert.equal(capturedParams.Api, 'zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage')
+  assert.ok(capturedParams.Data.cornerstoneParam, 'CLI 路径必须带 cornerstoneParam')
+  assert.equal(capturedParams.Data.cornerstoneParam.consoleSite, 'BAILIAN_ALIYUN')
+})
+
+test('百炼 verify 拒绝错误信封：Bad Request / success:false 不算会话有效', async () => {
+  const bailian = apikeyProvider('bailian')
+  const badRequest = async req => req.url.includes('generateAccessToken')
+    ? { cliAccessToken: 'cli-tok' }
+    : { code: '200', successResponse: true, data: { success: false, errorCode: 'Bad Request', errorMsg: 'Bad Request' } }
+  assert.equal(await bailian.consoleLogin.verify('LTAI5tDemoKeyId:DemoSecret123', badRequest, undefined), false)
+})
+
+test('百炼网关 NotAuthorised 带完整 RAM 授权指引（第②层缺失）', async () => {
+  const bailian = apikeyProvider('bailian')
+  const notAuthorised = async req => req.url.includes('generateAccessToken')
+    ? { cliAccessToken: 'cli-tok' }
+    : { code: '200', successResponse: true, data: { success: false, errorCode: 'BailianGateway.Team.NotAuthorised', errorMsg: 'not authorised' } }
+  await assert.rejects(
+    bailian.consoleLogin.verify('LTAI5tDemoKeyId:DemoSecret123', notAuthorised, undefined),
+    error => {
+      assert.equal(error.expired, true)
+      assert.match(error.userMessage, /NotAuthorised/)
+      assert.match(error.userMessage, /AliyunTokenPlanReadOnlyAccess/)
+      assert.match(error.userMessage, /AliyunBSSReadOnlyAccess/)
+      assert.match(error.userMessage, /GenerateCLIAccessToken/)
+      return true
+    },
+  )
+  // 额度读取路径把 NotAuthorised 当过期，不崩溃
+  const quota = await readApiKeyQuota(bailian, notAuthorised, undefined, {}, 'LTAI5tDemoKeyId:DemoSecret123')
+  assert.equal(quota.status, 'expired')
+})
+
+test('百炼 mint NoPermission 映射为可读授权指引（第①层缺失）', async () => {
+  const bailian = apikeyProvider('bailian')
+  const noPermission = async req => {
+    if (req.url.includes('generateAccessToken')) throw Object.assign(new Error('upstream'), { status: 403, upstreamCode: 'NoPermission' })
+    return {}
+  }
+  await assert.rejects(
+    bailian.consoleLogin.verify('LTAI5tNoPermId:NoPermSecret123', noPermission, undefined),
+    error => {
+      assert.equal(error.expired, true)
+      assert.match(error.userMessage, /GenerateCLIAccessToken/)
+      assert.match(error.userMessage, /AliyunBailianFullAccess/)
+      return true
+    },
+  )
 })

@@ -75,6 +75,26 @@ test('无浏览器环境控制台登录返回官方登录页与手工提示', as
   } finally { manager.dispose() }
 })
 
+test('百炼保存控制台凭据：上游拒绝原因透给用户，不再笼统报「会话无效」', async t => {
+  const spec = apikeyProvider('bailian')
+  const fetch = { fetch: async (url, init = {}) => {
+    if (String(url).includes('generateAccessToken')) return Response.json({ cliAccessToken: 'cli-tok' })
+    return Response.json({ code: '200', successResponse: true, data: { success: false, errorCode: 'BailianGateway.Team.NotAuthorised', errorMsg: 'not authorised' } })
+  } }
+  const { manager, creds } = await makeManager(t, { spec, fetch })
+  try {
+    await assert.rejects(
+      manager.call('apikey.setConsoleSession', { provider: 'bailian', cookie: 'LTAI5tDemoKeyId\nDemoSecret1234567890' }),
+      error => {
+        assert.match(error.message, /NotAuthorised/)
+        assert.match(error.message, /AliyunTokenPlanReadOnlyAccess/)
+        return true
+      },
+    )
+    assert.equal(creds.values.has('UNIFIED_ROUTER_BAILIAN_CONSOLE'), false, '验证失败不得落盘')
+  } finally { manager.dispose() }
+})
+
 function credentialsFixture(values = new Map()) {
   const operations = []
   return {
