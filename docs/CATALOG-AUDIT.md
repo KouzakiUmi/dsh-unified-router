@@ -1,10 +1,10 @@
 # 硬编码模型目录 vs 上游真实目录 —— 审计报告
 
-> **Loomy 已于 2026-11-25 随渠道一并移除**：本文里 Loomy 的章节、样本与结论保留为历史记录，不再是当前渠道清单的一部分。
+> **Loomy 只保留官方 2.0 链路**：目录读 `GET {modelBaseUrl}/desktop/models`，按条目 `protocol` 区分 OpenAI / Anthropic；旧版 `/models` 与 1.x 会话已移除。下文标为历史的目录样本只描述当时的观测，不代表当前目录。
 
 > 审计时间：2026-11-17 上午（Asia/Hong_Kong）。性质：**只读**（未改源码/配置/凭据，未触发登录/续期）。
 > 方法：用各渠道已登录账号的**现存 token** 真拉上游目录端点，逐条比对生效兜底表。凭据全程脱敏，报告不含任何 token/key 原文。
-> 上游端点：raccoon `GET /api/web/llm/v2/model_catalog`、loomy `GET /api/v1/models`、sensenova `GET /v1/models`、workbuddy `GET /v3/config`、trae `POST /api/ide/v1/batch_get_detail_param`（该渠道目录端点本身是 POST 只读查询）。qoder 因 WASM 签名未实现无法真拉。
+> 上游端点：raccoon `GET /api/web/llm/v2/model_catalog`、loomy `GET /api/v1/desktop/models`、sensenova `GET /v1/models`、workbuddy `GET /v3/config`、trae `POST /api/ide/v1/batch_get_detail_param`（该渠道目录端点本身是 POST 只读查询）。qoder 因 WASM 签名未实现无法真拉。
 > 样本：raccoon 4 账号（2 free / 2 pro）、loomy 4、trae 4、workbuddy 4、sensenova API Key 1。结论限于本次采样账号。
 
 ## 1. Raccoon 免费面（`raccoon`）
@@ -195,4 +195,4 @@ params.raccoon_thinking = { managed:true, supported:true, can_disable:bool,
 | Qoder CN | 12 条 | ⚠️ 目录端点需专有 WASM 签名，无法只读核验；优先走官方 CLI，表仅作 CLI 不可用时的策展目录 |
 | 商汤 Token Plan | 无模型表 | 纯上游 `GET /v1/models` |
 
-> 兜底表只在「拉不到上游」（未登录 / 网络失败）时兜底；它存在的意义是不让离线状态把渠道整个隐藏。**它不得成为上游目录的替代真相** —— 上面那个补回逻辑就是越界后的产物。
+> 表中是当日历史快照，不代表当前安装版本。Qoder 中国版现行结构化目录、CLI、缓存的次序与仅有名称时的取舍见[目录说明](QODER-CLI.md)。兜底表只在「拉不到上游」（未登录 / 网络失败）时兜底；它不能替代账号当下的可用目录。

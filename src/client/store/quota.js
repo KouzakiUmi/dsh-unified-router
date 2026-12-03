@@ -111,7 +111,7 @@ function quotaAccountSummary(row) {
   const amount = Number.isFinite(row?.amount)
     ? row.money ? apikeyMoney(row.amount, 'CNY') : quotaValue(row.amount, row.unit)
     : ''
-  const summary = amountMode && amount ? amount : tight !== null ? quotaPercent(tight) : amount || row?.plan || ''
+  const summary = amountMode && amount ? amount : tight !== null ? quotaPercent(tight) : amount || row?.windowReading || row?.empty || row?.plan || ''
   const metrics = amountMode
     ? Number.isFinite(row?.toneFraction) ? [{ label: '积分', fraction: row.toneFraction }] : []
     : primaryMetrics.slice(0, 3)
@@ -190,6 +190,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
     } else empty = { 'needs-console': '未配置控制台会话', expired: '控制台会话已过期', error: '读取失败' }[quota?.status] ?? ''
   } else {
     const project = type === 'buddy' ? workbuddyAccountFrom : managedAccountFrom
+    const noQuotaQuery = channelSpec(id)?.capabilities?.quota === false
     const raw = Array.isArray(first?.value?.accounts) ? first.value.accounts : []
     const catalog = snapshot.entries[1]?.value?.models
     // `gateWindowsByModelFree`：该渠道的额度窗口按「免费 / 付费」分流，得先按当前
@@ -202,7 +203,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
     rows = raw.slice(0, 8).map(project).filter(account => account?.signedIn && account.enabled !== false).map(account => {
       const windows = (modelUnknown ? [] : account.windows).filter(window => !model || (!window.models.length || window.models.includes(model)) && !window.notModels.includes(model))
         .filter(window => !gatedModel || (window.name === '免费日额度') === (gatedModel.free === true))
-      const details = windows.map(window => quotaWindow(window, caps))
+      const details = windows.map(window => quotaWindow(window, caps, noQuotaQuery))
       const wbCredits = type === 'buddy' ? workbuddyAccountCredits(windows) : null
       // `windowsAsCredits`：窗口本身就是积分包（没有独立的 packages 数组），
       // 因此不占详情主位、金额按窗口求和、packages 直接用窗口列表。
@@ -216,12 +217,15 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
       const summaryMode = accountStyle.summaryMode === 'modelAmount'
         ? (gatedModel?.free === false ? 'amount' : 'tightestPercent')
         : accountStyle.summaryMode ?? 'tightestPercent'
+      const amount = modelUnknown || gatedModel?.free ? null : derivedAmount
+      const windowReading = noQuotaQuery ? details.find(item => item.value)?.value || '' : ''
       return { id: account.id, label: account.name, plan: account.planLabel || account.plan,
-        amount: modelUnknown || gatedModel?.free ? null : derivedAmount, summaryMode,
+        amount, summaryMode, windowReading, empty: noQuotaQuery && amount === null && !windowReading ? '不提供额度查询' : '',
         toneFraction: wbCredits?.fraction ?? null,
         packages: windowsAsCredits ? windows : (wbCredits?.packages ?? []),
         unit: wbCredits?.unit || account.unit || '积分', at: account.updatedAt, stale: Boolean(account.error), details }
     })
+    if (noQuotaQuery && rows.length && rows.every(row => row.empty)) empty = '不提供额度查询'
   }
   const serving = type !== 'api' && selection?.accountId ? rows.find(row => row.id === selection.accountId) ?? null : null
   const primary = serving ?? (rows.length === 1 ? rows[0] : null)
@@ -235,7 +239,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
   const showPoolPopover = !serving && pool?.known && (rows.length > 1 || (isCreditPool && pool.hasPackages))
   const pill = showPoolTrigger
     ? { summary: quotaValue(pool.total, pool.unit), windowSummary: '', tight: null, tone: null, metrics: [] }
-    : (accountMetrics.get(primary) ?? { summary: rows.length > 1 ? `${rows.length} 个账号` : '', windowSummary: '', tight: null, tone: null, metrics: [] })
+    : (accountMetrics.get(primary) ?? { summary: rows.length > 1 ? empty || `${rows.length} 个账号` : '', windowSummary: '', tight: null, tone: null, metrics: [] })
   const staleOf = row => !!(snapshot.failed || (type === 'pack' ? second?.stale : first?.stale) || (row ? row.stale : rows.some(item => item.stale)))
   const viewedAt = Number.isFinite(viewed?.at) && viewed.at > 0 && viewed.at <= Date.now() ? viewed.at : null
   const poolTimes = rows.map(row => row.at).filter(value => Number.isFinite(value) && value > 0 && value <= Date.now())

@@ -1,6 +1,6 @@
 # 渠道源码、移植与二进制的来源
 
-本目录的基线是 [Ebony-Vinyl/dsh-our-free-model 2.8.0 的 `vendor/channel-pack`](https://github.com/Ebony-Vinyl/dsh-our-free-model/tree/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack)。Unified Router 裁剪、修改了渠道源码，并增加了本地模块；构建结果包括 `lib/backend.js` 和 `lib/managed-providers/loomy-login.js`。以下声明分别适用于所指实现，不是对同目录所有文件的统一授权。
+本目录的基线是 [Ebony-Vinyl/dsh-our-free-model 2.8.0 的 `vendor/channel-pack`](https://github.com/Ebony-Vinyl/dsh-our-free-model/tree/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack)。Unified Router 裁剪、修改了渠道源码，并增加了本地模块；构建结果是 `lib/backend.js`。以下声明分别适用于所指实现，不是对同目录所有文件的统一授权。
 
 | 来源 | 本副本保留的内容 | 上游声明 |
 | --- | --- | --- |

@@ -3,9 +3,10 @@
  *
  * ## 为什么需要本地服务器
  *
- * 官方桌面端的登录靠 `office-raccoon://auth/callback` 自定义协议回调，
- * 而本插件是宿主侧 Node 进程，**收不到该回调**；`/code/authorize` 页面的
- * 回调地址又是写死的，改不成 localhost。故改为：
+ * 官方桌面端有两条登录链路（见 `raccoon-oauth.ts` 文件头的对照表）：
+ * `office-raccoon://auth/callback` 自定义协议，以及 `desktop_callback=loopback`
+ * 的本机回环。**前者**本插件收不到 —— 它需要注册系统协议处理器，而宿主是普通
+ * Node 进程。当前实现因此改走扫码/短信：
  *
  * ```
  * 本地服务器（127.0.0.1:随机端口）
@@ -16,9 +17,12 @@
  * ```
  *
  * 微信扫码的 `code` 由**宿主侧本地随机生成**（实测服务端接受任意自造 code
- * 并进入 `pending`），完全绕开那个收不到的自定义协议回调。
+ * 并进入 `pending`）。
  *
- * ## 与其余 provider 的契约一致性
+ * ⚠️ **回环链路是可做的、尚未接入**：`desktop_callback=loopback` 模式让服务端
+ * 把授权码重定向到 `http://127.0.0.1:<port>/auth/callback`，宿主监听即可收到，
+ * 再用 `exchangeRaccoonAuthorizationCode` 兑换。它比自造 code 更贴合官方形态，
+ * 但属于独立改动（要新增回环服务 + `state` 校验），不与本文件的扫码流程混做。
  *
  * ## ⚠️ 职责边界（安全约束）
  *

@@ -32,8 +32,8 @@ test('WorkBuddy 多账号汇总真实积分', () => {
   assert.deepEqual(data.details, [['甲', '800 积分'], ['乙', '1,000 积分']])
 })
 
-test('Loomy 显示总积分而不是赠送比例', () => {
-  const data = buildQuotaData(doc({ 'loomy/managed.snapshot': { accounts: [{ id: 'a', name: '甲', signedIn: true, balance: 120, unit: '积分', windows: [{ name: '每日赠送', balance: 20, limit: 100, unit: '积分' }] }] } }), { provider: 'loomy', model: 'm' })
+test('千问办公显示总积分而不是赠送比例', () => {
+  const data = buildQuotaData(doc({ 'qwenwork/managed.snapshot': { accounts: [{ id: 'a', name: '甲', signedIn: true, balance: 120, unit: '积分', windows: [{ name: '每日赠送', balance: 20, limit: 100, unit: '积分' }] }] } }), { provider: 'qwenwork', model: 'm' })
   assert.equal(data.summary, '120 积分')
 })
 
@@ -147,7 +147,7 @@ test('全部渠道概览不截掉 Step Plan', () => {
     'trae/account.list': { accounts: [{ id: 't', nickname: 'T' }] },
     'trae/credits.balances': { accounts: [{ accountId: 't', total: 1 }] },
     'workbuddy/workbuddy.snapshot': { accounts: [{ id: 'w', name: 'W', signedIn: true, windows: [{ name: 'Total credits', used: 1, limit: 10, unit: 'credits' }] }] },
-    'loomy/managed.snapshot': { accounts: [{ id: 'l', name: 'L', signedIn: true, balance: 1, unit: '积分' }] },
+    'qwenwork/managed.snapshot': { accounts: [{ id: 'q', name: 'Q', signedIn: true, balance: 1, unit: '积分' }] },
     'sensenova-token-plan/plan.snapshot': { quota: { status: 'ready', pools: [{ name: 'P', window5h: { limit: 10, remaining: 5 } }] } },
   }
   for (const id of ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun']) entries[`${id}/apikey.snapshot`] = { quota: { status: 'ready', windows: [{ id: 'monthly-percent', used: 10, limit: 100, remaining: 90 }] } }

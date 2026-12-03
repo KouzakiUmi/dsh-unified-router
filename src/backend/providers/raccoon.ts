@@ -42,6 +42,57 @@ export function mountRaccoon(
   isUnifiedModels?: () => boolean,
 ) {
   type RaccoonSide = 'free' | 'pro'
+  /**
+   * 会话关联（`X-RACCOON-Turn-ID` / `X-RACCOON-Title`）的宿主侧来源。
+   *
+   * 官方 box-agent 的 fallback 规则（`box_agent/acp/__init__.py`）是
+   * `turn_id = turn_id or f"{session_id}-turn-{turn_counter + 1}"` ——
+   * 由「调用方拥有」的计数拼出来，不是上游分配的 uuid。DSH 的对应物是
+   * `turn/start` 事件的 `turn` 号（`@deepseek-ai/dsh-session`：每轮开始
+   * 由 agent loop 递增并先于该轮首个模型请求落盘），这里按同一格式从
+   * 宿主事实拼出 —— 有真实来源、格式与官方一致，**不是编造**。
+   *
+   * 标题来自 `ctx.sessionTitle.get(session)` 的落盘快照（含用户改名的
+   * 覆盖）；官方桌面端同样把会话标题发给上游（`upstream_title`）。
+   *
+   * 两条缺席路径都保持「不发」（与官方「只发非空项」一致）：
+   * - 宿主没有 `sessions` / `sessionTitle` 服务（离线测试内核、极老宿主）；
+   * - 会话还没开始任何 turn / 还没有标题快照。
+   */
+  const raccoonCorrelation = (() => {
+    if (typeof ctx.on !== 'function') return undefined
+    /** sessionId → 已观测到的最新 turn 号（`turn/start` 落盘即更新）。 */
+    const turns = new Map<string, number>()
+    try {
+      ctx.on('session/event', (session: { id: string }, event: { type: string; data?: { turn?: number } }) => {
+        if (event.type !== 'turn/start' || typeof event.data?.turn !== 'number') return
+        turns.set(session.id, event.data.turn)
+      })
+    } catch {
+      return undefined
+    }
+    return (sessionId: string): { turnId?: string; title?: string } | undefined => {
+      const sessions = ctx.get('sessions') as { get?: (id: string) => unknown } | undefined
+      const sessionTitle = ctx.get('sessionTitle') as
+        { get?: (session: unknown) => { title?: string } | undefined } | undefined
+      const turn = turns.get(sessionId)
+      let title: string | undefined
+      try {
+        const session = sessions?.get?.(sessionId)
+        if (session !== undefined && session !== null) {
+          const snapshot = sessionTitle?.get?.(session)
+          if (typeof snapshot?.title === 'string' && snapshot.title.length > 0) title = snapshot.title
+        }
+      } catch {
+        // 标题是辅助关联信息：读取失败按缺席处理，绝不让推理失败。
+      }
+      if (turn === undefined && title === undefined) return undefined
+      return {
+        ...(turn === undefined ? {} : { turnId: `${sessionId}-turn-${turn}` }),
+        ...(title === undefined ? {} : { title }),
+      }
+    }
+  })()
   // ===== Raccoon（商汤小浣熊）：免费版 `raccoon` + 订阅版 `raccoon-pro` =====
   // 第九个产品线，模型层是**两个 provider**（同一上游账号体系的两个模型面），
   // 账号层只有**一个池**（`raccoon`）。
@@ -184,6 +235,10 @@ export function mountRaccoon(
     proRemoteFetch?: () => Promise<RaccoonRemoteModel[]>,
   ): ReturnType<typeof registerRaccoonLlm> => registerRaccoonLlm(ctx, {
     catalogFile: catalogFile(product.id),
+    // 会话关联头注入：免费/订阅两面共用同一宿主会话域（turn 号与标题
+    // 都是会话属性，不是账号/套餐属性）。宿主服务缺席时该字段为
+    // undefined，适配器回退「不发」。
+    ...(raccoonCorrelation === undefined ? {} : { correlation: raccoonCorrelation }),
     ...(side === 'free'
       ? { catalogScope: () => unified() ? 'unified-routing-v1' : '' }
       : { isCatalogHidden: unified }),
@@ -243,16 +298,17 @@ export function mountRaccoon(
     fetchRemoteModels: async () => {
       const credential = await raccoonSideCredential(side)
       const own = credential === undefined ? [] : await auth.fetchModelsWithCredential(credential)
-      if (side !== 'free' || !unified() || proRemoteFetch === undefined) return own
+      if (side !== 'free' || !unified() || proRemoteFetch === undefined) return { models: own, complete: own.length > 0 }
       // 免费侧仍有启用账号时，读取不到目录不等于模型已下架。
       // 保留上次完整目录；没有缓存则走免费侧兜底，避免把共有模型误转到订阅额度。
-      if (own.length === 0 && raccoonAccountsOf('free').some(account => account.enabled !== false)) return []
+      if (own.length === 0 && raccoonAccountsOf('free').some(account => account.enabled !== false)) return { models: [], complete: false }
       // 统一模式：订阅侧目录去 `-p` 后并入（免费侧条目优先 —— 免费面是
       // 默认服务面，徽标/思考档以它为准；订阅独有模型补进差集）。
       // 订阅侧拉取失败只损失「订阅独有」的条目，不影响免费侧目录。
       let proModels: RaccoonRemoteModel[] = []
       try { proModels = await proRemoteFetch() } catch { proModels = [] }
-      return mergeUnifiedRaccoonCatalogs(own, proModels)
+      // 单侧有结果照常展示，但不能由这一侧的目录推断另一侧的模型已下架。
+      return { models: mergeUnifiedRaccoonCatalogs(own, proModels), complete: own.length > 0 && proModels.length > 0 }
     },
     // 图片字节桥接：按模型能力判定（远端 tags 含 vision）。
     readImage: readImage,

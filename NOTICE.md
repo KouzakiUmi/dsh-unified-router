@@ -6,7 +6,7 @@
 
 | 分发内容 | 固定来源与使用范围 | 随包许可或未决事项 |
 | --- | --- | --- |
-| channel-pack 及由其生成的后端、Loomy 登录桥 | [dsh-our-free-model 2.8.0 内的 channel-pack](https://github.com/Ebony-Vinyl/dsh-our-free-model/tree/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack)，为 Jet 渠道包的再构建；本仓保留、裁剪并修改其中的源码。千问办公的 `qwenwork-cosy.js`、`qwenwork-wasm.js` 也移植了本仓的 Qoder JS/TS 实现。 | [Jet MIT](vendor/channel-pack/LICENSE)、[OFM MIT](vendor/channel-pack/LICENSE.OFM)；其余来源及适用范围见 [channel-pack 声明](vendor/channel-pack/NOTICE.md)。这两份 MIT 不替其他上游授权。COSY 的直接 JS 对照有 MIT 许可，但更早来源的条款有冲突，不能据此断言整段移植均为 MIT；WASM 另见下一行。 |
+| channel-pack 及由其生成的后端 | [dsh-our-free-model 2.8.0 内的 channel-pack](https://github.com/Ebony-Vinyl/dsh-our-free-model/tree/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack)，为 Jet 渠道包的再构建；本仓保留、裁剪并修改其中的源码。千问办公的 `qwenwork-cosy.js`、`qwenwork-wasm.js` 也移植了本仓的 Qoder JS/TS 实现。 | [Jet MIT](vendor/channel-pack/LICENSE)、[OFM MIT](vendor/channel-pack/LICENSE.OFM)；其余来源及适用范围见 [channel-pack 声明](vendor/channel-pack/NOTICE.md)。这两份 MIT 不替其他上游授权。COSY 的直接 JS 对照有 MIT 许可，但更早来源的条款有冲突，不能据此断言整段移植均为 MIT；WASM 另见下一行。 |
 | Qoder WASM 二进制 | [`qoder-auth-wasm.wasm` 上游文件](https://github.com/Ebony-Vinyl/dsh-our-free-model/blob/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack/qoder-auth-wasm.wasm) 随构建逐字节复制到 `lib/`，并非本仓从公开源码编译。 | **未核实该二进制的独立再分发授权**。详见 [channel-pack 声明](vendor/channel-pack/NOTICE.md)；发布含它的新版前应取得授权证明，或改为不随包分发。 |
 | SenseNova Token Plan | [dsh-connect-sensenova-token-plan 0.8.5](https://github.com/eghrhegpe/dsh-connect-sensenova-token-plan/tree/c3d118bb72c7048f48ae4905ea76e0b048ed9db7) 的 JS 构建产物；部分原样复制，部分经本地适配。 | [eghrhegpe MIT](vendor/sensenova-token-plan/LICENSE)；文件对应关系见 [SenseNova 声明](vendor/sensenova-token-plan/THIRD_PARTY_NOTICES.md)。 |
 | WorkBuddy | [`@magpie-community/opencode-workbuddy-auth` 0.2.35](https://github.com/magpie-community/plugins/tree/a05a0ef85c8f3a14e3db676977490796fff734f1/packages/workbuddy) 基线，另自 [0.2.47](https://github.com/magpie-community/plugins/tree/ab94f172e15831e7f07ad175b35fe75e92655919/packages/workbuddy) 回移部分聊天兼容逻辑；非整个 Magpie 网关。 | [magpie-community contributors MIT](vendor/workbuddy/LICENSE) 与 [WorkBuddy 声明](vendor/workbuddy/NOTICE.md)。 |
@@ -21,4 +21,5 @@
 
 - `lib/backend.js` 由 esbuild 从 `src/backend.ts` 及可达源码构建。旧版说明所列的 undici、ws 和 llhttp 已不在本版后端构建输入中，不按随包组件列示。运行环境提供的 `fetch` 不等同于将其实现复制进插件。
 - DSH、Cordis、Schemastery、Pi-AI 等运行时代码由宿主提供，见 `package.json` 的 `peerDependencies`；不因本插件调用它们就把整个库列为 vendored 源码。
+- MiniMax Code 渠道使用用户自行安装的[官方 `@minimax-ai/code` 0.8.2](https://unpkg.com/@minimax-ai/code@0.8.2/package.json)。本包不分发该 CLI 的代码，也不包含 Magpie 的 MiniMax 网关。MiniMax Code 是所接产品的名称，不表示 MiniMax 官方支持本插件。
 - 对照 OpenCode、Magpie 的网关和其他 DSH 原生适配器的协议、测试行为，不等于复制其实现。上述 WorkBuddy 等明确移植的文件单独归属，不归入“只作参考”。

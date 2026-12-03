@@ -152,7 +152,7 @@ export function Settings({ ctx }) {
           h('span', { className: 'eac-status-chip', 'data-tone': toneFor(status) }, statusLabel),
           panel === 'models' ? null : button(
             isPending('channel-refresh:' + provider.id) ? '刷新中…' : '刷新',
-            () => act('refreshChannel'), state.busy, { 'aria-label': provider.panelIds ? '刷新渠道与用量' : '刷新账号与额度' }))),
+            () => act('refreshChannel'), state.busy, { 'aria-label': channelSpec(provider.id)?.capabilities?.quota === false && provider.accountsOf ? '刷新渠道信息' : provider.panelIds ? '刷新渠道与用量' : '刷新账号与额度' }))),
       h('div', { className: 'eac-panels', role: 'tablist', 'aria-label': '设置分区' },
         ...panels.map((item, index) =>
           h('button', { key: item.id, id: `eac-tab-${item.id}`, type: 'button', role: 'tab', className: 'eac-panel-tab',

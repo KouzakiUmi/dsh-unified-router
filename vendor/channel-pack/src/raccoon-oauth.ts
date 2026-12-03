@@ -3,19 +3,29 @@
  *
  * ## 两条登录路径
  *
- * 1. **微信扫码**（首选）：`code` 由**客户端本地随机生成**，服务端只做轮询查询。
- *    实测任意自造 code 都被接受并进入 `pending`，故完全绕开官方那条
- *    `office-raccoon://auth/callback` 自定义协议回调 —— 那是本插件（宿主侧
- *    Node 进程）无法接收的。
+ * 1. **微信扫码**（当前实现）：`code` 由**客户端本地随机生成**，服务端只做轮询查询。
+ *    实测任意自造 code 都被接受并进入 `pending`。
  * 2. **短信验证码**（次选）：手机号需 AES-128-CFB 加密，且 `send_sms` 要求
  *    先过阿里云滑块拿到 `captcha_param`。
  *
- * ## 为什么不用官方桌面端的授权码链路
+ * ## 官方授权码链路：有两条，不是一条（2026-12-04 修正）
  *
- * `desktopLogin.js` 走「网页授权 → `office-raccoon://auth/callback?code=` →
- * `POST /login_with_authorization_code`」。回调地址在网页里是**写死的**，
- * 改不成 localhost，插件收不到回调。故该链路只保留 `exchangeRaccoonAuthorizationCode`
- * 供将来（如支持自定义协议的环境）复用。
+ * 早期结论「回调地址在网页里写死、改不成 localhost」**只对自定义协议成立**。
+ * 官方 1.2.7 实际有两条并行链路：
+ *
+ * | 链路 | 回调 | 插件能否接收 |
+ * |---|---|---|
+ * | 自定义协议 | `office-raccoon://auth/callback?code=` | ❌ 需注册协议处理器 |
+ * | **本机回环** | `http://127.0.0.1:<port>/auth/callback?code=&state=` | ✅ 宿主进程可直接监听 |
+ *
+ * 回环形态的依据是 `webLogin.js`：它给授权页追加
+ * `desktop_callback=loopback` + `redirect=<回环地址>` + `state=<64 hex>`，
+ * 服务端随后把授权码重定向到该回环地址（`webLoginLoopback.js` 里对
+ * host/Origin/`state`/code 长度都有严格校验）。
+ *
+ * 故 {@link exchangeRaccoonAuthorizationCode} 不是「留给将来」的死代码 ——
+ * 它是回环链路的兑换端点。当前登录仍走扫码/短信（历史实现，功能可用），
+ * 改成回环链路是独立改动，见 `docs/AGENT-PROVIDER-PROTOCOL-AUDIT.md`。
  *
  * ## 本模块是纯 API 层
  *
@@ -253,10 +263,14 @@ function credentialFromEnvelope(envelope: RaccoonEnvelope): RaccoonCredential {
 }
 
 /**
- * 用授权码换取凭据（官方桌面端链路）。
+ * 用授权码换取凭据（官方桌面端的授权码链路）。
  *
- * 本插件**当前不走这条路**（收不到自定义协议回调），保留它是为了让
- * 「官方链路」有可单测的落点，并在将来支持自定义协议时可直接复用。
+ * 官方两条链路的回调都可到达本函数，区别只在**谁收到 code**：
+ * - 自定义协议 `office-raccoon://auth/callback` —— 需注册协议处理器，插件收不到；
+ * - 本机回环 `http://127.0.0.1:<port>/auth/callback` —— 宿主进程可直接监听。
+ *
+ * 当前登录流程尚未接入回环链路（仍走扫码/短信），故这里是可独立单测的兑换点；
+ * 接回环时只需在本地 HTTP 服务收到 code 后调用本函数即可。
  */
 export async function exchangeRaccoonAuthorizationCode(
   product: RaccoonProduct,

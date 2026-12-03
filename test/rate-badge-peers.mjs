@@ -12,6 +12,9 @@ export class LlmAdapter {}
 
 export class LlmError extends Error {
   constructor(message, code) { super(message); this.code = code }
+  static fromFailure(failure) {
+    return Object.assign(new LlmError(failure.message, failure.code), { failure })
+  }
 }
 
 export const credentialRef = value => value

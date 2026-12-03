@@ -518,7 +518,8 @@ export interface QoderAdapterOptions {
   fetchImpl?: typeof fetch
   createEncryptedInfer?: typeof QoderEncryptedInfer.create
   /** 注入的官方 CLI 运行器（测试用）；缺省 spawn 本机官方 Qoder CLI 拉目录。 */
-  runQoderCli?: () => Promise<QoderCliResult>
+  runQoderCli?: (signal?: AbortSignal) => Promise<QoderCliResult>
+  catalogSignal?: AbortSignal
   cliCatalogFile?: string
   /**
    * 当前生效账号的 id（额度受限时用于**标记该账号**）。
@@ -553,9 +554,11 @@ export class QoderAdapter extends LlmAdapter {
   private readonly fetchImpl: typeof fetch
   /** 产品级兜底模型索引（`product.fallbackModels` 的 id → 条目）。 */
   private readonly fallbackIndex: ReadonlyMap<string, QoderFallbackModel>
-  /** 官方 CLI 拉到的合并目录（null = 尚未成功拉取，listAllModels/listModels 用产品兜底表）。 */
+  /** 当前展示目录可以是本轮安全识别出的子集；完整缓存不能被该子集覆盖。 */
   private cliCatalog: QoderFallbackModel[] | null = null
+  private lastFullCatalog: QoderFallbackModel[] | null = null
   private catalogSource: 'remote' | 'cached' | 'fallback' = 'fallback'
+  private catalogAuthoritative = false
   private catalogIssue?: QoderCatalogIssue
 
   constructor(private readonly options: QoderAdapterOptions) {
@@ -566,7 +569,7 @@ export class QoderAdapter extends LlmAdapter {
       (this.product.fallbackModels ?? []).map((model) => [model.id, model]),
     )
     if (options.cliCatalogFile) {
-      this.cliCatalog = readQoderCatalog(options.cliCatalogFile, this.product.fallbackModels)
+      this.lastFullCatalog = this.cliCatalog = readQoderCatalog(options.cliCatalogFile, this.product.fallbackModels)
       if (this.cliCatalog) this.catalogSource = 'cached'
     }
   }
@@ -661,13 +664,9 @@ export class QoderAdapter extends LlmAdapter {
    * `efforts` 只有部分模型有（如 Ultimate 有、Auto 没有）——没有就不写，
    * 界面据此不显示该组。
    */
-  /**
-   * 当前目录是否来自**真实上游**（官方 CLI 的 `--list-models` 输出），而非产品兜底表。
-   *
-   * 调用方：`model.list` 据此决定能否按目录剪掉历史遗留的黑名单条目。
-   */
+  /** model.list 用它决定是否剪模型开关；CLI 列出名字不等于它证明了所有调用 ID。 */
   isRemoteCatalog(): boolean {
-    return this.catalogSource === 'remote'
+    return this.catalogSource === 'remote' && this.catalogAuthoritative
   }
 
   catalogStatus() {
@@ -695,17 +694,7 @@ export class QoderAdapter extends LlmAdapter {
     })
   }
 
-  /**
-   * 手动刷新模型目录 —— **借本机官方 Qoder CLI**（`--list-models`）真拉。
-   *
-   * Qoder 目录端点要求 WASM 签名（`qoder_auth_wasm`），本插件不重实现；改为
-   * spawn 本机已装的官方 CLI（见 `qoder-cli.ts`），解析它的文本表，id 以 CLI
-   * 为准、能力/倍率属性与产品策展表合并。CLI 未登录/不存在/超时/空表 → 回落
-   * 产品兜底表 `source:'fallback'`（界面显示「离线兜底」+ 提示先登录官方 CLI）。
-   *
-   * ⚠️ opt-in：客户端 autoRefreshCatalog 对 qodercn 跳过 silent 补拉，故本方法
-   * 只在用户**手动点「刷新目录」**时被调到 —— 第三方驱动官方组件的显式同意。
-   */
+  /** 既有账号结构化目录优先；不可用才读取独立 CLI 的公开文本表。 */
   async refreshRemoteModels() {
     // ⚠️ **优先直连目录接口**：`--list-models` 对部分条目只给显示名（不是可调用
     // id），拿它发请求会回落默认模型且不产出思考。目录接口给的是真实 `key`，
@@ -713,27 +702,33 @@ export class QoderAdapter extends LlmAdapter {
     const direct = await this.fetchDirectCatalog()
     if (direct !== null) {
       this.catalogIssue = undefined
-      this.cliCatalog = direct
+      this.lastFullCatalog = this.cliCatalog = direct
       this.catalogSource = 'remote'
+      this.catalogAuthoritative = true
       if (this.options.cliCatalogFile) await saveQoderCatalog(this.options.cliCatalogFile, direct).catch(() => {})
       return { source: this.catalogSource, count: direct.length, catalog: direct }
     }
     // 接口不可用（无凭据 / 网络 / 形状变化）→ 回退 CLI，行为与旧版一致。
-    const { catalog, ...result } = await refreshQoderCatalog(
-      this.options.runQoderCli ?? defaultRunQoderCli,
-      this.product.fallbackModels ?? [],
+    const { catalog, authoritative, ...result } = await refreshQoderCatalog(
+      () => (this.options.runQoderCli ?? defaultRunQoderCli)(this.options.catalogSignal),
+      this.product.fallbackModels ?? [], this.lastFullCatalog ?? [],
     )
     this.catalogIssue = result.issue
+    this.catalogAuthoritative = authoritative
     if (catalog) {
-      // The text list confirms IDs, not context settings. Keep the last rich per-model evidence.
-      const previous = new Map(this.cliCatalog?.map(model => [model.id, model]))
+      // 模型名/ID 不提供参数；只沿用同一 ID 的能力证据。
+      const previous = new Map(this.lastFullCatalog?.map(model => [model.id, model]))
       this.cliCatalog = catalog.map(model => {
         const old = previous.get(model.id)
         return { ...model, ...qoderCachedCapabilities(old) }
       })
       this.catalogSource = 'remote'
-      if (this.options.cliCatalogFile) await saveQoderCatalog(this.options.cliCatalogFile, this.cliCatalog).catch(() => {})
+      if (authoritative) {
+        this.lastFullCatalog = this.cliCatalog
+        if (this.options.cliCatalogFile) await saveQoderCatalog(this.options.cliCatalogFile, this.cliCatalog).catch(() => {})
+      }
     } else {
+      this.cliCatalog = this.lastFullCatalog
       this.catalogSource = this.cliCatalog ? 'cached' : 'fallback'
     }
     return { ...result, source: this.catalogSource, count: this.cliCatalog?.length ?? result.count }
@@ -1602,7 +1597,9 @@ export function qoderRateBadge(model: QoderFallbackModel, now: Date = new Date()
  */
 export function registerQoderLlm(ctx: Context, options: QoderAdapterOptions): QoderAdapter {
   const product = options.product ?? QODER
-  const adapter = new QoderAdapter(options)
+  const lifecycle = new AbortController()
+  ctx.effect(() => () => lifecycle.abort())
+  const adapter = new QoderAdapter({ ...options, catalogSignal: options.catalogSignal ? AbortSignal.any([options.catalogSignal, lifecycle.signal]) : lifecycle.signal })
   registerAdapterIdempotent(ctx.llm, [product.id], adapter, undefined, options.accountPool && (() => options.accountPool!.isProviderEnabled(product.id)))
   // 返回实例：Channel Pack「显示列表」需要 `listAllModels()`（不受黑名单影响、
   // 带最终展示名/倍率）。`ctx.llm` 不透传自定义方法，须由调用方持有引用。

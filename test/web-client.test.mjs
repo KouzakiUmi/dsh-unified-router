@@ -25,9 +25,9 @@ function reactHarness() {
     },
   }
 }
-function loadClient(react = reactHarness(), extraGlobals = {}) {
+function loadClient(react = reactHarness(), extraGlobals = {}, clientSource = source) {
   let module
-  vm.runInNewContext(source, { URL, AbortController, AbortSignal, navigator: {}, ...extraGlobals, window: { __ModuleLoader__: { load(spec) {
+  vm.runInNewContext(clientSource, { URL, AbortController, AbortSignal, navigator: {}, ...extraGlobals, window: { __ModuleLoader__: { load(spec) {
     assert.equal(spec.id, 'dsh-unified-router')
     module = spec.factory(name => { assert.equal(name, 'react'); return react })
   } } } }, { filename: 'client.js' })
@@ -420,8 +420,8 @@ test('渠道卡片按 Agent / API 分组排布：普通 API 与 Plan 独立，Ra
   const tabs = treeNodes(tree).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
   assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [8, 9])
   assert.deepEqual(tabs.map(n => n.props['aria-label'].replace('切换到 ', '')), [
-    'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'AStudio', 'CodeArts', 'Loomy',
-    '千问办公', '商汤 Token Plan', 'Agnes', '云知声', '千帆 Token Plan', '阿里云百炼', 'Step Plan',
+    'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'CodeArts', 'Loomy', '千问办公', 'MiniMax Code',
+    '商汤 Token Plan', 'Agnes', '云知声', '千帆 Token Plan', '阿里云百炼', 'Step Plan',
     'StepFun API · 按量', '千帆 API · 按量', '百炼 API · 按量',
   ])
   assert.equal(tabs[0].props['aria-selected'], true)
@@ -1054,7 +1054,7 @@ test('风控提示只关联 Agent 模型提供方开关，覆盖小浣熊两个�
   const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
   render(); await tick()
   try {
-    for (const [title, count] of [['Raccoon', 2], ['Qoder 中国版', 1], ['TRAE', 1], ['WorkBuddy', 1], ['AStudio', 1], ['CodeArts', 1], ['Loomy', 1], ['千问办公', 1], ['Agnes', 0]]) {
+    for (const [title, count] of [['Raccoon', 2], ['Qoder 中国版', 1], ['TRAE', 1], ['WorkBuddy', 1], ['CodeArts', 1], ['千问办公', 1], ['MiniMax Code', 1], ['Agnes', 0]]) {
       treeNodes(render()).find(n => n.props['aria-label'] === `切换到 ${title}`).props.onClick()
       render(); await tick()
       treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
@@ -1131,8 +1131,7 @@ test('Raccoon 家族卡界面：套餐徽标、合并状态、两个模型分区
   render(); await tick()
   // 卡片：一张家族卡，副行是「账号数（单池）· 模型数（两侧之和）」。
   const cards = treeNodes(render()).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-  // 17 张：Agent 8 张 + API 9 张。
-  assert.equal(cards.length, 17)
+  assert.equal(cards.filter(card => /Raccoon/.test(card.props['aria-label'])).length, 1)
   assert.ok(hasText(render(), '3 账号 · 6 模型'))
   let tree = render()
   assert.equal(treeNodes(tree).find(n => n.props.id === 'eac-tab-models').props['aria-selected'], true)
@@ -1728,6 +1727,10 @@ test('Qoder CN 进入模型页从上次目录自动静默刷新为远端目录�
         issue = 'login-required'
         return { ok: true, value: { count: 1, source: 'cached', issue: 'login-required' } }
       }
+      if (refreshMode === 'format' || refreshMode === 'partial') {
+        issue = refreshMode === 'format' ? 'invalid-format' : 'partial-model-keys'
+        return { ok: true, value: { count: 1, source: sourceTag, issue } }
+      }
       sourceTag = 'remote'
       issue = ''
       return { ok: true, value: { count: 1, source: 'remote' } }
@@ -1754,6 +1757,19 @@ test('Qoder CN 进入模型页从上次目录自动静默刷新为远端目录�
     assert.equal(hasText(tree, '上次目录'), true)
     assert.equal(hasText(tree, 'qoderclicn login'), false, '静默刷新失败但已有上次目录时，不弹 CLI 未登录告警')
 
+    refreshMode = 'format'
+    treeNodes(tree).find(n => n.type === 'button' && n.children.includes('刷新目录')).props.onClick()
+    await tick(); await tick(); await tick()
+    tree = render()
+    assert.ok(hasText(tree, '未识别 Qoder CLI 目录格式'))
+    refreshMode = 'partial'
+    treeNodes(tree).find(n => n.type === 'button' && n.children.includes('刷新目录')).props.onClick()
+    await tick(); await tick(); await tick()
+    tree = render()
+    assert.ok(hasText(tree, '部分模型 ID 未确认'))
+    assert.equal(hasText(tree, '未识别 Qoder CLI 目录格式'), false)
+    assert.equal(hasText(tree, 'qoderclicn login'), false, '能读名称不等于认证失败')
+
     // 下次手动刷新成功后升级为「远端目录」并清除告警状态
     refreshMode = 'remote-ok'
     treeNodes(tree).find(n => n.type === 'button' && n.children.includes('刷新目录')).props.onClick()
@@ -1761,6 +1777,7 @@ test('Qoder CN 进入模型页从上次目录自动静默刷新为远端目录�
     tree = render()
     assert.equal(hasText(tree, '远端目录'), true)
     assert.equal(hasText(tree, '上次目录'), false)
+    assert.equal(hasText(tree, '部分模型 ID 未确认'), false)
 
     treeNodes(tree).find(n => n.type === 'button' && n.children.includes('参数')).props.onClick()
     tree = render()
@@ -1952,9 +1969,124 @@ test('宿主不认快照标记时（共用模式转发给原插件）按实时�
   } finally { store.dispose() }
 })
 
-// ===== Loomy 路由检测：批量入口、实时进度、只重测异常 =====
+test('MiniMax Code 的登录指引仅来自本次明确点击的 localOnly 轮询，旧宿主、取消和卸载也不留码', async () => {
+  const host = hostFixture(), timers = new Map(), cacheWrites = []
+  const { module } = loadClient(reactHarness(), {
+    localStorage: { getItem: () => null, setItem: (_key, value) => cacheWrites.push(value) },
+    setTimeout: (fn, ms) => { timers.set(ms, fn); return ms }, clearTimeout: ms => timers.delete(ms),
+  })
+  const id = 'minimax-code', url = 'https://account.minimax.cn/device', userCode = 'FIXTURE-PUBLIC-CODE'
+  let login = deferred(), pendingPoll = null, code = userCode
+  host.overrides.set('managed.login', () => login.promise)
+  host.overrides.set('managed.snapshot', async payload => pendingPoll && payload.localOnly ? pendingPoll.promise : { ok: true, value: {
+    accounts: [], loginUrl: url, loginUserCode: code, // 普通账号响应即使带了这些字段，也不能进入 store 或界面。
+  } })
+  const store = module.createRouterStore(host.call, id)
+  try {
+    await store.load(id)
+    assert.doesNotMatch(JSON.stringify(store.getSnapshot()), /account\.minimax\.cn|FIXTURE-PUBLIC-CODE/)
+    let action = store[`${id}Login`]()
+    await timers.get(250)()
+    assert.equal(host.calls.at(-1).payload.localOnly, true, '没有 settings.snapshot 协议标记也只能读即时登录态')
+    assert.equal(store.getSnapshot().login.userCode, userCode)
+    assert.doesNotMatch(JSON.stringify(store.getSnapshot().managed), /account\.minimax\.cn|FIXTURE-PUBLIC-CODE/)
+    for (const invalid of ['x'.repeat(129), 'wrong code', 'A\n', '含中文']) {
+      code = invalid; await timers.get(1000)()
+      assert.equal(store.getSnapshot().login.userCode, '')
+    }
+    code = userCode; await timers.get(1000)()
+    pendingPoll = deferred(); const late = timers.get(1000)()
+    store[`${id}CancelLogin`]()
+    assert.equal(store.getSnapshot().login, null, '不等接收端响应就清空指引')
+    pendingPoll.resolve({ ok: true, value: { loginUrl: url, loginUserCode: userCode } }); await late
+    assert.equal(store.getSnapshot().login, null, '取消后迟到的响应不能回填')
+    login.resolve({ ok: true, value: { signedIn: false } }); assert.equal(await action, false)
+    pendingPoll = null; login = deferred(); action = store[`${id}Login`]()
+    await timers.get(250)(); assert.equal(store.getSnapshot().login.userCode, userCode)
+    store.dispose(); assert.equal(store.getSnapshot().login, null)
+    login.resolve({ ok: true, value: { signedIn: false } }); await action
+    assert.ok(cacheWrites.length > 0); assert.doesNotMatch(cacheWrites.join(' '), /account\.minimax\.cn|FIXTURE-PUBLIC-CODE/)
+  } finally { store.dispose() }
+})
 
-function loomyHost() {
+test('真实默认设置拒绝已启用的归档缓存与快照，不选卡、不装动作、不探测', async t => {
+  const archived = ['astudio']
+  const managed = Object.fromEntries(archived.map(id => [id, {
+    enabled: true, registered: true, accounts: [{ id: `${id}-a`, name: '归档旧账号', signedIn: true, enabled: true, balance: 9876 }],
+  }]))
+  const entries = Object.fromEntries(archived.flatMap(id => [
+    [`${id}/managed.snapshot`, { at: 100, value: managed[id] }],
+    [`${id}/managed.models`, { at: 100, value: { models: [{ id: 'old-model', name: '归档旧模型' }] } }],
+  ]))
+  for (const saved of archived) await t.test(`上次为 ${saved}`, async () => {
+    const timers = new Map(), storage = new Map([
+      ['eac-unified-router-last-provider', saved], ['eac-unified-router-cache-v1', JSON.stringify({ managed })],
+    ])
+    const { module, react } = loadClient(reactHarness(), {
+      localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+      document: { hidden: false }, setInterval: (fn, ms) => { timers.set(ms, fn); return ms }, clearInterval: ms => timers.delete(ms),
+    })
+    let Settings
+    const host = hostFixture()
+    host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: 'old', entries } }))
+    const ctx = { slots: { inject(slot, run) { if (slot === 'settings.section') run() }, register(_spec, view) { Settings = view } },
+      connection: { rpc: { call: (_p, _s, req, signal) => host.call(req.method, req.payload, signal) } } }
+    const store = module.createRouterStore(host.call, saved)
+    const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+    try {
+      assert.equal(store.getSnapshot().provider, 'raccoon')
+      assert.deepEqual(Object.keys(store.getSnapshot().managed), [], '浏览器缓存不能恢复归档账号')
+      assert.equal(await store.readHostSnapshots(), true)
+      assert.deepEqual(Object.keys(store.getSnapshot().managed), [], '宿主旧快照同样不能恢复归档账号')
+      for (const id of archived) {
+        assert.equal(await store.load(id), false)
+        assert.equal(store[`${id}Login`], undefined)
+        assert.equal(store[`${id}RouteCheckAll`], undefined)
+        assert.equal(await store.runRouteChecks(id, [`${id}-a`]), false)
+        await store.refreshRouteStatus(id)
+      }
+      // 活跃但没有路由检测能力的渠道也不能从通用动作绕过能力闸门。
+      assert.equal(await store.runRouteChecks('qwenwork', ['a']), false)
+      module.apply(ctx)
+      for (let i = 0; i < 2; i++) {
+        const tree = render()
+        assert.equal(treeNodes(tree).find(n => n.props.id === 'eac-provider-raccoon').props['aria-selected'], true)
+        assert.doesNotMatch(JSON.stringify(tree), /切换到 AStudio|归档旧账号|归档旧模型/)
+        await tick()
+      }
+      treeNodes(render()).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
+      assert.doesNotMatch(JSON.stringify(render()), /检测全部账号的路由|重新检测.*账号的路由/)
+      assert.equal(timers.has(1500), false)
+      timers.get(5000)?.(); await tick()
+      assert.ok(host.calls.some(c => c.method === 'settings.snapshot'))
+      assert.ok(!host.calls.some(c => /^managed\.route/.test(c.method) || archived.includes(c.payload?.provider) || c.payload?.providers?.some(id => archived.includes(id))))
+    } finally { store.dispose(); react.dispose() }
+  })
+})
+
+// 归档 id 始终禁用。仅在这些离线组件用例的 VM 中，把保留的路由视图能力注入一个
+// 已注册的自管视图。宿主是内存桩，不替换规格、不开归档卡，也不代表千问办公支持探测。
+function loadRouteFixture(react, globals) {
+  const anchor = "  return { name: 'dsh-unified-router'"
+  assert.ok(source.includes(anchor))
+  // 路由检测的通用视图仍保留，但当前没有渠道声明该能力；测试用一份显式能力位
+  // 挂在 qwenwork 上，不再借用某个真实渠道的 caps。
+  const client = source.replace(anchor, `  Object.assign(qwenwork, managedChannel({
+    id: qwenwork.id, title: '测试路由视图',
+    extraCaps: {
+      quotaAccount: { summaryMode: 'amount', poolMode: 'sumAmounts' },
+      routeCheck: true,
+      accountTags: account => {
+        const labels = { ready: ['路由正常 · 台账已核对', 'info'], restricted: ['上游改路由或限制调用', 'warn'], unknown: ['路由未核实', 'info'] }
+        const observation = account.routeObservation
+        return observation && labels[observation.status] ? [labels[observation.status]] : []
+      },
+    },
+  }))\n${anchor}`)
+  return loadClient(react, globals, client)
+}
+
+function routeHost() {
   const calls = []
   const overrides = new Map()
   const call = async (method, payload, signal) => {
@@ -1963,8 +2095,8 @@ function loomyHost() {
     if (method === 'managed.snapshot') return { ok: true, value: { provider: payload.provider, enabled: true, registered: true,
       authMethods: ['browser', 'credential'], credentialHint: '', loginUrl: '',
       accounts: [
-        { id: 'loomy-a', name: '账号 A', uid: 'u1', enabled: true, source: 'browser', signedIn: true, plan: '', balance: 10, unit: '积分', windows: [], updatedAt: Date.now(), error: '' },
-        { id: 'loomy-b', name: '账号 B', uid: 'u2', enabled: true, source: 'browser', signedIn: true, plan: '', balance: 20, unit: '积分', windows: [], updatedAt: Date.now(), error: '',
+        { id: 'a', name: '账号 A', uid: 'u1', enabled: true, source: 'browser', signedIn: true, plan: '', balance: 10, unit: '积分', windows: [], updatedAt: Date.now(), error: '' },
+        { id: 'b', name: '账号 B', uid: 'u2', enabled: true, source: 'browser', signedIn: true, plan: '', balance: 20, unit: '积分', windows: [], updatedAt: Date.now(), error: '',
           routeObservation: { status: 'restricted', checkedAt: Date.now() } },
       ] } }
     if (method === 'managed.models') return { ok: true, value: { provider: payload.provider, models: [], source: 'remote' } }
@@ -1975,17 +2107,17 @@ function loomyHost() {
   return { call, calls, overrides }
 }
 
-test('Loomy 账号页从只读宿主状态刷新，等待上游、入账与核实结果分开', async () => {
+test('离线路由视图从只读状态刷新，等待上游、入账与核实结果分开', async () => {
   const timers = new Map()
-  const { module, react } = loadClient(reactHarness(), {
-    localStorage: { getItem: key => key === 'eac-unified-router-last-provider' ? 'loomy' : null, setItem() {} },
+  const { module, react } = loadRouteFixture(reactHarness(), {
+    localStorage: { getItem: key => key === 'eac-unified-router-last-provider' ? 'qwenwork' : null, setItem() {} },
     document: { hidden: false }, setInterval: (fn, ms) => { timers.set(ms, fn); return ms },
     clearInterval: ms => timers.delete(ms),
   })
-  const host = loomyHost()
+  const host = routeHost()
   let Settings, route = { phase: 'response' }
   host.overrides.set('managed.routeStatus', async () => ({ ok: true,
-    value: { accounts: [{ accountId: 'loomy-a', ...route }] } }))
+    value: { accounts: [{ accountId: 'a', ...route }] } }))
   const ctx = {
     slots: { inject(slot, run) { if (slot === 'settings.section') run() }, register(_spec, view) { Settings = view } },
     connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } },
@@ -2008,8 +2140,8 @@ test('Loomy 账号页从只读宿主状态刷新，等待上游、入账与核�
   } finally { react.dispose() }
 })
 
-test('Loomy 一键检测全部：串行推进、进度落进 state、完成后回写每个账号的结论', async () => {
-  const { module } = loadClient(); const host = loomyHost()
+test('离线路由视图一键检测全部：串行推进、进度落进 state、完成后回写每个账号的结论', async () => {
+  const { module } = loadRouteFixture(); const host = routeHost()
   const checked = []
   host.overrides.set('managed.routeCheck', async ({ accountId }) => {
     checked.push(accountId)
@@ -2017,20 +2149,20 @@ test('Loomy 一键检测全部：串行推进、进度落进 state、完成后�
   })
   const store = module.createRouterStore(host.call)
   try {
-    await store.load('loomy')
-    assert.equal(await store.loomyRouteCheckAll(), true)
-    assert.deepEqual(checked, ['loomy-a', 'loomy-b'], '逐个串行检测，顺序与账号列表一致')
+    await store.load('qwenwork')
+    assert.equal(await store.qwenworkRouteCheckAll(), true)
+    assert.deepEqual(checked, ['a', 'b'], '逐个串行检测，顺序与账号列表一致')
     const state = store.getSnapshot()
-    assert.equal(state.routeChecks.loomy.running, false)
-    assert.equal(state.routeChecks.loomy.total, 2)
-    assert.equal(state.routeChecks.loomy.done, 2)
-    assert.equal(state.routeChecks.loomy.failed, 0)
-    assert.ok(state.managed.loomy.accounts.every(account => account.routeObservation.status === 'ready'))
+    assert.equal(state.routeChecks.qwenwork.running, false)
+    assert.equal(state.routeChecks.qwenwork.total, 2)
+    assert.equal(state.routeChecks.qwenwork.done, 2)
+    assert.equal(state.routeChecks.qwenwork.failed, 0)
+    assert.ok(state.managed.qwenwork.accounts.every(account => account.routeObservation.status === 'ready'))
   } finally { store.dispose() }
 })
 
-test('Loomy 重测异常只挑有问题路由的账号；没有异常时给出提示且不发请求', async () => {
-  const { module } = loadClient(); const host = loomyHost()
+test('离线路由视图重测异常只挑有问题的账号；没有异常时给出提示且不发请求', async () => {
+  const { module } = loadRouteFixture(); const host = routeHost()
   const checked = []
   host.overrides.set('managed.routeCheck', async ({ accountId }) => {
     checked.push(accountId)
@@ -2038,91 +2170,91 @@ test('Loomy 重测异常只挑有问题路由的账号；没有异常时给出�
   })
   const store = module.createRouterStore(host.call)
   try {
-    await store.load('loomy')
-    assert.equal(await store.loomyRouteCheckProblems(), true)
-    assert.deepEqual(checked, ['loomy-b'], '只重测 routeObservation 不是 ready 的账号')
+    await store.load('qwenwork')
+    assert.equal(await store.qwenworkRouteCheckProblems(), true)
+    assert.deepEqual(checked, ['b'], '只重测明确异常的账号')
     checked.length = 0
-    assert.equal(await store.loomyRouteCheckProblems(), false, '全部正常时不发请求')
+    assert.equal(await store.qwenworkRouteCheckProblems(), false, '全部正常时不发请求')
     assert.deepEqual(checked, [])
     assert.match(store.getSnapshot().notice, /没有需要重测的账号/)
   } finally { store.dispose() }
 })
 
-test('Loomy 检测中界面不整页禁用：独立 pending 域 + 可取消，取消后状态复位', async () => {
-  const { module } = loadClient(); const host = loomyHost()
+test('离线路由视图检测中界面不整页禁用：独立 pending 域 + 可取消，取消后状态复位', async () => {
+  const { module } = loadRouteFixture(); const host = routeHost()
   const gate = deferred()
   host.overrides.set('managed.routeCheck', async ({ accountId }) => {
-    if (accountId === 'loomy-a') await gate.promise
+    if (accountId === 'a') await gate.promise
     return { ok: true, value: { accountId, routeObservation: { status: 'ready', checkedAt: Date.now() } } }
   })
   const store = module.createRouterStore(host.call)
   try {
-    await store.load('loomy')
-    const running = store.loomyRouteCheckAll()
+    await store.load('qwenwork')
+    const running = store.qwenworkRouteCheckAll()
     await tick()
     const during = store.getSnapshot()
-    assert.equal(during.routeChecks.loomy.running, true)
-    assert.equal(during.routeChecks.loomy.current, 'loomy-a')
-    assert.deepEqual(Array.from(during.routeChecks.loomy.queued), ['loomy-b'])
+    assert.equal(during.routeChecks.qwenwork.running, true)
+    assert.equal(during.routeChecks.qwenwork.current, 'a')
+    assert.deepEqual(Array.from(during.routeChecks.qwenwork.queued), ['b'])
     assert.equal(during.pending.route, undefined, '整页 loading 不能被拉起')
-    assert.equal(during.pending['route:loomy'], true, '只锁检测自己的作用域')
+    assert.equal(during.pending['route:qwenwork'], true, '只锁检测自己的作用域')
     // 走 provider 暴露的动作（界面上的「停止检测」按钮就是它），而不是内部函数。
-    assert.equal(typeof store.loomyRouteCheckCancel, 'function')
-    store.loomyRouteCheckCancel()
+    assert.equal(typeof store.qwenworkRouteCheckCancel, 'function')
+    store.qwenworkRouteCheckCancel()
     gate.resolve()
     await running
     const after = store.getSnapshot()
-    assert.equal(after.routeChecks.loomy.running, false)
-    assert.equal(after.routeChecks.loomy.current, null)
+    assert.equal(after.routeChecks.qwenwork.running, false)
+    assert.equal(after.routeChecks.qwenwork.current, null)
     assert.match(after.notice, /已取消/)
   } finally { store.dispose() }
 })
 
-test('Loomy 手动刷额度绕开旧快照，分别回填成功账号和失败账号', async () => {
-  const { module } = loadClient(); const host = loomyHost()
+test('离线路由视图手动刷额度绕开旧快照，分别回填成功账号和失败账号', async () => {
+  const { module } = loadRouteFixture(); const host = routeHost()
   const gate = deferred()
   const store = module.createRouterStore(host.call)
   try {
-    await store.load('loomy')
-    const old = store.getSnapshot().managed.loomy.accounts
+    await store.load('qwenwork')
+    const old = store.getSnapshot().managed.qwenwork.accounts
     host.overrides.set('managed.snapshot', async () => gate.promise)
-    const refreshing = store.refreshQuota('loomy')
+    const refreshing = store.refreshQuota('qwenwork')
     await tick()
-    assert.equal(store.getSnapshot().quotaRefresh.loomy.running, true)
-    assert.equal(store.getSnapshot().managed.loomy.accounts[0].balance, 10)
+    assert.equal(store.getSnapshot().quotaRefresh.qwenwork.running, true)
+    assert.equal(store.getSnapshot().managed.qwenwork.accounts[0].balance, 10)
     const call = host.calls.findLast(c => c.method === 'managed.snapshot')
     assert.equal(call.payload.snapshot, undefined, '直接等本次实时采集，不二次请求通用快照')
-    gate.resolve({ ok: true, value: { provider: 'loomy', accounts: [
+    gate.resolve({ ok: true, value: { provider: 'qwenwork', accounts: [
       { ...old[0], balance: 0, updatedAt: Date.now() + 10 },
       { ...old[1], balance: null, error: 'upstream_error', updatedAt: null },
     ] } })
     assert.equal(await refreshing, false, '部分失败不能报全部成功')
     const state = store.getSnapshot()
-    assert.equal(state.quotaRefresh.loomy.running, false)
-    assert.equal(state.quotaRefresh.loomy.ok, 1)
-    assert.equal(state.quotaRefresh.loomy.failed, 1)
-    assert.equal(state.managed.loomy.accounts[0].balance, 0, '有效零余额也要立即更新')
-    assert.equal(state.managed.loomy.accounts[1].balance, 20)
-    assert.equal(state.managed.loomy.accounts[1].error, 'upstream_error')
+    assert.equal(state.quotaRefresh.qwenwork.running, false)
+    assert.equal(state.quotaRefresh.qwenwork.ok, 1)
+    assert.equal(state.quotaRefresh.qwenwork.failed, 1)
+    assert.equal(state.managed.qwenwork.accounts[0].balance, 0, '有效零余额也要立即更新')
+    assert.equal(state.managed.qwenwork.accounts[1].balance, 20)
+    assert.equal(state.managed.qwenwork.accounts[1].error, 'upstream_error')
   } finally { store.dispose() }
 })
 
-test('Loomy 的迟到快照不能覆盖刚完成的路由检测，临时未知也不能算路由异常', async () => {
-  const { module } = loadClient(); const host = loomyHost()
+test('离线路由视图的迟到快照不能覆盖刚完成的检测，临时未知也不能算路由异常', async () => {
+  const { module } = loadRouteFixture(); const host = routeHost()
   const store = module.createRouterStore(host.call)
   try {
-    await store.load('loomy')
-    const rows = store.getSnapshot().managed.loomy.accounts
+    await store.load('qwenwork')
+    const rows = store.getSnapshot().managed.qwenwork.accounts
     host.overrides.set('managed.routeCheck', async ({ accountId }) => ({
       ok: true, value: { accountId, routeObservation: { status: 'unknown', checkedAt: Date.now() + 500 } },
     }))
-    assert.equal(await store.loomyRouteCheckProblems(), true)
+    assert.equal(await store.qwenworkRouteCheckProblems(), true)
     assert.match(store.getSnapshot().notice, /1 个台账未能核实/)
     host.overrides.set('settings.snapshot', async () => ({ ok: true, value: {
-      cursor: 'stale-loomy', entries: { 'loomy/managed.snapshot': { at: Date.now() + 1000, value: { accounts: rows } } },
+      cursor: 'stale-route', entries: { 'qwenwork/managed.snapshot': { at: Date.now() + 1000, value: { accounts: rows } } },
     } }))
     assert.equal(await store.readHostSnapshots(), true)
-    assert.equal(store.getSnapshot().managed.loomy.accounts[1].routeObservation.status, 'unknown')
+    assert.equal(store.getSnapshot().managed.qwenwork.accounts[1].routeObservation.status, 'unknown')
   } finally { store.dispose() }
 })
 

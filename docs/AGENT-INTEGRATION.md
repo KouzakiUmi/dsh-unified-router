@@ -2,7 +2,7 @@
 
 ## 千问办公（QwenWork）
 
-**个人版已接入为自管渠道**（2026-11-29），按官方桌面客户端身份完整接入。实现分层：
+**个人版已接入为自管渠道**（2026-11-29）。现有个人账户接入不是千问办公企业开放平台的 SDK。实现分层：
 
 | 模块 | 职责 |
 |---|---|
@@ -17,15 +17,15 @@
 当前边界：
 
 - **无离线兜底目录**：未做真实采样前不编造模型清单，登录后以远端 `qwork` 目录为准。
-- **无签到**：上游对签到端点回 404，日额度自动发放，渠道不提供签到入口。
-- **待实测**：429/`Retry-After` 形态、超大 `max_tokens` 的接受范围未在真机取样；`Cosy-Version` 1.1.32 若被拒优先试 1.1.59（生态版本门 1.1.52–1.1.71）。
-- Windows 2.1.0 附带的 `qwenwork` CLI 只列办公能力工具，`qoderclicn` 的授权属 Qoder CN 账号，不用于本渠道。
+- **无签到**：渠道不提供签到入口；日钱包是否有余额与是否享有每日登录赠分是两件事，见[官方个人版权益](https://docs.qwenwork.cn/benefits/personal)。
+- **待实测**：429/`Retry-After` 形态、超大 `max_tokens` 的接受范围未在真机取样。桌面发行号不是 COSY 组件版号；不能通过尝试不同标识判断兼容或恢复服务。
+- Windows 2.3.4 和 2.4.4 随包办公 CLI 的 `version` 均报 `0.1.0-2f629b8-client`，帮助只列账户、办公工具等子命令，没有独立的模型目录或聊天命令；不让它接管 DSH 的工具或账号。`qoderclicn` 则属于另一个产品 Qoder CN。
 
-**企业旗舰版 APP API 未接入**：
+**开放平台不是个人模型渠道**：
 
 - [企业旗舰版 APP API](https://help.aliyun.com/zh/qwenwork/cn-developer-app-overview)支持会话、任务指令、事件流、产物和额度。先由租户管理员授予应用 `app.v1.user-tokens.issue` 及指定人员范围；DSH Host 按受信用户映射 QID，由企业后台换取短期用户令牌。应用 Key 不直接调业务，用户需已激活并具备席位、Web 访问资格与绑定身份。[认证详情](https://help.aliyun.com/zh/qwenwork/cn-developer-app-authentication-ymyqa2dxw7gyo6mzcddpxbbywzlwrzgb)
-- 该接口面向办公任务，与模型渠道独立。本机安装的是 DingTalk 发布的 `QwenWorkCN` 2.1.0；它不是百炼 Token Plan。
-- 个人版和企业标准版未查到同样的公开 APP 授权。BYOK 是 QwenWork 使用客户的模型，不是从 DSH 调 QwenWork。只需千问模型时沿用 [百炼](APIKEY-CHANNELS.md)。后续验收需要目标租户版本、应用范围、站点连通与测试用户。
+- [标准版 Open API](https://help.aliyun.com/zh/qwenwork/cn-developer-standard-open-api) 也有公开接口：[创建应用会话](https://help.aliyun.com/zh/qwenwork/cn-developer-standard-open-api-session-session-create)支持组织或个人的应用授权，但创建的是已发布 Agent 的异步任务，不是可指定型号、按个人钱包计量的纯模型调用。不要把「个人可以授权应用」解读为第三方能消费个人模型权益。
+- 两者均面向办公任务，与模型渠道独立。[模型 BYOK](https://help.aliyun.com/zh/qwenwork/byok-and-search) 是千问办公使用客户的服务，不是从 DSH 调千问办公。只需千问模型时可单独配置[百炼](APIKEY-CHANNELS.md)，不会自动切到另一计费账户。
 
 ## 腾讯 Marvis
 

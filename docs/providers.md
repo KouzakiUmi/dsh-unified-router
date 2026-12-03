@@ -8,13 +8,16 @@
 |---|---|
 | 渠道类型、登录方式、签到与目录来源 | [`lib/channel-specs.js`](../lib/channel-specs.js) 与 [`src/client/providers/`](../src/client/providers/) 的 provider 模块 |
 | 模型目录来源与兜底表 | [MODEL-CURATION.md](../MODEL-CURATION.md) 与 [docs/CATALOG-AUDIT.md](CATALOG-AUDIT.md) |
+| 国内官方客户端与随包组件版本 | [发行与接入版本对照](AGENT-PROVIDER-PROTOCOL-AUDIT.md#国内客户端发行与接入版本)；不同版本不自动改变接口、账号与计费 |
 | 商汤 / Agnes / 云知声 / 千帆 / 百炼 / Step Plan 的端点、目录、思考与用量 | [docs/APIKEY-CHANNELS.md](APIKEY-CHANNELS.md) 第 1 节，以及 `lib/apikey-providers.js` |
-| WorkBuddy / AStudio / CodeArts 的登录、目录、额度与推理边界 | [docs/MANAGED-CHANNELS.md](MANAGED-CHANNELS.md) 与 `lib/managed-providers/` |
+| 自管账号的登录、目录、额度与推理边界 | [自管多账号渠道契约](MANAGED-CHANNELS.md)；WorkBuddy 使用独立管理器 |
 | 界面规则与参数入口 | [docs/DESIGN-STANDARDS.md](DESIGN-STANDARDS.md) |
 
 目录来源在「模型」分区的分组标题旁标注为**远端目录 / 上次目录 / 内置目录 / 来源未知**。硬编码兜底表只在拉不到上游目录（未登录、网络失败）时使用，不是上游目录的替代真相。
 
-所有 Agent 渠道的「模型提供方」开关都在原位提示平台风控与封号风险（设置页红色警示，文案为「通过第三方客户端调用，极有可能触发平台风控、限制调用或封号，使用后果自负」）。AStudio 与 Loomy 风险最高，见各渠道的「风险」条目；API Key 渠道不显示该提示。
+> **AStudio 已停止支持**：已确认存在严重封号问题，并非普通登录过期。卡片已隐藏，原有账号、凭据和设置不清除。**Loomy 已按官方 2.0 桌面端形态恢复接入**，见下文。
+
+提供推理的 Agent 渠道在「模型提供方」开关下提示第三方调用的风控与封号风险；API Key 渠道不显示该提示。
 
 ---
 
@@ -27,18 +30,18 @@
   - 上游 `default_level` 为 `off` 的模型，插件默认档取**最低思考档**；`off` 仍保留为可选项。
 - **模型参数**：上下文、输出量、思考档位与图片设置；免费与订阅两个目录分别提供刷新、启停与参数设置。
 - **额度 / 用量**：账号积分；倍率徽标取自上游的 `billing_effective_multiplier` / `billing_status`（免费、计费、促销、未知各按实际状态挂标）。
-- **签到与奖励**：有登录奖励（onboarding），也支持**每日签到**，没有永久积分锁定。上游没有专门的签到端点：当日积分由服务端在收到**带桌面端头**的 `GET /api/web/office/v3/setting_info` 时发放，插件据此触发一次并按 `points/v1/bills` 的当日新增账单回报本次得到多少积分。签到是**账号级**事项，由 `raccoon` 侧调度（`raccoon-pro` 是同一账号的订阅面视图，不重复签到）。
+- **签到与奖励**：支持登录奖励与每日签到，没有永久积分锁定。签到只按上游的当日发放账单确认，不用账号总余额的变化判断是否领到。签到是账号级事项，由 `raccoon` 侧调度；`raccoon-pro` 是同一账号的订阅面，不重复签到。
 - **账号订阅类型**：登录后由 `RaccoonAuth.fetchPlan` 探测套餐并写入 `plan`（`free` / `pro` / `unknown`），账号行显示「体验版 / 订阅 / 套餐未知」。
 - **限制**：**一张卡片 + 一个账号池 + 两个相互独立的模型提供方**（`raccoon` = 免费面、`raccoon-pro` = 订阅面）。账号只有一个池，登录后按套餐标记分流；两侧模型池完全独立，不做倍率过滤——上游对该账号返回什么模型就展示什么模型。免费面只使用非订阅账号，订阅面只使用订阅账号。
 
 ## Qoder 中国版
 
-- **模型目录来源**：**官方 CLI** `qoderclicn --list-models`（目录端点需专有 WASM 签名，插件不重实现）。解析纯文本表，**括号里的 key 才是目录 id**；id 以 CLI 为准，能力与倍率属性与策展表合并，表外新 id 的上下文记 0、不编造。CLI 不可用时回落 14 条实测快照。详见 [docs/QODER-CLI.md](QODER-CLI.md)。
+- **模型目录来源**：优先已选账号的结构化目录；无法取得时再运行本机官方 CLI 的 `--list-models`。显式 key 可直接识别；新版只给名称的行只使用已有证据可唯一对应的 ID，不按名称拼 key。已确认部分不当作全量清理模型开关；任一来源不能验证型号或规格时，不把其状态写成已验证。详见 [CLI 目录](QODER-CLI.md)。
 - **思考档位**：采用已确认的 CN 目录与官方档位。内部代号（`qmodel_38max`、`qfmodel` 等）使用已知别名显示，请求 ID 原样保留。
 - **模型参数**：上下文参考档位为 200K / 400K / 1M。
 - **额度 / 用量**：账号积分；签到后进入新的积分周期（每日 10:00 UTC+8）。
 - **签到与奖励**：支持每日签到。
-- **限制**：目录拉取是 **opt-in**——自动补拉对 Qoder 中国版跳过，只有手动点「刷新目录」才调用 CLI。未登录 / CLI 不存在 / 超时 / 返回空表时静默回落内置目录，界面提示先运行一次 `qoderclicn login`。本机 IDE 走 job_token，CLI 无持久登录态，需要用户做一次官方登录。只接 CN 版。
+- **刷新与回落**：手动「刷新目录」会刷新；打开模型页时，若只有上次目录或尚无远端目录，也可能静默补拉一次。CLI 不可用时保留上次完整目录，无完整缓存才用内置表。未登录、未识别格式和只确认部分 ID 分别提示；仅未登录时建议登录官方 CLI。只接 CN 版。
 
 ## TRAE
 
@@ -49,28 +52,18 @@
 - **额度 / 用量**：积分与余额；倍率徽标取自上游的 credits 倍率。
 - **账号订阅类型**：`account.list` 时读取只读付费状态接口 `ide_user_pay_status` 的 `user_pay_identity_str`，账号行与额度药丸显示 `Free` / `Pro` / `Pro+` / `Ultra` / `Express`（60 秒缓存，读取失败不显示、不影响账号列表）。
 - **签到与奖励**：支持每日签到（一键「全部领取」）。
-- **限制**：认证用 ExchangeToken（轮换 refreshToken），对话用 Cloud-IDE-JWT 鉴权，SSE 为自定义格式。只接 CN 版（Trae Global 不接入）。
+- **限制**：只接旧国内 SOLO 路由，不自动迁移到融合版或企业 CLI。错误 `4001` 只说明本次请求未被接受，不能据此要求配置外部供应商。见[发行与迁移依据](AGENT-PROVIDER-PROTOCOL-AUDIT.md#国内客户端发行与接入版本)。
 
 ## WorkBuddy（腾讯 CodeBuddy 中国版）
 
 - **模型目录来源**：优先读已登录账号的实时清单（上游 `GET https://copilot.tencent.com/v3/config` 的 `agents[cli].models`），拉取失败回退站点内置清单（16 条实测快照）。
 - **思考档位**：模型行的「参数」入口按上游声明显示可用思考档位与默认值。
 - **模型参数**：逐模型启停；启用的模型注册为推理适配器，可在对话模型选择器中选用。参数经共同「参数」入口调整。
-- **模型负载**：目录刷新后顺带问一次上游 `POST /v2/chat/busy`（只读、不计费，一次最多 50 个 id），把 `idle`/`normal`/`busy`/`congested`/`unavailable` 贴到设置页模型行。**只存内存、不落盘**：目录是能跨重启存活的事实，负载是测量那一分钟的事实。探针失败（国际网关实测 404）静默跳过，目录照常发布。选择器徽标槽只放倍率/免费，负载不进（与 dsh-connect-workbuddy 同口径）。
+- **模型负载**：只为本次账号和目录显示上游实际返回的繁忙度；漏报或失败时不沿用旧值。不写目录缓存，不影响选模。若目录明确标记模型不支持工具，带工具或工具历史的请求会在本地停止，纯文本仍可用。
 - **免费档不是第二个模型**：免费是**该行此刻的价格**（上游 `credits` 为 `x0.00` / 促销 `discountedCredits`），不是并列的 `*-free` id。免费额度用尽后自动按付费价继续，账号行提示「免费额度已用尽 · 已转付费」。
 - **额度 / 用量**：套餐与积分窗口（Credits / Extra credits 等），余额读取走 WorkBuddy 计费接口，展示套餐名与各积分窗口的剩余 / 总额 / 重置时间，未读到的显示「未知」。
 - **签到与奖励**：支持每日签到（中国版计量接口），签到结果以 WorkBuddy 返回为准。
 - **限制**：**自管多账号渠道**，不走账号池，账号上限 8 个；签到与退出登录都按账号操作。登录走官方浏览器授权，主机轮询授权结果（最长约 5 分钟）。模型目录只读展示。用量 / 登录 / 负载接口是其客户端使用的接口，非公开 Web API。只接 CN 版（WorkBuddy AI 不接入）。
-
-## AStudio
-
-- **模型目录来源**：上游 `GET .../api/v1/model-manager/models`，**必须带 `clientVersion` 头**（与桌面端 `withClientVersionHeaders` 一致）——不带时同一账号只回 6 条，带 `clientVersion` 才回完整 9 条（含 `zhipu/glm-5.3`、`zhipu/glm-5.3-flash`、`xdeepseek-flash-in`）。推理走 `POST .../model-gateway/v1/responses`（`store:false`，关闭思考发 `reasoning.effort:"none"`）。
-- **账号被封**：上游对个别账号返回 `401 API_KEY_DISABLED`（账号因违反平台使用规范被停用，重新登录也解不开）。该账号被冷却 10 分钟并在选号时跳过，推理自动换到下一个可用账号；普通凭据过期仍是原来的 401，不触发换号。
-- **思考档位**：模型行「参数」入口按上游声明显示。
-- **额度 / 用量**：余额 `points/balance` + 会员 `membership/me`（实测口径 `totalBalance` = 各分项余额之和）；积分包在「账号与额度」分区展开显示。
-- **签到与奖励**：每日签到（先查北京时间 `points/details` GRANT 流水零写判重，无则 `init-app` + 关闭 `DAILY_REWARD_DIALOG`）；`claimRewards` 领取新人弹窗。
-- **限制**：积分读取**只认 `ssoSessionId`**——只有粘贴带 `ssoSessionId` 的凭据才能读到积分，仅粘贴 `modelBearerToken` 的账号读不到积分，报 `no_web_session`（界面显示「仅推理 Token · 不读积分」），不会误判登录失效。
-- **风险**：通过第三方客户端调用，**极有可能触发平台风控、限制调用或封号**；上游已对违规账号返回 `401 API_KEY_DISABLED` 永久停用。使用后果自负。
 
 ## CodeArts（华为云码道）
 
@@ -80,19 +73,28 @@
 - **签到与奖励**：每日签到（`events/trigger user.login` + `ops/delivery?channel=DESKTOP` + `claim` + `confirm`）；`claimRewards` 领取可领活动福利。
 - **限制**：`refresh_token` 为一次性轮换，与本机桌面端共用同一会话刷新会导致对端需要重新登录；本机导入账号在刷新失败或缺失 DPoP 密钥时回退重读本机 `secretStorage` 自愈。
 
-## Loomy（科大讯飞）
+## Loomy（讯飞）
 
-- 自管账号渠道：浏览器登录（本地页面，微信扫码 + 首次绑定手机号，或直接手机验证码登录）、粘贴会话凭据、旧引用导入；实时聊天目录和每日/永久积分读取；提供方默认关闭。
-- 会话固定 14 天且无续期端点，过期需重新登录。推理请求按官方客户端形态携带 `traceparent`、`ChatId`/`MsgId`/`TurnId`、`X-Session-Affinity` 等追踪头与 `$comment` 请求体，避免上游风控（简化 body 会被 429）。
-- 手动路由检测与正常推理流观察为两条路径，见 [Loomy 路由检测](MANAGED-CHANNELS.md#4-loomy-路由检测)。
-- **风险**：通过第三方客户端调用，**极有可能触发平台风控、限制调用或封号**；风控主要看出口 IP，对齐客户端请求头不降低封号概率。使用后果自负。
+- **登录与模型凭据**：官方 2.0 把网站登录与模型凭据分成两层——官网会话（Cookie `loomy_web_session`）经 `POST /api/workspace/auth/model-session` 换短期模型会话，到期自动再换。旧版 1.x 会话已移除（实测换票返回 401，且旧出站形态风控足迹更高）。
+- **模型目录与协议**：2.0 会话读 `GET {modelBaseUrl}/desktop/models`，逐条目按 `protocol` 分流——OpenAI `/chat/completions`、Anthropic `/messages`（`anthropic-version: 2023-06-01`）。旧版会话读 `GET /models`，只发布 OpenAI 模型。
+- **出站形态**：2.0 会话带 `X-Loomy-Client: loomy-desktop/2.0.0`，执行类 POST 另带 `X-Loomy-Kernel: pi/1.4.0`、`traceparent`、`ChatId`/`MsgId`/`TurnId`、请求用途与设备 ID；旧版会话保留 `loomy-version` / `X-Session-Affinity` / `$comment` 等历史形态。两条链路互不混用。
+- **额度与领取**：钱包只读官网 summary（字段 `permanent` / `daily` / `dailyCheckIn`）。2.0 **不再自动发放每日积分**，要主动领取——`POST /api/v1/points/daily-check-in`，回执 `dailyCheckIn{status,amount,businessDate,resetsAt}` 的 `status === 'claimed'` 且业务日为当天才算成功（业务日按 UTC+8 换日）。插件把它接进统一的每日签到：账号行有「签到」按钮，自动签到默认开启；只认上游回执（`checkinBalanceEvidence: false`，余额增长不算证据）。需要 GT4 安全验证时明确提示到官网领取，不假装成功。
+- **限制**：设备取证头 `X-Loomy-Device-Token` 需要官方桌面端的第三方取证窗口并留存同意，插件不伪造；**账号级降级是服务端判定**，客户端形态只保证「像官方客户端一样做事」，不保证解除限制。2.0 的 `by-turn` 回执不投影 `modelName`，新账号上路由检测会停在「路由未核实」。
 
 ## 千问办公（QwenWork）
 
 - 自管账号渠道，浏览器设备码授权（PKCE S256）登录，也可粘贴 `device_token` JSON；提供方默认关闭。
 - 模型目录走 `/algo/api/v2/model/list`（COSY 签名，`qwork` 桶）；推理走 `/algo/api/v2/service/pro/sse/agent_chat_generation`，请求体由 `qoder-auth-wasm` 加密，响应是嵌套信封 SSE。
-- 个人版额度来自 `/api/v1/adapter/user/wallets`（每日 / 月度 / 长期三档）加 `account-context` 的剩余积分；上游无签到接口，日额度自动发放。
+- 只对已确认的个人账号读取日 / 月 / 长期三档钱包，渠道没有签到入口。日钱包是现有余额，不是每日赠分承诺：[官方权益](https://docs.qwenwork.cn/benefits/personal)说明自 2026-11-01 18:00 起，新注册和付费个人用户没有每日登录赠分。
 - 无离线兜底目录：未做真实采样前不编造模型清单，登录后以远端目录为准。
+
+## MiniMax Code（国内版）
+
+在该卡「账号与额度」登录国内账号，然后到「渠道」打开**模型提供方**，在 DSH 对话模型选择器的 **MiniMax Code** 分组选择模型。默认关闭推理；保持关闭也可以手动或自动签到。[配置步骤](credentials.md#minimax-code国内版)
+
+- `MiniMax-M3.1-Flash`：默认 512,000 上下文，可选 1,000,000。免费账号的签到赠分可用于此型号。
+- `MiniMax-M4`：默认 400,000 上下文，可选 1,000,000。签到赠分不可用；不要因它出现在目录里而当作免费模型。
+- 两者的 1M 档均标 `higher_usage`（用量较高），无精确倍率。插件不查余额，实际用量在同账号的官方「用量」页查看。各套餐档位见[签到赠分与 M Plan 窗口对照](MANAGED-CHANNELS.md#6-minimax-code国内版)。
 
 ## 商汤 Token Plan
 

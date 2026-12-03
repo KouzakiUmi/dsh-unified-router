@@ -83,10 +83,11 @@ test('宿主迁移：账号存储暂时不可读时不写标记，下次启动�
         },
         testDeps: {
           providerSwitchMigration: true,
-          managedProviderIds: ['codearts'],
-          createManagedManager() {
+          managedProviderIds: ['codearts', 'minimax-code'],
+          createManagedManager(_ctx, spec) {
             return {
               async listAccounts() {
+                assert.notEqual(spec.id, 'minimax-code', '不能把此前仅签到的账号当成推理授权')
                 if (first && failingProvider === 'codearts') throw new Error('fixture: temporary list failure')
                 return first ? [] : [{ id: 'legacy', name: '旧账号' }]
               },
@@ -121,7 +122,7 @@ test('宿主迁移：账号存储暂时不可读时不写标记，下次启动�
     })
   }
 })
-test('额度推送撤回已确认没有账号的来源，保留缺失或陈旧的来源', async t => {
+test('额度推送撤回停服和已确认空账号的来源，保留其余陈旧来源', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'router-quota-revoke-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
   const snapshotFile = join(dir, 'settings.json')
@@ -129,7 +130,8 @@ test('额度推送撤回已确认没有账号的来源，保留缺失或陈旧�
   await writeFile(snapshotFile, JSON.stringify({ version: 1, entries: {
     'codearts/managed.snapshot': { at, value: { provider: 'codearts', accounts: [] } },
     'workbuddy/workbuddy.snapshot': { at, value: { accounts: [] } },
-    'astudio/managed.snapshot': { at, stale: true, value: { provider: 'astudio', accounts: [] } },
+    'astudio/managed.snapshot': { at, value: { provider: 'astudio', accounts: [{ id: 'old', balance: 200 }] } },
+    'qwenwork/managed.snapshot': { at, stale: true, value: { provider: 'qwenwork', accounts: [] } },
   } }))
   const revoked = []
   const host = fixture({ snapshotFile, subUsage: {
@@ -139,7 +141,7 @@ test('额度推送撤回已确认没有账号的来源，保留缺失或陈旧�
   try {
     await host.call('settings.snapshot', {})
     assert.equal((await host.call('automation.setConfig', { quotaIngest: true })).result.ok, true)
-    assert.deepEqual(revoked, ['unified-router-codearts'])
+    assert.deepEqual(revoked.sort(), ['unified-router-astudio', 'unified-router-codearts'])
   } finally { host.dispose() }
 })
 
@@ -210,30 +212,42 @@ test('安装清单同时提供 Web 设置客户端与 DSH Go 原生额度面板'
   // 做 provider.status 与模型 RPC；账号只有一个池（`raccoon`），卡片也只有一张。
   assert.deepEqual(PROVIDERS.map(p => p.id), ['raccoon','raccoon-pro','qodercn','trae'])
 })
-test('宿主忽略退役渠道快照，拒绝转发旧模型、账号和自动化调用', async () => {
+test('停服与退役渠道不恢复快照、不装配管理器，也不受理旧调用', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'router-retired-provider-'))
   const snapshotFile = join(dir, 'settings.json')
+  const unavailable = ['astudio', 'coze', 'doubaowork']
+  const oldRows = value => Object.fromEntries(unavailable.map(id => [id, value]))
   const prior = JSON.stringify({ version: 1, entries: {
-    'coze/managed.models': { at: 1, value: { provider: 'coze', models: [{ id: 'legacy' }] } },
-    'coze/managed.snapshot': { at: 1, value: { provider: 'coze', accounts: [{ id: 'legacy' }] } },
-    'doubaowork/managed.models': { at: 1, value: { provider: 'doubaowork', models: [{ id: '9' }] } },
-    'doubaowork/managed.snapshot': { at: 1, value: { provider: 'doubaowork', accounts: [{ id: 'legacy' }] } },
+    ...Object.fromEntries(unavailable.flatMap(provider => [
+      [`${provider}/managed.models`, { at: 1, value: { provider, models: [{ id: 'legacy' }] } }],
+      [`${provider}/managed.snapshot`, { at: 1, value: { provider, enabled: true, registered: true, accounts: [{ id: 'legacy' }] } }],
+    ])),
+    'daily/checkin.status': { at: 1, value: { providers: oldRows({ date: '2026-12-02', accounts: [] }) } },
+    'automation/automation.status': { at: 1, value: { config: { providers: oldRows({ autoCheckin: true }) }, tasks: oldRows({}), quotaProviders: unavailable } },
     'codearts/managed.models': { at: 1, value: { provider: 'codearts', models: [{ id: 'openpangu-2.0-flash' }] } },
   } })
   await writeFile(snapshotFile, prior)
-  const host = fixture({ snapshotFile })
+  const mounted = []
+  const host = fixture({ snapshotFile, testDeps: { createManagedManager(_host, spec) {
+    mounted.push(spec.id)
+    throw new Error('不应装配已停用渠道')
+  } } })
   try {
     const { result } = await host.call('settings.snapshot', {})
     assert.equal(result.ok, true)
     assert.ok(result.value.entries['codearts/managed.models'])
-    for (const provider of ['coze', 'doubaowork']) {
+    for (const provider of unavailable) {
       assert.ok(!Object.keys(result.value.entries).some(key => key.startsWith(`${provider}/`)))
-      for (const method of ['managed.models', 'managed.snapshot', 'managed.login', 'automation.run']) {
-        assert.equal((await host.call(method, { provider })).result.ok, false)
+      assert.doesNotMatch(JSON.stringify(result.value.entries), new RegExp(`"${provider}"`))
+      for (const method of ['managed.models', 'managed.snapshot', 'managed.login', 'managed.importLocal', 'managed.setEnabled', 'managed.routeCheck', 'managed.checkin', 'automation.run', 'automation.setConfig', 'settings.refresh']) {
+        assert.equal((await host.call(method, { provider, enabled: true, accountId: 'legacy' })).result.ok, false, method)
       }
+      assert.equal((await host.call('managed.snapshot', { provider, localOnly: true })).result.ok, false)
+      assert.equal((await host.call('managed.models', { provider, snapshot: true })).result.ok, false)
       assert.equal((await host.call('quota.account', { provider, sessionId: 'old', model: '9' })).result.value, null)
       assert.ok(!host.calls.some(call => call.payload?.provider === provider))
     }
+    assert.deepEqual(mounted, [])
     assert.equal(await readFile(snapshotFile, 'utf8'), prior, '只读检查不清理历史状态盘')
   } finally { host.dispose(); await rm(dir, { recursive: true, force: true }) }
 })
@@ -326,10 +340,13 @@ test('渠道后端就绪前不得直接抛「未就绪」：首屏请求要等�
   assert.ok(throwAt > waitAt, '「未就绪」只能在等待超时之后抛出')
 })
 
-test('Qoder no-model-key diagnostic survives the host projection', () => {
+test('Qoder 目录投影区分未登录、无 ID 和部分 ID，不回传 CLI 原始错误', () => {
   for (const method of ['model.list', 'model.refresh']) {
-    const projected = publicResult(method, { models: [], count: 0, source: 'fallback', issue: 'no-model-key' })
-    assert.equal(projected.issue, 'no-model-key')
+    for (const issue of ['login-required', 'no-model-key', 'partial-model-keys', 'invalid-format']) {
+      const projected = publicResult(method, { models: [], count: 0, source: 'cached', issue })
+      assert.equal(projected.issue, issue)
+    }
+    assert.ok(!Object.hasOwn(publicResult(method, { models: [], count: 0, issue: 'fixture-untrusted-error' }), 'issue'))
   }
 })
 
@@ -461,6 +478,36 @@ test('API Key 临时登录地址只供即时轮询，采集和恢复均不保留
   } finally { f.dispose() }
 })
 
+test('MiniMax 手输用户码只在授权的即时登录轮询出现；旧快照、其它渠道、错误站点不得带出', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-ephemeral-code-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const provider = 'minimax-code', official = 'https://account.minimax.cn/device', code = 'ABCD-EFGH'
+  let raw = { provider, loginUrl: official, loginUserCode: code, device_code: 'PRIVATE-DEVICE' }
+  const resource = settingsResources(async () => raw, publicResult).get(`${provider}/managed.snapshot`)
+  for (const value of [await resource.collect(), resource.restore(raw)]) {
+    assert.doesNotMatch(JSON.stringify(value), /loginUrl|loginUserCode|ABCD-EFGH|PRIVATE-DEVICE/)
+  }
+  assert.equal(publicResult('managed.snapshot', raw).loginUserCode, undefined, '正常 RPC 投影也不是公开码的出口')
+  const f = fixture({ snapshotFile: join(dir, 'settings.json'), testDeps: {
+    managedProviderIds: [provider, 'qwenwork'], createManagedManager: () => ({ getLoginState: () => raw, collectSnapshot: () => raw, dispose() {} }),
+  } })
+  const poll = async id => (await f.call('managed.snapshot', { provider: id, localOnly: true })).result.value
+  try {
+    assert.equal((await poll(provider)).loginUserCode, undefined, '临时轮询本身不唤醒未加载渠道')
+    for (const id of [provider, 'qwenwork']) {
+      const value = (await f.call('managed.snapshot', { provider: id })).result.value
+      assert.equal(value.loginUserCode, undefined, '正常读会初始化管理器，但不返回手输码')
+    }
+    assert.equal((await poll(provider)).loginUserCode, code)
+    assert.equal((await poll('qwenwork')).loginUserCode, undefined)
+    assert.equal((await poll(provider)).device_code, undefined)
+    for (const [url, userCode] of [[official, 'A\n'], [official, 'x'.repeat(129)], ['', code], ['https://account.minimax.cn.example/', code], ['https://user@account.minimax.cn/', code], ['http://127.0.0.1/device', code]]) {
+      raw = { loginUrl: url, loginUserCode: userCode }
+      assert.equal((await poll(provider)).loginUserCode, undefined)
+    }
+  } finally { f.dispose() }
+})
+
 test('商汤 Plan 写操作拒绝跨 Origin 请求，不触发后端或旧渠道', async () => {
   const f = fixture()
   try {
@@ -523,6 +570,65 @@ test('宿主手动查询只触发渠道核实，已确认的签到不再提交',
     assert.ok(calls.length >= 1)
     assert.ok(calls.every(([id, method]) => id === 'codearts' && method === 'managed.checkinStatus'))
   } finally { host.dispose(); await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }) }
+})
+
+test('MiniMax Code 签到 RPC：查询不领取，手动连点共用一次提交，宿主重启后保留回执', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'minimax-code-host-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }))
+  const requests = [], target = { provider: 'minimax-code', accountId: 'fixture-account' }
+  const start = () => fixture({ snapshotFile: join(dir, 'settings.json'), testDeps: {
+    managedProviderIds: [target.provider], createManagedManager(_ctx, spec) {
+      assert.equal(typeof spec.checkin, 'function', '正式渠道必须装配签到能力')
+      assert.equal(spec.checkinStatus, undefined, '官方 /checkin 不可用作只读查询')
+      return {
+        listAccounts: async () => [{ id: target.accountId, name: '测试账号' }],
+        async call(method) { requests.push(method); return { outcome: 'claimed', credit: 12, private: 'NEVER_DISPLAY' } },
+        dispose() {},
+      }
+    },
+  } })
+  let host = start()
+  try {
+    const query = () => host.call('automation.query', { ...target, mode: 'checkin' })
+    assert.equal((await query()).result.value.results[0].outcome.kind, 'pending')
+    assert.deepEqual(requests, [])
+    const rows = await Promise.all([host.call('managed.checkin', target), host.call('managed.checkin', target)])
+    assert.deepEqual(rows.map(body => body.result.value.outcome).sort(), ['claimed', 'done'])
+    host.dispose(); host = start()
+    const record = (await query()).result.value.results[0]
+    assert.equal(record.outcome.kind, 'claimed')
+    assert.equal(record.outcome.credit, 12)
+    assert.doesNotMatch(JSON.stringify(record), /NEVER_DISPLAY/)
+    assert.equal((await host.call('managed.checkin', target)).result.value.outcome, 'done')
+    assert.deepEqual(requests, ['managed.checkin'])
+  } finally { host.dispose() }
+})
+
+test('MiniMax Code 登录只透出准确的安装提示，宿主通过公开快照分开恢复账号与模型', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'minimax-setup-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const provider = 'minimax-code', snapshotFile = join(dir, 'settings.json')
+  await writeFile(snapshotFile, JSON.stringify({ version: 1, entries: {
+    [`${provider}/managed.models`]: { at: 100, value: { provider, source: 'remote', models: [{ id: 'MiniMax-M4', contextWindow: 400000, contextOptions: [400000,1000000], private: 'NEVER_DISPLAY' }] } },
+    [`${provider}/managed.snapshot`]: { at: 100, value: { provider, enabled: true, registered: true, accounts: [] } },
+  } }))
+  let suffix = '', expected
+  const host = fixture({ snapshotFile, testDeps: { managedProviderIds: [provider], createManagedManager(_ctx, spec) {
+    expected = spec.setupNotice
+    return { call() { throw new Error(expected + suffix) }, dispose() {} }
+  } } })
+  try {
+    assert.match((await host.call('managed.login', { provider })).result.error.message, /请先安装官方 @minimax-ai\/code@/)
+    suffix = '：stderr=NEVER_DISPLAY'
+    assert.equal((await host.call('managed.login', { provider })).result.error.message, '操作失败。')
+    suffix = ''
+    assert.equal((await host.call('managed.importCredential', { provider })).result.error.message, '操作失败。')
+    const { entries } = (await host.call('settings.snapshot', {})).result.value
+    assert.deepEqual(entries[`${provider}/managed.models`].value.models.map(m => [m.id, m.contextOptions]), [['MiniMax-M4', [400000, 1000000]]])
+    assert.doesNotMatch(JSON.stringify(entries), /NEVER_DISPLAY/)
+    assert.equal(entries[`${provider}/managed.snapshot`].value.enabled, true)
+    assert.equal((await host.call('managed.models', { provider, snapshot: true })).result.ok, true)
+  } finally { host.dispose() }
 })
 
 test('WorkBuddy 投影逐账号白名单：错误码、窗口与登录地址过滤，凭据与上游原文不外放', () => {
@@ -890,7 +996,7 @@ test('页头全量刷新只采集当前渠道；等待额度和真实目录，�
   const host = fixture({
     snapshotFile: join(dir, 'settings.json'),
     testDeps: {
-      managedProviderIds: ['loomy', 'qwenwork'],
+      managedProviderIds: ['codearts', 'qwenwork'],
       createManagedManager(_ctx, spec) {
         return {
           async call(method) {

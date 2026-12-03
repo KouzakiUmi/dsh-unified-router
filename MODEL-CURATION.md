@@ -7,19 +7,23 @@
 | 渠道 | 目录来源 | 兜底 |
 |---|---|---|
 | Raccoon 免费 / 订阅 | `GET https://xiaohuanxiong.com/api/web/llm/v2/model_catalog`，**各用本侧账号凭据** | 各 7 条实测快照（订阅 id 带 `-p`） |
-| Qoder 中国版 | 官方 CLI `qoderclicn --list-models`（目录端点要专有 WASM 签名） | 14 条实测快照 |
+| Qoder 中国版 | 优先账号的结构化目录，其次官方独立 CLI `--list-models`；仅有名称时必须能唯一确认调用 ID | 上次完整目录或内置策展表；[版本与解析边界](docs/QODER-CLI.md) |
 | TRAE | `batch_get_detail_param`（`solo_agent` 通道） | 20 条实测快照 |
 | 商汤 Token Plan | `GET https://token.sensenova.cn/v1/models` | 无表（纯上游） |
 | WorkBuddy | `agents[cli].models` + `cfg.models` 详情 join | 16 条实测快照 |
-| AStudio | `GET .../api/v1/model-manager/models` | 站点内置清单（含补位条目 `xdeepseek-flash-in`） |
 | CodeArts | `GET /v1/model/builtin` + 免费权益 `opengw.../gateway/config` | 内置目录 |
+| 千问办公 | 上游 `qwork` 桶的模型目录 | 无内置表 |
+| MiniMax Code（国内版） | [国内正式产品目录](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)的 `minimax` 提供方，仅保留 `MiniMax-M3.1-Flash` 和 `MiniMax-M4` | 无内置兜底表 |
 | Agnes | `GET /v1/models`（OpenAI 兼容） | 6 条实测快照 |
 | 云知声 | `GET /anthropic/v1/models`（Anthropic 兼容，`after_id` 分页） | 4 条官方文档确认的 u2 系列 |
 | 千帆 Token Plan | `GET /v2/tokenplan/personal/models`（OpenAI 兼容，过滤 `*-ocr*`） | 官方文档模型清单 |
 | 阿里云百炼 | `GET /compatible-mode/v1/models`（OpenAI 兼容，过滤非聊天模型） | 官方文档模型清单 |
 | Step Plan | `GET /step_plan/v1/models`（OpenAI 兼容，过滤音频/视频模型） | 官方文档模型清单 |
+| StepFun API / 千帆 API / 百炼 API（按量） | 各用按量平台目录，不用同厂订阅目录；端点见[支持清单](README.md#支持清单) | 无内置表 |
 
 各渠道的端点、实测时间与逐条模型事实见 [docs/APIKEY-CHANNELS.md](docs/APIKEY-CHANNELS.md)、[docs/MANAGED-CHANNELS.md](docs/MANAGED-CHANNELS.md) 与 [docs/providers.md](docs/providers.md)。
+
+MiniMax Code 的默认上下文分别为 512,000、400,000；两者另有 1,000,000 档（`higher_usage`，无精确倍率）。发布按当前目录与实际运行选项取交集；不收录 M3、外接 Key 的模型或单独的「1M 型号」。能列出型号不等于账号拥有相应权益，见[签到赠分与 M Plan 窗口](docs/MANAGED-CHANNELS.md#6-minimax-code国内版)。
 
 ## 旧版标记
 
@@ -28,7 +32,7 @@
 
 ## 账号池开关存储
 
-模型启停写入 `state.json` 的 `disabledModels`。缺键使用默认值，`true` 关闭，`false` 显式启用。远端目录成功刷新时，`pool.pruneDisabledModels` 清理已下架模型的开关。
+模型启停写入 `state.json` 的 `disabledModels`。缺键使用默认值，`true` 关闭，`false` 显式启用。只有本轮拿到可确认完整的远端目录时才清理已下架模型的开关。跳过刷新、旧缓存或仅解析到部分 ID 都不作为下架证据。
 
 ## 2026-11-19 核对
 

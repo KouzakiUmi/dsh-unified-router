@@ -195,6 +195,84 @@ test('千问办公额度读取：个人版余额 + 三钱包窗口', async () =>
   assert.equal(usage.error, '')
 })
 
+const personalContext = { user: { id: 'uid-1' }, plan: { name: '个人版', user_type: 'personal' }, quota: { remaining: 7 } }
+
+async function readQuotaFixture(reply, signal, entryUid = 'uid-1') {
+  const calls = []
+  const result = await qwenworkSpec.fetchUsage({
+    entry: { uid: entryUid },
+    getCredential: async () => ({ deviceToken: 'fixture', uid: 'uid-1' }),
+    transportScope: {},
+    fetch: async (url, init) => {
+      const resource = new URL(url).pathname.split('/').at(-1)
+      calls.push(resource)
+      return reply(resource, init)
+    },
+  }, { signal })
+  return { calls, result }
+}
+
+test('千问办公在请求前核对当前个人空间，企业、未知或矛盾身份不查钱包', async () => {
+  const user = personalContext.user, plan = personalContext.plan
+  for (const changes of [
+    { plan: { name: '企业版', user_type: 'enterprise' } }, { plan: { user_type: 'business' } },
+    { plan: { name: '个人版' } }, { plan: { ...plan, userType: 'business' } },
+    { user: null }, { user: { name: '没有 ID' } }, { user: { id: 'other' } }, { user: { ...user, user_id: 'other' } },
+    { user: { ...user, is_biz: true } }, { user: { ...user, is_biz: false, isBiz: true } },
+    { user: { ...user, is_biz: 'false' } },
+  ]) {
+    const context = { ...personalContext, ...changes }
+    const { calls, result } = await readQuotaFixture(resource => resource === 'account-context'
+      ? Response.json({ data: context }) : new Response(null, { status: 403 }))
+    assert.deepEqual(calls, ['account-context'])
+    assert.equal(result.signedIn, true)
+    assert.equal(result.balance, null)
+    assert.deepEqual(result.windows, [])
+    if (context.plan.user_type === 'enterprise') assert.equal(result.plan, '企业版')
+    if (context.user?.id === 'other') assert.equal(result.uid, undefined, '不投影其他账户的资料')
+  }
+  const mismatched = await readQuotaFixture(() => Response.json(personalContext), undefined, 'different-entry')
+  assert.deepEqual(mismatched.calls, ['account-context'])
+  assert.equal(mismatched.result.error, 'upstream_error')
+  for (const invalid of [new Response(null, { status: 503 }), new Response('not JSON'), Response.json({ code: 'failed', data: personalContext })]) {
+    const { calls, result } = await readQuotaFixture(() => invalid)
+    assert.deepEqual(calls, ['account-context'])
+    assert.equal(result.error, 'upstream_error')
+  }
+})
+
+test('千问办公区分凭据失效和单独钱包不可用；后者不抹去总余额', async () => {
+  for (const status of [401, 403, 503]) {
+    const { calls, result } = await readQuotaFixture(resource => resource === 'account-context'
+      ? Response.json(personalContext) : new Response(null, { status }))
+    assert.deepEqual(calls, ['account-context', 'wallets'])
+    if (status === 401) assert.deepEqual(result, { signedIn: false, error: 'auth_expired' })
+    else {
+      assert.equal(result.signedIn, true)
+      assert.equal(result.balance, 7)
+      assert.deepEqual(result.windows, [])
+      assert.equal(result.error, '')
+    }
+  }
+})
+
+test('千问办公取消账号上下文或钱包读取时不追加请求、不把取消吞成登录失效', async () => {
+  const notSent = []
+  await assert.rejects(readQuotaFixture(resource => notSent.push(resource), AbortSignal.abort()), { name: 'AbortError' })
+  assert.deepEqual(notSent, [])
+  for (const stage of ['account-context', 'wallets']) {
+    const controller = new AbortController(), calls = []
+    const pending = readQuotaFixture((resource, { signal }) => {
+      calls.push(resource)
+      if (resource !== stage) return Response.json(personalContext)
+      controller.abort()
+      signal.throwIfAborted()
+    }, controller.signal)
+    await assert.rejects(pending, { name: 'AbortError' })
+    assert.deepEqual(calls, stage === 'account-context' ? ['account-context'] : ['account-context', 'wallets'])
+  }
+})
+
 test('千问办公用同源可选桌面目录补能力，401 不撤下有效旧目录', async () => {
   for (const desktopCode of [200, 401]) {
     const calls = []
@@ -396,7 +474,7 @@ test('千问办公首个调用取消等待后，其他调用仍加入已在途�
         return jsonResponse(url, { token: 'renewed-fixture' })
       }
       usageHeaders.push(init.headers.Authorization)
-      return jsonResponse(url, {})
+      return jsonResponse(url, url.includes('/account-context') ? personalContext : {})
     },
   }
   const controller = new AbortController()
@@ -412,55 +490,41 @@ test('千问办公首个调用取消等待后，其他调用仍加入已在途�
   assert.deepEqual(usageHeaders, ['Bearer renewed-fixture', 'Bearer renewed-fixture'])
 })
 
-test('千问办公额度读取在凭据不可恢复时标记需要重新登录', async () => {
-  const fetchImpl = async (url) => {
-    if (url.includes('/adapter/user/account-context') || url.includes('/adapter/user/wallets')) {
-      return jsonResponse(url, { code: 'INVALID_TOKEN' }, 401)
-    }
-    if (url.includes('/deviceToken/refresh')) return jsonResponse(url, { code: 'INVALID_TOKEN' }, 401)
-    throw new Error(`意外的请求: ${url}`)
+test('千问办公账号上下文 401/403 时保留鉴权错误，续期失败也不读钱包', async () => {
+  for (const status of [401, 403]) {
+    const calls = []
+    const usage = await qwenworkSpec.fetchUsage({
+      transportScope: {}, getCredential: async () => CREDENTIAL,
+      fetch: async url => {
+        calls.push(new URL(url).pathname.split('/').at(-1))
+        return new Response(null, { status })
+      },
+    }, {})
+    assert.deepEqual(calls, ['account-context', 'refresh'])
+    assert.deepEqual(usage, { signedIn: false, error: 'auth_expired' })
   }
-  const usage = await qwenworkSpec.fetchUsage({
-    entry: { id: 'qwenwork-aaaaaaaa' },
-    fetch: fetchImpl,
-    getCredential: async () => CREDENTIAL,
-    saveCredential: async () => true,
-  }, {})
-  assert.equal(usage.signedIn, false)
-  assert.equal(usage.error, 'auth_expired')
 })
 
-test('千问办公额度读取：单侧 401 与另一侧 500 并发时不漏判鉴权失效，且支持取消信号', async () => {
-  let sawSignal = false
-  const fetchImpl = async (url, init) => {
-    if (init?.signal) sawSignal = true
-    if (url.includes('/adapter/user/account-context')) return jsonResponse(url, { code: 'INVALID_TOKEN' }, 401)
-    if (url.includes('/adapter/user/wallets')) return jsonResponse(url, { error: 'boom' }, 500)
-    if (url.includes('/deviceToken/refresh')) return jsonResponse(url, { code: 'INVALID_TOKEN' }, 401)
-    throw new Error(`意外的请求: ${url}`)
+test('千问办公钱包 401 续期后重新确认账号，不沿用旧个人身份', async () => {
+  for (const stillValid of [true, false]) {
+    let current = CREDENTIAL
+    const calls = []
+    const usage = await qwenworkSpec.fetchUsage({
+      transportScope: {}, getCredential: async () => current, saveCredential: async next => { current = next },
+      fetch: async url => {
+        const resource = new URL(url).pathname.split('/').at(-1)
+        calls.push(resource)
+        if (resource === 'refresh') return Response.json({ token: 'renewed-fixture' })
+        if (resource === 'wallets') return new Response(null, { status: 401 })
+        if (current === CREDENTIAL) return Response.json(personalContext)
+        return stillValid ? Response.json({ ...personalContext, plan: { name: '企业版', user_type: 'enterprise' } }) : new Response(null, { status: 401 })
+      },
+    }, {})
+    assert.deepEqual(calls, ['account-context', 'wallets', 'refresh', 'account-context'])
+    assert.equal(usage.signedIn, stillValid)
+    assert.equal(usage.error, stillValid ? '' : 'auth_expired')
+    if (stillValid) assert.equal(usage.plan, '企业版')
   }
-  const controller = new AbortController()
-  const usage = await qwenworkSpec.fetchUsage({
-    entry: { id: 'qwenwork-401500' },
-    transportScope: {},
-    fetch: fetchImpl,
-    getCredential: async () => CREDENTIAL,
-    saveCredential: async () => true,
-  }, { signal: controller.signal })
-  assert.equal(sawSignal, true)
-  assert.equal(usage.signedIn, false)
-  assert.equal(usage.error, 'auth_expired')
-
-  controller.abort()
-  await assert.rejects(
-    qwenworkSpec.fetchUsage({
-      entry: { id: 'qwenwork-401500' },
-      transportScope: {},
-      fetch: async () => { throw new Error('已取消不应发请求') },
-      getCredential: async () => CREDENTIAL,
-    }, { signal: controller.signal }),
-    { name: 'AbortError' },
-  )
 })
 
 test('千问办公推理传输：200 SSE 空 body 时返回 502 而非 null', async () => {

@@ -1,10 +1,8 @@
 # 自管多账号渠道契约与实测边界
 
-> 覆盖 AStudio、CodeArts（华为云码道）、Loomy（科大讯飞）和千问办公（QwenWork），共用 `lib/managed-channel.js` / `lib/managed-models.js` / `lib/managed-llm.js` 与 `src/client/providers/managed.js`。
+> CodeArts（华为云码道）、千问办公（QwenWork）和 MiniMax Code 国内版共用账号管理器。模型、额度、签到分别按渠道能力接入；WorkBuddy 使用独立管理器。
 >
-> 历史说明：AStudio 曾于 2026-11-24 因上游积分回报异常短暂停用，现已恢复；其积分读取限制（只认 `ssoSessionId`）见下表。
->
-> AStudio 的网页套餐、模型网关目录和模型推理各自有独立的权限证据。目录成功不证明推理获批；推理 401 提示重新登录或导入有效凭据，403 提示检查模型访问权限。失败信封不会覆盖已知目录或构造「实时」条目。
+> **AStudio 停止支持**：第三方接入已确认存在严重封号问题，保留实现与已有账号、凭据、设置，不在运行时注册。**Loomy 已按官方 2.0 桌面端形态恢复接入**，见[第 4 节](#4-loomy恢复接入的-20-形态)；它仍是第三方接入，风险提示照旧。
 
 ## 1. 四层模块化结构
 
@@ -21,17 +19,13 @@
 
 | 渠道 | 登录方式 | 模型目录与推理 | 额度与自动化 | 已知限制 |
 |---|---|---|---|---|
-| **AStudio** (`astudio`) | 本机导入（读取 `astron-session.json` / `config.toml`）、微信扫码 SSO、粘贴 `modelBearerToken` / `astron-session.json` / **仅网页会话**（`ssoSessionId` 或 Cookie 串，自动换取推理 Token） | 目录 `GET .../api/v1/model-manager/models`（只发布网关目录中的 API 可用条目，不以桌面客户端名单补位；**请求必须带 `clientVersion`**）；推理走 `POST .../model-gateway/v1/responses`（`store:false`，关闭思考发 `reasoning.effort:"none"`） | 余额 `points/balance` + `membership/me`（字段 `totalBalance` / `activityTotal+activityBalance` / `memberTotal+memberBalance` / `buyTotal+buyBalance` / `sparkTotalBalance`，实测口径 `totalBalance` = 各分项余额之和）；每日签到（先查北京时间 `points/details` GRANT 流水零写判重，无则 `init-app` + 关闭 `DAILY_REWARD_DIALOG`）；`claimRewards` 领取新人弹窗 | **积分只认 `ssoSessionId`**：实测 `points/balance` 单独带 `account_id`、单独带 `token`、或两者同带都回 `code 80000`，只有 `ssoSessionId` 能通。故仅粘贴 `modelBearerToken` 的账号读不到积分，报 `no_web_session`（界面显示「仅推理 Token · 不读积分」），不再显示「额度待更新」或误判登录失效。**账号被封**（`401 API_KEY_DISABLED`）时该账号被冷却并跳过，推理自动换号，见下节 |
 | **CodeArts** (`codearts`) | 本机导入（Windows 同用户 DPAPI + AES-256-GCM 解密 `%APPDATA%\codearts\secretStorage`，兼容 JSON 字符串形态的 DPoP JWK；导入与推理按账号单飞自动刷新）、浏览器 OAuth（PKCE 128-hex + ES256 DPoP，`127.0.0.1:>=10000/oauth/callback`，同时兼容 `code` 与 `secret` ticket 回调）、粘贴 JSON 凭据 | `GET /v1/model/builtin` + 免费权益 `opengw.../gateway/config`（`SDK-HMAC-SHA256` 签名）；推理走 `/api/v2/chat/completions`（输出上限按 v2 `RANGE_VALIDATOR` 夹取 `65536`、合并相邻同角色消息、免费模型带 `maas_type:benefit`，遇 `APIG.0602` 令牌过期自动刷新重签重试一次） | `snap-manager/v1/statistics/plugin` + 免费日池 `user/tokens/balance`；每日签到（`events/trigger user.login` + `ops/delivery?channel=DESKTOP` + `claim` + `confirm`）；`claimRewards` 领取可领活动福利 | `refresh_token` 为一次性轮换，与本机桌面端共用同一会话刷新会导致对端需要重新登录；本机导入账号在刷新失败或缺失 DPoP 密钥时回退重读本机 `secretStorage` 自愈 |
+| **千问办公** (`qwenwork`) | 浏览器设备码或用户提供的凭据 | 个人版 `qwork` 模型目录及原有流式传输，见[协议要点](#5-千问办公协议要点) | 确认为个人账号后才读取日 / 月 / 长期钱包。没有签到功能；日钱包不等于每日都有登录赠分。 | 无离线兜底目录；企业、商务或身份不明时，不调用个人钱包，也不把一次钱包失败当作整组账号都要重登。 |
+| **MiniMax Code 国内版** (`minimax-code`) | 官方 `mcode` 0.8.2 浏览器授权；每账号独立目录 | 国内公开目录只选 M3.1-Flash、M4；模型提供方默认关闭 | 不查余额；手动和自动签到均需宿主 PTY 执行官方 `/checkin` | 两个型号的签到赠分与套餐适用范围不同，见[第 6 节](#6-minimax-code国内版) |
 
-| **千问办公** (`qwenwork`) | 浏览器设备码授权（PKCE S256，`gateway.qwenwork.cn/device/selectAccounts`，插件打开系统浏览器并每秒轮询，404 = 尚未授权继续等，窗口 5 分钟）；粘贴 JSON / 裸 device token 凭据 | 目录 `GET /algo/api/v2/model/list?Encode=1`（COSY 签名，模型在 `qwork` 桶）；推理 `POST /algo/api/v2/service/pro/sse/agent_chat_generation?Encode=1`（请求体由 `qoder-auth-wasm` 加密，响应为嵌套信封 SSE，`qwenwork-stream.js` 解包为标准 OpenAI SSE） | 个人版 `GET /api/v1/adapter/user/wallets`（每日 / 月度 / 长期三档）+ `GET /api/v1/adapter/user/account-context` 的剩余积分；无签到（上游对签到端点回 404，日额度自动发放）；device token 过期用 `refresh_token` 静默续期（401/403 为终态） | 无离线兜底目录（未做真实采样，不编造模型清单）；企业 / 商务账号不读钱包，仅展示套餐名；`Cosy-Version` 当前用生态实测可用的 `1.1.32` |
+### AStudio 账号级失效（归档）
 
-### AStudio 目录请求头与账号级失效
-
-- **`clientVersion` 是目录完整性的必要条件**：同一账号实测（2026-11-30，桌面端 3.7.1 对照），不带该头时 `model-manager/models` 只回 6 条，带 `clientVersion`（或 `studioVersion`）才回完整 9 条 —— 少掉的正是 `zhipu/glm-5.3`、`zhipu/glm-5.3-flash`、`xdeepseek-flash-in`。桌面端由 `withClientVersionHeaders` 自动附加，插件在 `readModelCatalog` 显式补齐；目录缓存版本随该行为递增，旧缓存自动失效重采。
-- **账号级永久失效与凭据过期分开**：上游对个别账号返回 `401` + `{"code":"API_KEY_DISABLED"}`（账号因违反平台使用规范被停用，重新登录也解不开）。`spec.accountFailure(response)` 是推理层与渠道之间的契约：返回 `{ retryMs }` 表示这次失败属于账号自身，`lib/managed-llm.js` 按该窗口冷却该账号（写 `rateLimitedUntil`）并换到下一个可用账号；返回 `null` 表示不属于账号自身，保持原有「直接返回响应」的行为（普通 401/403 不换号）。换号不消耗 429 的 3 轮预算，终止由已试账号集合保证（池上限 8）。
-- 该标记只在推理出站链路上生效（响应头 `x-unified-router-astudio-account-dead` 不进入任何公开投影）；账号行的额度读取仍走网页会话，被封账号的余额照常显示。
-- **风险**：通过第三方客户端调用，**极有可能触发平台风控、限制调用或封号**；`API_KEY_DISABLED` 是永久停用，重新登录也解不开。使用后果自负。
+停用前曾观察到，账号仍可查看网页余额或模型目录，但推理返回 `401 API_KEY_DISABLED`。这表示上游停用了该账号的调用权限，不是普通凭据过期。网页套餐、模型目录与推理权限是三种不同的证据，不能用其中一项证明账号已恢复。
 
 ### CodeArts 模型积分倍率
 
@@ -55,32 +49,79 @@
 - `lib/daily-checkin.js` 与 `lib/auto-tasks.js` 实时读取有效开关；设置页渠道分区按渠道实际支持的能力渲染可交互开关与立即执行入口。
 - 客户端状态机拆分为 `src/client/store/{pending,cache,sync,index}.js`：Host 统一负责采集/缓存/调度，Client 经增量游标消费快照，写操作按域使用局部非阻塞 `pending` 锁。
 
-## 4. Loomy 路由检测
+## 4. Loomy（只保留官方 2.0 链路）
 
-- 正常聊天成功结束后，宿主复用该轮的 TurnId 异步读积分台账，不另发推理请求、不影响回复。对可识别模型族按请求与实际服务的模型族比对；「自动」或未知模型族没有固定参照，不自动作结论。每个账号最多一个在途核实，最近一次核实结束后 15 秒内合并后续聊天。
-- 待入账、短暂网络错误使用有上限的只读查询；只有可关联的台账记录才能确认实际模型。核实失败就显示「未核实」，不会仅因台账查询失败而停用账号。
-- 只有手动「检测路由 / 检测全部 / 重测异常」发一条最小探测，可能消耗积分；设置页的本地只读状态分开显示预检、等待上游响应和等待入账。
+渠道已恢复注册（`registered: true`、`card: true`）。**旧版 1.x 的会话、出站形态、扫码兜底与旧登录桥已整体移除**：登录只走 Loomy 自己的官网页，凭据只有一种形态（官网 `loomy_web_session` Cookie → 短期模型会话）。
 
-- 在「账号与额度」展开账号「管理」，可选「检测路由」。检测分四步：① 只读拉目录（会话失效、限流、目录缺参考型号 `deepseek-v4.1-flash` 直接定论）；② **零积分会话探针** `GET /user/identity`（实测前后 `availableBalance` 分文未动、45–134ms），会话已失效、明确限流或积分耗尽的账号在这里就定论，**不再花积分**发付费探测；③ 发一条 `max_tokens=1` 的最小探测请求，**同时铸一个独立 `TurnId` 随请求发出**（只为让上游把真实出站模型连同这个 turnId 落账，**不读回复内容**）；④ 用该 `TurnId` 调 `GET /points/by-turn?turnId=`，把回执的 `modelName` 与请求模型族比对：同族判「路由正常」，异族判「上游改路由或限制调用」，未落账则判「路由待核实」。一次成功检测共扣 **1 积分**（仅第③步）。
-- **判据只认台账的 `modelName`**：上游把请求静默降级到 `spark-x2.6-low` 时响应体照旧谎报请求的模型名，模型回显不能作为账号恢复的证据。**但台账要用「按 turnId 精确回溯」的那条**：`/points/records` 是分页副本，实测探测后 10 分钟仍看不到该笔记录，且 `pageSize=10` 这一格会命中上游边缘缓存页（返回几小时前的整页）。`by-turn` 才是权威；`/points/records` 只在 `by-turn` 拿不到结论时兜底，只认相同的 turnId，且记录时间不早于发出探测（按秒级时间比较）。副本无关联 ID、只有时间接近时保持「路由未核实」，不拿其他会话的记录判受限。
-- **代理请求形态以本机客户端源码为准**（`resources/app.asar.unpacked/electron/`，0.9.39）：chat 同时发 `Authorization: Bearer` 与 `token`（session 模式客户端就是两个都发）、`Accept: application/json`、UA 是内嵌 opencode(Bun) 那一串（不是账号网关的 `Loomy|Desktop|Electron|macOS`）、`ChatId`/`MsgId`/`TurnId` **每请求新建**且 `TurnId` 与 `MsgId` 同值、**不发 `X-Session-Affinity`**（那个头属于账号网关）。业务端点（`/models`、`/points/*`）只发 `token`（`/models` 另带 `Accept` + `Content-Type`），**不发 `Authorization` 与 UA**。「会话级固定 ChatId + 每请求新 MsgId」会被上游判成同一对话并发/重放。
-- 暂缓期内（正常推理发现异族模型后 3 天）不发探测；期满后的检测才发一次最小探测重新取证。最小探测会消耗该账号少量积分。
-- **手动检测是显式动作**：`managed.routeCheck` 带 `force`，跳过暂缓直接重新取证；判受限时把结论落进暂缓标记（否则「界面显示受限、选号照旧挑它」），判通过时清掉标记，账号立刻回到自动选号。
-- **一键检测与进度**：设置页账号列表上方工具条有「检测全部 / 重测异常 N / 停止检测」，客户端逐个串行调用 `managed.routeCheck` 并逐账号发布进度（独立 pending 域 `route:<provider>`，不拉整页 loading）。
-- **自动避开有问题路由**（`automation.json` 分渠道布尔 `avoidRestrictedRoutes`，默认开，支持跟随全局/单独开启/单独关闭）：规格声明 `blockedRoute(handle)` 返回当前生效的限制观察，`lib/managed-channel.js` 的 `selectTransport` 据此在**选号阶段**跳过受限账号；关闭后受限账号重新参与，由 `createTransport` 的出站 403 兜底。没有声明 `blockedRoute` 的渠道不渲染该开关。
-- 正常推理中若上游显式给出不同的已知模型族，停止本次流并在当前宿主进程内暂缓该凭据的新推理三天；明确会话失效单独处理。暂缓时间不是平台解封时间。检测时不会切换账号重放推理，Loomy 收到 429 不在本次调用换号。
-- **登录**：浏览器登录打开本地页面，支持微信扫码（首次绑定手机号）和手机验证码直接登录；会话固定 14 天、无续期端点，过期需重新登录。「粘贴凭据」接受会话、包含 `access_token` 的 JSON，或 `ref:` 加既有 Loomy 引用名（引用按 Loomy 命名范围校验，不自动读取客户端会话，不改写旧引用）。提供方默认关闭，目录和额度可继续查看。没有接入签到或奖励自动化。
-- Loomy 的目录按启用账号分别采集，合并展示。模型是否能发给某个账号，取决于该账号自己的目录；另一个账号能看到同名模型不是授权依据。其他自管渠道仍沿用第一份成功目录。
-- 目录以远端聊天列表为准，只取 `type:"chat"` 的行；**视频与生图模型按 id/显示名词表过滤**（`seedance` / `seedream` / `video` / `image` / `flux` 等），上游对这类行可能不下发 `type`，列进选择器就是让用户选中一个必然失败的东西。成功返回空目录时从模型选择器撤下，不恢复历史模型。网络错误保留最近成功结果。思考档以目录和已知出站协议的交集为准；上游有效的中档默认不会被强制改成高档。
-- 「账号与额度」提供[签到与领取指引](https://loomy.xunfei.cn/docs/user-guide/credits#daily-check-in)。在 Loomy 客户端签到或领取后，可回设置页刷新每日和永久积分。现行签到按钮对应的写入契约尚未核实，DSH 不提交领取请求。
-- **登录与防风控**：推理请求必须携带 `traceparent`（每请求新生成，缺失会挂死）、`ChatId`/`MsgId`/`TurnId`、`X-Loomy-Request-Purpose: chat.message`、`InvokeOrigin`、`loomy-version`、`X-Session-Affinity`、官方客户端 UA 以及 `token`+`Authorization` 双头；请求体带 `$comment` 与 `stream_options`（简化 body 会被上游 429）。业务端点（目录/积分）同样双头 + 官方 UA。登录失效码为 `100002`/`020002`（可能是 HTTP 200 + 信封）。
-- **风险**：通过第三方客户端调用，**极有可能触发平台风控、限制调用或封号**；这些头只为对齐真实客户端形态，不是解封手段，风控主要看出口 IP。使用后果自负。
-- [科大讯飞产品文档](https://loomy.xunfei.cn/docs/introduction)确认产品定位；接口形状参考本仓库历史观测、被删的 vendor 实现与 magpie 最新插件（npm `magpie-plugin-loomy-auth` 0.1.36）。当前已做隔离回归，尚无本次真实推理或账号恢复记录。
+### 4.1 登录与模型会话
+
+2.0 把「网站登录」与「模型凭据」分成两层（`loomy-release.json` 的 `authProtocol: "workspace"`）：
+
+- **网站业务**只打 `https://loomy.xunfei.cn/api/workspace/…`，用官网会话 Cookie `loomy_web_session`。
+- **模型凭据**由 `POST /api/workspace/auth/model-session` 换出短命 `session`，只用于 `https://loomyad.xunfei.cn/api/v1`（`Bearer`）。响应必须是 `{session, baseUrl, expiresAt, userId, deviceId?}`；`baseUrl` 必须等于发布配置、`expiresAt` 必须在未来。
+- **到期再换**：`ensureCredential` 在到期前 5 秒用同一份 Cookie 重新换票，换出的 `userId` 必须与原账号一致。**Core 401 不等于网站登出**：只有换票返回 401 才判登录失效。
+
+插件提供两个入口：**浏览器登录**（打开 `https://loomy.xunfei.cn/login`，完成扫码或短信后用 CDP 收割 Cookie，再用 `auth/me` + 模型会话双验证）；**粘贴凭据**（`loomy_web_session` 的值，或 `{"website_session":"…"}`）。没有本机 Chromium 时明确报错并引导改用粘贴 Cookie。**不读取本机桌面端的登录态文件**——登录只走 Loomy 自己的方式。
+
+2.0 官方浏览器登录走 PKCE + `loomy-desktop://auth/callback` 自定义协议回调，第三方无法接收该协议回调，因此插件改用官网页面登录 + Cookie 收割这一等价形态。
+
+**实测边界（2026-12-04）**：用旧版 1.x 的 32 位会话去换票返回 `401 UNAUTHENTICATED`——2.0 换票只认官网登录态；旧形态风控足迹更高，已不再支持，旧账号需要重新登录。
+
+### 4.2 出站形态（行为层对齐）
+
+| 项 | 2.0 会话 |
+| --- | --- |
+| 鉴权 | `Authorization: Bearer <模型会话>`（不发明文 `token`） |
+| 身份头 | `X-Loomy-Client: loomy-desktop/2.0.0`；执行类 POST 另发 `X-Loomy-Kernel: pi/1.4.0` |
+| 追踪 | `traceparent`（`00-<32hex>-<16hex>-01`，每请求新建）、`ChatId` / `MsgId` / `TurnId`、`X-Loomy-Request-Purpose: chat.message`、`X-Loomy-Device-ID`（模型会话下发时才发） |
+| UA | `pi/1.4.0 (<platform>; node/<ver>; <arch>)`（官方内核 SDK 同形） |
+| 请求体 | **透传内核 body**，只补 `stream`、`stream_options.include_usage`、思考档方言；`auto` 模型补 `loomy_auto:{user_text,prev_user_text,attachments}` |
+
+2.0 全仓没有 `token` / `loomy-version` / `X-Session-Affinity` / `$comment`（含 `dist` 打包产物），插件也不发这些。
+
+**协议分派**：目录 `GET {modelBaseUrl}/desktop/models` 逐条目给出 `protocol`（`openai` / `anthropic`）；OpenAI 走 `/chat/completions`，Anthropic 走 `/messages` 并带 `anthropic-version: 2023-06-01`。Anthropic 的 SSE 原样交给 pi 解析，插件不改写。
+
+### 4.3 额度与每日积分
+
+- **钱包只读官网 summary**：`GET /api/workspace/auth/points-summary` 的字段是 **`permanent` / `daily` / `dailyCheckIn`**（官方 `points-service.js` 同形），总余额 = 每日 + 永久。没有官网 Cookie 的旧账号如实报「需重新登录」，不伪造额度。
+- **每日积分要主动领取**（官方海报文案「立即领取」）：`POST {modelBaseUrl}/points/daily-check-in`，body `{businessDate}`（UTC+8 的当天，与宿主 `dayOf(now, 0)` 同口径）。
+- **只认回执**：`data.dailyCheckIn{status, amount, businessDate, resetsAt}` 的 `status === 'claimed'` 且业务日是今天才判「已签到」；`inactive` 判「活动未开启」。渠道声明 `checkinBalanceEvidence: false`，**不允许用余额增量补确认**。
+- **状态核实**：`checkinStatus` 只读官网 summary 的同一份 `dailyCheckIn`；没有官网会话时如实返回「未核实」。
+- **安全验证**：上游要求 GT4 时返回明确错误（提示到官网领取），不假装成功、不重放领取。
+- **入口**：账号行「签到」按钮 + `automation.json` 的 `autoCheckin`（默认开）。2.0 之前的账号没有这个入口，请重新登录为 2.0 会话。
+
+### 4.4 不能对齐与救不回的部分
+
+- `X-Loomy-Device-Token` + `X-Loomy-Risk-Authorized`（腾讯 H5 设备取证）需要官方桌面端拉起取证窗口并留存用户同意，**插件不伪造**；官方实现自己写明缺失只触发后台续期、不阻塞请求。
+- **账号级降级是服务端判定**：历史实测把请求 1:1 复刻官方客户端仍会被落到 `spark-x2.6-low`，切换请求形态救不回账号。插件只保证「像官方客户端一样地做事」，不保证解除限制。
+- **不做路由检测**：1.x 的 `/points/by-turn` 判据依赖 `modelName`，2.0 的 `by-turn` 不投影它（真实出站模型只在 `points/records` 流水行里）；该能力已在移除 1.x 时一并下线。
 
 ## 5. 千问办公协议要点
 
 - **登录**：与 Qoder 同族的设备码流程，但 `machine_id` 必填、`redirect_uri` 为 `qwenwork-cn://`。轮询响应不带昵称/身份类型，登录后用 `account-context` 补齐 uid、名称与套餐。续期只发 `refresh_token`（不带身份头、不带 `machine_id`）。
-- **身份头**：`/api/v1/adapter/*`（钱包、账号）需要 `Authorization: Bearer <device_token>` 加 `X-QwenWork-Version/Release-Version/Build/Platform/Arch/Channel/App-Mode` 头族（本机客户端 2.1.0-26111906）；缺身份头回 `INVALID_TOKEN`。
+- **版本**：个人版钱包、账号的现有实现取样于桌面 2.1.0-26111906，并非对当前安装版本的探测。当前国内桌面、内置办公工具和企业开放平台分别维护；见[发行依据与边界](AGENT-PROVIDER-PROTOCOL-AUDIT.md#国内客户端发行与接入版本)。
 - **推理**：请求体由 `qoder-auth-wasm` 生成（同族 WASM），身份参数为 `Cosy-ClientType: 6`、`business.product: qoder_work`、`session_type: qoder_work`、`Cosy-Version: 1.1.32`。`business` 必须带 `product/version/type/stage`，`parameters.context_length` 恒发，`tools` 恒发空数组（无工具时）。响应是 `data:{"headers":…,"body":"<OpenAI chunk JSON>","statusCodeValue":200}` 嵌套信封。
-- **额度**：个人版 `quota` 只有 `remaining`（total/used 为 null），不推导使用率；三钱包各自余额直接展示。商务/企业（`is_biz` 或非 personal）不查钱包。
+- **额度**：先核实本次账号上下文为同一账号且明确为个人；商务、企业、未知或身份信息矛盾时不查个人钱包。上下文只给 `remaining` 时不推导使用率；钱包分项单独被拒（403）时，保留登录与已读总额，不把未读到的分项当作零。
 - **目录**：动态解析 `qwork` 桶全部条目（`price_factor` 倍率、`thinking_config` 档位、`is_vl` 视觉、`max_input_tokens` 上下文）；空 `qwork` 是有效目录，`chat`/其他桶或错误载荷返回 `null`。无已核实的离线兜底表，拉不到目录时设置页显示空列表而不是编造模型。
+
+## 6. MiniMax Code（国内版）
+
+`minimax-code` 使用国内 MiniMax Code 账号，不要求开放平台按量 API Key。[登录、启用与选模步骤](credentials.md#minimax-code国内版)。登录和签到都不会启用推理；已有签到账号升级后也需显式打开「模型提供方」。
+
+**传输**：宿主调用本机[官方 `mcode` 0.8.2 包](https://unpkg.com/@minimax-ai/code@0.8.2/package.json)的模型运行时。每次用绑定的账号解析指定型号和上下文，再由同一包的提供方发起流式调用。不启动 `mcode exec` 代理循环；模型提出的工具调用交回 DSH，`mcode` 不代为执行本机工具。该接口不是面向第三方的公开 API：版本不符或运行时不接受所选档位就停止，不改用其他型号或按量 Key，也不仿造客户端身份访问私有网关。
+
+**账号绑定**：插件只使用在卡片内显式登录的专用目录，不自动提取桌面令牌。绑定使用官方登录记录中账号标识的哈希；若 `subject`、`accountId` 均缺席，则使用该次登录的 `loginEpoch` 哈希。后者随续期保留，重新登录会变，不能当作永久账号 ID。
+
+| DSH 模型 ID | 默认上下文 | 可选长上下文 | 免费账号的签到赠分 | M Plan：Go / Explore / Build | M Plan：Scale |
+|---|---:|---:|---|---|---|
+| `MiniMax-M3.1-Flash` | 512,000 | 1,000,000 | 可用 | 5 小时额度和周额度 | 仅周额度 |
+| `MiniMax-M4` | 400,000 | 1,000,000 | 不可用 | 仅周额度 | 仅周额度 |
+
+- **上下文是运行选项**：[国内正式目录](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)用 `limit.context` 给出默认值，`context_window_options` 列出可选值。两个型号的 1M 档均标 `higher_usage`（用量较高），未给出精确倍率。只采用可以实际传给运行时的档位，不补任意长度，也不把 1M 另列为模型。目录里还有 `MiniMax-M3`，不在本插件发布范围。
+- **签到赠分**：[国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)写明自到账日起 **30 天**有效，正文列出 H3、H3 Image 不适用；[国内网页版](https://agent.minimax.cn/)的 `free_credit_excluded_models_signin` 还列出 **M4**。在本插件的两个型号中，仅 **M3.1-Flash** 适用签到赠分；这不是「免费模型」标记。
+- **M Plan 订阅额度**：[国内套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md)按档位和模型规定上表的时间窗口；双窗口分别刷新。该页的「先用套餐、超出再扣」针对**已购积分包**，不说明签到赠分与套餐之间的扣除顺序。插件不查余额，也不判断某次调用实际扣了哪项；请在同一账号的官方「用量」页查看。
+- **签到回执**：宿主 PTY 在账号专用的 `mcode` 目录执行 `/checkin`。手动、自动签到都不需要打开模型提供方。缺少 PTY 不提交；只有官方「领取成功／今日已签到」回执才确认。已提交而回执不明时保留「签到待确认」，不重放。「查询状态」只读本地账本，不启动 CLI。
+
+**实测范围（2026-12-04）**：使用真实 DSH SDK，由插件的渠道管理器设置上下文、注册模型，再经适配器和实际子进程调用官方 `mcode` 0.8.2。上表四种组合均在发出前复核账号与路由，请求和首帧的模型 ID 与所选一致，均返回预期短答、`stop` 和非零输出 token 数。M3.1-Flash 默认档发起工具调用，下一轮正确读回宿主提供的随机标记；M4 默认档在首段内容后取消，返回 `aborted`，子进程退出且未留临时目录。
+
+测试单独绑定已获授权的本机国内桌面账号，未复制 OAuth 凭据、未使用 API Key。未在用户正在运行的 Profile 中安装或重载插件，也未验证从设置页登录、满窗输入或逐笔扣款。

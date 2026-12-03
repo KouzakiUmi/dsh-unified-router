@@ -30,7 +30,7 @@ function QuotaAccount({ row, titled, badge, stale }) {
     h('div', { className: 'eac-quota-group', 'aria-label': '额度明细' },
       row.amount !== null ? QuotaDetail({ detail: { label: row.money ? '控制台余额' : '剩余额度', value: quotaAmountText(row) } }) : null,
       row.details.map((detail, i) => h(QuotaDetail, { key: i, detail })),
-      row.amount === null && !row.details.length ? h('span', { className: 'eac-quota-status' }, stale ? '额度读取失败' : '暂无适用额度数据') : null))
+      row.empty || row.amount === null && !row.details.length ? h('span', { className: 'eac-quota-status' }, row.empty || (stale ? '额度读取失败' : '暂无适用额度数据')) : null))
 }
 
 function QuotaAccountList({ rows, accountMetrics, activeId, viewedId, onView }) {
@@ -56,7 +56,7 @@ function QuotaPill({ provider, route, store, sessionId, model, call }) {
   const [viewedId, setViewedId] = React.useState('')
   const [refreshVersion, refreshRoute] = React.useState(0)
   React.useEffect(() => {
-    if (!sessionId || !model || !call || route.type === 'api' || route.type === 'plan') return
+    if (!sessionId || !model || !call || route.type === 'api' || route.type === 'plan' || channelSpec(provider)?.capabilities?.models === false) return
     let running = null, alive = true
     const read = async () => {
       if (!alive || running || globalThis.document?.hidden) return
@@ -80,12 +80,12 @@ function QuotaPill({ provider, route, store, sessionId, model, call }) {
   const tone = quotaTone(pillTone ?? tight)
   const detailMetric = accountMetrics.get(viewed)
   const detailTone = quotaTone(detailMetric?.tone ?? detailMetric?.tight ?? null)
-  const headline = viewed && detailStale && (viewed.amount !== null || viewed.details.length) ? '显示上次结果' : ''
+  const headline = viewed && !viewed.empty && detailStale && (viewed.amount !== null || viewed.details.length) ? '显示上次结果' : ''
   const label = summary || '额度'
   const tip = [routeTitle, label, serving?.label,
     metrics.length === 1 ? metrics[0]?.label : windowSummary,
     showPool && pool?.hasPackages ? pool.splitText : '',
-    stale && summary ? '额度数据有更新延迟' : ''].filter(Boolean).join(' · ')
+    stale && summary && !viewed?.empty ? '额度数据有更新延迟' : ''].filter(Boolean).join(' · ')
   const other = serving ? rows.filter(row => row !== serving) : rows
   const activeId = viewed?.id ?? ''
   const list = rows.length > 1 ? QuotaAccountList({ rows: other, accountMetrics, activeId, viewedId, onView: setViewedId }) : null
@@ -95,7 +95,7 @@ function QuotaPill({ provider, route, store, sessionId, model, call }) {
   return h('span', { className: 'eac-quota-pill', 'data-tone': tone },
     h('button', { className: 'eac-quota-trigger', type: 'button', popoverTarget: panelId,
       'aria-label': tip, 'aria-expanded': open, 'aria-haspopup': 'dialog', 'aria-controls': panelId,
-      'data-stale': !!summary && stale, title: tip },
+       'data-stale': !!summary && stale && !viewed?.empty, title: tip },
     metrics.length ? quotaMiniBars(metrics) : null,
     h('span', { className: 'eac-quota-trigger-text' }, label)),
     h('div', { className: 'eac-quota-popover', id: panelId, popover: 'auto', role: 'dialog', 'aria-label': `${routeTitle}额度详情`, 'data-tone': detailTone,

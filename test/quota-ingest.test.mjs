@@ -3,7 +3,7 @@
 // 关键口径：**按渠道拆源**（一渠道一张卡，卡标题 = 渠道名），条目才是账号名。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildQuotaIngestPayloads, emptyQuotaIngestSources, quotaIngestResourceKeys } from '../lib/quota-ingest.js'
+import { buildQuotaIngestPayloads, quotaIngestSourcesToRevoke, quotaIngestResourceKeys } from '../lib/quota-ingest.js'
 
 const NOW = Date.parse('2026-11-27T10:00:00Z')
 const build = resources => buildQuotaIngestPayloads(resources, { now: () => NOW })
@@ -78,17 +78,19 @@ test('没有可用额度时不产出卡（不伪造空成功）', () => {
   assert.deepEqual(build({}), [])
 })
 
-test('只撤回明确没有账号的渠道，查询失败或没有快照时保留旧卡', () => {
+test('停服渠道的旧卡一律撤回，活动渠道只有确认没有账号才撤回', () => {
   const resources = {
     'codearts/managed.snapshot': { value: { accounts: [] }, at: NOW },
-    'astudio/managed.snapshot': { value: { accounts: [] }, stale: true, at: NOW },
+    'qwenwork/managed.snapshot': { value: { accounts: [] }, stale: true, at: NOW },
+    'astudio/managed.snapshot': { value: { accounts: [{ id: 'old-a', balance: 30 }] }, at: NOW },
     'workbuddy/workbuddy.snapshot': { value: { accounts: [] }, at: NOW },
     'trae/credits.balances': null,
   }
   assert.deepEqual(build(resources), [])
-  assert.deepEqual(emptyQuotaIngestSources(resources), ['unified-router-codearts'])
+  const revoked = ['unified-router-astudio', 'unified-router-codearts']
+  assert.deepEqual(quotaIngestSourcesToRevoke(resources).sort(), revoked)
   resources['workbuddy/workbuddy.snapshot'].value.accountsEmptyConfirmed = true
-  assert.deepEqual(emptyQuotaIngestSources(resources).sort(), ['unified-router-codearts', 'unified-router-workbuddy'])
+  assert.deepEqual(quotaIngestSourcesToRevoke(resources).sort(), [...revoked, 'unified-router-workbuddy'])
 })
 
 test('非法数值（NaN / Infinity / 字符串 / 负数）一律不收', () => {
@@ -105,10 +107,11 @@ test('非法数值（NaN / Infinity / 字符串 / 负数）一律不收', () => 
 test('资源键由渠道规格表派生（账号池 / 商汤 / 自管 / API Key / WorkBuddy）', () => {
   const keys = quotaIngestResourceKeys()
   for (const key of ['trae/credits.balances', 'sensenova-token-plan/plan.snapshot',
-    'astudio/managed.snapshot', 'qianfan/apikey.snapshot', 'workbuddy/workbuddy.snapshot']) {
+    'codearts/managed.snapshot', 'loomy/managed.snapshot', 'qianfan/apikey.snapshot', 'workbuddy/workbuddy.snapshot']) {
     assert.ok(keys.includes(key), `缺少 ${key}`)
   }
   assert.equal(new Set(keys).size, keys.length, '不应重复')
+  assert.ok(keys.every(key => !/^astudio\//.test(key)))
 })
 
 test('API Key 渠道：quota.windows 折算百分比，*-percent 直接用 used', () => {

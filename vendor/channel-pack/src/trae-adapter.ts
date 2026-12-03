@@ -544,31 +544,16 @@ function httpErrorCode(status: number): string {
   return `HTTP_${status}`
 }
 
-/**
- * 组合 SOLO **流内** `event:error` 的文案。
- *
- * `code=4001` 的上游原文是 *"We're sorry, the param is invalid. Please try with a
- * valid param."* —— 实测（2026-09-19，遍历 45 个远端模型）该码**只**由
- * **不可调用的模型**触发：5 个 `display_config.is_custom_model === true` 的条目
- * 全部报 4001，而同批次的其余模型全部正常。也就是说它与「提示词/参数格式有误」
- * 毫无关系，原文会把排查方向**完全带偏**（去查 message 结构、tools 序列化…）。
- *
- * ⚠️ **那 5 个条目的名单已过期**（复测 2026-09-20）：其中 3 个下架、2 个转为
- * `is_custom_model: false`（已可调用），全目录 custom 条目数为 0。故这里**不列
- * 具体模型名** —— 把某一刻的快照写成判据，会让后人误删合法模型。
- *
- * 故对 4001 追加一句指向真实成因的可操作提示。其余错误码保持原样，
- * 不做无依据的解释。
- */
-function traeStreamErrorMessage(code: number, message: string, model: string): string {
+/** 旧 TraeWork 路由的 4001 无法区分请求参数与模型可用性；新版 TRAE 的自定义模型设置不是本路由的配置。 */
+function traeStreamErrorMessage(code: number, message: string): string {
+  if (code === 4001) {
+    return 'trae: TRAE 未接受本次模型请求（code=4001）。请在官方客户端核对当前账号可用的模型。'
+  }
   const detail = message.trim()
   if (code === 1005) {
     return `trae: ${detail || '套餐权益不足或额度受限'} (code=1005)`
   }
-  const base = detail ? `trae: ${detail} (code=${code})` : `trae: (code=${code})`
-  if (code !== 4001) return base
-  return `${base} —— 模型「${model}」不被上游接受：它通常是「仅可见但不可调用」的`
-    + '自定义模型（需先在 TRAE IDE 内自行配置供应商），请改用模型列表中的其它模型'
+  return detail ? `trae: ${detail} (code=${code})` : `trae: (code=${code})`
 }
 
 /** 传输级错误判定。 */
@@ -1741,11 +1726,11 @@ export class TraeAdapter extends LlmAdapter {
                   // 现在：**未产出任何内容**时抛哨兵码，让外层换号重发；
                   // 已有输出则如实抛真实错误码（绝不重放，防重复计费）。
                   if (ev.errorCode !== undefined && ev.errorMessage !== undefined) {
-                    const message = traeStreamErrorMessage(ev.errorCode, ev.errorMessage, options.model)
+                    const message = traeStreamErrorMessage(ev.errorCode, ev.errorMessage)
                     if (isRotatableStreamError(ev.errorCode) && !gotAnyContent) {
                       throw new LlmError(message, TRAE_ROTATABLE_STREAM_ERROR)
                     }
-                    // 4001（模型不可调用）不换号：换账号也是同一模型被拒。
+                    // 4001 原因未定，不据此换号。
                     throw new LlmError(
                       message,
                       ev.errorCode === 1005 || ev.errorCode === 4008 ? 'QUOTA_EXCEEDED' : 'SERVER',

@@ -5,11 +5,18 @@
 - `index.mjs` 保留 0.2.35 基线。针对中国站聊天传输，参照 0.2.47 回移 Kimi K3.1 Pro 工具历史兼容、空 `tool_calls` 去除及短思考片段合并（`chat-deltas.mjs`）；未整体升级上游插件。
 - 接入方式是**驱动插件公开 hooks**：`await WorkBuddyAuthPlugin({ client, magpie })` 得到
   OpenCode 1.x 插件对象，`auth.usage` / `auth.checkin` / `auth.methods[]` 的浏览器
-  `authorize()` / `provider.models` / `auth.refresh` 是稳定公开面；`_internal` 仅作
-  模型目录兜底。上游内部函数（meter/sign/current 等）未从 `_internal` 暴露，不依赖。
+  `authorize()` / `provider.models` / `auth.refresh` 是此社区插件的接口，不等同于腾讯开放的模型 API。
 - 接入层在 `lib/workbuddy.js`（凭据、登录、余额、签到）与 `src/client/` 客户端
   provider 模块；WorkBuddy 的模型服务（OpenAI 兼容 /v2 与 anthropic-messages）由
   `lib/workbuddy-llm.js` 提供适配器，随账号登录与模型启停注册。
+
+## 正式版兼容边界（2026-12-04）
+
+对照[官方发行归档](https://www.codebuddy.cn/docs/workbuddy/Download-History)和本机安装清单，核对的 Windows 正式版为 **WorkBuddy 5.11.3**；本机桌面安装内的 `@genie/agent-cli` 清单标注 **2.176.0**，不以另一条公开 CLI 的版本号代证。这两个版本号不等同于本插件的版本或请求身份。随包默认模型表也不是已登录账号的实时目录，不替换既有兜底表。
+
+- [CLI 模型契约](https://www.codebuddy.cn/docs/cli/models)将 `supportsToolCall` 定义为布尔值。目录明确为 `false` 时，DSH 仍允许纯文本请求，但在发送带工具声明、调用或结果历史的请求前报错。不删除工具、不代执行、不换模型。字段未给出不视为 `false`。随包 58 条配置中 43 条显式为 `true`，其余未声明；离线测试的 `false` 是契约用例，不代表实测某个型号禁用工具。
+- [WorkBuddy 模型配置](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model)明确繁忙度仅供参考，获取不到时不显示。设置页只显示该账号、本次目录的有效读数；失败或部分缺失不沿用上次值，不改变模型开关、注册、价格或选择顺序。目录可保留上次成功结果，但不把负载写入目录缓存。
+- [Agent SDK](https://www.codebuddy.cn/docs/cli/sdk) 与 [CLI HTTP API（Beta）](https://www.codebuddy.cn/docs/cli/http-api)的契约是 Agent 会话；[TypeScript SDK](https://www.codebuddy.cn/docs/cli/sdk-typescript) 的模型发现只承诺 `modelId`、`name` 和可选 `description`。它们没有给出把桌面账号当作裸模型端点、逐轮向 DSH 交还工具执行权的契约。本次不增加这类传输，不采集桌面凭据，也不更改请求身份或计费路由。
 
 ## 许可
 

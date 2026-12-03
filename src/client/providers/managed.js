@@ -7,6 +7,18 @@ const EMPTY_MANAGED = Object.freeze({
 
 const SOURCE_LABELS = { local: '本机导入', credential: '凭据导入', browser: '浏览器登录' }
 
+function contextOnlyModelRow(model, id) {
+  const context = declaredContextView(model)
+  const labels = context ? contextWindowTiers(context.capacity, undefined, context.exact) : []
+  const selected = labels.find(tier => tier.tokens === (context?.override ?? context?.capacity))
+  return {
+    id: model.id, name: model.name, key: modelKey(id, model.id), enabled: model.enabled,
+    toggle: [`${id}SetModelEnabled`, model.id, !model.enabled],
+    defaults: context?.unavailable ? '原上下文档位已撤回，请重选' : selected ? `上下文 ${selected.label}` : '',
+    editor: context ? { kind: 'context-only', context, call: [`${id}SetModelParams`, model.id] } : undefined,
+  }
+}
+
 // 「有问题路由」的判定集合：只有这些状态算需要重测。`unknown`（路由待核实）不算 ——
 // 刚登录、还没检测过的账号也是 unknown，算进来会让新账号一出现就挂 warn。
 // problemCount 与「重测异常」必须用同一份集合，否则按钮数量与列表对不上。
@@ -62,17 +74,22 @@ function managedConnectionStatus(current) {
  */
 export function managedChannel({
   id, title, card = true, authMethods = ['browser'], credentialHint = '',
-  checkin = false, claimRewards = false, completeTasks = false, accountLinks = [],
+  checkin = false, claimRewards = false, completeTasks = false, accountLinks = [], accountNotice = '', accountSetup = '',
   // 渠道专属的界面能力声明（额度窗口/账号行的渲染差异）。合并进生成好的 caps，
   // 共享渲染层只读声明，不写 `=== 'codearts'` 这类分支。
   extraCaps = {},
 }) {
   const entry = state => state.managed?.[id]
   const withEntry = (state, next) => ({ managed: { ...state.managed, [id]: next } })
+  const capabilities = channelSpec(id)?.capabilities
+  const hasModels = capabilities?.models !== false
+  const contextOnly = capabilities?.modelParams === 'context-only'
+  const canRefreshQuota = capabilities?.quota !== false
 
   const provider = {
     id,
     title,
+    ...(!hasModels ? { panelIds: ['accounts', 'advanced'] } : {}),
     ...card === false ? { card: false } : {},
     rpcMethods: MANAGED_METHODS,
     caps: {
@@ -81,7 +98,7 @@ export function managedChannel({
       completeTasks,
       authMethods,
       // 有独立的模型设置文件（`managed-models.json`）→ 消费「默认输出上限」设置。
-      defaultMaxOutput: true,
+      defaultMaxOutput: hasModels && !contextOnly,
       ...extraCaps,
     },
     /** 该渠道的账号列表在 state 的哪个位置，由渠道自己说（共享层不猜结构）。 */
@@ -90,7 +107,7 @@ export function managedChannel({
     managedAccount: (state, accountId) => (entry(state)?.accounts ?? []).find(account => account.id === accountId),
     removeAction: `${id}Logout`,
     snapshot: {
-      methods: ['managed.snapshot', 'managed.models'],
+      methods: hasModels ? ['managed.snapshot', 'managed.models'] : ['managed.snapshot'],
       keep: ['managed'],
       ready: state => entry(state)?.ready === true,
       failed: state => entry(state)?.error === true,
@@ -98,11 +115,11 @@ export function managedChannel({
       fromRead([snapshot, models], state) {
         const previous = entry(state) ?? EMPTY_MANAGED
         const { managed, stale } = managedSnapshotFrom({ ...snapshot, models: models?.models, modelSource: models?.source }, previous)
-        return withEntry(state, { ...managed, loginUrl: previous.loginUrl || managed.loginUrl, ready: true, stale: stale || snapshot?.snapshot?.stale === true, usageStale: snapshot?.snapshot?.stale === true, error: false, liveAt: Date.now() })
+        return withEntry(state, { ...managed, loginUrl: capabilities?.loginUserCodeOrigin ? '' : previous.loginUrl || managed.loginUrl, ready: true, stale: stale || snapshot?.snapshot?.stale === true, usageStale: snapshot?.snapshot?.stale === true, error: false, liveAt: Date.now() })
       },
       apply(get, state) {
         const usage = get('managed.snapshot')
-        const models = get('managed.models')
+        const models = hasModels ? get('managed.models') : null
         if (!usage && !models?.value) return {}
         const previous = entry(state) ?? EMPTY_MANAGED
         const liveAt = previous.liveAt ?? 0
@@ -134,6 +151,10 @@ export function managedChannel({
       if (!current?.ready && !(current?.accounts?.length)) return null
       const accounts = current.accounts ?? []
       const { connected: signedIn, label: connectionLabel } = managedConnectionStatus(current)
+      if (!hasModels) return {
+        accounts: signedIn, totalAccounts: accounts.length, label: connectionLabel,
+        cardMeta: `${accounts.length} 账号${checkin ? ' · 签到' : ''}`, tone: signedIn ? 'success' : 'warn',
+      }
       const closed = current.enabled === false
       const label = closed ? '渠道已关闭' : signedIn ? (current.registered ? '渠道运行中' : '已连接 · 待注册') : connectionLabel
       return {
@@ -148,8 +169,11 @@ export function managedChannel({
     accounts(state) {
       const current = entry(state) ?? EMPTY_MANAGED
       const isAStudio = id === 'astudio'
-      const methods = current.authMethods?.length ? current.authMethods : authMethods
-      const loginUrl = current.loginUrl || ''
+      // 宿主快照可以收窄当前登录方式，不能添加此渠道不支持的导入入口。
+      const methods = current.authMethods?.length ? authMethods.filter(method => current.authMethods.includes(method)) : authMethods
+      // 设备授权的链接和公开手输码属于这一次登录，不来自账号/卡片快照。
+      const deviceLogin = state.pending?.[`login:${id}`] && state.login?.provider === id ? state.login : null
+      const loginUrl = capabilities?.loginUserCodeOrigin ? deviceLogin?.url : current.loginUrl
       const pool = summarizePoolCredits(
         current.accounts
           .filter(account => account.enabled !== false && account.signedIn && (isAStudio || account.balance !== null))
@@ -165,12 +189,15 @@ export function managedChannel({
       return {
         ready: current.ready === true || current.accounts.length > 0,
         failed: current.error === true,
+        canRefreshQuota,
+        notice: accountNotice,
+        emptyText: accountSetup,
         poolSummary: pool.known ? `总计 ${pool.summary}` : '',
         autoCheckin: checkin ? automationEffective(state, id, 'autoCheckin') : undefined,
         // 路由检测（只有声明 `routeCheck` 的渠道会用到）：批量入口 + 实时进度。
         routeCheck: extraCaps.routeCheck ? routeCheckView(state, id, current) : undefined,
         quotaRefresh: extraCaps.routeCheck ? state.quotaRefresh?.[id] : undefined,
-        login: loginUrl ? { url: loginUrl, cancel: state.pending?.[`login:${id}`] ? [`${id}CancelLogin`] : null } : null,
+        login: loginUrl ? { url: loginUrl, userCode: deviceLogin?.userCode, cancel: state.pending?.[`login:${id}`] ? [`${id}CancelLogin`] : null } : null,
         importForm: methods.includes('credential') ? {
           hint: current.credentialHint || credentialHint,
           call: [`${id}ImportCredential`],
@@ -183,7 +210,8 @@ export function managedChannel({
         ],
         rows: current.accounts.map(account => {
           const name = account.name || account.uid || account.id
-          const remaining = account.windows.map(window => quotaWindow(window, extraCaps.quotaWindow).fraction).filter(value => value !== null)
+          const windows = account.windows.map(window => quotaWindow(window, extraCaps.quotaWindow, !canRefreshQuota))
+          const remaining = windows.map(window => window.fraction).filter(Number.isFinite)
           const lowest = remaining.length ? Math.min(...remaining) : null
           const confirmation = state.pendingDelete?.accountId === account.id && state.pendingDelete.provider === id
           const ck = checkin ? checkinEntry(state, id, account.id) : null
@@ -196,18 +224,18 @@ export function managedChannel({
           const routeObservation = currentAccountRoute(state, id, account)
           const quotaState = extraCaps.routeCheck ? state.quotaRefresh?.[id] : undefined
           const quotaRefreshing = quotaState?.running && account.enabled !== false
-          // 数值位与标签必须说同一件事：没有读数就是「—」+「读取失败」，
-          // 「额度待更新」只留给「还没有读数、但也没有失败」的账号。
+          // 不可主动查询不等于余额为零。已有快照读数优先，空态也不承诺稍后更新。
+          const windowValue = windows.find(window => window.value)?.value
+          const noQuotaReading = !canRefreshQuota && account.balance === null && !windowValue
           const metric = account.balance !== null
             ? { value: account.balance, unit: account.unit || '积分' }
             : percentMetric(lowest)
-              // 无网页会话时不存在「待更新」——这个渠道本来就不读积分，
-              // 显示「待更新」会让人一直等。用破折号表示不适用。
-              ?? { value: account.error ? '—' : '额度待更新' }
+              ?? { value: canRefreshQuota ? (account.error ? '—' : '额度待更新') : (windowValue || '不提供额度查询') }
           return {
             id: account.id,
             name,
             enabled: account.enabled !== false,
+            enabledLabel: !hasModels ? '启用账号' : undefined,
             toggle: [`${id}UpdateAccount`, account.id, name, account.enabled === false],
             updatedAt: account.updatedAt,
             tags: [
@@ -218,8 +246,8 @@ export function managedChannel({
               // `no_web_session` 不是故障：账号能推理，只是没有网页会话因而读不到积分。
               // 按 info 呈现原因，不要挂 warn（那会让用户以为账号坏了）。
               account.error === 'no_web_session' && ['仅推理 Token · 不读积分', 'info'],
-               account.error && account.error !== 'no_web_session' && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
-               !account.error && (extraCaps.routeCheck ? current.usageStale : current.stale) && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
+                !noQuotaReading && account.error && account.error !== 'no_web_session' && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
+                !noQuotaReading && !account.error && (extraCaps.routeCheck ? current.usageStale : current.stale) && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
               ck?.tag,
               rw?.tag,
               quotaRefreshing && ['正在读取额度…', 'info'],
@@ -230,7 +258,7 @@ export function managedChannel({
              metric,
             groups: account.windows.length ? [{
               title: isAStudio ? '额度包' : '额度窗口',
-              items: account.windows.map(window => quotaWindowItem(window, extraCaps.quotaWindow)),
+              items: account.windows.map(window => quotaWindowItem(window, extraCaps.quotaWindow, !canRefreshQuota)),
             }] : [],
             form: { kind: 'account', account: { id: account.id, nickname: name, enabled: account.enabled !== false }, call: [`${id}UpdateAccount`] },
             actions: [
@@ -261,12 +289,15 @@ export function managedChannel({
         groups: [{
           id,
           source: current.modelSource,
+          notice: extraCaps.modelNotice,
+          hint: accountSetup && current.ready && !current.error && !current.stale && !current.accounts.length
+            ? { label: '添加账号', panel: 'accounts' } : undefined,
           retry: [`${id}RefreshModels`],
           actions: [
             { label: '刷新目录', call: [`${id}RefreshModels`] },
             { label: '恢复推荐', call: [`${id}ResetModels`], disabled: !models.length },
           ],
-          rows: models.map(model => ({
+          rows: models.map(model => contextOnly ? contextOnlyModelRow(model, id) : ({
             ...model,
             key: modelKey(id, model.id),
             toggle: [`${id}SetModelEnabled`, model.id, !model.enabled],
@@ -283,13 +314,13 @@ export function managedChannel({
       const current = entry(state) ?? EMPTY_MANAGED
       const { connected, label } = managedConnectionStatus(current)
       return [
-        {
+        ...(hasModels ? [{
           id: 'models', name: '模型提供方',
           providerSwitch: true,
           enabled: current.ready || entry(state) ? current.enabled === true : undefined,
           toggle: [`${id}SetEnabled`, current.enabled !== true],
            tags: [current.enabled !== false && current.accounts.some(a => a.signedIn && a.enabled !== false) && !current.registered && ['待注册', 'warn']],
-        },
+        }] : []),
         {
           id: 'accounts', name: '账号连接',
           tags: [[current.ready || current.accounts.length ? label : '待读取', connected ? 'success' : undefined]],
@@ -303,7 +334,9 @@ export function managedChannel({
 
 function createManagedActions(provider, { getState, isDisposed, hasSnapshots, request, publish, mutate, loadManaged, loginUrlTimers, writes, persistCards, runRouteChecks, cancelRouteChecks }) {
   const { id, title } = provider
+  const deviceOrigin = channelSpec(id)?.capabilities?.loginUserCodeOrigin
   let activeLogin = null
+  const clearDeviceLogin = () => { if (getState().login?.provider === id) publish({ login: null }) }
   const entry = state => state.managed?.[id] ?? EMPTY_MANAGED
   const patchEntry = update => {
     const state = getState()
@@ -351,11 +384,13 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       const controller = new AbortController()
       activeLogin = controller
       writes.add(controller)
+      if (deviceOrigin) controller.signal.addEventListener('abort', clearDeviceLogin, { once: true })
       const options = {
         scope: `login:${id}`,
         controller,
         progress: `正在打开 ${title} 浏览器登录…`,
-        message: value => value?.signedIn === true ? `已添加 ${title} 账号。` : `${title} 登录未完成，请重试。`,
+        message: value => value?.signedIn === true ? `已添加 ${title} 账号。` : provider.caps.loginFailure || `${title} 登录未完成，请重试。`,
+        failure: provider.caps.loginFailure,
         result(value) {
           if (value?.signedIn === true && value.id) {
             patchEntry(cur => ({
@@ -374,17 +409,20 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       const login = mutate('managed.login', { provider: id }, options)
       let polling = true, timer = null
       const fetchUrl = async () => {
-        if (!polling || getState().provider !== id) return
+        if (!polling || controller.signal.aborted || getState().provider !== id) return
         try {
-          const value = await request('managed.snapshot', { provider: id, ...(hasSnapshots() ? { localOnly: true } : {}) }, controller.signal)
-          const loginUrl = safeLoginUrl(value?.loginUrl)
-          if (polling && loginUrl && !isDisposed() && getState().provider === id) {
-            patchEntry(cur => ({ ...cur, loginUrl }))
-          }
-        } catch {}
+          const value = await request('managed.snapshot', { provider: id, ...(deviceOrigin || hasSnapshots() ? { localOnly: true } : {}) }, controller.signal)
+          if (!polling || controller.signal.aborted || isDisposed() || getState().provider !== id) return
+          const loginUrl = safeLoginUrl(value?.loginUrl, deviceOrigin)
+          if (deviceOrigin) {
+            // 临时状态不进 managed，不经过 patchEntry / persistCards。
+            const userCode = publicLoginUserCode(deviceOrigin, loginUrl, value?.loginUserCode)
+            publish({ login: { provider: id, url: loginUrl, userCode } })
+          } else patchEntry(cur => ({ ...cur, loginUrl }))
+        } catch { if (deviceOrigin && activeLogin === controller) clearDeviceLogin() }
       }
       const schedule = (delay = 1000) => {
-        if (!polling || isDisposed() || typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') return
+        if (!polling || controller.signal.aborted || isDisposed() || typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') return
         timer = setTimeout(async () => {
           loginUrlTimers.delete(timer)
           timer = null
@@ -400,7 +438,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         controller.abort()
         writes.delete(controller)
         if (timer !== null) { clearTimeout(timer); loginUrlTimers.delete(timer) }
-        if (!isDisposed()) patchEntry(cur => ({ ...cur, loginUrl: '' }))
+        if (!deviceOrigin && !isDisposed()) patchEntry(cur => ({ ...cur, loginUrl: '' }))
       })
     },
     [`${id}ImportLocal`]() {

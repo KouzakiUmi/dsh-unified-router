@@ -1,13 +1,12 @@
 /**
- * TRAE（字节跳动 TRAE IDE）产品配置。
+ * 旧 TraeWork（TRAE SOLO CN）路由的兼容配置；不是融合后的 TRAE 桌面版或其公开 API。
  *
  * ## 数据来源
  *
  * 基于对 `E:\Workplace\APP\Golang\trae2api` 的逆向分析（2026-08），
  * 以及上游项目 `Sliverkiss/traework2api` 的实测结果。
  *
- * - API 端点：`trae2api/internal/upstream/constants.go`（实测可用的 SOLO 免费通道）；
- * - 客户端常量：同一文件，版本号 `0.1.52` / `20260811` 为实测可获取 glm-5.3 的最低版本；
+ * - 历史端点与客户端常量：`trae2api/internal/upstream/constants.go`；
  * - 兜底模型表：2026-11-18 用本机登录态实测 `POST {agentHost}/api/ide/v1/batch_get_detail_param`
  *   的 `solo_agent` 通道目录（74 条过滤后 20 条）；旧表来自 `trae2api` 的
  *   staticModels（2026-08，32 条混录），已整体替换；
@@ -373,7 +372,7 @@ export const TRAE: TraeProduct = {
   consoleHost: TRAE_CONSOLE_HOST,
   clientId: 'en1oxy7wnw8j9n',
   appId: '6eefa01c-1036-4c7e-9ca5-d891f63bfcd8',
-  // 对齐 TRAE SOLO CN 0.1.69 (20260917)：老版本 0.1.52 会导致上游省略部分新模型与思考档位。
+  // 旧 TraeWork / SOLO 线的固定值，不随统一桌面版的发布号更新。
   ideVersion: '0.1.69',
   ideVersionCode: '20260917',
   deviceBrand: 'Apple',

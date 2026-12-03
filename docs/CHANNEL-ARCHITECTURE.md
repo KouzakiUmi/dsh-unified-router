@@ -60,14 +60,16 @@ src/client/
 |---|---|
 | `id` / `title` | provider id 与标题 |
 | `kind` | `pack` / `managed` / `apikey` / `plan` / `workbuddy`，决定共用哪组方法 |
-| `card` | 是否作为设置页卡片；`false` 表示只是某张卡的模型面 |
-| `registered` | `false` = 停用：RPC 白名单、快照、签到、客户端卡片都不装配 |
+| `card` | 是否显示独立卡片。`false` 可以是已注册的家族模型面（如 `raccoon-pro`）；仅隐藏卡片不会切断运行时。 |
+| `registered` | `false` = 停用。运行时清单 `REGISTERED_CHANNEL_SPECS` 排除该规格，不开放 RPC、推理、快照采集、自动化和客户端入口。 |
 | `claim` | 是否参与签到/领取调度（同一账号池只允许一个代表 id） |
 | `accountPool` | 是否有独立账号池（`false` = 复用家族池） |
 | `packSlot` | 账号池渠道在 vendor `registerChannelPackRpc` 里的形参名（合法值见 `lib/pack-slots.js`；加载期校验） |
 | `family` | 同一卡片下的多个模型面 |
 | `capabilities` | 能力声明（`accounts` / `models` / `quota` / `checkin` / `onboarding` / 月卡标签 / 统一模型…） |
 | `methods.extra` | 该渠道专属方法（如 `raccoon.checkin`），归属由声明它的渠道决定 |
+
+MiniMax Code 分别声明模型、签到和额度能力：`models: true`、`modelParams: 'context-only'`、`quota: false`。`requireExplicitModelEnable` 要求首次推理前单独开启模型提供方；签到账号不参与旧渠道开关的升级采纳。关闭提供方不影响手动、自动签到，也不增加余额读取入口。
 
 同文件导出的其它事实源：
 
@@ -126,7 +128,9 @@ wireJson(value)       // 深度净化：丢弃 undefined / NaN / ±Infinity，-0
 `settings-providers.js` 加资源声明 → 若引入新方法，更新 `KIND_METHODS` 并跑
 `test/channel-method-parity.test.mjs`。
 
-**移除**：删实现 + 从 `CHANNEL_SPECS` 删规格 + **往 `RETIRED_CHANNEL_IDS` 追加一行**
+**停用但保留**：AStudio 已确认封号情况严重，保留规格和实现，标记 `registered: false`、`card: false`。即使旧状态标为已开启也不装配；原有账号、凭据、设置不清理，也不进入 `RETIRED_CHANNEL_IDS`。**Loomy 已恢复注册**：只保留官方 2.0 桌面端链路（见[自管渠道契约](MANAGED-CHANNELS.md#4-loomy只保留官方-20-链路)），旧版 1.x 会话/出站与路由检测已移除。
+
+**退役并清理**：删实现 + 从 `CHANNEL_SPECS` 删规格 + **往 `RETIRED_CHANNEL_IDS` 追加一行**
 （独立模式启动时会清扫它的账号、黑名单、目录缓存与账本目录）。
 
 ## 5. 验收状态与仍未做
@@ -136,7 +140,7 @@ wireJson(value)       // 深度净化：丢弃 undefined / NaN / ±Infinity，-0
 | P1 | 规格表 + 契约层 | ✅ `channel-specs.js`（清单 + `clientMethodSets()`）+ `channel-contract.js`（行形状 + `wireJson`） |
 | P2 | RPC 门禁规格驱动 | ✅ `guardedRpc` 按「方法类别 + `methods.extra` 归属」判定 |
 | P3 | 客户端只读快照 | ✅ 见 §3；回归 `test/web-client.test.mjs` 的两条快照用例 |
-| P4 | Loomy 恢复为自管渠道 | `managed` 规格与路由状态；不在退役表内，旧清扫脚本仅处理隔离旧目录。 |
+| P4 | Loomy 自管实现 | 已恢复注册，只保留 2.0 链路；不在退役表内。 |
 | P5 | 位置形参收敛单点 | ✅ `src/backend/pack-bridge.ts`（实测拦下一次错位事故） |
 | P6 | 文档与账本 | ✅ AGENTS.md / README / docs 同步 |
 
@@ -228,13 +232,14 @@ Cookie）、鉴权头（XSRF 只给云知声）、成功码（`code:'200'` vs `e
 | `preferCreditsWindows` | credits / requests 两类窗口并存时以 credits 为主口径 | Agnes |
 | `claimActionHint` | 领取结果需要用户去官方客户端开通时给的入口文案 | Qoder CN |
 | `checkinLabels` | 覆盖通用签到文案（如「未查到今日签到记录」） | CodeArts |
-| `catalogIssue` | 目录真拉可能带回 `issue`，快照透出给界面提示 | Qoder CN |
+| `catalogIssue` | 渠道声明的目录诊断码与短文案映射；宿主投影只透出已知码，区分未登录、格式错误和可确认的部分目录 | Qoder CN |
+| `modelNotice` | 模型分区的渠道说明，不作为账号余额或倍率 | MiniMax Code（赠分、套餐窗口和 1M 用量） |
 | `permanentPackageNames` | 哪些包名在本渠道算「永久积分」 | Raccoon 家族 |
 | `familySide` | 家族成员代表哪一侧（账号按 plan 分流用） | `raccoon` = free / `raccoon-pro` = pro |
 | `quotaExtraResources` | 额度药丸要额外读的快照资源 | CodeArts（`managed.models`）/ Raccoon（`automation.status`） |
-| `quotaWindow` | 额度窗口渲染：`creditUnit` / `noFraction` / `resetKind`（`reset`·`cycleEnd`·`none`） | WorkBuddy / AStudio / CodeArts |
-| `quotaAccount` | 账号额度行渲染：`gateWindowsByModelFree` / `windowsAsCredits` | CodeArts / AStudio |
-| `defaultMaxOutput` | 有独立模型设置文件 → 消费「默认输出上限」设置 | 自管 / API Key / WorkBuddy |
+| `quotaWindow` | 额度窗口渲染：`creditUnit` / `noFraction` / `resetKind`（`reset`·`cycleEnd`·`none`） | WorkBuddy / CodeArts |
+| `quotaAccount` | 账号额度行渲染：按模型权益选择窗口、汇总积分等 | CodeArts / 千问办公等自管渠道 |
+| `defaultMaxOutput` | 接受「默认输出上限」设置；只开放上下文的渠道不接此项 | 有此能力的自管 / API Key 渠道、WorkBuddy |
 
 账号列表的位置也不用共享层猜结构：渠道各自提供 `accountsOf(state)`（`managed.js` 读
 `state.managed[id]`，`workbuddy.js` 读 `state.workbuddy`）。

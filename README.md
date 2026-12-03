@@ -2,7 +2,7 @@
 
 # Unified Router
 
-**十四个国内渠道的模型、账号与额度，收在同一个设置页里。**
+**一个设置页管理国内渠道的模型、账号与额度：8 张 Agent 卡片，9 张 API 卡片。**
 
 [![license](https://img.shields.io/badge/license-MIT-64748b)](#来源与许可证)
 [![DSH Core](https://img.shields.io/badge/DSH_Core-0.2.x-64748b)](#兼容性)
@@ -34,58 +34,63 @@ dsh plugin --profile <profile> add <路径>
 1. **重载插件**：让 Host 与 Client 一起生效。只刷新页面不保证宿主侧代码已升级。
 2. **打开设置页**：进入 **设置 → 能力 → Unified Router**，在渠道卡片网格里选择要配置的渠道。
 3. **账号池渠道**（Raccoon、Qoder 中国版、TRAE）：点「添加账号」准备授权地址，再点「打开登录页面」链接，在浏览器完成授权后回到设置页点「检查登录」，列表自动刷新，不需要再手动刷新。[凭据怎么拿](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md)
-4. **自管账号渠道**（WorkBuddy、AStudio、CodeArts、Loomy、千问办公）：按渠道选择浏览器登录、扫码、本机导入或粘贴凭据。Agent 组模型提供方默认关闭，需在「渠道」分区打开后才参与对话。
-5. **API Key 渠道**（商汤 Token Plan、Agnes、云知声、千帆 Token Plan、阿里云百炼、Step Plan）：进入该渠道的「渠道」分区，在 API Key 输入框填入 Key 并保存。保存 Key 时，若模型提供方仍是关闭状态，插件会顺手把它启用。
-6. **核对结果**：打开「模型」分区查看上游目录与模型开关，打开「账号与额度」查看订阅类型、剩余额度与更新时间。
+4. **自管账号渠道**：在「账号与额度」添加账号，到「渠道」打开「模型提供方」。MiniMax Code 国内版默认关闭推理，已有签到账号也不会自动开启；只想签到可保持关闭。[MiniMax Code 配置步骤](docs/credentials.md#minimax-code国内版)
+5. **API Key 渠道**：选择对应的套餐或按量卡片，在「渠道」分区填入 API Key 并保存。保存 Key 时，若模型提供方仍是关闭状态，插件会将其启用。
+6. **核对结果**：有模型的渠道在「模型」分区核对目录与开关；账号状态与支持的用量信息在「账号与额度」查看。MiniMax Code 查看签到记录，余额在官方客户端查看。
 
 ## 功能
 
-- **统一设置页**：账号池渠道与自管账号渠道用「模型」「账号与额度」「渠道」，API Key 渠道用「模型」「渠道」。各渠道的账号、模型与设置使用同一套操作入口。
+- **统一设置页**：账号渠道按实际能力提供「模型」「账号与额度」「渠道」分区，API Key 渠道提供模型和渠道设置。
 - **DSH Go 原生额度面板**：安装后在下拉出的「插件」面板、对话详情与全部功能中提供「统一额度」，聊天中默认显示当前模型的剩余额度；全部功能中按渠道查看，可点进明细或复制带更新时间的摘要。重读失败保留上次结果，只读当前 Profile 的公开快照，不额外请求上游。
-- **账号池渠道的多账号轮换与每日签到**：Raccoon、Qoder 中国版、TRAE 各自使用账号池，多账号按顺序轮换，提供方开关、额度与模型目录分渠道管理。Qoder 中国版、TRAE、WorkBuddy、AStudio、CodeArts、Raccoon 支持每日签到，自动签到与手动签到共用同一份记录。
+- **多账号与每日签到**：Raccoon、Qoder 中国版、TRAE 各自使用账号池，提供方开关、额度与目录分渠道管理。支持签到的渠道见下表；自动签到与手动签到共用同一份记录。
 - **账号订阅类型**：账号行与额度药丸展示每个账号的订阅类型（TRAE 的 `Free` / `Pro` / `Pro+` / `Ultra` / `Express`，WorkBuddy 与自管渠道的上游套餐文案，Raccoon 的体验版/订阅）。无数据源的渠道不显示，不编造。
 - **付费专用模型标注**：仅付费订阅可用的模型挂「订阅限定」徽标，与倍率/免费徽标并存。TRAE 的 Qwen4、GLM-5.4、Kimi-K3.1 系列已核实为付费专用。
 - **小浣熊统一免费与订阅模型**：渠道分区提供开关。开启后免费与订阅模型合并为一组，同名模型只出现一次，优先使用免费账号，免费额度用尽自动改用订阅账号；关闭时两组独立。
-- **智能选号与默认输出上限**：渠道分区可切换手动顺序、免费额度优先、临期额度优先、缓存优先四种选号方式，并为每个渠道设定缺规格模型的默认输出上限（默认 / 64K / 128K / 256K）。
-- **API Key 渠道的 Key 管理、模型目录、思考档位与参数**：六家 API Key 渠道共用一套实现，设置页填 Key、开关模型、调整上下文与最大输出等参数，并按上游支持的档位配置思考深度。
+- **智能选号与默认输出上限**：可切换手动顺序、免费额度优先、临期额度优先、缓存优先四种选号方式；支持设置输出上限的渠道，可为缺规格模型选择默认 / 64K / 128K / 256K。
+- **API Key 渠道的 Key 管理、模型目录、思考档位与参数**：设置页填 Key、开关模型、调整上下文与最大输出等参数，并按上游支持的档位配置思考深度。
 - **图像生成与编辑**：Agnes、商汤 Token Plan 与阿里云百炼可在「渠道」分区打开图像工具。生成和编辑结果会作为对话图片，可继续用作参考；`image_read` 工具把参考图句柄印进结果，供改图使用。
 - **模型启停与「恢复推荐」**：模型目录只认上游，本地开关只做显隐标记。模型分区提供「刷新目录」「恢复推荐」，「恢复推荐」清除本地开关覆盖，按[设计规范 §3](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/DESIGN-STANDARDS.md#3-模型目录与命名)重置推荐列表。
 - **首屏恢复与后台静默刷新**：打开设置页先恢复上次查看的渠道与最近一次结果，页面可见时每 5 秒读取一次宿主快照，页头「刷新」触发后台采集，界面随下一次快照读取更新。
-- **手动刷新额度**：每个渠道的「账号与额度」分区都有「刷新额度」按钮，请求宿主等待本轮采集完成后立即回读快照，不用等下一次轮询。
+- **手动刷新额度**：支持查额度的渠道可在「账号与额度」点「刷新额度」，等待本轮采集完成后立即回读快照，不用等下一次轮询。
 - **凭据与上游原文不进界面**：账号与额度快照走公开字段投影，凭据只以引用名保存，上游响应原文不回显；退出或移除账号需二次确认。
-- **Agent 渠道风险提示**：每个 Agent 渠道的「模型提供方」开关下方以红色警示提示平台风控、限制调用与封号风险，并写明使用后果自负；AStudio 与 Loomy 风险最高。
 
 ## 支持清单
 
-顶部 **Agent** 组八张卡片，**API** 组九张卡片（含三个独立的按量 API 渠道）。
+> **AStudio 停止支持**：已确认封号情况严重，卡片已隐藏，即使之前开启过也不再提供登录、推理或后台任务；旧账号、凭据和本地设置保留。
+>
+> **Loomy 只保留官方 2.0 链路**：官网登录换短期模型会话、Core 身份头与 OpenAI/Anthropic 双协议；旧版 1.x 会话、出站形态与路由检测已移除。它仍属第三方接入，风险见[风险提示](#风险提示)。
+
+当前 **Agent** 组八张卡片，**API** 组九张卡片（含三张独立按量卡）。
 
 | 渠道 | 类型 | 登录或鉴权方式 | 额度或用量 | 签到 | 模型目录来源 |
 |---|---|---|---|---|---|
 | Raccoon（小浣熊） | 账号池 | 浏览器授权登录（登录后按套餐分流） | 账号积分与额度包 | 每日积分由上游发放 | 上游 `GET /api/web/llm/v2/model_catalog`，免费面与订阅面各用本侧账号凭据 |
-| Qoder 中国版 | 账号池 | 浏览器授权登录（HTTPS 授权页）；拉目录需本机官方 CLI 登录 | 账号积分 | 有（每日 10:00 UTC+8 进入新周期） | 官方 CLI `qoderclicn --list-models`；CLI 不可用时回落策展表 |
+| Qoder 中国版 | 账号池 | 浏览器授权登录；备用的官方 CLI 目录使用 CLI 自己的登录 | 账号积分 | 有（每日 10:00 UTC+8 进入新周期） | 优先账号的结构化目录，其次本机官方 CLI、上次目录或策展表 |
 | TRAE | 账号池 | 浏览器 OAuth 登录（本机回调） | 积分与余额；订阅类型读自付费状态接口 | 有 | 上游 `POST /api/ide/v1/batch_get_detail_param`（`solo_agent` 通道） |
 | WorkBuddy | 自管账号 | 官方浏览器授权（主机轮询授权结果，最长约 5 分钟） | 套餐与积分窗口（Credits / Extra credits） | 有 | 上游 `GET /v3/config` 的 `agents[cli].models` |
-| AStudio | 自管账号 | 本机导入、扫码登录或粘贴凭据 | 会员与积分 | 有 | 上游模型目录 |
 | CodeArts | 自管账号 | 本机导入、浏览器授权或粘贴凭据 | 用量与免费日池 | 有 | 上游内置模型与免费权益目录 |
-| Loomy | 自管账号 | 浏览器登录（微信扫码 / 手机验证码，本地页面）；会话 14 天无续期 | 每日赠送与永久积分；可手动检测路由 | — | 上游聊天目录 |
-| 千问办公 | 自管账号 | 浏览器设备码授权（打开系统浏览器授权后自动完成）；也可粘贴 device token | 个人版三档积分（每日 / 月度 / 长期）与剩余额度 | 无（日额度自动发放） | 上游 `qwork` 模型目录（COSY 签名） |
+| 千问办公 | 自管账号 | 浏览器设备码授权（打开系统浏览器授权后自动完成）；也可粘贴 device token | 个人版三档积分（每日 / 月度 / 长期）与剩余额度 | 无；[每日赠分并非普遍权益](https://docs.qwenwork.cn/benefits/personal) | 上游 `qwork` 模型目录（COSY 签名） |
+| [MiniMax Code（国内版）](docs/MANAGED-CHANNELS.md#6-minimax-code国内版) | 自管账号 | 官方 `mcode` 0.8.2 浏览器登录，不需开放平台按量 Key | 余额在官方「用量」页查看 | 手动 / 自动，均需宿主交互终端（PTY） | 国内产品目录，仅 M3.1-Flash、M4 |
+| Loomy（讯飞） | 自管账号 | 官网登录（浏览器完成扫码 / 短信后收割会话 Cookie）；也可粘贴 Cookie | 每日积分与永久积分（读官网 summary） | 每日积分领取（主动签到，默认自动） | 2.0 模型会话换票后读 `GET /desktop/models`，按 `protocol` 分流 OpenAI / Anthropic |
 | 商汤 Token Plan | API Key | 渠道页填 API Key；控制台额度用浏览器授权 | 配置控制台令牌后显示积分池、5 小时 / 7 天窗口与赠送额度 | 无 | 上游 `GET /v1/models`（`token.sensenova.cn`） |
 | Agnes | API Key | 渠道页填 API Key | New API 账单接口（`hard_limit_usd` / `total_usage`），实测返回无限额度 | 无 | 上游 `GET /v1/models` |
 | 云知声 | API Key | 渠道页填 API Key；控制台会话读 U Plan 额度 | U Plan 积分和窗口重置倒计时 | 无 | 上游 `GET /anthropic/v1/models`（Anthropic 兼容模型列表） |
 | 千帆 Token Plan | API Key | 渠道页填 API Key；控制台会话读额度 | 控制台按月度积分 / Token 制展示 | 无 | 上游 `GET /v2/tokenplan/personal/models`（OpenAI 兼容） |
 | 阿里云百炼 | API Key | 渠道页填 API Key；控制台会话读额度 | 5 小时 / 周 / 月度百分比窗口 | 无 | 上游 `GET /compatible-mode/v1/models`（OpenAI 兼容） |
 | Step Plan | API Key | 渠道页填 API Key；推理 Key 直接读额度 | M Credits 与百分比；详情显示完整数字 | 无 | 上游 `GET /step_plan/v1/models`（OpenAI 兼容） |
-| StepFun API、千帆 API、百炼 API（按量，各一张卡） | API Key | 各自的按量 API 凭据，与同厂 Token Plan 分开 | 不显示同厂订阅额度 | 无 | 各渠道的模型列表 |
+| StepFun API（按量） | API Key | 平台 API Key，与 Step Plan 分开 | 不显示套餐额度 | 无 | `api.stepfun.com/v1/models` |
+| 千帆 API（按量） | API Key | 平台 API Key，与千帆 Token Plan 分开 | 不显示套餐额度 | 无 | `qianfan.baidubce.com/v2/models` |
+| 百炼 API（按量） | API Key | 百炼普通 API Key，与百炼 Token Plan 分开 | 不显示套餐额度 | 无 | 百炼工作空间的文本生成模型目录 |
 
 只做 CN 版：WorkBuddy AI、Trae Global、Qoder 国际版、Step Plan 海外版不接入。各渠道的目录来源、思考档位方言、模型参数与限制见 [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md)。
 
+**MiniMax Code 怎么选？** 在 DSH 对话的模型选择器中选 **MiniMax Code → M3.1-Flash 或 M4**。M3.1-Flash 默认上下文为 512,000，M4 为 400,000；如需 1,000,000，在卡片「模型 → 参数」选 `1M`。官方将该档标为用量较高，未公布精确倍率。
+
+**签到赠分只适用于这两个型号中的 M3.1-Flash，不适用于 M4。** [国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)规定赠分自到账日起 30 天有效；[国内网页版](https://agent.minimax.cn/)的签到赠分排除 M4、H3 和 H3 Image。M Plan 是另一种额度：Go / Explore / Build 的 M3.1-Flash 用 5 小时和周窗口，M4 仅用周窗口；Scale 的所有模型仅用周窗口。[套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md) · [模型、赠分与用量对照](docs/MANAGED-CHANNELS.md#6-minimax-code国内版)
+
 ## 风险提示
 
-Agent 组渠道通过第三方客户端形态调用上游，**极有可能触发平台风控、限制调用或封号**。设置页每个「模型提供方」开关下方都有红色警示，并写明**使用后果自负**——开启前请自行评估、自行承担。
-
-- **AStudio / Loomy 风险最高**：AStudio 上游会对违规账号返回 `401 API_KEY_DISABLED`（账号因违反平台使用规范被停用，重新登录也解不开）；Loomy 的风控主要看出口 IP，对齐客户端请求头不降低封号概率。两者都依赖网页会话或模拟客户端形态，请自行判断是否开启。
-- 其余 Agent 渠道（Raccoon、Qoder 中国版、TRAE、WorkBuddy、CodeArts、千问办公）同样是第三方调用，限制与封号都可能发生。风险提示只有一条全局文案，不按渠道分级。
-- API 组渠道使用官方 API Key，不显示这条提示。
+通过 DSH 使用 Agent 渠道属于第三方接入，**极有可能触发平台风控、限制调用或封号**。即使某项操作由官方 CLI 执行，也不代表平台认可第三方集成。提供推理的 Agent 卡会在「模型提供方」开关下显示红色警示；API 组使用官方 API Key，不显示这条提示。
 
 ## 安装
 
@@ -115,8 +120,8 @@ dsh plugin --profile <profile> remove dsh-unified-router
 
 后端模式在安装配置中选择。
 
-- **`shared`（共用）**：复用同宿主中已在运行的 channel-pack 兼容插件的账号池。Web API 只操作本插件接入的 channel-pack 渠道，不重复启动适配器，不另开账号数据库；账号池签到由原后端调度，Unified Router 调度 WorkBuddy。
-- **`standalone`（独立）**：本包独立后端注册 `raccoon` / `raccoon-pro` / `qodercn` / `trae` 四个 channel-pack 提供方，商汤 Token Plan 由内置控制器管理，WorkBuddy、AStudio、CodeArts 与 API Key 渠道由各自的独立控制器管理。检测到原账号池仍在运行时会拒绝启动，避免两个实例覆盖同一状态。
+- **`shared`（共用）**：复用同宿主中已在运行的 channel-pack 兼容插件的账号池，不重复启动账号池适配器，不另开账号数据库。账号池签到由原后端调度；自管账号的签到仍由 Unified Router 调度。
+- **`standalone`（独立）**：本包独立后端注册 `raccoon` / `raccoon-pro` / `qodercn` / `trae` 四个 channel-pack 提供方。自管账号与 API Key 渠道由各自的管理器提供。检测到原账号池仍在运行时会拒绝启动，避免两个实例覆盖同一状态。
 
 ## 配置
 
@@ -124,11 +129,11 @@ dsh plugin --profile <profile> remove dsh-unified-router
 
 **各渠道怎么配**：每个渠道的凭据获取位置、设置页填写位置与凭据引用名见 [凭据获取指引](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md)；各渠道的目录、档位、参数与额度语义见 [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md)。
 
-**自动签到开关**：宿主配置项 `autoCheckin: false` 关闭 Unified Router 的自动签到，手动签到仍使用同一份记录。独立模式下，自动签到包含 Raccoon、Qoder 中国版、TRAE、WorkBuddy、AStudio 和 CodeArts；账号行显示「已签到」「签到失败」「签到待确认」等实际状态。
+**自动签到开关**：在「全局设置」控制自动签到，也可按渠道覆盖；宿主配置项 `autoCheckin: false` 将默认值设为关闭。支持的渠道见上表。自动与手动签到共用记录，账号行显示「已签到」「签到失败」「签到待确认」等实际状态。
 
 **状态与凭据的存放**：
 
-- 凭据经宿主 `credentials` 服务存取，引用名为 `UNIFIED_ROUTER_*`（如 `UNIFIED_ROUTER_AGNES_API_KEY`、`UNIFIED_ROUTER_UNISOUND_API_KEY`、`UNIFIED_ROUTER_SENSENOVA_API_KEY`、`UNIFIED_ROUTER_WORKBUDDY_ACCOUNTS`）。Key 不进入任何返回值、日志与错误文案。
+- 凭据经宿主 `credentials` 服务按 `UNIFIED_ROUTER_*` 引用存取。MiniMax Code 是例外：令牌留在官方 CLI 专用账号目录，宿主只保存绑定引用。Key 和令牌不进入设置快照、日志与错误文案。
 - 最近一次的账号、额度与状态投影以公开字段原子写入 profile 状态目录的 `dsh-unified-router/settings.json`，部分失败时保留对应账号上一次成功的额度与更新时间。
 - 商汤渠道的状态目录与凭据命名空间为 `dsh-unified-router-sensenova`。
 - 浏览器 `localStorage` 用于跨次渲染与记忆上次查看的渠道。
@@ -151,7 +156,7 @@ dsh plugin --profile <profile> remove dsh-unified-router
 | [设计规范](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/DESIGN-STANDARDS.md) | 设置页信息架构、数据加载、模型目录与命名、文案与视觉的完整规则 |
 | [渠道接入架构](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/CHANNEL-ARCHITECTURE.md) | 声明式规格、统一契约与持久化中间层 |
 | [API Key 渠道契约](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/APIKEY-CHANNELS.md) | 商汤、Agnes、云知声、千帆、百炼、Step Plan 的接口契约、实测与官方文档事实、管理器与 RPC 投影 |
-| [自管多账号渠道契约](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/MANAGED-CHANNELS.md) | WorkBuddy、AStudio、CodeArts 的多账号框架与实测边界 |
+| [自管多账号渠道契约](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/MANAGED-CHANNELS.md) | CodeArts、千问办公、MiniMax Code 的多账号框架与协议边界 |
 | [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md) | 各渠道的目录来源、思考档位方言、模型参数、额度 / 用量与限制 |
 | [凭据获取指引](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md) | 各渠道凭据的获取位置、设置页填写位置与引用名 |
 | [架构](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/architecture.md) | 模块分层、RPC 与数据流 |
@@ -159,6 +164,7 @@ dsh plugin --profile <profile> remove dsh-unified-router
 | [发布说明](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/publish.md) | 打包与发布流程 |
 | [更新记录](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/changelog.md) | 版本变更记录 |
 | [目录审计](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/CATALOG-AUDIT.md) | 硬编码目录与上游真实目录的逐条核对记录 |
+| [国内客户端版本对照](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/AGENT-PROVIDER-PROTOCOL-AUDIT.md#国内客户端发行与接入版本) | 桌面正式版、内置组件与真实 CLI 的版本、发布来源和验证范围 |
 | [Qoder CLI 接入](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/QODER-CLI.md) | Qoder 中国版借官方 CLI 拉目录的方案、降级链与风险 |
 | [图像能力](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/IMAGE-CAPABILITIES.md) | 读图句柄、聊天模型图片输入与生图/编辑工具 |
 | [模型规格](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/MODEL-SPECS.md) | 官方模型规格与参数档位表 |

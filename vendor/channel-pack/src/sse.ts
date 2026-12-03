@@ -24,27 +24,28 @@ export async function readWithIdleTimeout(
 ): Promise<{ done: boolean; value: Uint8Array | undefined }> {
   if (signal?.aborted) throw signal.reason ?? new Error('aborted')
   let timer: ReturnType<typeof setTimeout> | undefined
-  const onUserAbort = (): void => { if (timer) clearTimeout(timer) }
-  signal?.addEventListener('abort', onUserAbort, { once: true })
-  const readPromise = reader.read()
-  const timeoutPromise = new Promise<never>((_, reject) => {
+  let onUserAbort: (() => void) | undefined
+  const interrupted = new Promise<never>((_, reject) => {
     timer = setTimeout(() => { reject(new LlmError(`${label}: sse ${phase} timeout after ${timeoutMs}ms`, 'TIMEOUT')) }, timeoutMs)
+    if (signal) {
+      onUserAbort = () => reject(signal.reason ?? new Error('aborted'))
+      signal.addEventListener('abort', onUserAbort, { once: true })
+    }
   })
   try {
-    const result = await Promise.race([readPromise, timeoutPromise])
+    const result = await Promise.race([reader.read(), interrupted])
     return { done: result.done, value: result.value }
   } catch (error) {
-    // 用户取消：透传
-    if (signal?.aborted) throw signal.reason ?? error
-    // 空闲超时：取消 reader 释放底层连接，再抛可重试 TIMEOUT
-    if (error instanceof LlmError) {
-      await reader.cancel().catch(() => {})
-      throw error
+    // 某些转接流没有绑定请求 signal；若只清定时器，当前 read 会一直等待。
+    // 发出取消，但不能让上游确认关闭的耗时阻塞用户停止或空闲超时。
+    if (signal?.aborted || error instanceof LlmError) {
+      void reader.cancel().catch(() => {})
     }
+    if (signal?.aborted) throw signal.reason ?? error
     throw error
   } finally {
-    if (timer) clearTimeout(timer)
-    signal?.removeEventListener('abort', onUserAbort)
+    clearTimeout(timer)
+    if (onUserAbort) signal?.removeEventListener('abort', onUserAbort)
   }
 }
 

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDailyCheckin } from '../lib/daily-checkin.js'
 import { createAutoTasks } from '../lib/auto-tasks.js'
+import { settingsCheckinAdapters } from '../lib/settings-providers.js'
 
 const sha = id => createHash('sha256').update(id).digest('hex')
 const NOW = Date.parse('2026-11-20T02:00:00Z')
@@ -19,6 +20,24 @@ async function seed(dir, relative, id, record) {
   await writeFile(join(folder, sha(id)), JSON.stringify(record))
   return join(folder, sha(id))
 }
+
+test('MiniMax Code：没有签到回执时，账户总积分增加也不确认、不重放', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'receipt-only-checkin-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const id = 'minimax-code', accountId = 'fixture'
+  let claims = 0, reads = 0
+  const adapters = settingsCheckinAdapters({ standalone: false, workbuddy: {},
+    managed: new Map([[id, { supportsCheckin: true, listAccounts: async () => [{ id: accountId }] }]]),
+    rpc: async method => { assert.equal(method, 'managed.checkin'); claims++; return { outcome: 'pending' } },
+  })
+  const checkin = createDailyCheckin({ dir, adapters, now: () => NOW, readBalance: async () => ++reads * 100 })
+  t.after(() => checkin.dispose())
+  await checkin.claim(id, accountId)
+  assert.equal(checkin.canQuery(id), false, '不能按钱包总额作只读核实')
+  assert.equal((await checkin.query(id, accountId))[0].outcome.kind, 'pending')
+  assert.equal((await checkin.claim(id, accountId))[0].repeated, true)
+  assert.deepEqual({ claims, reads }, { claims: 1, reads: 0 })
+})
 
 test('签到：额度增长即确认（pending + 基线 → .confirmed 票据，主记录不被覆盖）', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'balance-checkin-'))

@@ -1,53 +1,25 @@
-/**
- * Qoder CN 官方 CLI 目录拉取（P0）。
- *
- * 被测契约：插件不重实现 WASM 签名，而是 spawn 本机官方 CLI `--list-models`，
- * 解析纯文本表（`显示名 (key)`，key 才是目录 id），id 以 CLI 为准、能力/倍率
- * 属性与产品策展表合并；任一失败回落兜底 `source:'fallback'`。
- *
- * 这里只测**纯逻辑**（parse / merge / refreshQoderCatalog 注入 mock runCli），
- * 绝不真跑 CLI。适配器的 cliCatalog 接线（`this.cliCatalog ?? fallbackModels`）
- * 由构建 + 既有 model-rate-badge 集成用例（qoder listModels 不回归）覆盖；
- * 真实 CLI 拉取需用户先 `qoderclicn login`，属实机未覆盖项。
- */
+// 原生 CLI 的 MODEL 单列输出：有调用 key 和只有展示名是两种目录证据。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { parseQoderCliModels, mergeQoderCatalog, refreshQoderCatalog, readQoderCatalog, saveQoderCatalog } from '../vendor/channel-pack/src/qoder-cli.ts'
+import { delimiter, dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { defaultRunQoderCli, resolveQoderCli, parseQoderCliModels, mergeQoderCatalog, refreshQoderCatalog, readQoderCatalog, saveQoderCatalog } from '../vendor/channel-pack/src/qoder-cli.ts'
+import { QODER_CN } from '../vendor/channel-pack/src/qoder-product.ts'
 import { readableModelName } from '../lib/model-catalog.js'
 
 const ok = stdout => ({ stdout, stderr: '', code: 0 })
 
-test('parseQoderCliModels：key 后缀才是 id，跳过表头/警告/未登录行，去重', () => {
-  const stdout = [
-    'MODEL',
-    'Qwen3.8-Max (qmodel_38max)',
-    'Qwen3.8-Flash (qfmodel)',
-    'Auto',
-    'DeepSeek-Flash (dfmodel)',
-    'Qwen3.8-Max (qmodel_38max)', // 重复 id
-    '',
-    'Warning: no models available for your account.',
-  ].join('\n')
-  assert.deepEqual(parseQoderCliModels(stdout).map(r => [r.id, r.name]), [
-    ['qmodel_38max', 'Qwen3.8-Max'],
-    ['qfmodel', 'Qwen3.8-Flash'],
-    ['Auto', 'Auto'],
-    ['dfmodel', 'DeepSeek-Flash'],
+test('parseQoderCliModels：必须有 MODEL 单列表头；裸名称没有 id，重复保留到合并判断', () => {
+  assert.deepEqual(parseQoderCliModels('\uFEFFMODEL\r\n  GLM-5.3 (gmodel)  \r\nAuto\r\nAuto\r\n'), [
+    { name: 'GLM-5.3', id: 'gmodel' }, { name: 'Auto' }, { name: 'Auto' },
   ])
-  // 括号里才是可调用 key：`Auto` 这类只有显示名的行 keyed=false。
-  assert.deepEqual(parseQoderCliModels(stdout).map(r => r.keyed), [true, true, false, true])
-  // 无后缀：显示名当 id，且标记为「没有 key」（不可调用）。
-  const LF = String.fromCharCode(10)
-  const plain = parseQoderCliModels(['MODEL', 'Auto', 'Fast'].join(LF))
-  assert.deepEqual(plain.map(r => [r.id, r.name, r.keyed]), [['Auto', 'Auto', false], ['Fast', 'Fast', false]])
-  // CRLF + 首尾空白。
-  const crlf = parseQoderCliModels(['MODEL', '  GLM-5.3 (gmodel)  ', ''].join(String.fromCharCode(13, 10)))
-  assert.deepEqual(crlf.map(r => [r.id, r.name, r.keyed]), [['gmodel', 'GLM-5.3', true]])
-  // 未登录 / 空 / 纯警告 → 0 条。
-  assert.deepEqual(parseQoderCliModels('Not logged in. Run `qoderclicn login` to authenticate.'), [])
+  for (const text of ['Not logged in.', 'MODEL  ID\nA  a', 'Usage: qoderclicn\nAuto', 'MODEL\nA (bogus key)',
+    'MODEL\nMODEL\nAuto', 'MODEL\nAuto\t123', 'MODEL\nAuto\nWarning: no models available.']) {
+    assert.equal(parseQoderCliModels(text), null)
+  }
   assert.deepEqual(parseQoderCliModels(''), [])
   assert.deepEqual(parseQoderCliModels('MODEL\nWarning: no models available for your account.'), [])
 })
@@ -64,7 +36,8 @@ test('mergeQoderCatalog：id 以 CLI 为准、属性取策展表、新 id 最小
     { id: 'gmodel', name: 'GLM-5.3' },
     { id: 'brand-new', name: 'Brand New' },
   ]
-  const merged = mergeQoderCatalog(cli, fallback)
+  const { catalog: merged, authoritative } = mergeQoderCatalog(cli, fallback)
+  assert.equal(authoritative, true)
   assert.deepEqual(merged.map(m => m.id), ['qfmodel', 'gmodel', 'brand-new'])
   // 命中策展表：保留全部能力/倍率属性。
   assert.equal(merged[0].priceFactor, 0)
@@ -77,7 +50,7 @@ test('mergeQoderCatalog：id 以 CLI 为准、属性取策展表、新 id 最小
   // 策展表有、CLI 无（old-model）→ 不并入。
   assert.equal(merged.some(m => m.id === 'old-model'), false)
   // CLI 重复 id 去重。
-  assert.deepEqual(mergeQoderCatalog([{ id: 'qfmodel', name: 'A' }, { id: 'qfmodel', name: 'B' }], fallback).map(m => m.id), ['qfmodel'])
+  assert.deepEqual(mergeQoderCatalog([{ id: 'qfmodel', name: 'A' }, { id: 'qfmodel', name: 'A' }], fallback).catalog.map(m => m.id), ['qfmodel'])
 })
 
 test('refreshQoderCatalog：成功→remote+合并目录；未登录/非0/空/抛错→fallback', async () => {
@@ -115,7 +88,7 @@ test('Qoder 文本目录保留已知调用 ID 和模型能力，成功目录可�
   const dir = await mkdtemp(join(tmpdir(), 'qoder-cli-catalog-'))
   try {
     const file = join(dir, 'catalog.json')
-    const catalog = mergeQoderCatalog(parseQoderCliModels(
+    const { catalog } = mergeQoderCatalog(parseQoderCliModels(
       ['MODEL', 'Qwen3.8-Flash (qfmodel)', 'New-Model (newmodel)'].join(String.fromCharCode(10))), fallback)
     assert.equal(catalog[0].id, 'qfmodel')
     assert.equal(catalog[0].supportsImage, true)
@@ -138,35 +111,127 @@ test('机械可读化保留版本小数和原模型标识', () => {
   assert.equal(readableModelName('sn-qwen4-max-p', 'sn-qwen4-max-p'), 'Qwen 4 Max')
 })
 
-test('Qoder 目录只保留带 key 的条目：显示名（无 key）不并入，auto/fast 路由名豁免', async () => {
-  const { QODER_CN } = await import('../vendor/channel-pack/src/qoder-product.ts')
-  const LF = String.fromCharCode(10)
-  // `--list-models` 的 `显示名 (key)` 里 key 才是可调用 id；只回显示名的条目
-  // （Qwen4-Max / GLM-5.4 / Step-5-Preview / HungerG）拿名字发请求会回落默认模型
-  // 且不产出思考，故一律不并入目录。
-  const parsed = parseQoderCliModels(['MODEL', 'Qwen3.8-Max (qmodel_38max)', 'Qwen4-Max', 'GLM-5.4', 'Auto', 'Fast', 'HungerG'].join(LF))
-  assert.equal(parsed.find(r => r.id === 'qmodel_38max').keyed, true)
-  assert.equal(parsed.find(r => r.id === 'Qwen4-Max').keyed, false)
-  assert.equal(parsed.find(r => r.id === 'HungerG').keyed, false, '无括号即无 key')
+// Windows 原生 1.1.105 --list-models 的公开 stdout 样本。这不代表其他账号的授权清单。
+const nativeLabels = ['Auto', 'Fast', 'Qwen4-Max', 'Qwen3.8-Max', 'Qwen3.8-Flash', 'MiniMax-M4', 'Step-5',
+  'DeepSeek-V4-Pro', 'DeepSeek-Flash', 'GLM-5.4', 'GLM-5.3', 'GLM-5.3-Flash', 'Kimi-K3.1-Pro', 'Kimi-K2.8-Preview', 'MiniMax-M3.1-Flash']
+const table = (...lines) => ['MODEL', ...lines].join('\n')
 
-  const merged = mergeQoderCatalog(parsed, QODER_CN.fallbackModels)
-  // 带 key 的保留；`auto`/`fast` 作为路由名保留；其余无 key 条目全部剔除。
-  // `Auto`/`Fast` 经策展表归一成本体 id `auto`/`fast`（路由名的真实 key）。
-  // 策展表按真实目录重建后没有 `fast` 条目（上游 `chat` 分组无 Fast）。
-  assert.deepEqual(merged.map(m => m.id), ['qmodel_38max', 'auto'])
-  // 策展表里也不该再有「显示名冒充 id」的条目。
-  // 策展表的 id 必须是真实调用 key，不能是显示名。
-  for (const name of ['Qwen4-Max', 'GLM-5.4', 'Step-5-Preview']) {
-    assert.equal(QODER_CN.fallbackModels.some(m => m.id === name), false, `${name} 是显示名，不应作 id`)
+test('原生版纯名实表：逐行取已证实的 key，不把 Step-5 当预览款，不给未知型号造 ID', async () => {
+  const r = await refreshQoderCatalog(async () => ok(table(...nativeLabels)), QODER_CN.fallbackModels)
+  assert.equal(r.source, 'remote'); assert.equal(r.issue, 'partial-model-keys'); assert.equal(r.authoritative, false)
+  assert.deepEqual(r.catalog.map(m => m.id), ['auto', 'fast', 'qmodel_latest', 'qmodel_38max', 'qfmodel', 'dmodel', 'dfmodel',
+    'gmodel_latest', 'gmodel', 'gfmodel', 'kmodel_latest', 'kmodel', 'mmodel'])
+  assert.equal(r.catalog.find(m => m.id === 'fast').priceFactor, undefined, '路线名并不提供价格')
+  const onlyHistorical = await refreshQoderCatalog(async () => ok(table('Qwen4-Max')), QODER_CN.fallbackModels)
+  assert.equal(onlyHistorical.count, 1); assert.equal(onlyHistorical.authoritative, false)
+  const older = await refreshQoderCatalog(async () => ok(table('Auto', 'Fast', 'New Model (new-key)')), QODER_CN.fallbackModels)
+  assert.equal(older.authoritative, true); assert.equal(older.issue, undefined)
+})
+
+test('名称冲突、重复与旧 key 不会误选，未识别格式与无 ID 不混作未登录', async () => {
+  const previous = [{ name: 'Known', id: 'key-b' }, { name: 'Novel', id: 'verified-key' }, { name: 'Legacy', id: 'Legacy' }]
+  const known = [{ name: 'Known', id: 'key-a', contextWindow: 200_000 }]
+  const run = s => refreshQoderCatalog(async () => ok(s), known, previous)
+  const r = await run(table('Known', 'Novel', 'Legacy', 'Unknown', 'novel'))
+  assert.deepEqual(r.catalog.map(m => m.id), ['verified-key']); assert.equal(r.issue, 'partial-model-keys')
+  for (const text of [table('Known'), table('Not in catalog'), table('Novel', 'Novel'), table('First (k)', 'Second (k)')]) {
+    const failed = await run(text); assert.equal(failed.issue, 'no-model-key'); assert.equal(failed.catalog, null)
   }
-  for (const key of ['qmodel_latest', 'gmodel_latest', 'jmodel']) {
-    assert.ok(QODER_CN.fallbackModels.some(m => m.id === key), `${key} 应作为真实 key 在策展表`)
+  const mixed = await run(table('Known (new-key)', 'Novel', 'Current (verified-key)'))
+  assert.deepEqual(mixed.catalog.map(m => [m.id, m.name]), [['new-key', 'Known'], ['verified-key', 'Current']])
+  assert.equal(mixed.issue, 'partial-model-keys'); assert.equal(mixed.authoritative, false)
+  const collision = await run(table('Equal (a)', 'Equal (b)', 'Known (key-a)', 'Known (key-a)'))
+  assert.deepEqual(collision.catalog.map(m => m.id), ['a', 'b', 'key-a']); assert.equal(collision.authoritative, false)
+  assert.equal((await run('NAME ID\nKnown\tid')).issue, 'invalid-format')
+  assert.equal((await run('MODEL')).issue, 'empty')
+})
+
+test('只选当前用户安装或绝对 PATH 的原生文件，拒绝 cwd、相对项、脚本、链接回工作区', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'qoder-cli-path-')); t.after(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'home'), cwd = join(root, 'project'), bin = join(root, 'installation'), shim = join(root, 'shim')
+  const bundled = join(home, '.qoder-cn', 'bin', 'qoderclicn'), local = join(cwd, 'bin')
+  for (const dir of [bundled, local, bin, shim]) await mkdir(dir, { recursive: true })
+  const name = process.platform === 'win32' ? 'qoderclicn.exe' : 'qoderclicn'
+  // 只测试格式识别与位置，不执行这些文件；测试不需要本机安装或登录 Qoder。
+  const image = Buffer.from(process.platform === 'win32' ? '4d5a9000' : process.platform === 'darwin' ? 'cffaedfe' : '7f454c46', 'hex')
+  const fake = async dir => writeFile(join(dir, name), image, { mode: 0o755 })
+  await fake(cwd); await fake(local); await fake(bin)
+  await writeFile(join(shim, name), '#!/bin/sh\nexit 0', { mode: 0o755 })
+  const alias = join(root, 'linked-directory')
+  await symlink(local, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  const rejected = ['', '.', 'bin', cwd, local, shim, alias].join(delimiter)
+  assert.equal(await resolveQoderCli({ home, cwd, path: rejected }), undefined)
+  assert.equal(await resolveQoderCli({ home, cwd, path: [rejected, bin].join(delimiter) }), await realpath(join(bin, name)))
+  await fake(bundled)
+  assert.equal(await resolveQoderCli({ home, cwd, path: bin }), await realpath(join(bundled, name)))
+})
+
+test('原生 CLI 的固定只读参数、输出上限、取消及超时；不把中断前的半份模型表提交', async () => {
+  const file = join(tmpdir(), 'fixture-binary'), locate = async () => file
+  let entered = 0, ended = false
+  const execute = (binary, args, opts) => {
+    entered++; assert.equal(binary, file); assert.deepEqual(args, ['--list-models']); assert.equal(opts.cwd, dirname(file))
+    assert.equal(opts.shell, false); assert.equal(opts.windowsHide, true); assert.equal(opts.killSignal, 'SIGKILL'); assert.ok(opts.maxBuffer <= 256 * 1024)
+    return Object.assign(Promise.resolve({ stdout: table('Auto'), stderr: '' }), { child: { stdin: { end: () => { ended = true } } } })
   }
-  // 关掉该规则时保持原行为（其它区域不拿 CN 的结论去猜）。
-  const unfiltered = mergeQoderCatalog(parsed, QODER_CN.fallbackModels, false)
-  // 关掉过滤时：`byName` 会把显示名命中策展表的新条目（Qwen4-Max→qmodel_latest、
-  // GLM-5.4→gmodel_latest），这正是旧行为的隐患 —— 名字对上了、key 却是猜的。
-  assert.deepEqual(unfiltered.map(m => m.id), ['qmodel_38max', 'qmodel_latest', 'gmodel_latest', 'auto', 'Fast', 'HungerG'])
+  assert.deepEqual(await defaultRunQoderCli(undefined, { locate, execute }), ok(table('Auto')))
+  assert.equal(ended, true); assert.equal(entered, 1)
+  assert.equal((await defaultRunQoderCli(AbortSignal.abort(), { locate, execute })).spawnError, 'aborted'); assert.equal(entered, 1)
+  for (const cause of ['aborted', 'timeout', 'buffer']) {
+    const ctl = new AbortController()
+    const delayed = (_, _args, { signal }) => {
+      const pending = new Promise((_, reject) => {
+        const err = Object.assign(new Error('private fixture'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', stdout: table('Auto'), stderr: 'not public' })
+        // 模拟子进程活动的有界句柄；AbortSignal.timeout 不应单独保活进程。
+        const timer = setTimeout(() => { if (cause === 'aborted') ctl.abort(); else reject(err) }, cause === 'timeout' ? 1000 : 2)
+        signal.addEventListener('abort', () => { clearTimeout(timer); reject(err) }, { once: true })
+      })
+      return Object.assign(pending, { child: { stdin: { end() {} } } })
+    }
+    const r = await defaultRunQoderCli(ctl.signal, { locate, execute: delayed, timeoutMs: cause === 'timeout' ? 10 : 5000 })
+    assert.equal(r.spawnError, cause === 'buffer' ? 'spawn-failed' : cause); assert.equal(r.stdout, ''); assert.equal(r.stderr, '')
+  }
+})
+
+test('QoderAdapter：CLI 部分目录即时展示但不剪枝/覆盖完整历史；失败和重启后回完整缓存', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'qoder-adapter-catalog-')); t.after(() => rm(root, { recursive: true, force: true }))
+  const kernel = new URL('./kernel.mjs', import.meta.url).href
+  const hooks = registerHooks({ resolve: (id, context, next) => id.startsWith('@deepseek-ai/') ? { url: kernel, shortCircuit: true } : next(id, context) })
+  t.after(() => hooks.deregister())
+  const { build } = await import('esbuild'), built = join(root, 'adapter.mjs')
+  await build({ entryPoints: [fileURLToPath(new URL('../vendor/channel-pack/src/qoder-adapter.ts', import.meta.url))], outfile: built,
+    bundle: true, platform: 'node', format: 'esm', target: 'node22', external: ['@deepseek-ai/*'] })
+  const { QoderAdapter, registerQoderLlm } = await import(pathToFileURL(built).href)
+  const cache = join(root, 'catalog.json'), prior = [{ id: 'previous-verified', name: 'Verified', contextWindow: 250000 },
+    { id: 'old', name: 'Omitted', contextWindow: 400000 }]
+  await saveQoderCatalog(cache, prior)
+  const before = await readFile(cache, 'utf8'); let reply = ok(table('Verified', 'Unmapped'))
+  const options = { resolveCredential: async () => undefined, fetchImpl: () => assert.fail('测试不得打上游'), product: QODER_CN,
+    cliCatalogFile: cache, runQoderCli: async () => reply }
+  const adapter = new QoderAdapter(options), ids = a => a.listAllModels().map(m => m.id)
+  assert.deepEqual(ids(adapter), ['previous-verified', 'old']); assert.equal(adapter.isRemoteCatalog(), false)
+  let r = await adapter.refreshRemoteModels(); assert.equal(r.source, 'remote'); assert.equal(r.issue, 'partial-model-keys')
+  assert.deepEqual(ids(adapter), ['previous-verified']); assert.equal(adapter.listAllModels()[0].contextWindow, 250000)
+  assert.equal(adapter.isRemoteCatalog(), false); assert.equal(await readFile(cache, 'utf8'), before)
+  assert.deepEqual(ids(new QoderAdapter(options)), ['previous-verified', 'old'])
+  reply = ok('NAME ID\nchanged format'); r = await adapter.refreshRemoteModels()
+  assert.equal(r.source, 'cached'); assert.equal(r.issue, 'invalid-format'); assert.equal(adapter.isRemoteCatalog(), false)
+  assert.deepEqual(ids(adapter), ['previous-verified', 'old'])
+  reply = ok(table('Qwen4-Max')); await adapter.refreshRemoteModels()
+  assert.deepEqual(ids(adapter), ['qmodel_latest']); assert.equal(adapter.isRemoteCatalog(), false); assert.equal(await readFile(cache, 'utf8'), before)
+  reply = ok(table('Current (confirmed-key)', 'Fast')); await adapter.refreshRemoteModels()
+  assert.equal(adapter.isRemoteCatalog(), true); assert.deepEqual(ids(new QoderAdapter(options)), ['confirmed-key', 'fast'])
+  reply = { code: 1, stdout: '', stderr: 'Not logged in.' }; r = await adapter.refreshRemoteModels()
+  assert.equal(r.source, 'cached'); assert.equal(r.issue, 'login-required'); assert.equal(adapter.isRemoteCatalog(), false)
+  const fresh = new QoderAdapter({ ...options, cliCatalogFile: undefined })
+  reply = ok(table('Qwen4-Max', 'Unmapped')); await fresh.refreshRemoteModels(); assert.deepEqual(ids(fresh), ['qmodel_latest'])
+  reply = ok(table('Unmapped')); r = await fresh.refreshRemoteModels(); assert.equal(r.source, 'fallback'); assert.equal(r.issue, 'no-model-key')
+  let dispose, started, lifetime
+  const ready = new Promise(resolve => { started = resolve })
+  const mounted = registerQoderLlm({ effect: fn => { dispose = fn() }, llm: { registerAdapter() {} } }, { ...options, cliCatalogFile: undefined,
+    runQoderCli: async signal => { lifetime = signal; started(); return new Promise(resolve => signal.addEventListener('abort', () => resolve({ code: 1, stdout: '', stderr: '', spawnError: 'aborted' }), { once: true })) } })
+  const inFlight = mounted.refreshRemoteModels(); await ready; dispose(); await inFlight
+  assert.equal(lifetime.aborted, true); assert.equal(mounted.isRemoteCatalog(), false)
 })
 
 test('Qoder 加密端点 parameters：思考档位带预算，关闭统一发 none（对齐官方 lma）', async () => {

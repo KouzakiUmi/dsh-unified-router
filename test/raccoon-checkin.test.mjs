@@ -66,7 +66,7 @@ function stubFetcher({ before = [], after = [], settingInfo, billsFail = false }
     if (text.includes('/office/v3/setting_info')) {
       return settingInfo ?? json({ code: 0, data: { ok: true } })
     }
-    if (text.includes('/points/v1/bills')) {
+    if (text.includes('/points/v2/bills')) {
       if (billsFail) return json({ code: 50000, message: 'bills unavailable' })
       billCalls += 1
       return json({ code: 0, data: { items: billCalls === 1 ? before : after } })
@@ -118,9 +118,15 @@ test('签到：账单新增即按差值回报 claimed 与金额，且请求带�
   assert.equal(outcome.streakDays, 0)
 
   // 顺序固定：先快照、再触发、再比对。
-  assert.match(calls[0].url, /\/points\/v1\/bills/)
+  // 账单走 v2（官方 `getBills` 的端点），余额仍走 v1/balance —— 两个前缀不同。
+  assert.match(calls[0].url, /\/points\/v2\/bills/)
   assert.match(calls[1].url, /\/office\/v3\/setting_info/)
-  assert.match(calls[2].url, /\/points\/v1\/bills/)
+  assert.match(calls[2].url, /\/points\/v2\/bills/)
+  // cursor 分页：带 `paging.limit` 与 `type=all`，且**不带** `paging.offset`
+  // （v2 不认 offset，那是旧 v1 的写法）。
+  assert.match(calls[0].url, /paging\.limit=20/)
+  assert.match(calls[0].url, /type=all/)
+  assert.equal(calls[0].url.includes('paging.offset'), false)
 
   // 桌面端头是发放的前提。
   assert.equal(calls[1].init.headers['X-Client-Platform'], RACCOON.clientPlatform)
@@ -186,4 +192,61 @@ test('签到：空账单或触发未回包都不推断已签', async () => {
     return fetcher(url, init)
   })
   assert.equal(lost.pendingReason, 'no-response')
+})
+
+test('账单端点：走 v2 + cursor 分页，个人账号在 v1/v2 都不发 X-Org-Code', async () => {
+  // 官方 1.2.7 的 `getBills` 用 `points/v2/bills` + `paging.limit` / `type` / `cursor`；
+  // 余额仍是 `points/v1/balance`。两个前缀不同版，必须分别判定。
+  const seen = []
+  for (const identity of [undefined, 'personal', 'org-code-fixture']) {
+    await fetchRaccoonCreditBalance(
+      RACCOON,
+      { ...credential, office_identity: identity },
+      async (url, init) => {
+        seen.push({ url: String(url), init })
+        const items = [{ bill_id: 'b1', points: 300, created_at: `${todayKey()}T10:00:00`, biz_type: 'daily_grant', event_name: '每日积分发放' }]
+        if (String(url).includes('/balance')) {
+          return json({ code: 0, data: { available_points: 300 } })
+        }
+        return json({ code: 0, data: { items } })
+      },
+    )
+  }
+
+  // 余额：v1 前缀，且个人账号不带组织头（既有行为不变）。
+  const balances = seen.filter(call => call.url.includes('/balance'))
+  for (const call of balances) {
+    assert.match(call.url, /\/points\/v1\/balance$/)
+  }
+  assert.equal(balances[0].init.headers['X-Org-Code'], undefined)
+  assert.equal(balances[1].init.headers['X-Org-Code'], undefined)
+  assert.equal(balances[2].init.headers['X-Org-Code'], 'org-code-fixture')
+
+  // 账单：v2 前缀。⚠️ 旧实现只按 `points/v1` 判前缀就剥组织头，
+  // 换成 v2 后个人账号会把 `X-Org-Code: personal` 漏发出去 —— 这条专防它。
+  const billCalls = []
+  for (const identity of [undefined, 'personal', 'org-code-fixture']) {
+    await checkInRaccoon(RACCOON, { ...credential, office_identity: identity }, async (url, init) => {
+      const text = String(url)
+      if (text.includes('/office/v3/setting_info')) return json({ code: 0, data: {} })
+      if (text.includes('/points/v2/bills')) billCalls.push({ identity, url: text, headers: init.headers })
+      return json({ code: 0, data: { items: [] } })
+    })
+  }
+  // 每次签到会读两次账单（前快照 + 后比对），取第一次即可。
+  const byIdentity = new Map()
+  for (const call of billCalls) {
+    if (!byIdentity.has(call.identity)) byIdentity.set(call.identity, call)
+  }
+  assert.equal(byIdentity.size, 3, '三种身份都应读到 v2 账单')
+  for (const [identity, call] of byIdentity) {
+    assert.match(call.url, /\/points\/v2\/bills\?/)
+    assert.match(call.url, /type=all/)
+    if (identity === undefined || identity === 'personal') {
+      // 个人账号（含无身份）一律不发组织头 —— v1 与 v2 同规则。
+      assert.equal(call.headers['X-Org-Code'], undefined, `identity=${identity} 不应发 X-Org-Code`)
+    } else {
+      assert.equal(call.headers['X-Org-Code'], 'org-code-fixture')
+    }
+  }
 })

@@ -221,7 +221,7 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
       ? h('p', { className: 'eac-muted' }, '该模型未上报可调能力')
       : null)
 }
-export function AccountForm({ account, disabled, save }) {
+export function AccountForm({ account, disabled, save, enabledLabel = '参与自动选号' }) {
   const [nickname, setNickname] = React.useState(account.nickname)
   const [enabled, setEnabled] = React.useState(account.enabled)
   React.useEffect(() => { setNickname(account.nickname); setEnabled(account.enabled) }, [account.id, account.nickname, account.enabled])
@@ -231,7 +231,7 @@ export function AccountForm({ account, disabled, save }) {
       h('input', { className: 'eac-input', type: 'text', value: nickname, maxLength: 80, required: true, disabled, placeholder: '例如：主力账号', onChange: e => setNickname(e.target.value) })),
     h('label', { className: 'eac-checkbox' },
       h('input', { type: 'checkbox', checked: enabled, disabled, onChange: e => setEnabled(e.target.checked) }),
-      '参与自动选号'),
+      enabledLabel),
     h('div', { className: 'eac-form-actions' }, primary('保存账号', undefined, disabled, { type: 'submit' })))
 }
 export function displayNumber(value) {

@@ -45,9 +45,11 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
   const proCatalog = catalogRows(['sn-a-p', 'sn-c-p', 'sn-d'], 0.75)
   const chatBodies = []
   const balanceReads = []
+  let catalogReads = 0
   let failPaidBalance = false
   let freeQuotaFails = true
   let freeCatalogFails = false
+  let proCatalogFails = false
   let exhaustedPaidModel
   globalThis.fetch = async (url, init = {}) => {
     const target = String(url)
@@ -59,7 +61,9 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
       return Response.json({ code: 0, data: { available_points: isPaid ? 450 : 0, daily_points: isPaid ? 300 : 0 } })
     }
     if (target.includes('model_catalog')) {
+      catalogReads++
       if (freeCatalogFails && token.endsWith('free-token')) return Response.json({}, { status: 503 })
+      if (proCatalogFails && token.endsWith('pro-token')) return Response.json({}, { status: 503 })
       const payload = token.endsWith('free-token') ? freeCatalog : token.endsWith('pro-token') ? proCatalog : null
       if (payload === null) throw new Error(`unexpected catalog token: ${token}`)
       return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -142,6 +146,10 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     // 只有订阅号时的缓存不能证明免费侧没有该模型；随后加入的免费号仍优先。
     assert.equal((await rpc('model.refresh', { provider: 'raccoon' })).value.source, 'remote')
     assert.equal((await adapter.options.nextAccount('sn-a', new Set())).accountId, 'pro-acc')
+    await pool.setModelDisabled('raccoon', 'sn-b', true)
+    await rpc('model.list', { provider: 'raccoon' })
+    assert.equal(pool.listDisabledModels('raccoon')['sn-b'], true, '只有订阅侧结果，不能删掉免费独有模型偏好')
+    await pool.setModelDisabled('raccoon', 'sn-b', false)
     await pool.addAccount({ id: 'free-acc', provider: 'raccoon', nickname: '免费号', credentialRef: 'REF_FREE', enabled: true, refreshable: false, createdAt: 1, plan: 'free' })
     freeCatalogFails = true
     assert.equal((await rpc('model.refresh', { provider: 'raccoon' })).value.source, 'cached')
@@ -203,6 +211,24 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     assert.equal((await adapter.options.nextAccount('sn-c', new Set())).accountId, 'pro-acc', '已知订阅独有模型沿用上次目录')
     freeCatalogFails = false
 
+    await t.test('订阅目录暂不可读，免费目录可用但不剪订阅模型偏好', async () => {
+      await pool.setModelDisabled('raccoon', 'sn-c', true)
+      await pool.setModelDisabled('raccoon', 'sn-no-longer-offered', true)
+      proCatalogFails = true
+      try {
+        assert.equal((await rpc('model.refresh', { provider: 'raccoon' })).value.source, 'remote')
+        const { value } = await rpc('model.list', { provider: 'raccoon' })
+        assert.deepEqual(value.models.map(model => model.id).sort(), ['sn-a', 'sn-b'])
+        assert.equal(pool.listDisabledModels('raccoon')['sn-c'], true)
+        assert.equal(pool.listDisabledModels('raccoon')['sn-no-longer-offered'], true)
+      } finally { proCatalogFails = false }
+      await rpc('model.refresh', { provider: 'raccoon' })
+      await rpc('model.list', { provider: 'raccoon' })
+      assert.equal(pool.listDisabledModels('raccoon')['sn-c'], true)
+      assert.equal(pool.listDisabledModels('raccoon')['sn-no-longer-offered'], undefined, '两侧都确认后仍清理确已下架的模型')
+      await pool.setModelDisabled('raccoon', 'sn-c', false)
+    })
+
     // ---- 跨侧选号：免费优先；出站翻译按账号套餐 ----
     const outbound = adapter.options.outboundModelId
     assert.equal(typeof outbound, 'function')
@@ -245,6 +271,18 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     unifiedFlag = true
     assert.deepEqual(adapter.listAllModels().map(model => model.id), ['sn-a', 'sn-b', 'sn-c', 'sn-d'], '独立模式不覆盖统一目录缓存')
     assert.equal((await adapter.options.nextAccount('sn-d', new Set())).accountId, 'pro-acc')
+
+    await t.test('隐藏的订阅目录没有刷新，沿用上次结果且不剪模型偏好', async () => {
+      const reads = catalogReads
+      await pool.setModelDisabled('raccoon-pro', 'sn-outside-previous-catalog-p', true)
+      const { value } = await rpc('model.refresh', { provider: 'raccoon-pro' })
+      assert.equal(value.source, 'cached')
+      const list = await rpc('model.list', { provider: 'raccoon-pro' })
+      assert.equal(list.value.source, 'cached')
+      assert.deepEqual(list.value.models.map(model => model.id).sort(), ['sn-a-p', 'sn-c-p', 'sn-d'])
+      assert.equal(pool.listDisabledModels('raccoon-pro')['sn-outside-previous-catalog-p'], true)
+      assert.equal(catalogReads, reads)
+    })
 
     credentials.set('REF_PRO_SPARE', { value: JSON.stringify({ access_token: 'spare-pro-token', office_identity: 'org' }) })
     await pool.addAccount({ id: 'pro-spare', provider: 'raccoon', nickname: '备用订阅号', credentialRef: 'REF_PRO_SPARE', enabled: true, refreshable: false, createdAt: 3, plan: 'pro' })

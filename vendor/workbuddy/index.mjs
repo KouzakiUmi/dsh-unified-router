@@ -4019,7 +4019,6 @@ function configModels(site) {
   return Object.fromEntries(site.models.map(([id, name, context, efforts, output]) => [id, {
     name,
     limit: { context, output: output ?? 0 },
-    tool_call: true,
     attachment: !textOnly(site, id),
     modalities: { input: textOnly(site, id) ? ["text"] : ["text", "image"], output: ["text"] },
     // OpenCode (and magpie's host) read a config model's package and URL
@@ -4044,7 +4043,7 @@ function modelOf(site, provider, m) {
       temperature: true,
       reasoning: !!m.efforts?.length,
       attachment: !!m.images,
-      toolcall: true,
+      ...(typeof m.supportsToolCall === "boolean" ? { toolcall: m.supportsToolCall } : {}),
       input: { text: true, image: !!m.images, audio: false, video: false, pdf: false },
       output: { text: true, image: false, audio: false, video: false, pdf: false },
       interleaved: false,
@@ -4235,6 +4234,7 @@ async function liveModels(site, a) {
       m.context = d.maxInputTokens
       m.output = d.maxOutputTokens
       m.images = d.supportsImages === true && !textOnly(site, id)
+      if (typeof d.supportsToolCall === "boolean") m.supportsToolCall = d.supportsToolCall
       Object.assign(m, priceOf(d, cfg.modelPromotions))
       const es = effortsOf(d, site, id)
       if (es.length) {

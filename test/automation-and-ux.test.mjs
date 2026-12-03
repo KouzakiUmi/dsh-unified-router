@@ -958,59 +958,176 @@ test('签到：pending 主记录在后续 tick 中自动只读核实，确认入
   } finally { checkin.dispose() }
 })
 
-test('Loomy 账号页有一键检测与重测异常，渠道页有「自动避开有问题路由」三选一', async () => {
-  const { module, react } = loadClient(reactHarness(), { setTimeout, clearTimeout })
-  const now = Date.now()
+test('MiniMax Code：从模型卡登录、签到、启用提供方；模型与精确上下文可选，积分不混作套餐额度', async () => {
+  const intervals = new Map(), timers = new Map(), stored = new Map(), cacheWrites = []
+  const { module, react } = loadClient(reactHarness(), { AbortSignal, document: { hidden: false },
+    localStorage: { getItem: key => stored.get(key) ?? null, setItem(key, value) { stored.set(key, value); cacheWrites.push(value) } },
+    setInterval: (fn, ms) => { intervals.set(ms, fn); return ms }, clearInterval: ms => intervals.delete(ms),
+    setTimeout: (fn, ms) => { timers.set(ms, fn); return ms }, clearTimeout: ms => timers.delete(ms) })
+  const id = 'minimax-code', calls = [], checkin = Promise.withResolvers()
+  let login = Promise.withResolvers()
+  const account = { id: 'minimax-code-fixture', name: '国内测试账号', enabled: true, signedIn: true, balance: null, windows: [] }
+  const models = [['MiniMax-M3.1-Flash', 512_000], ['MiniMax-M4', 400_000]].map(([id, n]) => ({
+    id, name: id.replaceAll('-', ' '), enabled: true, contextWindow: n, defaultContextWindow: n, contextOptions: [n, 1_000_000],
+    // 旧端残留的免费、图像、输出与思考字段不能变成这条桥接路由的能力。
+    free: true, defaultVision: true, efforts: ['high'], defaultEffort: 'high', params: { supportsImage: true, maxTokens: 64_000 },
+  }))
+  let accounts = [], enabled = false, loginUrl = '', loginUserCode = ''
+  const catalog = () => ({ provider: id, source: 'remote', models }) // 公开产品目录不是此账号的权益或余额。
+  const snapshot = () => ({ provider: id, accounts, enabled, registered: enabled && accounts.length > 0,
+    authMethods: ['browser', 'credential'], loginUrl: 'https://account.minimax.cn/old-auth', loginUserCode: 'OLD-AUTH-FIXTURE' })
   const rpc = async (method, payload) => {
-    if (method === 'settings.snapshot') {
-      return { ok: true, value: { cursor: 'v1', entries: {
-        'loomy/managed.snapshot': { value: { provider: 'loomy', enabled: true, registered: true, authMethods: ['browser', 'credential'],
-          accounts: [
-            { id: 'loomy-a', name: '账号 A', enabled: true, signedIn: true, balance: 10, windows: [], updatedAt: now, error: '' },
-            { id: 'loomy-b', name: '账号 B', enabled: true, signedIn: true, balance: 20, windows: [], updatedAt: now, error: '',
-              routeObservation: { status: 'restricted', checkedAt: now } },
-          ] }, at: 100, stale: false },
-        'loomy/managed.models': { value: { provider: 'loomy', models: [], source: 'remote' }, at: 100, stale: false },
-        'automation/automation.status': { value: { config: { autoCheckin: true, autoClaimRewards: true, autoCompleteTasks: false, avoidRestrictedRoutes: true, providers: {} }, tasks: {}, quotaProviders: [] }, at: 100, stale: false },
-      } } }
+    calls.push({ method, payload })
+    if (method === 'settings.snapshot') return { ok: true, value: { cursor: 'v1', entries: {
+      [`${id}/managed.snapshot`]: { value: snapshot(), at: Date.now() },
+      [`${id}/managed.models`]: { value: catalog(), at: Date.now() },
+    } } }
+    if (method === 'managed.snapshot') return { ok: true, value: payload.localOnly ? { loginUrl, loginUserCode } : snapshot() }
+    if (method === 'managed.models' || method === 'managed.refreshModels') return { ok: true, value: catalog() }
+    if (method === 'managed.setEnabled') { enabled = payload.enabled; return { ok: true, value: snapshot() } }
+    if (method === 'managed.setModelEnabled' || method === 'managed.setModelParams') {
+      const model = models.find(row => row.id === payload.modelId)
+      if (method === 'managed.setModelEnabled') model.enabled = payload.enabled
+      else { model.params = { ...model.params, ...payload.params }; model.contextWindow = model.params.contextWindow }
+      return { ok: true, value: catalog() }
     }
-    if (method === 'managed.routeCheck') return { ok: true, value: { accountId: payload.accountId, routeObservation: { status: 'ready', checkedAt: Date.now() } } }
+    if (method === 'managed.login') return login.promise
+    if (method === 'managed.checkin') return checkin.promise
     return { ok: true, value: {} }
   }
   let Settings
-  const ctx = { slots: { inject(_s, fn) { fn() }, register(_sp, c) { Settings = c } },
+  const ctx = { slots: { inject(slot, fn) { if (slot === 'settings.section') fn() }, register(_sp, c) { Settings = c } },
     connection: { rpc: { call: (_p, _s, req) => rpc(req.method, req.payload) } } }
   module.apply(ctx)
-  const store = module.createRouterStore(rpc, 'loomy')
   const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
   const settle = async () => { render(); await new Promise(r => setImmediate(r)); return render() }
+  const byLabel = (tree, label) => treeNodes(tree).find(n => n.props['aria-label'] === label)
+  const byText = (tree, type, label) => treeNodes(tree).find(n => n.type === type && n.children.includes(label))
+  const byId = (tree, id) => treeNodes(tree).find(n => n.props.id === id)
+  const workspace = tree => byId(tree, 'eac-provider-workspace')
+  const miniCalls = () => calls.filter(c => c.payload?.provider === id)
   try {
-    await store.readHostSnapshots()
-    await store.load('loomy')
-    await settle()
-    // Settings 自己的 store 从默认渠道（Raccoon）起，先切到 Loomy。
-    treeNodes(await settle()).find(n => n.props['aria-label'] === '切换到 Loomy').props.onClick()
-    await settle()
-    const byLabel = (tree, label) => treeNodes(tree).find(n => n.props['aria-label'] === label)
+    byLabel(await settle(), '切换到 MiniMax Code').props.onClick()
+    let tree = await settle()
+    const card = byId(tree, `eac-provider-${id}`)
+    assert.equal(card.props['aria-selected'], true)
+    assert.match(JSON.stringify(card), /已关闭/)
+    assert.equal(byId(tree, 'eac-tab-models').props['aria-selected'], true)
+    assert.ok(byText(workspace(tree), 'button', '刷新目录'))
+    for (const model of models) assert.ok(byLabel(workspace(tree), `启用模型 ${model.name}`))
+    assert.match(JSON.stringify(workspace(tree)), /免费账号的签到赠分可用于 M3\.1-Flash，不适用于 M4。套餐额度：Go、Explore、Build.*5 小时.*每周.*M4 只用周额度.*Scale 两款都只用周额度。1M 上下文可能消耗更多额度/)
+    byText(workspace(tree), 'button', '添加账号').props.onClick(); tree = await settle()
+    assert.equal(byId(tree, 'eac-tab-accounts').props['aria-selected'], true)
+    assert.match(JSON.stringify(workspace(tree)), /还没有账号.*官方 mcode.*0\.8\.2.*注册或登录国内账号/)
+    assert.match(JSON.stringify(workspace(tree)), /DSH 会话中选择.*模型/)
+    assert.ok(byLabel(workspace(tree), '刷新渠道信息'))
+    assert.doesNotMatch(JSON.stringify(workspace(tree)), /粘贴凭据|API Key|本机导入|刷新额度|刷新账号与额度|old-auth|OLD-AUTH/)
+    const docs = byText(workspace(tree), 'a', '签到与积分说明'), official = byText(workspace(tree), 'a', '打开官方 Agent')
+    assert.equal(docs.props.href, 'https://code.minimax.cn/docs/code/account/usage')
+    assert.equal(official.props.href, 'https://agent.minimax.cn/')
+    assert.equal(official.props.rel, 'noopener noreferrer')
+    assert.equal(byText(workspace(tree), 'a', '套餐用量规则').props.href, 'https://platform.minimax.cn/docs/m-plan/usage-rules.md')
+    assert.equal(intervals.has(1500), false)
+    intervals.get(5000)(); await settle()
+    assert.ok(miniCalls().every(c => ['managed.snapshot', 'managed.models'].includes(c.method) && c.payload.snapshot === true), '打开设置及被动轮询仅读快照')
 
-    // 账号页：批量入口 + 异常计数（重测异常 1）。
-    treeNodes(await settle()).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
-    assert.ok(byLabel(await settle(), '检测全部账号的路由'), '缺少一键检测全部')
-    assert.ok(byLabel(await settle(), '重新检测 1 个有问题账号的路由'), '缺少重测异常')
+    byText(workspace(tree), 'button', '浏览器登录').props.onClick()
+    tree = await settle()
+    assert.match(JSON.stringify(workspace(tree)), /正在打开 MiniMax Code 浏览器登录/)
+    assert.equal(byText(workspace(tree), 'button', '浏览器登录').props.disabled, true)
+    loginUrl = 'https://account.minimax.cn/device?client_surface=tui'; loginUserCode = 'PUBLIC-FIXTURE-12'
+    await timers.get(250)(); tree = await settle()
+    assert.ok(treeNodes(workspace(tree)).some(n => n.type === 'a' && n.props.href === loginUrl), '设备授权网址只从本次登录临时读取')
+    assert.match(JSON.stringify(workspace(tree)), /在刚打开的官方页面输入：/)
+    assert.ok(byText(workspace(tree), 'code', loginUserCode))
+    assert.equal(miniCalls().at(-1).payload.localOnly, true)
+    intervals.get(5000)(); await settle()
+    assert.doesNotMatch(cacheWrites.join(' '), /account\.minimax\.cn|PUBLIC-FIXTURE|OLD-AUTH/)
+    accounts = [account]; loginUrl = ''; loginUserCode = ''; login.resolve({ ok: true, value: { ...account, enabled, registered: false } })
+    tree = await settle()
+    assert.match(JSON.stringify(workspace(tree)), /已添加 MiniMax Code 账号/)
+    assert.match(JSON.stringify(workspace(tree)), /不提供额度查询/)
+    assert.doesNotMatch(JSON.stringify(workspace(tree)), /额度待更新|0 积分|account\.minimax\.cn|PUBLIC-FIXTURE|OLD-AUTH/)
+    assert.equal(byLabel(tree, '参与自动选号 国内测试账号').props.role, 'switch')
+    byLabel(tree, '国内测试账号 的更多操作').props.onClick()
+    tree = await settle()
+    assert.equal(miniCalls().filter(c => c.method === 'managed.checkin').length, 0, '管理账号不等于提交签到')
+    byLabel(tree, '为 国内测试账号 签到').props.onClick()
+    tree = await settle()
+    assert.equal(byLabel(tree, '为 国内测试账号 签到').props.disabled, true)
+    assert.equal(miniCalls().filter(c => c.method === 'managed.checkin').length, 1)
+    assert.equal(miniCalls().find(c => c.method === 'managed.checkin').payload.accountId, account.id)
+    checkin.resolve({ ok: true, value: { outcome: 'pending', pendingReason: 'no-response' } })
+    tree = await settle()
+    assert.match(JSON.stringify(workspace(tree)), /签到未收到结果/)
+    assert.doesNotMatch(JSON.stringify(workspace(tree)), /签到成功|已添加积分/)
+    assert.equal(byText(workspace(tree), 'a', '打开官方 Agent').props.href, official.props.href)
 
-    // 渠道页：自动避开有问题路由（跟随全局 → 当前按全局开启）。
-    const channelTab = treeNodes(await settle()).find(n => n.props.id === 'eac-tab-advanced')
-    channelTab.props.onClick()
-    const rows = treeNodes(await settle())
-    const nameNode = rows.find(n => n.props.className === 'eac-row-name' && n.children?.[0] === '自动避开有问题路由')
-    assert.ok(nameNode, `渠道分区缺少「自动避开有问题路由」；现有行：${rows.filter(n => n.props.className === 'eac-row-name').map(n => n.children?.[0]).join(' / ')}`)
-    const rowItem = rows.find(n => n.props.className === 'eac-row-item' && treeNodes(n).includes(nameNode))
-    // 自动化行是「跟随全局 / 单独开启 / 单独关闭」三选一（不是开关）。
-    const tiers = treeNodes(rowItem).filter(n => n.props.className === 'eac-tier')
-    assert.deepEqual(tiers.map(n => n.children?.[0]), ['跟随全局', '单独开启', '单独关闭'])
-    assert.equal(tiers[0].props['aria-pressed'], true, '默认跟随全局')
-    assert.match(treeNodes(rowItem).map(n => n.children?.join('')).join(' '), /当前按全局开启/)
-  } finally { store.dispose(); react.dispose() }
+    byId(tree, 'eac-tab-advanced').props.onClick(); tree = await settle()
+    const channel = workspace(tree)
+    assert.ok(byLabel(channel, '自动每日签到'))
+    assert.equal(byLabel(channel, '模型提供方').props['aria-checked'], false, '登录和签到不等于授权开启模型')
+    assert.match(JSON.stringify(channel), /风控.*封号/)
+    assert.doesNotMatch(JSON.stringify(channel), /默认输出上限|恢复推荐|刷新目录|检测路由/)
+    byText(channel, 'button', '查询状态').props.onClick(); tree = await settle()
+    assert.equal(miniCalls().filter(c => c.method === 'automation.query' && c.payload.mode === 'checkin').length, 1)
+    assert.equal(miniCalls().filter(c => c.method === 'managed.checkin').length, 1, '查询不得重放签到')
+    byLabel(workspace(tree), '模型提供方').props.onClick(); tree = await settle()
+    assert.equal(miniCalls().find(c => c.method === 'managed.setEnabled').payload.enabled, true)
+    assert.equal(byLabel(workspace(tree), '模型提供方').props['aria-checked'], true)
+    byId(tree, 'eac-tab-models').props.onClick(); tree = await settle()
+    assert.match(JSON.stringify(byId(tree, `eac-provider-${id}`)), /1 账号 · 2 模型/)
+    for (const model of models) {
+      const first = model.defaultContextWindow, label = `${first / 1000}K`
+      assert.equal(byLabel(workspace(tree), `启用模型 ${model.name}`).props['aria-checked'], true)
+      byLabel(workspace(tree), `${model.name} 的参数`).props.onClick(); tree = await settle()
+      const tiers = () => treeNodes(workspace(tree)).filter(n => n.props['data-tier'])
+      assert.deepEqual(tiers().map(n => n.props['data-tier']), [label, '1M'])
+      assert.equal(tiers()[0].props['aria-pressed'], true)
+      assert.doesNotMatch(JSON.stringify(treeNodes(workspace(tree)).filter(n => n.type === 'article')), /图片输入|支持图片|图片开|默认思考档位|自定义输出上限|384K|免费/)
+      for (const [index, value] of [[1, 1_000_000], [0, first]]) {
+        tiers()[index].props.onClick(); tree = await settle()
+        assert.equal(tiers()[index].props['aria-pressed'], true)
+        const write = miniCalls().findLast(c => c.method === 'managed.setModelParams')
+        assert.equal(write.payload.modelId, model.id)
+        assert.deepEqual({ ...write.payload.params }, { contextWindow: value })
+      }
+    }
+    const m4 = models[1]
+    for (const enabled of [false, true]) {
+      byLabel(workspace(tree), `启用模型 ${m4.name}`).props.onClick(); tree = await settle()
+      const write = miniCalls().findLast(c => c.method === 'managed.setModelEnabled')
+      assert.deepEqual({ ...write.payload }, { provider: id, modelId: m4.id, enabled })
+      assert.equal(byLabel(workspace(tree), `启用模型 ${m4.name}`).props['aria-checked'], enabled)
+      assert.equal(models[0].enabled, true, '更改一个模型不会替用户换另一个')
+    }
+    byId(tree, 'eac-tab-advanced').props.onClick(); tree = await settle()
+    byText(workspace(tree), 'button', '管理账号').props.onClick(); tree = await settle()
+    assert.equal(byId(tree, 'eac-tab-accounts').props['aria-selected'], true)
+    assert.ok(miniCalls().every(c => ['managed.snapshot', 'managed.models', 'managed.setEnabled', 'managed.setModelEnabled', 'managed.setModelParams', 'managed.login', 'managed.checkin', 'automation.query'].includes(c.method)), '开关与设置模型不带出真实推理、余额采集、探测或凭据导入')
+
+    // 普通网址不可劫持设备码；带码完整 URL 不再要求手输。取消不等待慢 RPC。
+    login = Promise.withResolvers(); byText(workspace(tree), 'button', '浏览器登录').props.onClick(); await settle()
+    loginUrl = 'https://account.minimax.cn.invalid/device'; loginUserCode = 'PUBLIC-FIXTURE-34'
+    await timers.get(250)(); tree = await settle()
+    assert.doesNotMatch(JSON.stringify(workspace(tree)), /打开登录页|PUBLIC-FIXTURE|\.cn\.invalid/)
+    loginUrl = 'https://account.minimax.cn/device?user_code=PUBLIC-FIXTURE-56'; loginUserCode = ''
+    await timers.get(1000)(); tree = await settle()
+    assert.ok(treeNodes(workspace(tree)).some(n => n.props.href === loginUrl))
+    assert.doesNotMatch(JSON.stringify(workspace(tree)), /在刚打开的官方页面输入/)
+    loginUrl = 'https://account.minimax.cn/device'; loginUserCode = 'PUBLIC-FIXTURE-34'
+    await timers.get(1000)(); tree = await settle()
+    assert.ok(byText(workspace(tree), 'code', loginUserCode))
+    byText(workspace(tree), 'button', '取消授权').props.onClick(); tree = await settle()
+    assert.doesNotMatch(JSON.stringify(workspace(tree)), /account\.minimax\.cn|PUBLIC-FIXTURE|OLD-AUTH/)
+    login.resolve({ ok: true, value: account }); tree = await settle()
+    assert.match(JSON.stringify(workspace(tree)), /请求已取消/)
+    login = Promise.withResolvers(); byText(workspace(tree), 'button', '浏览器登录').props.onClick()
+    login.resolve({ ok: false, error: { message: 'private fixture upstream stderr' } }); tree = await settle()
+    assert.match(JSON.stringify(workspace(tree)), /登录未完成。请确认.*mcode 0\.8\.2.*重新授权/)
+    assert.doesNotMatch(JSON.stringify(workspace(tree)), /private fixture|PUBLIC-FIXTURE|OLD-AUTH/)
+    assert.doesNotMatch(cacheWrites.join(' '), /account\.minimax\.cn|PUBLIC-FIXTURE|OLD-AUTH/)
+  } finally { react.dispose() }
 })
 
 test('签到保存未回包与回包后积分未确认，重启后不重放', async t => {

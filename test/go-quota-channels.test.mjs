@@ -59,7 +59,7 @@ test('ID 优先：重名异号、重名的无 ID 行、停用的重名账号均�
 
 test('读数缺失不参与合计；有 0 积分的旧读数保留采样时间与部分失败提示', () => {
   const rows = [acc('old', { balance: 0, updatedAt: 2000, error: 'upstream_error' }), acc('fresh', { balance: 30, updatedAt: 3000 }), acc('unknown', { updatedAt: 10 })]
-  const view = channelFor(managed('loomy', rows), 'loomy')
+  const view = channelFor(managed('qwenwork', rows), 'qwenwork')
   assert.equal(view.summary, '30 积分')
   assert.equal(view.percent, null)
   assert.equal(view.at, 2000)
@@ -67,11 +67,11 @@ test('读数缺失不参与合计；有 0 积分的旧读数保留采样时间�
   assert.match(view.status, /部分账号读取失败/)
   assert.match(view.status, /显示上次结果/)
   assert.match(view.status, /仅合计/)
-  const none = channelFor(managed('loomy', [acc('empty', { error: 'raw fixture error', balance: '', windows: [{ name: '无读数', amount: null, limit: null, used: null }] })]), 'loomy')
+  const none = channelFor(managed('qwenwork', [acc('empty', { error: 'raw fixture error', balance: '', windows: [{ name: '无读数', amount: null, limit: null, used: null }] })]), 'qwenwork')
   assert.deepEqual([none.hasReading, none.configured, none.summary, none.at, none.details], [false, true, '—', null, []])
   assert.match(none.status, /读取失败/)
   assert.doesNotMatch(JSON.stringify(none), /raw fixture error/)
-  const disabled = channelFor(managed('loomy', [acc('d', { enabled: false, balance: 50 })]), 'loomy')
+  const disabled = channelFor(managed('qwenwork', [acc('d', { enabled: false, balance: 50 })]), 'qwenwork')
   assert.deepEqual([disabled.configured, disabled.hasReading], [true, false])
 })
 

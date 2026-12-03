@@ -4,7 +4,7 @@
 
 ## 定位一句话
 
-**统一的 CN 渠道设置页与账号、额度、模型管理层**：十四个国内渠道共用一套设置页和一套账号/模型管理逻辑。账号池渠道复用 channel-pack 的账号池与选号，自管渠道走各自的多账号管理器，API Key 渠道走共用管理器，三者都经宿主侧同一个 RPC 服务和设置快照对设置页暴露。插件只注册设置页，不注册聊天、侧栏或原生设置胶囊入口。
+**统一的 CN 渠道设置页与账号、额度、模型管理层**：8 张 Agent 卡片和 9 张 API 卡片经同一个宿主 RPC 服务读取设置快照。账号池复用 channel-pack；自管账号和 API Key 则分别由对应管理器持有。AStudio 因已确认的严重封号问题不在运行时注册，保留实现、账号与凭据，不作退役清理；Loomy 已按官方 2.0 桌面端形态恢复注册。
 
 ## 数据流
 
@@ -12,11 +12,12 @@
 flowchart TD
   A["设置页（src/client）"] -->|"createRouterStore → /api/unified-router"| B{"lib/rpc.js 方法白名单与归属校验"}
   B -->|"账号池渠道"| C["channel-pack 后端（AccountPool）"]
-  B -->|"WorkBuddy / AStudio / CodeArts / Loomy / 千问办公"| D["lib/workbuddy.js / lib/managed-channel.js 多账号管理器"]
+  B -->|"WorkBuddy / CodeArts / 千问办公 / MiniMax Code"| D["lib/workbuddy.js / lib/managed-channel.js 多账号管理器"]
   B -->|"商汤 Token Plan"| E["lib/sensenova.js（plan.*）"]
-  B -->|"Agnes / 云知声 / 千帆 / 百炼 / Step Plan"| F["lib/apikey-channel.js（apikey.*）"]
+  B -->|"其余套餐与按量 API Key 渠道"| F["lib/apikey-channel.js（apikey.*）"]
   C --> G["上游目录与账单"]
-  D --> G
+  D -->|"仅接入相应能力的渠道"| G
+  D -->|"MiniMax Code"| K["官方 mcode 专用账号：PTY 签到；模型提供方显式启用后用本地模型运行时推理"]
   E --> G
   F --> G
   B --> H["lib/web-host.js publicResult 公开字段投影"]
@@ -99,12 +100,12 @@ flowchart TD
 |---|---|---|
 | 账号池渠道 | Raccoon（含 `raccoon-pro`）、Qoder 中国版、TRAE | 设置页 → 账号池渠道 RPC → `lib/rpc.js` → 独立后端 channel-pack RPC（共用模式走 `sharedTransport`，独立模式走 `mountBackend`）；账号池 `AccountPool` 负责选号、限流、凭据续期与账本归属 |
 | 自管单渠道路由 | WorkBuddy | 设置页 → `workbuddy.*` RPC → `lib/workbuddy.js` 多账号管理器 → `vendor/workbuddy` 的登录与用量原语；账号索引凭据引用存账号列表，每账号一个 `WorkBuddyAuthPlugin` 实例，续期只回写本账号引用 |
-| 自管多账号渠道 | AStudio、CodeArts | 设置页 → `managed.*` RPC → `lib/managed-channel.js` 多账号管理器 → `lib/managed-providers/` 的渠道规格（认证、目录、额度、推理传输） |
-| API Key 渠道 | 商汤 Token Plan、Agnes、云知声、千帆 Token Plan、阿里云百炼、Step Plan | 设置页 → `plan.*` / `apikey.*` RPC → `lib/sensenova.js` / `lib/apikey-channel.js` 管理器 → 上游目录与账单；满足启用条件时注册推理适配器 |
+| 自管多账号渠道 | CodeArts、千问办公、MiniMax Code | 设置页 → `managed.*` RPC → `lib/managed-channel.js` → `lib/managed-providers/` 的渠道规格。MiniMax Code 从国内公开目录选取两个模型，按独立开关启用推理；账号签到与模型调用不读余额。详见[传输与计量边界](MANAGED-CHANNELS.md#6-minimax-code国内版)。 |
+| API Key 渠道 | 商汤 Token Plan、Agnes、云知声、千帆 Token Plan、阿里云百炼、Step Plan，以及 StepFun、千帆、百炼的独立按量卡片 | 设置页 → `plan.*` / `apikey.*` RPC → `lib/sensenova.js` / `lib/apikey-channel.js` 管理器 → 上游目录与可用的用量接口；满足启用条件时注册推理适配器 |
 
 ## API Key 渠道的四层
 
-六家 API Key 渠道（Agnes、云知声、千帆、百炼、Step Plan，以及同形态但方法前缀为 `plan.*` 的商汤 Token Plan）的差异全部落在渠道规格对象里。四层的位置与关系：
+除使用 `plan.*` 独立管理器的商汤 Token Plan 外，API 组其余渠道按规格共用以下四层：
 
 | 层 | 文件 | 职责 |
 |---|---|---|

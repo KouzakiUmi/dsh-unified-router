@@ -18,7 +18,9 @@ test('CodeArts none is selectable without losing the declared wire value', () =>
   assert.equal(row.defaultEffort, 'off')
   assert.equal(row.meta.offEffortWire, 'none')
 })
-import { MANAGED_PROVIDERS, MANAGED_PROVIDER_IDS } from '../lib/managed-providers/index.js'
+import { MANAGED_PROVIDERS, MANAGED_PROVIDER_IDS, managedProvider } from '../lib/managed-providers/index.js'
+import { MANAGED_PROVIDER_IDS as rpcManagedIds } from '../lib/rpc.js'
+import { channelSpec, RETIRED_CHANNEL_IDS } from '../lib/channel-specs.js'
 
 test('码道兼容累计正文和旧版增量，标准帧与用量原样保留', async () => {
   const { normalizeCodeArtsStream } = await import('../lib/managed-providers/codearts-stream.js')
@@ -106,9 +108,167 @@ function memoryHost() {
   }
 }
 
-test('自管注册表登记 AStudio、CodeArts、Loomy 和千问办公', () => {
-  assert.deepEqual(MANAGED_PROVIDER_IDS, ['astudio', 'codearts', 'loomy', 'qwenwork'])
-  assert.equal(MANAGED_PROVIDERS.length, 4)
+test('自管注册表与 RPC 同步；停服渠道保留规格但不装配、不清数据', () => {
+  assert.deepEqual(MANAGED_PROVIDER_IDS, rpcManagedIds)
+  assert.deepEqual(MANAGED_PROVIDERS.map(spec => spec.id), rpcManagedIds)
+  for (const id of ['astudio']) {
+    assert.equal(channelSpec(id).registered, false)
+    assert.equal(channelSpec(id).card, false)
+    assert.equal(managedProvider(id), undefined)
+    assert.ok(!RETIRED_CHANNEL_IDS.includes(id))
+  }
+  for (const id of ['codearts', 'loomy', 'qwenwork', 'minimax-code']) assert.equal(managedProvider(id)?.id, id)
+})
+
+test('MiniMax Code：签到绑定不自动开推理，显式开启才发布，模型档位切换进入实际路由', async t => {
+  const provider = 'minimax-code', dir = await mkdtemp(join(tmpdir(), 'managed-mcode-route-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const host = memoryHost(), stateFile = join(dir, 'state.json'), modelSettingsFile = join(dir, 'params.json')
+  const modelId = 'MiniMax-M4', contextOptions = [400_000, 1_000_000], sent = []
+  await writeFile(stateFile, '{}')
+  await writeFile(modelSettingsFile, JSON.stringify({ params: { [modelId]: { supportsImage: true, maxTokens: 5, reasoningEffort: 'high', contextWindow: 999999 } } }))
+  const manager = createManagedChannelManager(host, {
+    id: provider, title: 'MiniMax Code', fallbackModels: [], lockModelSelection: true,
+    isKnownModelWindow: managedProvider(provider).isKnownModelWindow,
+    async loginWithBrowser() { return { uid: 'fixture', credential: { test: true } } },
+    async fetchModels() { return [{ id: modelId, context: 400_000, contextOptions, output: 128_000, attachment: false }] },
+    async createTransport(handle, { modelId }) { return { async fetch(input) {
+      if (!await handle.isRouteCurrent()) throw new Error('模型设置已变化')
+      sent.push([handle.entry.id, modelId, input]); return new Response('fixture text')
+    } } },
+  }, { stateFile, modelSettingsFile, createAdapter: async ({ selectTransport, rows }) => ({ adapter: { rows, selectTransport } }) })
+  t.after(() => manager.dispose())
+  const login = await manager.call('managed.login', { provider })
+  assert.equal(login.signedIn, true)
+  const data = await manager.collectSnapshot()
+  assert.equal(data.accounts.length, 1)
+  assert.deepEqual([data.enabled, data.registered, data.accounts[0].balance, data.accounts[0].updatedAt], [false, false, null, null])
+  assert.equal(host.registered.length, 0)
+  const [row] = (await manager.call('managed.models', { provider })).models
+  assert.deepEqual([row.contextOptions, row.contextWindow, row.vision, row.params], [contextOptions, 400_000, false, {}])
+  const params = value => manager.call('managed.setModelParams', { provider, modelId, params: value })
+  for (const patch of [{ contextWindow: 999999 }, { supportsImage: true }, { maxTokens: 4 }, { compat: {} }, { reasoningEffort: 'off' }]) await assert.rejects(params(patch), /上下文/)
+  assert.equal((await manager.call('managed.setEnabled', { provider, enabled: true })).registered, true)
+  assert.equal(host.registered[0].adapter.rows[0].contextWindow, 400_000)
+  await params({ contextWindow: 1_000_000 })
+  const { adapter } = host.registered.at(-1)
+  const route = await adapter.selectTransport(modelId, {})
+  assert.equal(await (await route.fetch(adapter.rows[0].contextWindow)).text(), 'fixture text')
+  assert.deepEqual(sent, [[login.id, modelId, 1_000_000]])
+  contextOptions.pop() // 官方仍发布 M4，但不再提供用户选定的 1M。
+  const [withdrawn] = (await manager.call('managed.refreshModels', { provider })).models
+  assert.equal(withdrawn.enabled, true, '保留用户对模型的启用偏好，行仍可编辑')
+  assert.deepEqual([withdrawn.contextUnavailable, withdrawn.params.contextWindow, withdrawn.contextOptions], [true, 1_000_000, [400_000]])
+  assert.equal(host.registered.length, 0, '不能以默认 400K 发布替代用户选择的 1M')
+  await assert.rejects(route.fetch(1_000_000), /模型设置已变化/)
+  await params({ contextWindow: 400_000 })
+  assert.equal(host.registered[0].adapter.rows[0].contextWindow, 400_000, '显式重选后才恢复注册')
+  await assert.rejects(route.fetch(1_000_000), /模型设置已变化/)
+  await manager.call('managed.setEnabled', { provider, enabled: false })
+  await assert.rejects(async () => route.fetch(1_000_000), /已关闭/)
+  assert.equal(sent.length, 1)
+})
+
+test('公共模型目录不读取账号凭据；绑定缺失也不会让产品目录消失', async t => {
+  const provider = 'minimax-code', host = memoryHost(), accountRef = 'UNIFIED_ROUTER_MINIMAX_CODE_ACCOUNT_ABCDEF'
+  host.store.set('UNIFIED_ROUTER_MINIMAX_CODE_ACCOUNTS', JSON.stringify([{ id: 'minimax-code-12345678', credentialRef: accountRef }]))
+  let queries = 0, credentialReads = 0
+  const resolve = host.credentials.resolve
+  host.credentials.resolve = async ref => { if (ref === accountRef) credentialReads++; return resolve(ref) }
+  const manager = createManagedChannelManager(host, { ...managedProvider(provider), async fetchModels(handle) {
+    assert.equal(handle.entry, null); assert.equal(await handle.getCredential(), null); queries++
+    return [{ id: 'MiniMax-M4', name: 'M4', context: 400_000, contextOptions: [400_000], output: 128_000 }]
+  } })
+  t.after(() => manager.dispose())
+  const { models } = await manager.call('managed.models', { provider })
+  assert.deepEqual(models.map(row => row.id), ['MiniMax-M4']); assert.equal(queries, 1)
+  assert.equal(credentialReads, 0); assert.equal(host.registered.length, 0)
+})
+
+test('官方手输码只属于当前进行中的登录；取消与迟到输出不会使它重新出现', async t => {
+  const provider = 'minimax-code', loginUrl = 'https://account.minimax.cn/device', loginUserCode = 'ABCD-EFGH'
+  let ready, finish, late
+  const started = new Promise(resolve => { ready = resolve })
+  const manager = createManagedChannelManager(memoryHost(), { id: provider, title: '账号渠道',
+    async loginWithBrowser({ onUrl }) {
+      late = onUrl; onUrl(loginUrl, loginUserCode); ready()
+      return new Promise(resolve => { finish = resolve })
+    },
+  })
+  t.after(() => manager.dispose())
+  const controller = new AbortController(), login = manager.call('managed.login', { provider }, controller.signal)
+  await started
+  assert.deepEqual(manager.getLoginState(), { loginUrl, loginUserCode })
+  let snapshot = await manager.collectSnapshot()
+  assert.deepEqual([snapshot.loginUrl, snapshot.loginUserCode], ['', undefined])
+  const complete = `${loginUrl}?user_code=${loginUserCode}`
+  late(complete)
+  assert.deepEqual(manager.getLoginState(), { loginUrl: complete })
+  snapshot = await manager.collectSnapshot()
+  assert.equal(JSON.stringify(snapshot).includes(loginUserCode), false, '带码的完整授权链接也不能进入通用快照')
+  controller.abort()
+  assert.deepEqual(manager.getLoginState(), { loginUrl: '' }, '不等待 CLI 进程关闭才撤销展示')
+  finish(null)
+  await assert.rejects(login, { name: 'AbortError' })
+  assert.deepEqual(manager.getLoginState(), { loginUrl: '' })
+  late(loginUrl, loginUserCode)
+  assert.deepEqual(manager.getLoginState(), { loginUrl: '' })
+})
+
+test('仅有模型元信息、没有推理传输的规格不会注册到宿主', async t => {
+  const provider = 'demo', host = memoryHost()
+  let attempts = 0
+  const manager = createManagedChannelManager(host, { id: provider, title: 'Demo', fallbackModels: [{ id: 'test-id', name: '测试目录项' }],
+    async loginWithBrowser() { return { uid: 'user', credential: { test: true } } },
+  }, { createAdapter() { attempts++; return null } })
+  t.after(() => manager.dispose())
+  await manager.call('managed.login', { provider })
+  await manager.call('managed.setEnabled', { provider, enabled: true })
+  const snapshot = await manager.collectSnapshot()
+  assert.equal(snapshot.enabled, true)
+  assert.deepEqual([snapshot.registered, attempts, host.registered.length], [false, 0, 0])
+})
+
+test('独立 CLI 账号资源：同资源重登不删，换资源、取消、删号只回收未再引用的目录', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'managed-profile-test-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const released = [], host = memoryHost()
+  let next = 'first', abort = null
+  const manager = createManagedChannelManager(host, {
+    id: 'demo', title: 'Demo',
+    credentialResourceKey: clean => clean.profile,
+    async loginWithBrowser({ stateDir }) {
+      assert.equal(stateDir, dir)
+      abort?.abort()
+      return { uid: 'same-user', credential: { profile: next } }
+    },
+    async fetchModels(handle) { assert.equal(handle.stateDir, dir); return [] },
+    async releaseCredential(credential, { stateDir }) { assert.equal(stateDir, dir); released.push(credential.profile) },
+  }, { stateFile: join(dir, 'state.json') })
+  t.after(() => manager.dispose())
+  const login = () => manager.call('managed.login', { provider: 'demo' }, abort?.signal)
+  const first = await login()
+  assert.equal((await login()).id, first.id)
+  assert.deepEqual(released, [])
+  next = 'second'
+  assert.equal((await login()).id, first.id)
+  assert.deepEqual(released, ['first'])
+  const ref = 'UNIFIED_ROUTER_DEMO_ACCOUNTS'
+  const index = host.store.get(ref)
+  host.store.set(ref, '{broken')
+  next = 'unknown'
+  await assert.rejects(login(), /索引异常/)
+  assert.deepEqual(released, ['first'], '索引损坏时不能证明资源未被引用')
+  host.store.set(ref, JSON.stringify([...JSON.parse(index), { id: 'bad-entry' }]))
+  await assert.rejects(login(), /索引异常/)
+  await assert.rejects(manager.call('managed.logout', { provider: 'demo', accountId: first.id }), /索引异常/)
+  assert.deepEqual(released, ['first'], '索引有不可识别的行也不能回收')
+  host.store.set(ref, index)
+  abort = new AbortController(); next = 'cancelled'
+  await assert.rejects(login(), { name: 'AbortError' })
+  assert.deepEqual(released, ['first', 'cancelled'])
+  await manager.call('managed.logout', { provider: 'demo', accountId: first.id })
+  assert.deepEqual(released, ['first', 'cancelled', 'second'])
 })
 
 test('自管目录并发刷新：晚到的旧目录不得覆盖适配器、设置页和磁盘', async t => {
@@ -124,6 +284,7 @@ test('自管目录并发刷新：晚到的旧目录不得覆盖适配器、设�
   const file = join(dir, 'catalog.json')
   const manager = createManagedChannelManager(host, {
     id: provider, title: 'Demo', fetchModels() { const n = i++; started[n].resolve(); return jobs[n].promise },
+    createTransport: async () => ({ fetch() { throw new Error('测试不应发出推理请求') } }),
   }, { catalogFile: file, createAdapter: async ({ rows }) => ({ adapter: { rows } }) })
   try {
     const enabling = manager.call('managed.setEnabled', { provider, enabled: true })
@@ -424,6 +585,24 @@ test('AStudio：目录和推理鉴权错误按证据区分，不重试或泄露�
     }
     assert.equal(sent, 3, '每个操作只有一次请求')
   }
+})
+
+test('MiniMax 的完整 PiAI 历史与工具声明送入同一次调用，DSH 与 HTTP SDK 均不重试', async () => {
+  const spec = managedProvider('minimax-code'), seen = []
+  const model = { id: 'MiniMax-M4', api: 'openai-completions' }
+  const row = { ...model, name: 'M4', enabled: true, contextWindow: 400_000, maxOutputLength: 128_000 }
+  const context = { messages: [{ role: 'user', content: 'fixture' }], tools: [{ name: 'fixture_read', parameters: { type: 'object' } }] }
+  const { adapter } = await createManagedAdapter({ spec, rows: [row], selectTransport: async () => ({ accountId: 'fixture',
+    fetch: async (_url, _init, extra) => { seen.push(extra); return new Response(null, { status: 429 }) },
+  }) }, {
+    assemblePiAiAdapter: parts => ({ adapter: parts }), anthropicMessagesApi: () => ({}),
+    openAICompletionsApi: () => ({ streamSimple: (_model, _context, options) => {
+      assert.equal(options.maxRetries, 0); return options.fetch('https://mcode.invalid/v1/chat/completions', {})
+    } }),
+  })
+  assert.equal(adapter.retryPolicy?.maxRetries, 0)
+  assert.equal((await adapter.api.streamSimple(model, context, {})).status, 429)
+  assert.equal(seen.length, 1); assert.equal(seen[0].context, context); assert.equal(seen[0].row, row)
 })
 
 test('managed-llm 429 处理：单账号保留原始 429 响应体可读，三账号 A/B=429 时自动轮换至 C=200', async () => {

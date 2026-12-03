@@ -22,6 +22,7 @@ import { checkQueuedResponse } from './model-queue.js'
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { release as osRelease } from 'node:os'
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
@@ -38,7 +39,7 @@ import { isModelDisabled } from './model-selection.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
 import { settingsNamespaceFor } from './settings-compat.js'
 import { nextUtc8DayStartMs } from './model-queue.js'
-import { isRaccoonExpired, type RaccoonCredential } from './raccoon.js'
+import { isRaccoonExpired, raccoonOrgCode, type RaccoonCredential } from './raccoon.js'
 import {
   RACCOON,
   RACCOON_EFFORT_OFF,
@@ -220,8 +221,8 @@ export interface RaccoonAdapterOptions {
     modelId: string,
     tried: ReadonlySet<string>,
   ) => Promise<{ accountId: string; credential: RaccoonCredential } | undefined>
-  /** 拉取远端模型目录；失败时适配器回退兜底表。 */
-  fetchRemoteModels?: () => Promise<RaccoonRemoteModel[]>
+  /** complete 表示本次读取覆盖了整个模型面；统一模式的单侧结果仍可展示。 */
+  fetchRemoteModels?: () => Promise<{ models: RaccoonRemoteModel[]; complete: boolean }>
   catalogFile?: string
   catalogScope?: () => string
   /** 模型已并入另一组时，隐藏此模型分组并保留既有会话的调用路由。 */
@@ -259,6 +260,20 @@ export interface RaccoonAdapterOptions {
   product?: RaccoonProduct
   /** 注入的 fetch（测试用）。 */
   fetchImpl?: typeof fetch
+  /**
+   * 会话关联解析（`X-RACCOON-Turn-ID` / `X-RACCOON-Title` 的**唯一**来源）。
+   *
+   * 官方 box-agent 的 `_agent_headers` 发四个会话关联头、只发非空项；
+   * 宿主 `GenerateOptions` 只有 `sessionId` / `purpose` 两个字段，turn id
+   * 与对话标题必须由挂载层从宿主会话域（`sessions` / `sessionTitle` 服务）
+   * 现查出来注入这里 —— 适配器自身**无从得知**，也**绝不编造**。
+   * 未注入或返回 `undefined` 时两个头保持缺席（官方同样不发空项）。
+   *
+   * 同步契约：请求头发送路径是同步的，故解析必须同步现查，不许做 I/O。
+   */
+  correlation?: (
+    sessionId: string,
+  ) => { turnId?: string; title?: string } | undefined
 }
 
 /** Raccoon Work 模型适配器。 */
@@ -272,6 +287,7 @@ export class RaccoonAdapter extends LlmAdapter {
   /** 目录加载闸门：并发去重 + 失败/空结果冷却（见 `remote-catalog-gate.ts`）。 */
   private readonly catalogGate = new RemoteCatalogGate()
   private catalogSource: 'remote' | 'cached' | 'fallback' = 'fallback'
+  private catalogComplete = false
   private catalogScope: string | undefined
 
   constructor(private readonly options: RaccoonAdapterOptions) {
@@ -288,6 +304,7 @@ export class RaccoonAdapter extends LlmAdapter {
       this.catalogScope = scope
       this.remoteModels = readCatalogCache(this.catalogFileFor(scope), scope) as RaccoonRemoteModel[] | undefined
       this.catalogSource = this.remoteModels ? 'cached' : 'fallback'
+      this.catalogComplete = false
       this.catalogGate.reset()
     }
     return scope
@@ -315,21 +332,15 @@ export class RaccoonAdapter extends LlmAdapter {
     return { id, name: this.product.displayName }
   }
 
-  /** 完整模型目录：能力与展示名取当前目录，本地精选标记按 id 叠加。 */
-  /**
-   * 当前目录是否来自**远端真拉**（而不是离线兜底表）。
-   *
-   * 调用方：`model.list` 用它决定能否按目录剪掉历史遗留的模型黑名单条目 ——
-   * 只有远端目录才是「上游全量」的证据，兜底表只是精选子集。
-   */
   catalogStatus() {
     this.syncCatalogScope()
     return { source: this.catalogSource }
   }
 
+  /** model.list 只能据本轮完整的远端目录清理模型偏好，单侧结果不是下架证据。 */
   isRemoteCatalog(): boolean {
     this.syncCatalogScope()
-    return this.remoteModels !== undefined && this.catalogSource === 'remote'
+    return this.catalogSource === 'remote' && this.catalogComplete
   }
 
   listAllModels(): readonly { id: string; name: string; contextWindow?: number; maxTokens?: number; defaultMaxTokens?: number; efforts?: readonly string[]; defaultEffort?: string; supportsImage?: boolean; stale?: boolean; staleReason?: string; rateBadge?: ModelRateBadge }[] {
@@ -358,6 +369,16 @@ export class RaccoonAdapter extends LlmAdapter {
     })
   }
 
+  private async acceptCatalog(scope: string, fetchRemote: NonNullable<RaccoonAdapterOptions['fetchRemoteModels']>): Promise<boolean> {
+    const { models, complete } = await fetchRemote()
+    if (this.syncCatalogScope() !== scope || !models.length) return false
+    this.remoteModels = models
+    this.catalogSource = 'remote'
+    this.catalogComplete = complete
+    await saveCatalogCache(this.catalogFileFor(scope), models, scope).catch(() => {})
+    return true
+  }
+
   /**
    * 取远端模型目录；**失败时不把兜底表写进缓存**。
    *
@@ -372,14 +393,7 @@ export class RaccoonAdapter extends LlmAdapter {
     if (this.remoteModels !== undefined) return this.remoteModels
     const fetchRemote = this.options.fetchRemoteModels
     if (fetchRemote !== undefined) {
-      await this.catalogGate.run(async () => {
-        const fetched = await fetchRemote()
-        if (this.syncCatalogScope() !== scope || fetched.length === 0) return false
-        this.remoteModels = fetched
-        this.catalogSource = 'remote'
-        await saveCatalogCache(this.catalogFileFor(scope), fetched, scope).catch(() => {})
-        return true
-      })
+      await this.catalogGate.run(() => this.acceptCatalog(scope, fetchRemote))
       if (this.remoteModels !== undefined) return this.remoteModels
     }
     return this.product.fallbackModels.map(fallbackToRemote)
@@ -389,19 +403,15 @@ export class RaccoonAdapter extends LlmAdapter {
   async refreshRemoteModels() {
     const scope = this.syncCatalogScope()
     const fetchRemote = this.options.fetchRemoteModels
+    let updated = false
     if (fetchRemote && !this.options.isCatalogHidden?.() && await providerCatalogVisible(this.options.accountPool, this.product.id)) {
-      let updated = false
       await this.catalogGate.run(async () => {
-        const models = await fetchRemote()
-        if (this.syncCatalogScope() !== scope || !models.length) return false
-        this.remoteModels = models
-        this.catalogSource = 'remote'
-        updated = true
-        await saveCatalogCache(this.catalogFileFor(scope), models, scope).catch(() => {})
-        return true
+        updated = await this.acceptCatalog(scope, fetchRemote)
+        return updated
       }, { force: true })
-      if (!updated && this.syncCatalogScope() === scope && this.remoteModels) this.catalogSource = 'cached'
     }
+    // 未取到新目录（包括隐藏分组或无账号跳过）时，不用旧目录证明上游已下架模型。
+    if (!updated && this.syncCatalogScope() === scope && this.remoteModels) this.catalogSource = 'cached'
     return { count: this.remoteModels?.length ?? this.product.fallbackModels.length, source: this.catalogSource }
   }
 
@@ -599,16 +609,112 @@ export class RaccoonAdapter extends LlmAdapter {
       ...thinking !== undefined ? { extra_body: thinking } : {},
       // 托管档位走**顶层**字段（实测：放进 `extra_body` 回 400 invalid）。
       ...thinkingLevel === undefined ? {} : { raccoon_thinking_level: thinkingLevel },
+      // 官方 ACP 在流式请求里显式要 usage（`_request_body_params`：
+      // `params.update(stream=True, stream_options={'include_usage': True})`）。
+      // 缺它上游不回落 usage 帧，Token 账本会少一份上游权威读数
+      // （本地估算仍在，但那是估算）。`consumeOpenAiSse` 已能解析该帧。
+      stream_options: { include_usage: true },
     })
 
-    const headers = (): Record<string, string> => ({
-      Accept: 'text/event-stream',
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${credential?.access_token ?? ''}`,
-      'X-Org-Code': credential?.office_identity ?? '',
-      'X-Raccoon-Language': 'zh',
-      'X-Client-Platform': this.product.clientPlatform,
-    })
+    /**
+     * ACP 形态的推理请求头。
+     *
+     * 对齐 `box_agent/client_info.py` 的 `headers_for_url`：五个
+     * `x-client-*` 字段（**全小写**），且**不含** `x-client-device-id`
+     * —— 官方 ACP 那边 `buildBoxAgentClientInfo` 不填设备号
+     * （见 `RaccoonProduct.acpClient` 的注释）。
+     *
+     * ⚠️ 只在**推理**路径用这套；积分端点走 `raccoonHeaders()` 的两段式
+     * 形态（见 `raccoon-credits.ts`），两者取值不同、不可混用。
+     */
+    const acpHeaders = (): Record<string, string> => {
+      const { name, platform, version, channel } = this.product.acpClient
+      // 系统版本运行期现算：官方读 Electron 的 `getSystemVersion()`，
+      // 宿主侧对应 `os.release()`。取不到就**省略**（官方的
+      // `_clean_header_value` 同样把空值过滤掉），不编造。
+      const osVersion = resolveClientOsVersion(this.product.acpClient.osVersion)
+      return {
+        'x-client-name': name,
+        'x-client-platform': platform,
+        'x-client-version': version,
+        ...osVersion === undefined ? {} : { 'x-client-os-version': osVersion },
+        'x-client-channel': channel,
+      }
+    }
+
+    /**
+     * 会话关联头（`LLMClientBase._agent_headers`）。
+     *
+     * 官方发 `X-RACCOON-Session-ID` / `-Turn-ID` / `-Title` / `-Call-Kind`，
+     * 只发**非空**项。宿主能提供的是 `GenerateOptions.sessionId`（会话标识）
+     * 与 `purpose`（辅助调用分类）：
+     * - `sessionId` → `X-RACCOON-Session-ID`；
+     * - `purpose` → `X-RACCOON-Call-Kind`（官方该字段正是调用类别，
+     *   普通对话为空、辅助调用才有值 —— 与 `purpose` 语义一致）。
+     *
+     * `X-RACCOON-Turn-ID` / `X-RACCOON-Title` 则完全依赖挂载层注入的
+     * `correlation` 解析（见 `RaccoonAdapterOptions.correlation`）：宿主
+     * 会话域确实持有这两个值（`turn/start` 事件的 turn 号、`sessionTitle`
+     * 服务的标题快照），但 `GenerateOptions` 不携带它们。解析缺席或返回
+     * 空时值**保持缺席** —— 官方同样只发非空项，编造比不发更糟（服务端
+     * 会把它当真实标识）。
+     *
+     * ⚠️ 官方 `_agent_headers` 对**非 ASCII** 值按 UTF-8 字节写出
+     * （`cleaned.encode("utf-8")`），Node 侧对应 latin1 视图
+     * （`Buffer.from(s, 'utf8').toString('latin1')`）—— 两边在线上是
+     * 同一串字节；ASCII 值原样。
+     */
+    const agentHeaders = (): Record<string, string> => {
+      /**
+       * 与官方 `_agent_headers` 对齐：strip 后为空不发；非 ASCII 按 UTF-8 字节。
+       *
+       * ⚠️ **含控制字符（`\x00-\x1f` / `\x7f`）的值直接跳过**：`fetch` 对请求头
+       * 值里的控制字符会抛 `ERR_INVALID_CHAR`，让整次推理失败。关联头是辅助
+       * 信息，不值得让整轮推理失败 —— 宁可少一个头。
+       */
+      const put = (name: string, value: unknown): void => {
+        if (typeof value !== 'string') return
+        const cleaned = value.trim()
+        if (cleaned.length === 0) return
+        // eslint-disable-next-line no-control-regex -- 需显式识别控制字符
+        if (/[\x00-\x1f\x7f]/u.test(cleaned)) return
+        headers[name] = /^[\x20-\x7e]*$/u.test(cleaned)
+          ? cleaned
+          : Buffer.from(cleaned, 'utf8').toString('latin1')
+      }
+      const headers: Record<string, string> = {}
+      put('X-RACCOON-Session-ID', options.sessionId)
+      // ⚠️ 不是原样透传 `purpose`：官方 `acp/__init__.py` 的 `_run_llm_prompt`
+      // 把宿主 purpose 映射成固定词表（见 `raccoonCallKind`）：
+      // `title` → `title_generate`、`context_summary` → `context_summary`、
+      // 其余 → `utility`。DSH 的 purpose 是 `session-title` / `compaction` /
+      // `auto-review` / `timeline-report` 这套词，直接透传会让头值与官方不同。
+      put('X-RACCOON-Call-Kind', raccoonCallKind(options.purpose))
+      const correlation = typeof options.sessionId === 'string' && options.sessionId.length > 0
+        ? this.options.correlation?.(options.sessionId)
+        : undefined
+      put('X-RACCOON-Turn-ID', correlation?.turnId)
+      put('X-RACCOON-Title', correlation?.title)
+      return headers
+    }
+
+    const headers = (): Record<string, string> => {
+      // ⚠️ `X-Org-Code` 只在**非空**时才发（官方 `llm/base.py` 的
+      // `_agent_headers` 同规则，取值经 `auth.py` 的 `org_code` 归一）。
+      // 个人账号因此**不带**该头，而不是带 `personal` 或空串 ——
+      // 旧实现恒发 `office_identity ?? ''`，个人账号会发出字面量
+      // `personal`，与官方形态不符。
+      const orgCode = raccoonOrgCode(credential?.office_identity)
+      return {
+        Accept: 'text/event-stream',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${credential?.access_token ?? ''}`,
+        ...orgCode.length === 0 ? {} : { 'X-Org-Code': orgCode },
+        'X-Raccoon-Language': 'zh',
+        ...acpHeaders(),
+        ...agentHeaders(),
+      }
+    }
 
     /** 发送一次 chat 请求。 */
     const send = async (): Promise<Response> => {
@@ -729,10 +835,58 @@ export class RaccoonAdapter extends LlmAdapter {
   }
 }
 
+/**
+ * DSH 的 `GenerateOptions.purpose` → 官方 `X-RACCOON-Call-Kind` 词表。
+ *
+ * ## 官方依据（`box_agent/acp/__init__.py` 的 `_run_llm_prompt`，反汇编核对）
+ *
+ * 官方把宿主传入的 purpose 归到这四类，**不是原样透传**：
+ * - 含 `title` → `title_generate`
+ * - 含 `context_summary` → `context_summary`
+ * - 其余辅助调用 → `utility`
+ * - 正常对话回合另走 `turn_usage`（`purpose` 为空时不发头，本插件同理）
+ *
+ * DSH 的 purpose 词表是 `session-title` / `compaction` / `auto-review` /
+ * `timeline-report` 这一套（`dsh-session-title-llm`、`dsh-compaction-basic` 等），
+ * 直接透传会让头值与官方不同。故这里按官方词表映射：
+ * - `session-title` → `title_generate`
+ * - `compaction` → `context_summary`（DSH 的 compaction 就是上下文压缩，
+ *   与官方 `_summary_llm_for_session` 的用途一致）
+ * - 其余非空 purpose → `utility`
+ *
+ * @returns 要发的词表值；`undefined` 表示**不发**该头（普通对话回合）。
+ */
+export function raccoonCallKind(purpose: string | undefined): string | undefined {
+  if (typeof purpose !== 'string') return undefined
+  const normalized = purpose.trim().toLowerCase()
+  if (normalized.length === 0) return undefined
+  if (normalized.includes('title')) return 'title_generate'
+  if (normalized.includes('context_summary') || normalized.includes('compaction')) return 'context_summary'
+  return 'utility'
+}
+
 /** 首 token 超时（毫秒）；可用环境变量覆盖（与其余适配器同约定）。 */
 function resolveFirstTokenTimeoutMs(): number {
   const raw = Number(process.env.DSH_RACCOON_FIRST_TOKEN_TIMEOUT_MS)
   return Number.isFinite(raw) && raw > 0 ? raw : 120_000
+}
+
+/**
+ * `x-client-os-version` 的取值。
+ *
+ * 官方 ACP 读 Electron 的 `getSystemVersion()`（如 `10.0.22631`），宿主侧
+ * 对应的现算来源是 `os.release()`。产品配置里给了显式值时以它为准
+ * （测试与固定形态用），否则现算；现算失败一律 `undefined` ⇒
+ * 调用方**省略该头**（官方的 `_clean_header_value` 同样过滤空值），不编造。
+ */
+function resolveClientOsVersion(explicit: string | undefined): string | undefined {
+  if (typeof explicit === 'string' && explicit.trim().length > 0) return explicit.trim()
+  try {
+    const release = osRelease()
+    return typeof release === 'string' && release.trim().length > 0 ? release.trim() : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** chunk 间隔超时（毫秒）。 */

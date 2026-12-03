@@ -28,6 +28,7 @@ import {
   isRaccoonRefreshable,
   raccoonCredentialExpiresAtMs,
   raccoonDisplayName,
+  raccoonOrgCode,
   decodeJwtExpMs,
   type RaccoonCredential,
   type RaccoonModelMeta,
@@ -53,6 +54,11 @@ import {
   startRaccoonLoginFlow,
   type StartedRaccoonLoginFlow,
 } from './raccoon-login-page.js'
+import {
+  startRaccoonLoopbackLogin,
+  type RaccoonLoopbackLoginOptions,
+  type StartedRaccoonLoopbackLogin,
+} from './raccoon-loopback-login.js'
 import {
   syncAccountExpiry,
   type ExpiryAccessors,
@@ -356,6 +362,34 @@ export class RaccoonAuth extends Service {
   }
 
   /**
+   * 启动**回环授权码**登录（官方桌面端的第二条链路）。
+   *
+   * 与 {@link startLogin} 的关系：**并存的可选能力，不替代默认行为** ——
+   * `startLogin` 仍返回扫码/短信的本地页流程，现有调用方（RPC、测试）不受
+   * 任何影响；宿主在适合的场景（有浏览器可用、希望走官方授权码形态）可
+   * 显式选择本方法。
+   *
+   * 返回形状与 `startLogin` 一致（`{ loginUrl, result, close }`），故
+   * `channel-pack-rpc` 里「占位条目 → 后台 await result → persistLogin」
+   * 的既有编排可以原样复用，不需要任何分支。
+   *
+   * ⚠️ `loginUrl` 是**外部** xiaohuanxiong.com 授权页（不是本机地址）：
+   * 用户在浏览器完成授权后，服务端把授权码重定向回本机 `127.0.0.1` 回环，
+   * 严格校验与兑换语义见 `raccoon-loopback-login.ts`。
+   *
+   * @param flowOptions 回环流程选项（timeoutMs / openBrowser / signal）。
+   */
+  async startLoopbackLogin(
+    flowOptions: Omit<RaccoonLoopbackLoginOptions, 'product' | 'fetcher'> = {},
+  ): Promise<StartedRaccoonLoopbackLogin> {
+    return startRaccoonLoopbackLogin({
+      product: this.product,
+      ...this.options.fetcher === undefined ? {} : { fetcher: this.options.fetcher },
+      ...flowOptions,
+    })
+  }
+
+  /**
    * 把登录结果落盘成凭据。
    *
    * 与 `startLogin` 分开：流程编排（本地服务器 + 轮询 + 表单）在
@@ -628,7 +662,12 @@ export class RaccoonAuth extends Service {
           headers: {
             Accept: 'application/json',
             Authorization: `Bearer ${credential.access_token}`,
-            'X-Org-Code': credential.office_identity ?? '',
+            // 官方 `hostedModels.js` 的组织码是**条件发送**
+            // （`...(orgCode ? { 'X-Org-Code': orgCode } : {})`，orgCode 非空才带）。
+            // 个人账号经 `raccoonOrgCode` 归为空串 ⇒ 不带该头。
+            ...raccoonOrgCode(credential.office_identity).length === 0
+              ? {}
+              : { 'X-Org-Code': raccoonOrgCode(credential.office_identity) },
             'X-Raccoon-Language': 'zh',
           },
           signal: AbortSignal.timeout(20_000),

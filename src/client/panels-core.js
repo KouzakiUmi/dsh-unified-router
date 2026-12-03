@@ -24,7 +24,7 @@ function renderForm(form, ui, key, scope) {
   const save = (...args) => ui.invoke(...form.call, ...args)
   const formScope = scope || `channel:${ui.providerId}`
   return h(SETTINGS_FORMS[form.kind], {
-    key, account: form.account, value: form.value, hint: form.hint, guide: form.guide,
+    key, account: form.account, enabledLabel: form.enabledLabel, value: form.value, hint: form.hint, guide: form.guide,
     disabled: form.disabled === true || ui.loading || ui.isPending(formScope), save, onSave: save,
   })
 }
@@ -66,6 +66,7 @@ function renderLogin(login, ui) {
   return h('div', { className: 'eac-callout' },
     h('div', { className: 'eac-callout-copy' },
       h('p', { className: 'eac-callout-title' }, '账号授权'),
+      login.userCode ? h('p', { className: 'eac-muted', role: 'status' }, '在刚打开的官方页面输入：', h('code', null, login.userCode)) : null,
       login.url.startsWith('http://') ? h('p', { className: 'eac-muted' }, '本机浏览器') : null,
       login.canCheck ? h('p', { className: 'eac-callout-url' }, login.url) : null),
     h('div', { className: 'eac-callout-actions' },
@@ -155,13 +156,14 @@ function AccountsPanel(view, ui) {
     summary: summary.length ? summary : null,
     actions: [
       ...renderActions(view.actions, ui, `login:${ui.providerId}`),
-      // 所有渠道的账号页共用一个手动额度刷新入口：宿主等待采集完成后客户端立即重读快照。
-      button(ui.isPending(refreshScope) ? '正在刷新额度…' : '刷新额度', () => ui.act('refreshQuota'), ui.loading || ui.isPending(refreshScope), {
+      // 只有可主动查询额度的渠道显示刷新入口；账号的通用刷新保留在页头。
+      view.canRefreshQuota !== false && button(ui.isPending(refreshScope) ? '正在刷新额度…' : '刷新额度', () => ui.act('refreshQuota'), ui.loading || ui.isPending(refreshScope), {
         key: 'refreshBalances',
         'aria-label': `刷新${ui.providerId}的额度`,
       }),
     ],
     children: [
+      view.notice ? h('p', { className: 'eac-muted' }, view.notice) : null,
       renderLogin(view.login, ui),
       routeBar,
       quotaNotice,
@@ -196,12 +198,12 @@ function AccountsPanel(view, ui) {
           metric: row.metric ? Metric({ ...row.metric, label: row.name }) : undefined,
           tone: row.enabled === false ? 'off' : undefined,
           switchControl: row.toggle ? Switch({ checked: row.enabled, disabled: rowDisabled,
-            label: `参与自动选号 ${row.name}`, onChange: () => ui.act(...row.toggle) }) : undefined,
+            label: `${row.enabledLabel || '参与自动选号'} ${row.name}`, onChange: () => ui.act(...row.toggle) }) : undefined,
           moreLabel: manageable ? '管理' : undefined, expanded: ui.more[key] === true,
           onToggle: () => ui.act('toggleMore', key),
           detail: [
             ...(row.groups ?? []).map(renderQuotaGroup),
-            row.form ? h('div', { key: 'form' }, renderForm(row.form, ui, `${ui.providerId}:${row.id}`, accountScope)) : null,
+            row.form ? h('div', { key: 'form' }, renderForm({ ...row.form, enabledLabel: row.enabledLabel }, ui, `${ui.providerId}:${row.id}`, accountScope)) : null,
             row.actions?.length ? h('div', { className: 'eac-row-links', key: 'actions' }, ...renderActions(row.actions, ui, accountScope)) : null,
             sortable ? h('div', { className: 'eac-row-links', key: 'account-order', role: 'group', 'aria-label': '账号显示顺序' },
               button('上移', () => move(-1), rowDisabled || index === 0,
@@ -212,7 +214,7 @@ function AccountsPanel(view, ui) {
           ],
         })
       }) }) : EmptyState({ loading: !view.ready && !view.failed, failed: view.failed,
-        onRetry: () => ui.act('refreshSettings'), emptyText: '还没有账号。', loadingText: '正在读取账号…' }),
+        onRetry: () => ui.act('refreshSettings'), emptyText: view.emptyText || '还没有账号。', loadingText: '正在读取账号…' }),
     ],
   })
 }
@@ -220,6 +222,8 @@ function AccountsPanel(view, ui) {
 function renderModelEditor(model, ui, modelDisabled) {
   const { editor, key } = model
   const onSave = (...args) => ui.invoke(...editor.call, ...args)
+  if (editor.kind === 'context-only') return ContextWindowField({ ...editor.context, disabled: modelDisabled,
+    onChange: contextWindow => onSave({ contextWindow }) })
   const providerId = model.provider || ui.providerId
   if (editor.kind === 'tiers') return h(ModelParams, { key, model, providerId, value: editor.value, disabled: modelDisabled, onSave })
   const draft = ui.drafts[key]
@@ -390,7 +394,7 @@ function automationRowsFor(provider, state) {
     ].map(option => ({ ...option, call: ['setAutomationConfig', { provider: id, defaultMaxOutput: option.value || null }] })) })
   const add = (id, name, field, actions) => rows.push(channelAutomationRow(provider, config, { id, name, field, actions }))
   const run = (mode, label) => ({ label, call: ['runAutomationTask', id, mode], disabled: !eligible, scope: taskScope(id, mode) })
-  add('cot-loop-guard', '思考循环保护', 'cotLoopGuard')
+  if (channelSpec(id)?.capabilities?.models !== false) add('cot-loop-guard', '思考循环保护', 'cotLoopGuard')
   // 自动避开有问题路由：只有声明 `routeCheck` 的渠道（当前是 Loomy）有这行，
   // 否则会出现「能关但选号根本不看路由」的空开关。
   if (provider.caps?.routeCheck === true) add('avoid-restricted-routes', '自动避开有问题路由', 'avoidRestrictedRoutes')

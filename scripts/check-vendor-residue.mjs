@@ -7,13 +7,21 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { stripComments } from './strip-comments.mjs'
 
 const SRC_DIRS = ['vendor/channel-pack/src', 'lib', 'src']
 const FILE_MATCH = /\.(ts|js)$/
 // 故意保留的名字：
 // - `loomy`：退役渠道名单与清理脚本的字符串（不是代码引用）；
+// - `routeStatus` / `routeObservation` / `checkRoute` / `blockedRoute`：**能力位名与
+//   公开字段名**，不是函数引用。Loomy 移除 1.x 后，`loomy-route.js` 的同名导出与
+//   `spec.routeStatus` / `spec.checkRoute` / `spec.blockedRoute` 实现都已删除；但
+//   `managed-channel.js` 仍以 `spec.checkRoute` / `spec.blockedRoute` 形式**探测**
+//   渠道是否声明该能力，宿主与客户端也仍投影 `routeObservation` 字段——这些是面向
+//   未来的通用能力位（任一渠道都可声明），属正常引用，不是残留调用点；
 // - 其余 8 个是常见属性名/参数名，正则按词边界匹配时会命中 `.available` 这类属性访问。
-const ALLOWED = new Set(['loomy', 'available', 'describe', 'history', 'inject', 'memory', 'refreshing', 'slot', 'stats', 'zcode'])
+const ALLOWED = new Set(['loomy', 'available', 'describe', 'history', 'inject', 'memory', 'refreshing', 'slot', 'stats', 'zcode',
+  'routeStatus', 'routeObservation', 'checkRoute', 'blockedRoute'])
 
 const listFiles = () => {
   const out = []
@@ -43,12 +51,19 @@ function moduleLevelNames(text) {
   return names
 }
 
-const stripComments = text => text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ')
+// 检索引用前先抹掉**模块说明符**（`from '…'` / `import '…'` / `require('…')`）。
+// 否则路径里的普通单词会被当成标识符引用：真实事故是 `from './sse-frames.js'`
+// 让已删除的局部变量 `frames` 看起来仍被引用。
+const dropModuleSpecifiers = text => text
+  .replace(/\bfrom\s*(['"])[^'"\n]*\1/g, 'from ""')
+  .replace(/\bimport\s*(['"])[^'"\n]*\1/g, 'import ""')
+  .replace(/\bimport\s*\(\s*(['"])[^'"\n]*\1\s*\)/g, 'import("")')
+  .replace(/\brequire\s*\(\s*(['"])[^'"\n]*\1\s*\)/g, 'require("")')
 
 const files = listFiles()
 const current = new Map()
 for (const file of files) current.set(file, fs.readFileSync(file, 'utf8'))
-const currentStripped = new Map([...current].map(([file, text]) => [file, stripComments(text)]))
+const currentStripped = new Map([...current].map(([file, text]) => [file, dropModuleSpecifiers(stripComments(text))]))
 const allCurrentNames = new Set()
 for (const text of currentStripped.values()) for (const name of moduleLevelNames(text)) allCurrentNames.add(name)
 

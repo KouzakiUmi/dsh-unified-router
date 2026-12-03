@@ -482,7 +482,7 @@ function withReclassifiedStream(inner, wrapStream = source => source, modelEffor
 * @returns {{adapter: object, providerIds: string[]}} the adapter and the ids
 *   it owns.
 */
-function assemblePiAiAdapter({ providerId, displayName, apiKeyName, models, resolveCredential, get, requestImagePixelBudget, configuredMaxTokens = new Map(), api = openAICompletionsApi(), wrapStream, modelEfforts = new Map(), normalizeEffort, modelEffortLabels }) {
+function assemblePiAiAdapter({ providerId, displayName, apiKeyName, models, resolveCredential, get, requestImagePixelBudget, configuredMaxTokens = new Map(), api = openAICompletionsApi(), wrapStream, modelEfforts = new Map(), normalizeEffort, modelEffortLabels, retryPolicy }) {
 	assertProviderOwnership(models, providerId);
 	const supportedDefaults = new Map(models.flatMap(model => {
 		const effort = modelEfforts.get(model.id);
@@ -516,7 +516,7 @@ function assemblePiAiAdapter({ providerId, displayName, apiKeyName, models, reso
 		provider: providerId,
 		displayName,
 		streamIdleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
-		retryPolicy: resolveRetryPolicy(buildRetryPolicyConfig(), `${name}.${providerId}.retryPolicy`),
+		retryPolicy: resolveRetryPolicy(retryPolicy ?? buildRetryPolicyConfig(), `${name}.${providerId}.retryPolicy`),
 		configuredMaxTokens,
 		modelErrors: /* @__PURE__ */ new Map(),
 		...imageBudgets(requestImagePixelBudget),

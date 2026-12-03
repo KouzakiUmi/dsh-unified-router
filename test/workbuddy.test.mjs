@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -230,6 +231,10 @@ test('WorkBuddy 提供方默认关闭、重启保留开关，且独立保留账�
     assert.deepEqual(await call('workbuddy.setEnabled', { enabled: true }), { enabled: true })
     assert.deepEqual(JSON.parse(await readFile(config.stateFile, 'utf8')), { enabled: true })
     assert.deepEqual(router.listModels().map(model => model.id), ['glm-5.3-flash'])
+    // 模拟仅能力字段变化，须更新已注册的适配器而不是只更新设置页。
+    catalog['glm-5.3-flash'].capabilities = { toolcall: false }
+    await call('workbuddy.models')
+    assert.equal(router.listModels()[0].supportsToolCall, false)
     const request = await lastBuild.getFetch()
     assert.equal(await request(), 'u-1')
     await call('workbuddy.setModelEnabled', { modelId: 'step-5-preview', enabled: true })
@@ -249,6 +254,7 @@ test('WorkBuddy 提供方默认关闭、重启保留开关，且独立保留账�
     assert.equal(router.listModels().length, 1)
     assert.equal(router.listModels()[0].id, 'glm-5.3-flash')
     assert.equal(router.listModels()[0].effectiveEffort, 'medium')
+    assert.equal(router.listModels()[0].supportsToolCall, false, '重启后缓存也保留该账号的明确工具限制')
     const staleFetch = await lastBuild.getFetch()
     await call('workbuddy.setModelEnabled', { modelId: 'step-5-preview', enabled: true })
     await call('workbuddy.setModelEnabled', { modelId: 'glm-5.3-flash', enabled: false })
@@ -677,13 +683,14 @@ test('模型目录：指定账号优先，否则用第一个已登录账号，�
   try {
     await withFetch(call => {
       if (call.path.startsWith('/v3/config')) {
-        return env({ models: [{ id: `m-${call.uid}`, name: `模型 ${call.uid}`, credits: 'x0.00' }], agents: [{ name: 'cli', models: [`m-${call.uid}`] }] })
+        return env({ models: [{ id: `m-${call.uid}`, name: `模型 ${call.uid}`, credits: 'x0.00', supportsToolCall: false }], agents: [{ name: 'cli', models: [`m-${call.uid}`] }] })
       }
       return usageStub()(call)
     }, async () => {
       const live = await second.call('workbuddy.models', { provider: 'workbuddy' })
       assert.deepEqual(live.models.map(m => m.id), ['m-u-1'])
       assert.equal(live.models[0].free, true)
+      assert.equal(live.models[0].supportsToolCall, false, '公开模型字段的显式 false 必须穿过 vendor 和目录投影')
       const explicit = await second.call('workbuddy.models', { provider: 'workbuddy', accountId: SEED.a.id })
       assert.deepEqual(explicit.models.map(m => m.id), ['m-u-1'])
       assert.doesNotMatch(JSON.stringify(live), /ACCESS_A/)
@@ -951,39 +958,95 @@ test('账号设置：改名与参与选号开关一次写入，写后必须让 w
   }
 })
 
-// 模型负载探针（对齐 dsh-connect-workbuddy 的 `src/busy.ts`）：
-// 只读、不计费、失败静默；负载是「测量那一分钟」的事实，不落盘。
-test('WorkBuddy 负载：拉 `/v2/chat/busy` 并贴到目录行，失败不影响目录', async () => {
+test('WorkBuddy：目录明确不支持工具时，在适配器消费输入前拒绝；支持或未声明则保留工具历史', async t => {
+  const peers = new URL('./rate-badge-peers.mjs', import.meta.url).href
+  const external = new Set(['@earendil-works/pi-ai', '@earendil-works/pi-ai/api/openai-completions.lazy',
+    '@earendil-works/pi-ai/api/anthropic-messages.lazy', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-llm-pi-ai'])
+  const hooks = registerHooks({ resolve: (id, ctx, next) => external.has(id) ? { url: peers, shortCircuit: true } : next(id, ctx) })
+  let createWorkBuddyAdapter
+  try { ({ createWorkBuddyAdapter } = await import('../lib/workbuddy-llm.js')) } finally { hooks.deregister() }
+  const { PiAiAdapter } = await import(peers)
+  let started = 0, upstreamFailure
+  t.mock.method(PiAiAdapter.prototype, 'stream', async function* (options) {
+    started++
+    if (upstreamFailure) throw upstreamFailure
+    yield { options }
+  })
+  const provider = 'workbuddy', site = _internal.SITES.workbuddy
+  // 按公开契约构造四种声明，不以某个实测账号/型号的能力为前提。
+  const records = [true, false, undefined, 'false'].map((flag, i) => ({ id: `fixture-${i}`, name: 'Fixture', supportsToolCall: flag }))
+  const catalog = records.map(({ id, name, supportsToolCall }) => {
+    const { capabilities } = _internal.modelOf(site, { id: provider }, { id, name, supportsToolCall })
+    if (typeof supportsToolCall === 'boolean') assert.equal(capabilities.toolcall, supportsToolCall)
+    else assert.equal(Object.hasOwn(capabilities, 'toolcall'), false, '缺省或无效的字段不是工具能力证据')
+    return { id, name, enabled: true, supportsToolCall: capabilities.toolcall }
+  })
+  const { adapter } = createWorkBuddyAdapter({ catalog, providerId: provider, endpoint: 'https://example.invalid' })
+  const schema = { name: 'lookup', description: '查找', parameters: { type: 'object' } }
+  const messages = [{ role: 'user', content: [{ type: 'text', text: '继续' }] }]
+  const requests = [
+    { messages, tools: [schema] },
+    { messages: [{ role: 'assistant', content: [{ type: 'tool-call', id: 'one', name: 'lookup', arguments: '{}' }] }] },
+    { messages: [{ role: 'tool', content: [{ type: 'text', text: '结果' }], toolCallId: 'one' }] },
+    { messages: [{ role: 'developer', content: [{ type: 'tool-addition', toolName: 'lookup' }] }] },
+    { messages: [{ role: 'developer', content: [{ type: 'tool-removal', toolName: 'lookup' }] }] },
+    { messages, toolHistory: { tools: [schema], updates: [] } },
+    { messages, toolHistory: { tools: [], updates: [{ messageId: 'two', additions: [schema] }] } },
+    { messages, toolHistory: { tools: [], updates: [{ messageId: 'removed', additions: [] }] } },
+  ]
+  for (const model of catalog.map(r => r.id)) {
+    const prepared = await adapter.prepareCall(provider, model)
+    for (const route of [adapter, prepared]) {
+      for (const patch of [...requests, { messages, tools: [] }]) {
+        const options = { provider, model, ...patch }, previous = started
+        const result = Array.fromAsync(route.stream(options))
+        if (model === 'fixture-1' && requests.includes(patch)) {
+          await assert.rejects(result, error => error.code === 'UNSUPPORTED_CONTENT'
+            && error.failure?.code === error.code && error.failure.message === error.message)
+          assert.equal(started, previous, '不得尝试发送、删工具重试或改用其他模型')
+        } else {
+          assert.deepEqual((await result)[0].options, options)
+          assert.equal(started, previous + 1)
+        }
+      }
+    }
+  }
+  // 模型允许本次输入时，流中的宿主错误不能被重建，尤其不能丢掉图片卸载提示。
+  upstreamFailure = Object.assign(new Error('fixture'), { failure: { code: 'IMAGE_OFFLOAD_REQUIRED', offloadImages: 3 } })
+  for (const route of [adapter, await adapter.prepareCall(provider, 'fixture-1')]) {
+    await assert.rejects(Array.fromAsync(route.stream({ provider, model: 'fixture-1', messages })), error => error === upstreamFailure)
+  }
+})
+
+test('WorkBuddy 负载按本次目录和账号刷新，失败/漏报不沿用，恢复后重新显示', { timeout: 5000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'workbuddy-busy-'))
   const creds = credentialsFixture()
-  creds.values.set(WORKBUDDY_ACCOUNTS_REF, JSON.stringify([SEED.a]))
-  creds.values.set(SEED.a.credentialRef, JSON.stringify({ type: 'oauth', access: 'FIXTURE_A', uid: 'u-1' }))
+  seed(creds, [SEED.a, SEED.b].map(entry => ({ entry, auth: { type: 'oauth', access: 'fixture', uid: entry.uid } })))
   const provider = 'workbuddy'
   const catalog = {
     'glm-5.3-flash': { limit: { context: 128_000, output: 64_000 }, attachment: true, rate: 0.13 },
     'kimi-k3.1-pro': { limit: { context: 1_000_000, output: 32_000 }, attachment: true, rate: 0.5 },
   }
-  const busyCalls = []
-  let failBusy = false
+  const catalogB = { 'glm-5.3-flash': catalog['glm-5.3-flash'], 'fixture-b': { name: 'B' } }
+  const busyCalls = [], builds = []
+  const seenA = Promise.withResolvers(), releaseA = Promise.withResolvers()
+  let pauseA = false
+  let levels = [{ model: 'glm-5.3-flash', busy_level: 'congested' }, { model: 'kimi-k3.1-pro', busy_level: 'idle' }]
+  let catalogOffline = false
   const ctx = context(creds, { llm: { registerAdapter() { return () => {} } } })
   const deps = {
+    loadLlmAdapter: async () => ({ createWorkBuddyAdapter({ catalog }) { builds.push(catalog); return { adapter: {}, providerIds: [provider] } } }),
     plugin: {
-      provider: { models: async () => catalog },
+      provider: { models: async (_, { auth }) => { if (catalogOffline) throw Error('offline'); return auth.uid === SEED.a.uid ? catalog : catalogB } },
       auth: {
-        async usage() { return { windows: [] } },
         async loader(getAuth) {
-          await getAuth()
+          const { uid } = await getAuth()
           return { fetch: async (input, init) => {
-            const url = new URL(input instanceof Request ? input.url : String(input))
-            if (url.pathname === '/v2/chat/busy') {
-              busyCalls.push(JSON.parse(init.body).models)
-              if (failBusy) return new Response('nope', { status: 404 })
-              return new Response(JSON.stringify({ data: [
-                { model: 'glm-5.3-flash', busy_level: 'congested' },
-                { model: 'kimi-k3.1-pro', busy_level: 'idle' },
-              ] }), { status: 200 })
-            }
-            return new Response('{}', { status: 200 })
+            assert.equal(new URL(input).pathname, '/v2/chat/busy')
+            busyCalls.push([uid, JSON.parse(init.body).models])
+            const reply = levels ? Response.json({ data: levels }) : new Response(null, { status: 503 })
+            if (uid === SEED.a.uid && pauseA) { seenA.resolve(); await releaseA.promise }
+            return reply
           } }
         },
       },
@@ -991,27 +1054,41 @@ test('WorkBuddy 负载：拉 `/v2/chat/busy` 并贴到目录行，失败不影�
   }
   const config = { stateFile: join(dir, 'state.json'), modelSettingsFile: join(dir, 'preferences.json'), catalogFile: join(dir, 'catalog.json') }
   const manager = createWorkBuddyManager(ctx, config, deps)
+  const models = () => manager.call('workbuddy.models', { provider })
+  const ids = Object.keys(catalog), idsB = Object.keys(catalogB)
   try {
+    const [listed, same] = await Promise.all([models(), models()])
+    assert.deepEqual(listed, same)
+    assert.deepEqual(listed.models.map(r => r.busyLevel), ['congested', 'idle'])
+    assert.deepEqual(busyCalls, [['u-1', ids]], '同一次目录读只问一次')
     await manager.call('workbuddy.setEnabled', { provider, enabled: true })
-    const listed = await manager.call('workbuddy.models', { provider })
-    // 负载贴到了目录行上（枚举原样透出）。
-    const byId = Object.fromEntries(listed.models.map(row => [row.id, row]))
-    assert.equal(byId['glm-5.3-flash'].busyLevel, 'congested')
-    assert.equal(byId['kimi-k3.1-pro'].busyLevel, 'idle')
-    // 探针确实问了上游，且问的是目录里的 id。
-    assert.deepEqual(busyCalls, [['glm-5.3-flash', 'kimi-k3.1-pro']])
-    // 负载不落盘：目录缓存文件里没有 busyLevel。
-    const cache = JSON.parse(await readFile(join(dir, 'catalog.json'), 'utf8'))
-    assert.equal(JSON.stringify(cache).includes('busyLevel'), false, '负载是「这一分钟」的事实，不得落盘')
+    levels = [{ model: ids[0], busy_level: 'normal' }]
+    const partial = await models()
+    assert.deepEqual(partial.models.map(r => r.busyLevel), ['normal', undefined])
+    assert.equal(builds.length, 1, '繁忙变化只改设置页，不重注册适配器')
+    assert.ok(builds[0].every(r => !Object.hasOwn(r, 'busyLevel')))
 
-    // 探针失败（国际网关 404 的真实形态）：目录照常发布，只是没有负载。
-    // 目录本身来自 hook 的真拉，所以 source 仍是 remote —— 负载探针失败
-    // 不得把目录降级成兜底，更不得让目录变空。
-    failBusy = true
-    const again = await manager.call('workbuddy.models', { provider })
-    // 探针失败时保留上一轮内存里的负载（与 connect 同口径：负载是「最近一次测量」，
-    // 拿不到新读数不代表旧读数作废），但绝不落盘、绝不清空目录。
-    assert.equal(again.models.length, 2, '负载探针失败不得让目录变空')
-    assert.equal(again.source, 'remote', '负载探针失败不得影响目录来源')
-  } finally { manager.dispose(); await rm(dir, { recursive: true, force: true }) }
+    levels = [{ model: ids[0], busy_level: 'unavailable' }]
+    pauseA = true
+    const pendingA = models()
+    await seenA.promise
+    await manager.call('workbuddy.setAccountEnabled', { provider, accountId: SEED.a.id, enabled: false })
+    levels = null
+    const failed = await models() // 甲仍在读取负载，乙已能独立完成，并发布不同的目录。
+    releaseA.resolve()
+    const slowA = await pendingA
+    assert.deepEqual(slowA.models.map(r => r.id), ids, '较慢的甲不会取用后发布的乙目录')
+    assert.equal(slowA.models[0].busyLevel, 'unavailable')
+    assert.equal(slowA.models[0].enabled, true, '负载的 unavailable 不停用模型')
+    assert.deepEqual(failed.models.map(r => r.id), idsB)
+    assert.equal(failed.source, 'remote')
+    assert.ok(failed.models.every(r => !Object.hasOwn(r, 'busyLevel')), '不借用甲的或上次观测的负载')
+    levels = [{ model: idsB[1], busy_level: 'busy' }]
+    catalogOffline = true
+    const recovered = await models()
+    assert.equal(recovered.source, 'cached')
+    assert.deepEqual(recovered.models.map(r => r.busyLevel), [undefined, 'busy'])
+    assert.deepEqual(busyCalls, [['u-1', ids], ['u-1', ids], ['u-1', ids], ['u-2', idsB], ['u-2', idsB]], '按实际展示的目录取数，缓存不是兜底模型表')
+    assert.doesNotMatch(await readFile(config.catalogFile, 'utf8'), /busyLevel/)
+  } finally { releaseA.resolve(); manager.dispose(); await rm(dir, { recursive: true, force: true }) }
 })

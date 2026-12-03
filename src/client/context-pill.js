@@ -50,7 +50,7 @@ function moveContextFocus(event) {
   buttons[next].focus()
 }
 
-function ContextSegments({ capacity, override, reserve, disabled, busy, tiers: declared, exact, onChange }) {
+function ContextSegments({ capacity, override, reserve, disabled, busy, tiers: declared, exact, explicit = false, unavailable, onChange }) {
   const tiers = contextWindowTiers(capacity, declared, exact)
   const custom = isCustomContext(override, tiers)
   const limitNote = modelTokenValue(reserve) && tiers.some(tier => modelTokenValue(tier.tokens) && tier.tokens <= reserve)
@@ -59,25 +59,35 @@ function ContextSegments({ capacity, override, reserve, disabled, busy, tiers: d
     const selected = restore ? !modelTokenValue(override) || override === tokens : override === tokens
     const conflict = modelTokenValue(reserve) && modelTokenValue(tokens) && tokens <= reserve
     const description = restore ? (label === '默认' ? '默认上下文' : `默认上下文 ${label}`) : `上下文 ${label}`
-    const writable = !selected || restore && modelTokenValue(override)
+    const writable = !selected || !explicit && restore && modelTokenValue(override)
     return h('button', {
       key: label, type: 'button', className: 'eac-context-segment', 'aria-pressed': selected, 'data-tier': label,
       'aria-label': description, disabled: disabled || busy || conflict, 'aria-disabled': !writable || undefined,
       tabIndex: tiers.length === 1 && !writable ? -1 : undefined,
       title: conflict ? `输出预留 ${formatTokens(reserve)}，需要更大窗口`
         : tokens ? `${description} · ${tokens.toLocaleString('zh-CN')} tokens（输入与输出合计）` : description,
-      onClick: event => { if (!disabled && !busy && !conflict && writable) onChange(restore ? null : tokens, event) },
+      onClick: event => { if (!disabled && !busy && !conflict && writable) onChange(!explicit && restore ? null : tokens, event) },
     }, label)
   })
   return h('span', { className: 'eac-context-control' },
     h('span', { className: 'eac-context-caption' }, '上下文'),
-    custom ? h('span', { className: 'eac-context-note', title: `${override.toLocaleString('zh-CN')} tokens` }, `自定义 ${formatTokens(override)}`) : null,
+    custom ? h('span', { className: 'eac-context-note', title: `${override.toLocaleString('zh-CN')} tokens` }, unavailable ? '原档位不可用，请重选' : `自定义 ${formatTokens(override)}`) : null,
     h('span', { className: 'eac-context-tiers', role: 'group', 'aria-label': '上下文窗口',
       'aria-busy': busy || undefined, 'aria-description': limitNote, title: limitNote, onKeyDown: moveContextFocus }, ...segments))
 }
 
 function isCustomContext(override, tiers) {
   return modelTokenValue(override) && !tiers.some(tier => tier.tokens === override)
+}
+
+// 仅允许上游声明的精确档位；旧快照不能借通用档位或旧图片/思考/输出覆盖创建新能力。
+function declaredContextView(model) {
+  const capacity = model.defaultContextWindow ?? model.contextWindow
+  const exact = modelContextOptions(model.contextOptions, capacity)
+  if (!exact?.length) return null
+  const saved = model.params?.contextWindow
+  const unavailable = model.contextUnavailable === true && modelTokenValue(saved) && !exact.includes(saved)
+  return { capacity, exact, explicit: true, unavailable, override: unavailable || exact.includes(saved) ? saved : null }
 }
 
 function ContextWindowField(props) {
@@ -94,6 +104,7 @@ const CONTEXT_RPC = Object.freeze({
 })
 
 function pillKindFor(provider) {
+  if (channelSpec(provider)?.capabilities?.models === false) return null
   if (packAllowed(provider)) return 'pack'
   if (provider === PLAN_PROVIDER_ID) return 'plan'
   if (provider === WORKBUDDY_ID) return 'workbuddy'
@@ -115,6 +126,7 @@ async function readContextPill(call, kind, provider, modelId, signal) {
   if (!Array.isArray(rows)) throw new Error('模型目录待读取')
   const row = rows.find(entry => entry?.id === modelId)
   if (!row) return null
+  if (channelSpec(provider)?.capabilities?.modelParams === 'context-only') return declaredContextView(row)
   const options = (kind === 'pack' ? params.value?.params?.[modelId] : row.params) ?? {}
   const declared = kind === 'pack' ? row.contextWindow : row.defaultContextWindow ?? row.contextWindow
   const capacity = modelTokenValue(declared) ? declared : null
@@ -173,7 +185,7 @@ function ContextTierControl({ call, kind, provider, modelId, selecting, director
       }, signal)
       if (signal.aborted) return
       if (result?.ok !== true) throw new Error('模型参数保存失败')
-      setView({ ...view, override: tokens })
+      setView({ ...view, override: tokens, unavailable: false })
       setFeedback({ text: '上下文设置已保存' })
     } catch {
       if (!signal.aborted) setFeedback({ error: true, text: '保存失败 · 可重试' })

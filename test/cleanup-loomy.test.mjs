@@ -60,6 +60,19 @@ const run = (home, args = []) => execFileSync(process.execPath, [script, '--lega
   encoding: 'utf8',
 })
 
+test('本次停服不清理账号：未选历史目录模式就拒绝运行', () => {
+  const home = fixture()
+  try {
+    const stateFile = join(home, 'channel-pack', 'state.json')
+    const before = readFileSync(stateFile, 'utf8')
+    assert.throws(() => execFileSync(process.execPath, [script], {
+      env: { ...process.env, DSH_HOME: home }, stdio: 'pipe', encoding: 'utf8',
+    }), /已停用，现有数据保留/)
+    assert.equal(readFileSync(stateFile, 'utf8'), before)
+    assert.equal(existsSync(join(home, 'backups')), false)
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
 test('清理 Loomy 数据：只删 Loomy，其它渠道原样保留，备份先落盘', () => {
   const home = fixture()
   try {

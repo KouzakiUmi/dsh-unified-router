@@ -6,7 +6,7 @@ import { createQuotaCallAccounts } from '../lib/quota-call-account.js'
 import { publicResult } from '../lib/web-host.js'
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  .replace('return { name: \'dsh-unified-router\'', 'return { quotaPillData, quotaRoute, createQuotaSnapshotStore, displayCreditPackages, balancesFrom, workbuddyAccountFrom, name: \'dsh-unified-router\'')
+  .replace('return { name: \'dsh-unified-router\'', 'return { quotaPillData, quotaRoute, quotaWindow, astudio, createQuotaSnapshotStore, displayCreditPackages, balancesFrom, workbuddyAccountFrom, name: \'dsh-unified-router\'')
 let plugin
 const React = { createElement: (type, props, ...children) => ({ type, props, children }),
   useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useCallback: fn => fn,
@@ -60,12 +60,17 @@ test('额度药丸用当前 provider，区分 0、未知和实际额度资源', 
   assert.equal(pill.spec.name, 'conversation.input.right')
   const render = () => pill.view(pill.spec.inject('fixture-session'))
   assert.equal(render(), null)
-  current = { provider: 'doubaowork', model: '9' }
-  assert.equal(render(), null)
+  for (const provider of ['doubaowork', 'astudio']) {
+    current = { provider, model: 'old-model' }
+    assert.equal(render(), null, provider)
+  }
   current = { provider: 'sensenova-token-plan', model: 'm' }
   assert.equal(render().props.route.type, 'plan')
   current = { provider: 'codearts', model: 'm' }
   assert.equal(render().props.route.type, 'managed')
+  current = { provider: 'minimax-code', model: 'MiniMax-M4' }
+  assert.equal(render().props.route.type, 'managed')
+  assert.equal(render().props.model, current.model)
   current = { provider: 'unisound', model: 'm' }
   const next = render()
   assert.equal(next.props.route.type, 'api')
@@ -257,12 +262,11 @@ test('CodeArts 使用当前模型积分池，重置与到期字段不混用', ()
     { name: '活动赠送积分', balance: 1, limit: 100, expiresAt: when },
     { name: '会员积分', balance: 179, limit: 200, resetsAt: when },
   ] }]
-  // AStudio 已恢复：验证其 `noFraction` + `windowsAsCredits` 能力声明下积分包与到期时间渲染不混用。
-  const astudio = modelData('astudio', 'spark-x2.6', { value: { accounts } })
-  assert.equal(astudio.summary, '180 积分')
-  assert.equal(astudio.viewed.details[0].expires, when)
-  assert.equal(astudio.viewed.details[0].reset, '')
-  assert.equal(astudio.viewed.details[0].meter, false)
+  // 保留归档窗口的纯展示契约，不为测试装配 AStudio 药丸。
+  const legacy = plugin.quotaWindow(accounts[0].windows[0], plugin.astudio.caps)
+  assert.equal(legacy.expires, when)
+  assert.equal(legacy.reset, '')
+  assert.equal(legacy.meter, false)
   const code = { value: { accounts: [{ ...accounts[0], windows: [
     { name: '总积分包', balance: 49, limit: 50, resetsAt: when },
     { name: '赠送积分包', balance: 0, limit: 10 },
@@ -345,9 +349,12 @@ test('药丸渲染与设置页共用总积分与数字展示契约（去渠道�
     'automation/automation.status': { at: 1, stale: false, value: { config: {} } },
     'astudio/managed.snapshot': { at: 1, stale: false, value: { enabled: true, registered: true, accounts: astudioAccounts } },
     'astudio/managed.models': { at: 1, stale: false, value: { models: [{ id: 'm', name: 'M', enabled: true }] } },
+    'loomy/managed.snapshot': { at: 1, stale: false, value: { enabled: true, registered: true, accounts: [{ id: 'b', signedIn: true, balance: 9000 }] } },
     'provider.status': { at: 1, stale: false, value: { statuses: { raccoon: { closed: false, accounts: { total: 2, enabled: 2 }, models: { total: 1 } } } } },
   }
+  const calls = []
   const rpc = async (_p, _s, req) => {
+    calls.push(req)
     if (req.method === 'settings.snapshot' && req.payload?.resource) {
       return { ok: true, value: entries[`${req.payload.provider}/${req.payload.resource}`] ?? null }
     }
@@ -421,7 +428,13 @@ test('药丸渲染与设置页共用总积分与数字展示契约（去渠道�
     // 账号身份信息（订阅类型）在药丸里可见。
     assert.match(raccoonPopText, /Pro/)
 
-    // AStudio 段已移除：该渠道已停用（`card: false`），药丸不再渲染它。
+    for (const provider of ['astudio']) {
+      current = { provider, model: 'm' }; cursor = 0
+      const before = calls.length
+      assert.equal(pillEntry.view(pillEntry.spec.inject('s1')), null)
+      await tick()
+      assert.equal(calls.length, before, '即使宿主有完整旧数据也不发起额度读取')
+    }
 
     // 云知声 5 小时 + 周额度在药丸和进度条完整呈现（不漏周额度）
     entries['unisound/apikey.snapshot'] = {
@@ -528,19 +541,41 @@ test('多笔同名积分包聚合并统一 credits 单位为积分；多窗口 W
   assert.equal(wbPool.rows[0].details[2].value, '4,125.3 / 5,500 积分 · 75%')
 })
 
-test('Loomy 与千问办公优先显示真实积分，多账号汇总并取最旧更新时间', () => {
+test('千问办公优先显示真实积分，多账号汇总并取最旧更新时间', () => {
   const accounts = [
     { id: 'a', name: '甲', signedIn: true, balance: 120, unit: '积分', updatedAt: 100,
       windows: [{ name: '每日赠送', balance: 20, limit: 100, unit: '积分' }] },
     { id: 'b', name: '乙', signedIn: true, balance: 80, unit: '积分', updatedAt: 200, windows: [] },
   ]
-  for (const id of ['loomy', 'qwenwork']) {
-    const single = data(id, { value: { accounts: [accounts[0]] } })
-    assert.equal(single.summary, '120 积分')
-    const pool = data(id, { value: { accounts } })
-    assert.equal(pool.summary, '200 积分')
-    assert.equal(pool.showPool, true)
-    assert.equal(pool.at, 100)
+  const single = data('qwenwork', { value: { accounts: [accounts[0]] } })
+  assert.equal(single.summary, '120 积分')
+  const pool = data('qwenwork', { value: { accounts } })
+  assert.equal(pool.summary, '200 积分')
+  assert.equal(pool.showPool, true)
+  assert.equal(pool.at, 100)
+})
+
+test('不可查询额度的自管账号：空态有原因，真实的零值和窗口读数仍展示', () => {
+  const sample = values => data('minimax-code', { value: { accounts: [{ id: 'cn', name: '测试账号', signedIn: true, ...values }] } })
+  const missing = sample({ plan: '个人账号', balance: null, windows: [] })
+  assert.equal(missing.summary, '不提供额度查询')
+  assert.equal(missing.viewed.empty, '不提供额度查询')
+  const serving = quotaPillData('minimax-code', 'managed', { entries: [{ value: { accounts: [
+    { id: 'a', name: '默认账号', signedIn: true }, { id: 'b', name: '实际调用账号', signedIn: true },
+  ] } }] }, { accountId: 'b', live: true }, '', 'MiniMax-M4')
+  assert.equal(serving.serving.label, '实际调用账号')
+  assert.equal(serving.summary, '不提供额度查询', '知道谁在推理不等于知道该账号余额，更不能冒充免费')
+  const zero = sample({ balance: 0, unit: '积分' })
+  assert.equal(zero.summary, '0 积分')
+  assert.equal(zero.viewed.empty, '')
+  const window = sample({ windows: [{ name: '测试窗口', balance: 2, limit: 5 }] })
+  assert.equal(window.summary, '40%')
+  assert.equal(window.viewed.empty, '')
+  for (const [field, label] of [['balance', '0 次'], ['amount', '已用 0 次'], ['limit', '上限 0 次']]) {
+    const only = sample({ windows: [{ name: '测试窗口', unit: '次', [field]: 0 }] })
+    assert.equal(only.summary, label)
+    assert.equal(only.viewed.details[0].value, label)
+    assert.equal(only.viewed.empty, '')
   }
 })
 

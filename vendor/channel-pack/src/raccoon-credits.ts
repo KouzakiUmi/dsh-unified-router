@@ -28,10 +28,12 @@
 
 import {
   RACCOON_POINTS_PREFIX,
+  RACCOON_POINTS_V2_PREFIX,
   RACCOON_DESKTOP_PREFIX,
   RACCOON_OFFICE_PREFIX,
   RACCOON_REQUEST_TIMEOUT_MS,
   raccoonHeaders,
+  raccoonOrgCode,
   type RaccoonCredential,
 } from './raccoon.js'
 import { RACCOON, type RaccoonProduct } from './raccoon-product.js'
@@ -93,10 +95,19 @@ async function requestJson(
       platform: product.clientPlatform,
       version: product.clientVersion,
     })
-    // "personal" is the desktop identity marker, not a real organization.
-    // Points endpoints reject it as an org code; preserve genuine org scopes.
-    if (url.startsWith(product.apiBase + RACCOON_POINTS_PREFIX + '/')
-      && (!credential.office_identity || credential.office_identity === 'personal')) {
+    // 官方对个人账号的组织码是**空值且不发该头**（`auth.py` 的 `org_code` +
+    // `llm/base.py` 的「非空才发」；渲染层的 `e && "personal" !== e && (d = e)` 同结论）。
+    // 故这里统一：取值归一为空的端点一律**删掉**该头，而不是发空串或 `personal`。
+    //
+    // ⚠️ 覆盖范围是**全部**积分/桌面端端点，不只 `v1`：
+    // - `points/v1`（余额）、`points/v2`（账单）—— 旧实现只认 v1，
+    //   换成 v2 后个人账号会把 `X-Org-Code: personal` 漏发到账单端点；
+    // - `desktop/v1`（一次性登录奖励）—— 同样不该带个人身份。
+    // 推理与模型目录走自己的条件发送逻辑（`raccoon-adapter.ts` / `raccoon-auth.ts`）。
+    if ((url.startsWith(`${product.apiBase}${RACCOON_POINTS_PREFIX}/`)
+      || url.startsWith(`${product.apiBase}${RACCOON_POINTS_V2_PREFIX}/`)
+      || url.startsWith(`${product.apiBase}${RACCOON_DESKTOP_PREFIX}/`))
+      && raccoonOrgCode(credential.office_identity).length === 0) {
       delete headers['X-Org-Code']
     }
     const response = await fetcher(url, {
@@ -257,14 +268,38 @@ function isDailyGrantBill(item: Record<string, unknown>, today: string): boolean
     && ['每日积分发放', '每日签到奖励', '连续签到奖励'].includes(name))
 }
 
-/** 读账单明细；失败返回 `null`（调用方据此放弃金额判定，绝不编造）。 */
+/**
+ * 读账单明细；失败返回 `null`（调用方据此放弃金额判定，绝不编造）。
+ *
+ * ## 端点与分页（2026-12-04 对齐官方 1.2.7）
+ *
+ * 官方 `getBills` 用 **`GET /api/web/points/v2/bills`** + **cursor 分页**：
+ *
+ * ```js
+ * new URLSearchParams({ 'paging.limit': String(limit), type: 'all' })
+ * cursor && params.set('cursor', cursor)
+ * // 响应：items / next_cursor ?? cursor ?? paging.next_cursor ?? paging.cursor
+ * //       has_more ?? paging.has_more ?? !!cursor
+ * ```
+ *
+ * ⚠️ 旧实现用的是 `v1/bills?paging.limit=20&paging.offset=0`（offset 分页）。
+ * v2 不认 `paging.offset`，且多了 `type` 参数；两者不是同一接口。
+ * 这里只取**第一页**（签到判定只看当天新增，20 条足够），
+ * 因此不实现续页 —— 真需要续页时再按 `next_cursor` 补。
+ */
 async function readBills(
   product: RaccoonProduct,
   credential: RaccoonCredential,
   fetcher: typeof fetch,
+  limit = 20,
 ): Promise<Array<Record<string, unknown>> | null> {
+  const params = new URLSearchParams({
+    'paging.limit': String(limit),
+    // 官方取全部类型；签到判定在本地按 biz_type / event_name 过滤。
+    type: 'all',
+  })
   const envelope = await requestJson(
-    `${product.apiBase}${RACCOON_POINTS_PREFIX}/bills?paging.limit=20&paging.offset=0`,
+    `${product.apiBase}${RACCOON_POINTS_V2_PREFIX}/bills?${params.toString()}`,
     credential,
     product,
     { method: 'GET' },
@@ -283,10 +318,18 @@ async function readBills(
  *
  * ## 为什么是「请求一个只读端点」
  *
- * 上游**没有**签到端点。当日积分由服务端在收到**带桌面端头**的
- * `GET /api/web/office/v3/setting_info` 时发放（`biz_type: 'daily_grant'`）——
- * 这就是官方客户端「打开即加积分」的行为。故签到 = 发一次该 GET，再由
- * `/points/v1/bills` 的前后差值确认新增金额。
+ * 当日积分由服务端在收到**带桌面端头**的 `GET /api/web/office/v3/setting_info`
+ * 时发放（`biz_type: 'daily_grant'`）—— 这就是官方客户端「打开即加积分」的行为。
+ * 故签到 = 发一次该 GET，再由 `points/v2/bills` 的前后差值确认新增金额。
+ *
+ * ⚠️ **官方另有显式签到端点，但插件用不了**（2026-12-04 核验）：
+ * 1.2.7 走 `POST /points/v2/daily-claim/prepare` 拿 `claim_token` →
+ * **阿里云滑块验证**（SceneId `18ft7tr8`，popup 模式，需要浏览器 DOM 与
+ * 真实按钮点击）→ `POST /points/v2/daily-claim`，成功判据是
+ * `status === 'claimed'` + `granted_points` + `available_points` 三个字段齐全。
+ * 纯 HTTP 无法完成滑块，故**保持**下面这条 `setting_info` 触发链路；
+ * 官方 1.2.7 同时仍在调用 `fetchUserSettingInfo`，该触发方式在协议上有效。
+ * 证据见 `docs/AGENT-PROVIDER-PROTOCOL-AUDIT.md` 的小浣熊一节。
  *
  * ## 幂等性
  *
@@ -360,7 +403,7 @@ export async function checkInRaccoon(
 /**
  * 查询「桌面端登录奖励」是否已领（供 `onboarding.status` 用）。
  *
- * 判据：`GET /points/v1/bills` 里是否已有
+ * 判据：`GET /points/v2/bills` 里是否已有
  * `biz_type === 'reward_grant'` 且 `event_name === '桌面端登录奖励'` 的记录。
  *
  * ⚠️ **不能靠 `balance` 推断** —— 余额是多个来源（注册礼包/每日/充值）的
@@ -376,18 +419,14 @@ export async function fetchRaccoonOnboardingStatus(
   credential: RaccoonCredential,
   fetcher: typeof fetch = fetch,
 ): Promise<{ claimed: boolean; points: number }> {
-  const envelope = await requestJson(
-    `${product.apiBase}${RACCOON_POINTS_PREFIX}/bills?paging.limit=50&paging.offset=0`,
-    credential,
-    product,
-    { method: 'GET' },
-    fetcher,
-  )
-  if (!envelope.ok || envelope.data === undefined) {
+  // 与 `readBills` 同源（v2 + cursor 分页 + `type=all`）：登录奖励在
+  // 账单里可能不在最前 20 条，这里取 50 条。旧实现直连 `v1/bills?paging.offset=0`，
+  // 端点与分页方式都已过期。
+  const items = await readBills(product, credential, fetcher, 50)
+  if (items === null) {
     return { claimed: false, points: RACCOON_LOGIN_REWARD_POINTS }
   }
 
-  const items = Array.isArray(envelope.data.items) ? envelope.data.items : []
   let claimed = false
   let points = RACCOON_LOGIN_REWARD_POINTS
   for (const raw of items) {

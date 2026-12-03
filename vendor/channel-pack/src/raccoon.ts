@@ -30,8 +30,17 @@ export const RACCOON_API_BASE = 'https://xiaohuanxiong.com'
 export const RACCOON_AUTH_PREFIX = '/api/web/auth/v1'
 /** 推理与模型目录前缀。 */
 export const RACCOON_LLM_PREFIX = '/api/web/llm/v2'
-/** 积分端点前缀。 */
+/** 积分端点前缀（余额读 `v1/balance`）。 */
 export const RACCOON_POINTS_PREFIX = '/api/web/points/v1'
+
+/**
+ * 积分端点前缀（**账单**用 v2）。
+ *
+ * 官方 1.2.7 的账单走 `GET /api/web/points/v2/bills`，与余额的 `v1` 不同版；
+ * 两者不是同一个前缀，故单列常量（见 `raccoon-credits.ts` 的 `readBills`）。
+ */
+export const RACCOON_POINTS_V2_PREFIX = '/api/web/points/v2'
+
 /** 桌面端端点前缀（含一次性登录奖励）。 */
 export const RACCOON_DESKTOP_PREFIX = '/api/web/desktop/v1'
 
@@ -251,11 +260,48 @@ export function raccoonDisplayName(model: RaccoonModelMeta): string {
 }
 
 /**
+ * 归一化 `X-Org-Code` 的取值 —— 官方 `org_code` 属性的等价实现。
+ *
+ * ## 依据（box-agent `auth.py` 的 `org_code`，反汇编核对）
+ *
+ * ```python
+ * identity = self.office_identity
+ * if not identity: return ''
+ * if identity == 'personal': return ''
+ * if not identity.isascii(): return ''
+ * if any(ord(c) < 32 or ord(c) == 127 for c in identity): return ''
+ * return identity
+ * ```
+ *
+ * 即：**空值、`'personal'`、非 ASCII、含控制字符**一律归为空串，
+ * 而 `llm/base.py` 的 `_agent_headers` 只在**非空**时才发 `X-Org-Code`。
+ * 故个人账号在官方推理请求里**根本不带该头**（不是带一个空串值）。
+ *
+ * ⚠️ 旧实现让推理路径恒发 `'X-Org-Code': office_identity ?? ''`
+ * —— 个人账号会发出字面量 `personal`，无身份时会发出空串头，
+ * 两者都与官方形态不同。服务端虽容忍，但属实际指纹偏差。
+ *
+ * @returns 应发送的组织码；空串表示**不应发送该头**。
+ */
+export function raccoonOrgCode(officeIdentity: string | undefined): string {
+  const identity = typeof officeIdentity === 'string' ? officeIdentity : ''
+  if (identity.length === 0) return ''
+  if (identity === 'personal') return ''
+  if (!/^[\x20-\x7e]*$/u.test(identity)) return ''
+  return identity
+}
+
+/**
  * 业务端点请求头。
  *
  * 依据客户端 `createHeaders()`。`X-Client-Platform` 对
  * `desktop/v1/login/points/grant` **必需**（取值必须是
  * `desktop-windows` / `desktop-macos` / `desktop-linux`）。
+ *
+ * ⚠️ `X-Org-Code` 的取值经 {@link raccoonOrgCode} 归一：官方 `org_code`
+ * 对个人账号返回空串，而客户端在这一层**总是发送该头**（空值即空串）。
+ * 需要「个人账号完全不带该头」的端点（推理、登录奖励、签到触发）由调用方
+ * 自行按 `raccoonOrgCode(...)` 是否为空决定，见 `raccoon-credits.ts`。
  */
 export function raccoonHeaders(
   credential: RaccoonCredential,
@@ -266,7 +312,7 @@ export function raccoonHeaders(
     'Content-Type': 'application/json',
     Authorization: `Bearer ${credential.access_token}`,
     // 个人账号为空串；客户端总是发送该头
-    'X-Org-Code': credential.office_identity ?? '',
+    'X-Org-Code': raccoonOrgCode(credential.office_identity),
     'X-Raccoon-Language': 'zh',
   }
   if (opts.platform !== undefined && opts.platform.length > 0) {

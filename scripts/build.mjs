@@ -30,8 +30,6 @@ if (!resolved) throw new Error(`找不到 esbuild，已尝试：${toolsCandidate
 const { build } = require(require.resolve('esbuild', { paths: [resolved] }))
 await build({ entryPoints: [path.join(root, 'src/backend.ts')], outfile: path.join(root, 'lib/backend.js'), bundle: true, format: 'esm', platform: 'node', target: 'node22', external: ['@deepseek-ai/*', 'node:*'], nodePaths: ['/opt/dsh/node_modules'], legalComments: 'inline', banner: { js: "// Generated from src/backend.ts and vendored channel sources. See NOTICE.md for origins and terms.\nimport { createRequire as __unifiedRouterRequire } from 'node:module'; const require = __unifiedRouterRequire(import.meta.url);" } })
 fs.copyFileSync(path.join(root, 'vendor/channel-pack/qoder-auth-wasm.wasm'), path.join(root, 'lib/qoder-auth-wasm.wasm'))
-// Loomy 登录桥：微信扫码（本地服务器页面）+ 短信验证码，从 vendor 历史实现打包。
-await build({ entryPoints: [path.join(root, 'vendor/channel-pack/src/loomy-login-entry.ts')], outfile: path.join(root, 'lib/managed-providers/loomy-login.js'), bundle: true, format: 'esm', platform: 'node', target: 'node22', external: ['node:http', 'node:crypto', 'node:path'], legalComments: 'inline' })
 
 // ===== 客户端：src/client/*.js 顺序拼接为单文件 lib/client.js =====
 //
@@ -73,7 +71,8 @@ const clientModules = [
   'providers/astudio.js',    // AStudio（科大讯飞 Astron Studio）
   'providers/codearts.js',   // CodeArts（华为云码道）
   'providers/loomy.js',
-  'providers/qwenwork.js',       // 千问办公（QwenWork）
+  'providers/qwenwork.js',   // 千问办公（QwenWork）
+  'providers/minimax-code.js', // 国内 MiniMax Code 账号积分
   'providers/index.js',      // 渠道注册表（顺序即卡片顺序）
   'context-pill.js',         // 会话输入栏上下文窗口药丸（conversation.input.right）
   'store/quota.js',           // 输入栏额度快照订阅与投影

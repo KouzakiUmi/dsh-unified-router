@@ -2,6 +2,20 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前 0.4.0–0.9.x 的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 未发布
+
+- **Loomy 只保留官方 2.0 链路（旧版 1.x 功能整体移除）**：登录只走官网页（`loomy.xunfei.cn/login`）收割 `loomy_web_session` Cookie，经 `POST /api/workspace/auth/model-session` 换短期模型会话并自动续期；Core 请求带 `X-Loomy-Client: loomy-desktop/2.0.0`，执行类 POST 另带 `X-Loomy-Kernel: pi/1.4.0`、`traceparent` 与 `ChatId`/`MsgId`/`TurnId`；目录改读 `GET /desktop/models`，按 `protocol` 分流 OpenAI `/chat/completions` 与 Anthropic `/messages`。移除 1.x 会话/出站形态、微信扫码兜底、旧登录桥与路由检测（含 vendor `loomy-*` 源码与构建步骤）。设备取证头不伪造、账号级降级不保证解除。见[自管渠道契约](MANAGED-CHANNELS.md#4-loomy只保留官方-20-链路)。
+- **修复 Loomy 登录后读不到额度**：官网 summary 的真实字段是 `permanent` / `daily` / `dailyCheckIn`（官方 `points-service.js` 同形），旧实现按 Core 流水字段（`availableBalance` / `dailyRemainingPoints`）读取导致全部落空。现在两种形状都认，实测 2.0 账号返回 43,712 积分（每日 4,975 + 永久 38,737）。
+- **修复 `check:residue` 的两处误报**（工具缺陷，不是代码缺陷）：① 注释剥离用 `replace(/\/\*[\s\S]*?\*\//g)`，源码里只要出现字符串内的 `/*` 就会从假起点吞到下一个 `*/`，把中间的真实声明一并抹掉 —— `qwenwork.js` 因此让 `let openLoginBrowser` 被误报成「已删除却仍被引用」；现在改用状态机剥离（`scripts/strip-comments.mjs`），跳过字符串、模板串与正则字面量。② 模块说明符参与标识符匹配，`from './sse-frames.js'` 让已删除的 `frames` 看起来仍被引用；现在检索前先抹掉 `from '…'` / `import '…'`。回归 `test/strip-comments.test.mjs` + `test/vendor-residue.test.mjs`。
+- **AStudio 停止支持**：已确认封号情况严重。卡片隐藏，停止登录、推理、后台采集与自动化；保留实现以及原有账号、凭据和渠道设置，不做退役清理。
+- **Loomy 每日积分改为主动领取**：2.0 不再自动发每日积分。插件接入官方 `POST /points/daily-check-in`（body `{businessDate}`，UTC+8 换日），只认回执 `dailyCheckIn.status === 'claimed'` 且业务日为当天；`checkinStatus` 只读官网 summary 的同一份状态，没有官网会话就如实返回「未核实」。渠道声明 `checkinBalanceEvidence: false`（余额增长不算证据），需要 GT4 安全验证时明确提示到官网领取而不是假装成功。账号行出现「签到」按钮，`autoCheckin` 默认开启。
+- **MiniMax Code（国内版）模型提供方**：DSH 可选 M3.1-Flash（512,000 / 1,000,000 上下文）及 M4（400,000 / 1,000,000）；1M 是用量较高的运行档位。推理默认关闭，原有签到账号不会自动启用。手动、自动签到仍经官方 `mcode` 和宿主交互终端，不查余额。两个型号中只有 M3.1-Flash 可用签到赠分；[套餐窗口另见对照表](MANAGED-CHANNELS.md#6-minimax-code国内版)。
+- **国内客户端版本核验**：新增 `npm run check:client-releases`，按六家厂商的七个公开发行组件对比；不安装、不修改请求版本。桌面、原生 CLI、灰度与历史协议各自取证，见[发行版本对照](AGENT-PROVIDER-PROTOCOL-AUDIT.md#国内客户端发行与接入版本)。
+- **模型开关不会因部分目录被清除**：小浣熊在统一模式只取到一侧目录、隐藏订阅分组或没有该侧账号时保留原有偏好。Qoder CN 兼容新版 CLI 仅列名称的目录，只展示可确认的调用 ID，遇未识别格式不覆盖上次完整目录。
+- **TRAE**：旧 SOLO 路由报 `4001` 时提示核对当前账号可用的模型，不再推断一定要绑定外部供应商；没有切换计费或改用融合版桌面身份。
+- **千问办公**：先确认当前账号是个人账号再读取个人钱包。企业、商务或未知身份不再误发这次查询；钱包单独拒绝访问时，保留刚核实的登录态和总余额。
+- **WorkBuddy**：模型目录明确表示不支持工具时，带工具的请求或历史在本地停止，不静默删工具、换模型或发起出站请求。设置页负载按本次账号和目录读取，不沿用上次或其他账号的繁忙度，也不因此阻止选择模型。
+
 ## 0.8.42（2026-12-03）
 
 - **CodeArts 原生适配**：修复完整末帧比已输出增量多几个字时，DSH 漏掉结尾的问题。重复快照不重放，意外断流不计为成功；未新增推理网关。
@@ -264,19 +278,19 @@
 
 ## 0.7.0（2026-11-25）
 
-- **移除 Loomy 渠道**。上游把全部账号标记为受限，请求一律被静默降级到 `spark-x2.6-low`（响应体仍谎报模型名，只有积分账本能看出），1:1 复制官方客户端请求同样被降级。本次删除：vendor 的 12 个 `loomy-*` 实现文件、后端挂载模块、`lib/loomy-route.js`（上游路由检测整条能力，含 4 个 RPC）、客户端卡片模块与 Loomy 专属 UI（路由概览 callout、永久积分锁定开关、完成新手任务按钮）、`automation.json` 的 `loomyPlainBody` 字段、短信登录 RPC（`login.sendSms`/`login.submitSms`）。用户磁盘上的 Loomy 账号、路由状态与目录缓存已一并清理（清理前备份在 `<dsh home>/backups/loomy-removal-*`）。清理可用 `node scripts/cleanup-loomy.mjs` 重复执行（幂等、先备份）；**须在插件重新加载之后运行** —— 旧版插件进程仍在内存里持有这些数据，清理后它会写回。
+- **旧版移除 Loomy 渠道**：当时的账号被降级到 `spark-x2.6-low`，该版移除了 vendor 实现、后端挂载、路由检测、卡片、专属 UI 和短信登录 RPC，并备份、清理了旧账号和路由数据。此条只记录 0.7.0 的退役处理；[当前停用](../README.md#支持清单)保留实现与本地数据，不执行清理。
 - **写后失效改成规则表**：`lib/channel-specs.js` 新增 `INVALIDATE_RULES`（渠道开关 / 模型参数 / 目录 / 账号变更 / 登录成功 / 领取签到五类），`updateSettingsSnapshots()` 不再按 `method.startsWith` 写分支，只保留乐观补丁。配套回归断言「每个写方法都有失效归属」，挡住「写了但界面不刷新」这类静默缺口。
 - **账号池渠道按注册表装配**：新增 `src/backend/providers/pack-registry.ts`，从规格表派生挂载表；`packSlot` 字段与 `lib/pack-slots.js` 让 vendor 形参名可校验。四种不一致（缺实现 / 缺形参位 / 形参位重复 / 多登记实现）改为**加载期抛错**，`mountBackend` 不再手写渠道名与 slots 字面量。
 - **静态核验脚本 `npm run check:residue`**：把 git HEAD 与当前源码的模块级声明做差，找出「已删除、当前无定义、仍被引用」的标识符。它抓出并修掉了三处真实残留：`usageBadge` 装配块被我误删（`usage.badge` 端点会 ReferenceError）、`account-probe.ts` 的 `ProbeCredential` 联合仍列着 4 个已删凭据类型（类型无效但能构建）、`queue-rotation.ts` 里调用已删 `pickSlot` 的身份槽死分支（同样是运行时 ReferenceError）。顺带清掉两处不会报错的死引用：`BADGE_PLAN_SELECTORS` 的 `zcode` 条目、`queue-rotation` 的 `zcode_jwt` 令牌字段分支。
 - **vendor 整体裁剪**（用户决策「全部重写，不管上游」，推翻上一版的「不裁剪」）：删除 `lobsterai` / `cline` / `zcode` / `minimax` / `gemini` / `opencode` 六个国际渠道的实现与全部接线（含 `account-probe` 探测分支、`cline.quota` / `cline.requestLog` 两个端点、captcha 载体与供给槽、opencode 身份槽）。vendor 源文件 137 → 59，`lib/backend.js` **2.08 MB → 0.65 MB（−69%）**，vendor 位置形参 9 → 4，凭据前缀表 12 → 5。裁剪口径是 esbuild `metafile` 的可达性判定，不是手推 import 图。
-- （已作废）不裁剪 vendor 的 6 个未注册国际渠道：用 esbuild `metafile` 量出它们在 2.17 MB 的 `lib/backend.js` 里共占 ≈310 KB（14.3%）。它们在两种部署里都是死代码，但移除要改 vendored 签名与数百行分支、与上游彻底分叉。14% 包体换真实回归风险不划算，故保留，理由与重估条件见 [渠道接入架构 §5](docs/CHANNEL-ARCHITECTURE.md)。
+- （已作废）不裁剪 vendor 的 6 个未注册国际渠道：用 esbuild `metafile` 量出它们在 2.17 MB 的 `lib/backend.js` 里共占 ≈310 KB（14.3%）。它们在两种部署里都是死代码，但移除要改 vendored 签名与数百行分支、与上游彻底分叉。14% 包体换真实回归风险不划算，故保留，理由与重估条件见 [渠道接入架构 §5](CHANNEL-ARCHITECTURE.md)。
 - **客户端方法集不再手写**：`src/client/core.js` 的六张方法表改为由 `lib/channel-specs.js` 的 `clientMethodSets()` 派生（`channel-specs` 因此也拼进客户端产物）。客户端白名单按 `HOST_INTERNAL_METHODS` 收窄一档：`credits.status` / `onboarding.status` 是签到与奖励的只读核实端点，`raccoon.checkin` 是宿主每日签到调度专用 —— 三者都没有界面入口。新增 `test/channel-method-parity.test.mjs` 锁死「客户端声明的每个方法宿主都接受」「宿主只比客户端多这张内部表」「各分类集合与规格表逐项一致」「专属方法唯一归属」「退役渠道不得同时在规格表里」。
 - **契约层硬化**：修掉 `modelWire` 的一个 wire 违规 —— 倍率形状像但文案不合法时，旧写法 `...(source.rate ? { rate: wireRate(source.rate) } : {})` 会产出 `{ rate: undefined }`（字段在、值为 undefined，正是 typert 会让整条作废的情形）。改为先算成值再决定是否展开。另外把此前只写不用的 `wireJson()` 真正接到 `publicResult()` 出口做深度净化兜底，并清掉 `CARD_SPECS` / `ACCOUNT_POOL_SPECS` 两个死导出。回归 `test/channel-contract.test.mjs`。
 - **客户端首屏只读宿主持久化快照**：`provider.status` / `account.list` / `model.list` / `model.params` / `credits.balances` 与快照型渠道的方法一律带 `snapshot: true` 读宿主落盘的那份，**不再为打开设置页打上游**。宿主尚未采集（`at === null`，全新安装 / 刚加渠道）时才回落实时读取，并按渠道去重地请宿主补采一次（同渠道的账号 / 目录 / 参数各问一遍只补采一次；`provider.status` 不单独补采）。读取水位改记**数据新鲜度**（快照的 `at`）而非读取时刻 —— 记成 now 会把宿主下一轮采集判成陈旧而丢掉，界面白白停滞一轮。回归 `test/web-client.test.mjs` 的两条快照用例。
 - **账号行/模型行的 wire 形状收敛为单一实现**（`lib/channel-contract.js`）：`accountWire/accountView/modelWire/modelView` 被宿主 `publicResult` 与客户端 `core.js` 共用，删除客户端重复的 `modelRateFrom`。wire 层缺席不写属性、view 层补 UI 缺省值；倍率徽标认 `rate`/`rateBadge` 两种来源。
 - **退役渠道的磁盘清扫**（`lib/retired-channels.js` + `channel-specs.js` 的 `RETIRED_CHANNEL_IDS`）：独立模式启动时走 `AccountPool` 的公开 API 清掉退役渠道的账号与模型黑名单，并删除它自己的目录缓存与账本目录；幂等、绝不抛错、绝不阻塞启动。**共用模式不做**（那时 `channel-pack` 状态归原插件，删它的账号等于破坏别人的数据）。此前「删渠道」只删了代码，孤儿账号会永久躺在 `state.json` 里。回归 `test/retired-channels.test.mjs`。
 - **手动清扫脚本** `scripts/cleanup-loomy.mjs`（幂等、先备份、支持 `--dry-run`）：清账号 / 快照资源 / 路由状态 / 目录缓存 / 账本目录，并提示凭据文件里残留的 `LOOMY_ACCOUNT_*` 引用（**不擅自改凭据**）。仅在 `DSH_HOME` 未被覆盖时才动 `~/.config/magpie` 的历史文件，避免演练误删真实数据。回归 `test/cleanup-loomy.test.mjs`。
-- **渠道清单收敛为单一事实源**（`lib/channel-specs.js`，纯数据，宿主与客户端共用）：`lib/rpc.js` 的 `PROVIDERS`、各方法集、`ALL_PROVIDER_IDS` 全部由它派生；RPC 门禁改为按「方法类别 + 规格声明的专属方法」判定，删除按渠道写死的 if 链。新增/移除渠道不再需要改中心分派文件。架构与分期见 [渠道接入架构](docs/CHANNEL-ARCHITECTURE.md)。
+- **渠道清单收敛为单一事实源**（`lib/channel-specs.js`，纯数据，宿主与客户端共用）：`lib/rpc.js` 的 `PROVIDERS`、各方法集、`ALL_PROVIDER_IDS` 全部由它派生；RPC 门禁改为按「方法类别 + 规格声明的专属方法」判定，删除按渠道写死的 if 链。新增/移除渠道不再需要改中心分派文件。架构与分期见 [渠道接入架构](CHANNEL-ARCHITECTURE.md)。
 - **vendor 位置形参收敛**：新增 `src/backend/pack-bridge.ts`，`registerChannelPackRpc` 的 12 个位置形参只在这一处出现（具名 `slots` 对象 → 按 `VENDOR_SLOT_ORDER` 展开）。Loomy 移除时 vendor 签名同步删掉它的形参位，桥接表随之从 10 位降为 9 位；实测一次「桥接表多传一位」会让 `nativeOnly` 丢失并错误装配 HTTP RPC，回归因此加在 `test/backend.test.mjs` 的装配用例里。
 - **删除永久积分锁定机制**（唯一支持者 Loomy 已移除）：vendor 的 `permanent-lock-store.ts`、`AccountPool.permanentLocked/setPermanentLocked`、`state.json` 的 `loomyPermanentLocked` 镜像字段、备份载荷的 `permanentLocks` 字段与 `credits.permanentLock` RPC 一并删除。
 - **删除 vendor 未使用的上游装配入口** `vendor/channel-pack/src/index.ts`（它装配本插件不接的国际渠道，从未进入构建）。
@@ -438,4 +452,3 @@
 
 - **插件改名为 `dsh-unified-router`**：包名、插件 id、RPC 服务名与命名空间统一为 `unified-router`，路由为 `/api/unified-router`，凭据引用统一为 `UNIFIED_ROUTER_*`。
 - **旧名读取回退**：改名前的引用名与状态目录保留回退读取，新值只写入新名字；旧名称下只允许「清除」类写动作，状态目录搬迁失败时本次运行继续读写旧目录并在下次启动重试。
-

@@ -1,59 +1,74 @@
-# Qoder CN：官方 CLI 取目录可行性与集成方案
+# Qoder 中国版：独立 CLI 模型目录
+
+设置页优先读取已连接账号的结构化目录；未能读取时，才调用本机官方独立 CLI 的 `--list-models`。这个命令查询的是 **CLI 当前登录账号**，不代表账号池中每个账号。打开模型页时可能补拉一次，手动「刷新目录」也走这条链。安装 CLI 不是使用结构化目录或已有缓存的前提。
+
+## 命令与安装位置
+
+[官方模型文档](https://docs.qoder.cn/cli/models) 和[命令参考](https://docs.qoder.cn/cli/cli-reference)把无界面查询写作 `qodercn --list-models`。在已核实的 Windows 原生安装中，`qodercn` 是调度脚本，真正的可执行文件叫 `qoderclicn.exe`；在终端可直接检查：
+
+```powershell
+Get-Command qoderclicn.exe -CommandType Application
+qoderclicn.exe --version
+qoderclicn.exe --list-models
+```
+
+插件优先找当前系统用户的 `~/.qoder-cn/bin/qoderclicn/`，再找 PATH 中明确的绝对目录。Windows 使用原生 `qoderclicn.exe`，Linux/macOS 识别原生 `qoderclicn` 或 `qodercn`；官方 Windows、[Unix 安装脚本](https://static.qoder.com.cn/qoder-cli-cn/install.sh)的发行文件名均为 `qoderclicn`（Windows 有 `.exe` 后缀）。插件不调用 shell、npm 脚本、Windows 调度脚本或 IDE 内部 worker。PATH 须来自可信安装；仅凭文件名和原生文件格式不能认证发布者。
+
+没有独立安装时，先看是否已有可用的完整缓存。需要安装或升级请见[官方安装与升级](https://docs.qoder.cn/cli/installation)；只有 CLI 明确提示未登录时，才需用户自行在终端运行 `qoderclicn login`。插件不安装、不更新、不代登录、不读取账户凭据文件。
+
+## Windows 原生版实测（2026-12-04，UTC+8）
+
+- [国内官方发布清单](https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json)当时的 `latest` 为 **1.1.105**，发布日期为 2026-12-03（UTC）。Windows amd64 标准包是 [Bun 原生发行包](https://static.qoder.com.cn/qoder-cli-cn/releases/1.1.105/qoderclicn-windows-x64.zip)，不是同架构的 Node SEA `legacy` 变体。
+- 标准 ZIP 的 SHA-256：`4b12c0e9d53b666c3b7431fc37745aa8a6a2da7919178724f2049b72128421c2`，与发布清单相同。包内 `qoderclicn.exe` 的 SHA-256 为 `2237abdd3d80d3071c5a31f25b944f356bb6773ebba5af68c2d8ce0c85e609d6`，Windows Authenticode 显示 `Valid`，签署者为 `BRIGHT ZENITH PRIVATE LIMITED`。
+- 独立目录中的二进制：`--version` 返回 `1.1.105`，`--help` 列出 `--list-models`。使用空 HOME/配置时，目录查询退出码为 1，stdout 为空，stderr 提示 `Not logged in`。当前用户原有 CLI 登录则查询成功：退出码 0、stderr 为空、stdout 182 字节。
+- 成功输出是 **`MODEL` 单列**，以下是同一次输出的节选。15 行全部只有展示名，没有 key 列、括号后缀、倍率或上下文字段：
+
+  ```text
+  MODEL
+  Auto
+  Fast
+  Qwen4-Max
+  Qwen3.8-Max
+  Qwen3.8-Flash
+  MiniMax-M4
+  Step-5
+  ```
+
+  用当时的策展映射可识别 **13/15** 行。`MiniMax-M4`、`Step-5` 没有可唯一对应的已知请求 ID，均跳过；不会把后者当成 `Step-5-Preview`。不同账号、日期、版本可能得到不同结果；这不是通用免费模型清单，也不是推理、计费或订阅权益验证。
+
+## 展示名、调用 ID 与缓存
+
+| CLI 证据 | 插件处理 |
+| --- | --- |
+| 旧格式 `显示名 (key)` | 使用当前行明确给出的 key；已知 key 保留策展能力，表外 key 不编造窗口、价格或思考档。 |
+| 只有 `Auto` / `Fast` | 使用已知路由 ID `auto` / `fast`，不从路由名推算价格。 |
+| 其余纯展示名 | 只在完整历史目录与策展表的**精确名称**唯一对应同一个已知请求 ID 时采用。只对当前 CLI 真正列出的行作匹配，不把整张旧表混入此次结果。 |
+| 名称不明、重名或 ID 冲突 | 不猜 ID；尚有可信行则展示这部分，并提示不能确认完整清单；完全没有可信行则保留上次完整目录，没有缓存才使用策展。 |
+| 表头/格式变化、空表、缺少程序、超时或未登录 | 不用错误消息充当模型。诊断区分上述情况；保留完整缓存，没有缓存才用策展。 |
+
+**当次读取成功不等于可以剪除用户偏好。** 只要依赖历史名称映射、漏掉条目或存在重复，就不能用这份表证明某个 ID 下架。已识别的本轮子集可以展示为远端结果，但不覆盖上次完整的内存或磁盘目录，也不剪掉模型开关；随后的失败或重启仍能回到完整缓存。
+
+CLI 只执行 `--list-models`，进程运行预算为 25 秒。超时、运行器收到中止信号（包括插件卸载）或输出超限时丢弃不完整结果。关闭设置页或取消一次界面读取，并不保证后台刷新进程立即终止。
 
 ## 上下文档位
 
-Qoder 中国版的富目录将默认上下文和逐模型可选档位分开保存。目录给出 200K（默认）、400K、1M 时才会显示这三档；只有单一档或没有档位信息时，不从其他模型推断。优先解析逐档配置 `context_config`；未给出有效档位时读取 `available_context_windows` 列表，只有列在其中的 `default_context_window` 才能作默认档。也接受对应的驼峰字段。旧版缓存只有模型名称和 ID，升级后在「Qoder 中国版 → 模型 → 刷新目录」重新读取富目录。单纯的 CLI 文本列表不提供这些字段。
+CLI 文本不提供模型规格。200K、400K、1M 等档位只在对应模型已有证据时展示：结构化目录优先读取 `context_config`，其次是 `available_context_windows` 及其中的 `default_context_window`（也支持驼峰字段）。只有一个档位就不补造其他档位。设置页和独立后端输入栏使用同一份已确认档位，修改只影响该模型的上下文设置。
 
-设置页和独立后端的输入栏快捷档共用模型设置。切换后，DSH 的预算和 Qoder 请求的 `parameters.context_length` 使用同一个已确认档位；不会改写账号、模型 ID 或其他模型参数。共用外部后端仍不提供快捷写入。
+## DSH 账号鉴权与推理替换是两项验收
 
-2026-11-19 本机官方 CLI 的 `--list-models` 返回 14 条，已按实际名单更新内置目录。已知展示名继续对应原调用 ID。本次新增的 Qwen4 Max、Qwen4 Max Preview 和 Step 5 Preview 只有展示名，CLI 富字段接口要求独立登录，当前保留展示名与已确认的元数据。成功刷新会保存目录，下一次启动和刷新失败时沿用上次成功结果。
+本机 Windows、DSH LLM `0.2.3-alpha.3`、2026-12-04（UTC+8）的结果：
 
-> 2026-11-17 只读勘察（qoder-feasibility 子代理）。方向由用户拍板：**直接用官方 CLI 登录/拉取，不重实现签名、不造轮子**。
-> 全程未运行 CLI、未发请求、未碰凭据原文；探针 P1–P5 已设计待放行。
+| 核验层 | 实际输入和结果 | 不能由此推出 |
+| --- | --- | --- |
+| DSH 账号身份（在线） | 在隔离的 Cordis 宿主中加载同版本的本地凭据服务，用本插件账号池选出一个启用账号。用 DSH 自身标识请求一次 Qoder CN 用户信息：`HTTP 200`，服务端用户 ID 与所选凭据中的 ID 相同。没有续期或切换账号。 | 这证实一个既有账号的登录可用，不代表第二个账号、模型权限或推理。 |
+| DSH 消息和工具协议（离线） | [可复现的宿主回放](../test/manual/qodercn-dsh-replay.cjs)在真实 `LlmRuntime` 注册工作区 `qodercn` 适配器；签名模块排除，仅以内存响应代替上游。DSH 收到带原 ID 的工具调用，下一轮带回相同 ID 和随机结果；送到编码前的系统提示原文不变。三次收尾分别为 `tool-calls`、`stop`、`aborted`，取消后底层流也收到关闭。 | 这是宿主协议测试，不是 Qoder 模型生成了回复、执行了工具或停止了计费；没有发起模型网络请求。 |
+| 社区直连候选（审阅） | 已核对 `@magpie-community/opencode-qoder-auth@0.2.89` 的发行内容。工具定义、结果关联和流事件可独立处理；候选还会改写部分宿主身份文本来改变服务端的排队或拒绝结果，这不属于消息格式转换，未移植。 | 未向模型网关实测原样 DSH 身份的候选，不能断言它一定被拒，也不能用候选项目的成功记录替代 DSH 验收。 |
 
-## 结论速览
+`qoderclicn status -o json` 的这一版只提供登录状态和展示名等信息，没有可与 DSH 账号池比对的稳定用户 ID。[SDK 的本机认证](https://docs.qoder.cn/cli/sdk/authentication)代表 CLI 当前用户；[Agent SDK](https://docs.qoder.cn/cli/sdk/overview)由 CLI 运行工具循环，不等价于按 DSH 本轮所选账号发一次模型请求。**原 OFM 推理路径未被替换**；切换条件是同一账号、保留 DSH 原始身份的候选传输实际完成指定模型回复、工具往返与取消。未满足时不改现有账号和渠道开关。
 
-- **本机无独立 Qoder CLI**（PATH/npm 全局/`~/.qoder-cn/bin` 均无 `qoderclicn`）。唯一官方 CLI 本体是 IDE 附带的 worker runtime 单文件：
-  `C:\Program Files\Qoder CN\resources\app.asar.unpacked\node_modules\@qoder-ai\qoder-cn-agent-sdk\dist\_worker\qoder-worker-runtime.obf.mjs`（35MB，v1.1.86-hotfix.5.2，`runtime-info.json` productName=qoderclicn）。**必须用 node 执行**（无 shebang、非 exe）。
-- **有拉目录命令**：顶层 `--list-models`（`List available models for the current user`）。输出是**纯文本表**（首行 `MODEL`，每行 `显示名` 或 `显示名 (key)`），`--output-format` 对它无效。
-- **富目录走 `--sdk`**：hideHelp 的 private stdio JSON-RPC 守护进程，`daemon.get_models({fetchStrategy:'live'|'cache'|'auto'})` 返回完整字段（priceFactor/originalPriceFactor/maxInputTokens/maxOutputTokens/efforts/defaultEffort/isVl/isReasoning/supportsDisabled/availableContextWindows/defaultContextWindow/tags…）。无文档、随版本变。
-- **不能复用 IDE 登录态**：本机 `~/.qoder-cn/state.json` = `{lastLoginMethod:"job_token"}`——IDE 每次把短期 job token 现场喂给守护进程，CLI 自己不持有凭据（`.auth/` 只有 machine_id + 空锁）。CLI 持久登录是另一套存储（`qoderclicn-login` / PAT），不读 IDE 的 `auth.v1.dat`。**必须用户做一次官方 `login`**（浏览器/设备码），此后 `--list-models`/`--sdk` 免登录复用。
+只复跑上表的**离线**一行：在本机 DSH Desktop 提供运行时环境的 PowerShell 中，从仓库根运行（不需登录）：
 
-## 集成方案（推荐排序）
-
-### P0 — `--list-models` 文本 → 与策展表合并（首选）
+```powershell
+$env:ELECTRON_RUN_AS_NODE = '1'
+& $env:DSH_NODE_EXECUTABLE .\test\manual\qodercn-dsh-replay.cjs | Out-Host
 ```
-node "<runtime>.obf.mjs" --list-models
-```
-（若用户另装官方 CLI，PATH 命中 `qoderclicn` 时优先用它。）超时 20–30s。
-- 解析：跳过首行 `MODEL`；正则 `^(?<name>.+?)(?: \((?<key>[^()]+)\))?$`；**有括号后缀时 key 才是目录 id**（qmodel_38max/dfmodel 等），无后缀时显示名当 id；排除 `Warning: no models available…`。
-- 接法：`QoderAdapter.refreshRemoteModels()`（qoder-adapter.ts:647）改为 spawn → id 集合以 CLI 为准、属性以 `QODER_CN_FALLBACK_MODELS` 策展表为准；表外新 id 用最小元数据 `{id,name}`（不编造 ctx/efforts，沿用「未知模型不编造 context」口径）。`listAllModels/listModels` 读合并结果。
-- 降级链（全静默、不泄上游原文）：CLI 不存在/spawn 失败→fallback；exit 1 且 stderr 含 `Not logged in`/`No qodercli login found`→fallback + 设置页可操作提示「请在终端运行一次官方 CLI 登录」；超时/空表/解析 0 条→fallback。与现有 modelSource 三态对齐。
-
-### P1 — `--sdk` + `daemon.get_models`（富 JSON，P0 跑通后再做）
-收益：倍率/档位/ctx 全有，可替换手工策展表。成本：自写 ~百行 stdio JSON-RPC 客户端（initialize 握手 + get_models + shutdown，WIRE_PROTOCOL_VERSION 1.5.0）。风险：private protocol 无兼容承诺。
-
-### P2 — `fetchStrategy:"cache"` 零网络读缓存（兜底思路）
-不校验登录，只读 `~/.qoder-cn/.models` 缓存；但仍需 --sdk 协议，且 job_token 场景缓存身份是否有值未验证。
-
-## 明确不做
-不重实现 COSY 签名；不解密 catalog-v7；不读 auth.v1.dat / Windows 凭据库内容；不让插件代跑 login（交互式 TTY + 凭据写入）。
-
-## 风险
-- **账号/ToS**：复用本机已装官方组件读自己账号，相对干净（不提取密钥/不绕授权），但批量/非 IDE 调用仍可能触及条款。**建议默认关闭、设置页显式开启 + README 风险声明**（对齐 dsh-connect-workbuddy 口吻）。
-- **稳定性**：依赖 app.asar.unpacked 内 35MB 混淆单文件，路径含空格、随 IDE 升级替换；flag/文本格式可能变 → 失败即回落 + 日志记 runtime 版本。
-- **凭据机器绑定**：换机/换用户需重登。
-- **并发**：`.auth/.credential-transaction` 锁，与 IDE 并发可能撞「Another Qoder CLI process is updating your saved login」→ 刷新串行单飞。
-- **宿主沙箱**：插件后端能否 spawn node 执行该目录脚本，落地前需核宿主约定（未查）。
-
-## 待放行探针（未执行）
-| # | 命令 | 预期 | 副作用 |
-|---|---|---|---|
-| P1 | `cmdkey /list` 过滤 qoder | 若已有 qoderclicn-login 目标→无需重登 | 只读，仅暴露目标名 |
-| P2 | `node "<runtime>" --version` | 版本串 exit 0 | 可能写 logs/刷新 umid-cache/**可能联网**（installTelemetry） |
-| P3 | `node "<runtime>" --help` | 列 --list-models/--sdk/login | 同 P2 |
-| P4 | `node "<runtime>" --list-models` | 预期 stderr `Not logged in…` exit 1（本机 job_token） | 同 P2 + 可能出网刷新；不改凭据 |
-| P5 | 用户手动 `login` 后重跑 P4 | `MODEL\n…` 表 exit 0 | 写 CLI 登录态（需用户放行） |
-
-## 未覆盖
-CLI 探针全未跑；Windows 凭据库是否已有 qoderclicn-login 未验；--list-models 是否联网未确证；--sdk 逐帧格式未还原；官方独立安装包命令面未核；宿主 spawn 策略未查。

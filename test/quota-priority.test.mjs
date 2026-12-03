@@ -42,22 +42,22 @@ test('Qoder 用实际截止时间；快照失败、未知或超过七天回到�
   snapshot = { ...snapshot, stale: true }
   assert.equal(rank('qodercn', ids), ids)
   assert.equal(rank('workbuddy', ids), ids)
-  assert.deepEqual(quotaPriorityProviders(false), ['astudio', 'codearts'])
+  assert.deepEqual(quotaPriorityProviders(false), ['codearts'])
   assert.equal(rank('doubaowork', ids), ids)
 })
 
-test('自管渠道分辨真实赠送余额与签到奖励文案，CodeArts 区分免费和非免费模型', () => {
+test('已停服渠道不读快照、不重排账号；CodeArts 区分免费和非免费模型', () => {
   const snapshots = {
     'astudio/managed.snapshot': entry([managed('a', '购买积分', now + day), managed('b', '活动赠送积分', now + 10 * day)]),
     'codearts/managed.snapshot': entry([managed('b', '赠送积分包'), managed('a', '免费日额度')]),
   }
-  const rank = createQuotaAccountOrder({ read: key => snapshots[key], mode: () => 'expiring', clock: () => now })
-  assert.deepEqual(rank('astudio', ['a', 'b']), ['b', 'a'])
+  const read = key => { assert.equal(key, 'codearts/managed.snapshot'); return snapshots[key] }
+  const rank = createQuotaAccountOrder({ read, mode: () => 'expiring', clock: () => now })
+  for (const provider of ['astudio', 'loomy']) assert.deepEqual(rank(provider, ['a', 'b']), ['a', 'b'])
   assert.deepEqual(rank('codearts', ['b', 'a'], { model: { free: true } }), ['a', 'b'])
   assert.deepEqual(rank('codearts', ['a', 'b'], { model: { free: false } }), ['b', 'a'])
-  // 免费模式同样只用赠送窗口排序（购买积分不参与）。
-  const free = createQuotaAccountOrder({ read: key => snapshots[key], mode: () => 'free', clock: () => now })
-  assert.deepEqual(free('astudio', ['a', 'b']), ['b', 'a'])
+  const free = createQuotaAccountOrder({ read, mode: () => 'free', clock: () => now })
+  assert.deepEqual(free('astudio', ['a', 'b']), ['a', 'b'])
 })
 
 test('粘滞（缓存优先）：最近服务账号置顶；无记录、记录失效或不在候选时回手动顺序', () => {

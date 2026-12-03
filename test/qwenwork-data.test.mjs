@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { enrichQwenWorkCatalog, parseQwenWorkCatalog, parseQwenWorkPersonalUsage } from '../lib/managed-providers/qwenwork-data.js'
+import { enrichQwenWorkCatalog, parseQwenWorkCatalog, parseQwenWorkPersonalUsage, parseQwenWorkWallets } from '../lib/managed-providers/qwenwork-data.js'
 import { createManagedModelSettings } from '../lib/managed-models.js'
 
 test('千问办公目录只读取 qwork 分组并保持实际上游 ID', () => {
@@ -92,19 +92,18 @@ test('千问办公设置能保存、读取、拒绝未知档并恢复自动', as
 })
 
 test('千问办公个人剩余积分与钱包分开投影，不推导百分比', () => {
-  const account = { data: { plan: { name: '个人免费版', user_type: 'personal' }, quota: { total: null, used: null, remaining: 48.5 } } }
+  const account = { data: { user: { id: 'fixture' }, plan: { name: '个人免费版', user_type: 'personal' }, quota: { total: null, used: null, remaining: 48.5 } } }
   const wallets = { code: 'ok', data: { daily_credits: { total_balance: 0 }, monthly_credits: { total_balance: 2.5 }, longterm_credits: { total_balance: 45 } } }
-  assert.deepEqual(parseQwenWorkPersonalUsage(account, wallets), {
-    plan: '个人免费版', balance: 48.5, unit: '积分', windows: [
-      { name: '每日积分', balance: 0, unit: '积分' },
-      { name: '月度积分', balance: 2.5, unit: '积分' },
-      { name: '长期积分', balance: 45, unit: '积分' },
-    ],
-  })
-  assert.deepEqual(parseQwenWorkPersonalUsage(account, { code: 503 }), { plan: '个人免费版', balance: 48.5, unit: '积分', windows: [] })
-  assert.equal(parseQwenWorkPersonalUsage({ ...account.data, user: { is_biz: true } }, wallets), null)
-  assert.equal(parseQwenWorkPersonalUsage({ ...account.data, plan: { user_type: 'business' } }, wallets), null)
-  assert.equal(parseQwenWorkPersonalUsage({ ...account.data, plan: {} }, wallets), null)
-  assert.equal(parseQwenWorkPersonalUsage({ ...account.data, quota: { remaining: 0 } }, wallets).balance, 0)
-  assert.equal(parseQwenWorkPersonalUsage({ ...account.data, quota: { remaining: -1 } }, wallets).balance, null)
+  assert.deepEqual(parseQwenWorkPersonalUsage(account), { plan: '个人免费版', balance: 48.5, unit: '积分' })
+  assert.deepEqual(parseQwenWorkWallets(wallets), [
+    { name: '每日积分', balance: 0, unit: '积分' },
+    { name: '月度积分', balance: 2.5, unit: '积分' },
+    { name: '长期积分', balance: 45, unit: '积分' },
+  ])
+  assert.deepEqual(parseQwenWorkWallets({ code: 503 }), [])
+  assert.equal(parseQwenWorkPersonalUsage({ ...account.data, user: { id: 'fixture', is_biz: true } }), null)
+  assert.equal(parseQwenWorkPersonalUsage({ ...account.data, plan: { user_type: 'business' } }), null)
+  assert.equal(parseQwenWorkPersonalUsage({ ...account.data, plan: {} }), null)
+  assert.equal(parseQwenWorkPersonalUsage({ ...account.data, quota: { remaining: 0 } }).balance, 0)
+  assert.equal(parseQwenWorkPersonalUsage({ ...account.data, quota: { remaining: -1 } }).balance, null)
 })

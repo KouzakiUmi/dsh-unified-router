@@ -12,9 +12,17 @@ export const qodercn = {
       { label: '400K', tokens: 400_000, nativeMax: 524_288 },
       { label: '1M', tokens: 1_000_000, nativeMax: 1_048_576 },
     ],
-    // 目录经本机官方 CLI 真拉，可能带回 `issue`（未登录 / CLI 不存在等），
-    // 快照把它透出给界面提示。共享层读这个声明，不写 `=== 'qodercn'`。
-    catalogIssue: true,
+    // 宿主只透出有限的诊断码，不用 CLI stderr 作界面文案。
+    catalogIssue: Object.freeze({
+      'login-required': 'Qoder CLI 未登录 · qoderclicn login',
+      'cli-missing': '找不到 Qoder 中国版 CLI。安装后可刷新目录。',
+      timeout: 'Qoder CLI 读取超时，可稍后重试。',
+      'cli-failed': 'Qoder CLI 读取失败，可稍后重试。',
+      empty: 'Qoder CLI 本次返回空目录，可稍后重试。',
+      'no-model-key': '本次目录没有可确认的模型 ID。',
+      'partial-model-keys': '部分模型 ID 未确认；原有模型开关已保留。',
+      'invalid-format': '未识别 Qoder CLI 目录格式，未覆盖原有目录。',
+    }),
     // 每日额度要在官方客户端里开通：领取结果里带 actionRequired 时给这句话。
     claimActionHint: '每日额度开通入口：Qoder 中国版官方客户端。',
   },

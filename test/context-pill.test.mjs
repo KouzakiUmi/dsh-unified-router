@@ -78,16 +78,19 @@ const store = initial => {
   }
 }
 
-test('药丸只对 Unified Router 渠道出现，非本插件 provider 渲染 null', async () => {
+test('上下文控件忽略外部或归档渠道，旧会话不触发 RPC', async () => {
   const calls = []
+  const directory = store({ current: null })
   const f = setup({
-    directory: store({ current: { provider: 'some-other-plugin', model: 'm' } }),
-    rpc: async (method, payload) => { calls.push(method); return { ok: true, value: {} } },
+    directory, rpc: async method => { calls.push(method); return { ok: true, value: {} } },
   })
-  const tree = f.render()
-  await tick()
-  assert.equal(tree, null)
-  assert.deepEqual(calls, [], '外部渠道不得发起本插件 RPC')
+  for (const provider of ['some-other-plugin', 'astudio']) {
+    directory.set({ current: { provider, model: 'historical-model' } })
+    assert.equal(f.render(), null, provider)
+    await tick()
+    assert.deepEqual(calls, [], '旧会话引用不得恢复模型设定或触发目录读取')
+  }
+  f.react.dispose()
 })
 
 test('pack 渠道按目录容量出档，覆盖档位高亮，点击发 contextOnly 单字段写', async () => {
@@ -232,6 +235,48 @@ test('managed 渠道走 managed.models/managed.setModelParams', async () => {
   assert.equal(write.payload.provider, 'codearts')
   assert.equal(write.payload.modelId, 'openpangu-2.0-flash')
   assert.equal(write.payload.params.contextWindow, 256_000)
+})
+
+test('MiniMax Code 已选模型的药丸只写该模型的精确整数档位，较小默认档也显式发送', async t => {
+  for (const [model, base, label] of [['MiniMax-M3.1-Flash', 512_000, '512K'], ['MiniMax-M4', 400_000, '400K']]) {
+    await t.test(model, async () => {
+      const provider = 'minimax-code', current = { model, provider }, writes = []
+      const directory = store({ current, groups: [] })
+      let options = [1_000_000, base], override = 384_000, unavailable = false
+      const f = setup({ directory, rpc: async (method, payload) => {
+        assert.equal(payload.provider, provider)
+        if (method === 'managed.models') {
+          assert.equal(payload.snapshot, true, '药丸只读已有模型快照')
+          return { ok: true, value: { models: [{ id: model, contextWindow: override, defaultContextWindow: base,
+             contextOptions: options, contextUnavailable: unavailable, params: { contextWindow: override, maxTokens: 1_000_000 } }] } }
+        }
+        assert.equal(method, 'managed.setModelParams')
+        assert.equal(payload.modelId, model)
+        assert.deepEqual(Object.keys(payload.params), ['contextWindow'])
+        writes.push(override = payload.params.contextWindow)
+        return { ok: true, value: {} }
+      } })
+      try {
+        f.render(); await tick()
+        const buttons = () => f.tierButtons(f.render())
+        assert.deepEqual(buttons().map(b => b.props['data-tier']), [label, '1M'])
+        assert.equal(buttons()[0].props['aria-pressed'], true, '不继承旧通用 384K 覆盖或失效的输出预留')
+        for (const index of [1, 0]) {
+          assert.equal(buttons()[index].props.disabled, false)
+          buttons()[index].props.onClick(); await tick()
+          assert.equal(buttons()[index].props['aria-pressed'], true)
+        }
+        assert.deepEqual(writes, [1_000_000, base])
+        override = 1_000_000; unavailable = true; options = [base]; directory.set({ current, groups: [] }); f.render(); await tick()
+        assert.deepEqual(buttons().map(b => b.props['data-tier']), [label], '目录撤下 1M 后不应在客户端补档')
+        assert.equal(buttons()[0].props['aria-pressed'], false, '不可把较小档显示成已选，必须能显式重选')
+        buttons()[0].props.onClick(); await tick()
+        assert.deepEqual(writes, [1_000_000, base, base])
+        options = undefined; directory.set({ current, groups: [] }); f.render(); await tick()
+        assert.equal(f.render(), null, '旧目录没给合法档位时不猜 256K 或 500K')
+      } finally { f.react.dispose() }
+    })
+  }
 })
 
 test('重试读取与保存失败都可恢复；1M 默认按渠道原值绑定', async () => {

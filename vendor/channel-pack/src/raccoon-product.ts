@@ -300,8 +300,6 @@ export interface RaccoonProduct {
    * 权衡后选择「保住可辨认性 + 覆盖到 14 张」（用户 2026-09-28 定，方案 A）。
    */
   imageMaxBytes?: number
-  /** User-Agent（仅记录用；实测该端点不校验 UA）。 */
-  userAgent: string
   /**
    * 客户端平台标识。
    *
@@ -311,10 +309,79 @@ export interface RaccoonProduct {
    * **要求**该头，猜错会被拒。
    */
   clientPlatform: string
-  /** 客户端版本（带 `v` 前缀，如 `v1.0.35`）。 */
+  /** 既有请求使用的历史兼容值，不是本机桌面版本，不随客户端发行更新。 */
   clientVersion: string
+  /**
+   * ACP（box-agent）推理链路的客户端形态头。
+   *
+   * ## ⚠️ 与 {@link clientPlatform} / {@link clientVersion} 是**两套不同取值**
+   *
+   * 官方客户端内部两条路径分别发不同的头，**不能共用一个字段**：
+   *
+   * | 路径 | 头名与取值 | 来源 |
+   * |---|---|---|
+   * | 积分 / 桌面端端点 | `X-Client-Platform: desktop-windows`（两段） | Electron 主进程 `resolveDesktopClientPlatform` |
+   * | ACP 推理 | `x-client-platform: desktop-windows-x64`（三段） | `box-agent` 的 `ClientInfo.headers_for_url` |
+   *
+   * 三段值来自 `box_agent/client_info.py` 的 `headers_for_url`：它把
+   * `normalizeDesktopPlatform(platform, arch)` 的结果原样发出
+   * （`desktop-` + os 名 + `-` + arch，见主进程 `normalizeDesktopPlatform`）。
+   * 两段值则来自 `desktopDeviceIdentity.js` 的 `resolveDesktopClientPlatform`。
+   *
+   * ⚠️ **一律小写**：`headers_for_url` 的字典键全小写（`x-client-name` 等），
+   * 与积分路径的 `X-Client-Platform` 大写形态不同。
+   *
+   * ## ⚠️ ACP **不发** `x-client-device-id`
+   *
+   * `buildBoxAgentClientInfo` 只填 `name` / `platform` / `version` /
+   * `os_version` / `channel` 五个字段，设备号那一格是空的，
+   * 且 `headers_for_url` 对空值直接跳过。故本插件也不需要读客户端
+   * 的 `desktop-device-identity.json`。
+   */
+  acpClient: {
+    /** `x-client-name`：取自客户端 `package.json` 的 `name` 字段。 */
+    name: string
+    /** `x-client-platform`：`desktop-<os>-<arch>` 三段形态。 */
+    platform: string
+    /** `x-client-version`：`v` 前缀的三段版本（`v1.2.7`）。 */
+    version: string
+    /** `x-client-os-version`：系统版本串；运行期用 `os.release()` 现算。 */
+    osVersion?: string
+    /**
+     * `x-client-channel`：官方发行渠道标记。
+     *
+     * 固定为 `official`（主进程 `BOX_AGENT_CLIENT_CHANNEL`），
+     * 不随安装来源变化。
+     */
+    channel: string
+  }
   /** 默认凭据 ref（无账号池时的单凭据回退）。 */
   defaultCredentialRef: string
+  /**
+   * 官方**回环（loopback）授权码登录链路**的授权页常量。
+   *
+   * ## `appname` 为什么是 `商汤小浣熊客户端` 而不是 `办公小浣熊客户端`
+   *
+   * 官方 1.2.7 的 `build/shared/client/web-login.js` 里 `appname` 取的是
+   * `${enterpriseName('zh')}客户端`，而 `enterpriseName` 默认读 `defaults.js`
+   * 的 **`raccoon.brand.name.zh` = `商汤小浣熊`** —— 故实际值是
+   * **`商汤小浣熊客户端`**。
+   *
+   * ⚠️ `build/electron/main/account/desktopLogin.js` 里另有一个旧常量
+   * `appname: '办公小浣熊客户端'`，那是**旧路径**（品牌改名前的残留），
+   * 不要照抄它 —— 授权页按 appname 决定展示文案，用错值服务端侧可能
+   * 不认识或给出错误的产品形态。
+   *
+   * 回环链路的完整拼装与校验见 `raccoon-loopback-login.ts`。
+   */
+  authorization: {
+    /** 授权页路径（`build/shared/client/web-login.js`：`new URL('/authorize', base)`）。 */
+    authorizePath: string
+    /** `login_source` 固定值（官方桌面端恒为 `desktop`）。 */
+    loginSource: string
+    /** `appname`：见上方注释 —— 取 `brand.name.zh` + 「客户端」，不是旧常量。 */
+    appName: string
+  }
   /** 手机号传输层加密密钥（见 `raccoon.ts` 的说明：公开常量，非安全边界）。 */
   phoneCipherSecret: string
   /** 阿里云滑块验证码配置（短信登录必需）。 */
@@ -667,10 +734,27 @@ export const RACCOON: RaccoonProduct = {
   llmApiPrefix: '/api/web/llm/v2',
   pointsApiPrefix: '/api/web/points/v1',
   desktopApiPrefix: '/api/web/desktop/v1',
-  userAgent: 'Raccoon Work/1.0.35 (Windows)',
   clientPlatform: 'desktop-windows',
   clientVersion: 'v1.0.35',
+  // ACP 推理形态头：2026-12-04 从本机签名有效的桌面端 1.2.7 实测采集
+  // （`app.asar` 的 package.json + box-agent 的 `ClientInfo.headers_for_url`）。
+  // ⚠️ 与上面两段式的 `clientPlatform` 是两套取值，别合并。
+  acpClient: {
+    // 客户端 package.json 的 `name`（不是 `clientName`）：box-agent 的
+    // `readOfficePackageName` 读 `name`，缺省才退到 `app.getName()`。
+    name: '@raccoon/office-desktop',
+    platform: 'desktop-windows-x64',
+    version: 'v1.2.7',
+    channel: 'official',
+  },
   defaultCredentialRef: 'RACCOON_ACCESS_TOKEN',
+  // 回环授权链路的授权页常量：appname 取 `brand.name.zh`（`商汤小浣熊`）+「客户端」，
+  // 依据 `defaults.js` 的品牌名；`办公小浣熊客户端` 是旧路径常量，不用。
+  authorization: {
+    authorizePath: '/authorize',
+    loginSource: 'desktop',
+    appName: '商汤小浣熊客户端',
+  },
   // 实测该网关按**请求体字节**卡（`HTTP_413: request body exceeds 10MB`），
   // 所以字节目标是主约束；像素预算保证图不至于大到压不进那个字节目标。
   imagePixelBudget: 640_000,
@@ -683,19 +767,19 @@ export const RACCOON: RaccoonProduct = {
 /**
  * Raccoon **订阅版**（`raccoon-pro`）产品配置。
  *
- * ## 与免费版的差异只有三处
+ * ## 与免费版的差异只有四处
  *
  * | 字段 | 免费版 | 订阅版 |
  * |---|---|---|
  * | `id` | `raccoon` | `raccoon-pro` |
- * | `displayName` | Raccoon 免费版 | Raccoon 订阅版 |
+ * | `displayName` | Raccoon 体验版 | Raccoon 订阅版 |
  * | `defaultCredentialRef` | `RACCOON_ACCESS_TOKEN` | `RACCOON_PRO_ACCESS_TOKEN` |
  * | `fallbackModels` | 免费目录 7 条 | 订阅目录 7 条（id 带 `-p`） |
  *
- * 其余（API 基址、各前缀、UA、设备标识、验证码、图片预算、手机号密钥）**完全
- * 相同** —— 上游是同一套服务，账号体系也是同一个：两个 provider 的差别只是
- * 「展示哪批模型」，不是「连不同后端」。故这里用 `...RACCOON` 派生，避免把
- * 十几个字段抄两遍后悄悄漂移。
+ * 其余（API 基址、各前缀、设备标识、验证码、图片预算、手机号密钥、
+ * ACP 形态头、回环授权常量）**完全相同** —— 上游是同一套服务，账号体系
+ * 也是同一个：两个 provider 的差别只是「展示哪批模型」，不是「连不同后端」。
+ * 故这里用 `...RACCOON` 派生，避免把十几个字段抄两遍后悄悄漂移。
  *
  * ## 为什么账号池天然隔离
  *

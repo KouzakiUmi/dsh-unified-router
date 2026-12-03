@@ -51,7 +51,7 @@ test('StepFun Plan 与按量共用同一套非 chat 判据', () => {
 test('宿主透出本插件自己的输入校验文案，但仍吞掉其它错误', () => {
   // 白名单前缀必须存在，且按前缀匹配而不是原样透传 error.message。
   assert.match(hostSource, /SAFE_INPUT_NOTICE_PREFIXES/)
-  assert.match(hostSource, /safeInputNotice\(error\)/)
+  assert.match(hostSource, /safeInputNotice\(error, call\.method, call\.payload\.provider\)/)
   assert.match(hostSource, /请输入百炼 API Key/)
   // 兜底仍是通用文案：不得直接把 error.message 塞进响应。
   assert.match(hostSource, /message\.length > 200\) return '操作失败。'/)

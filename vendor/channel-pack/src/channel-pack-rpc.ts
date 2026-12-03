@@ -668,12 +668,10 @@ export interface ModelCatalogSource {
    * ⚠️ **可选**：外部/旧适配器没有这个方法，`model.refresh` 会明确拒绝，
    * 而不是静默返回空结果让界面以为「刷新成功但没模型」。
    */
-  refreshRemoteModels?(): Promise<{ count: number; source: 'remote' | 'fallback' }>
+  refreshRemoteModels?(): Promise<{ count: number; source: 'remote' | 'cached' | 'fallback'; issue?: string }>
   /**
-   * 当前目录是否来自**远端真拉**（可选能力）。
-   *
-   * `model.list` 用它决定能否按目录剪掉历史遗留的模型黑名单条目：只有远端目录
-   * 才是「上游全量」的证据，离线兜底表只是精选子集。
+   * 本轮是否取得可用于清理开关的**完整**远端目录。界面来源 remote 也可能只是
+   * CLI 能识别的子集，或 Raccoon 统一视图里能取到的一侧，不能用来源标记代替本方法。
    */
   isRemoteCatalog?(): boolean
   catalogStatus?(): { source: 'remote' | 'cached' | 'fallback'; issue?: string }

@@ -1,5 +1,5 @@
 // 千问办公（QwenWork）个人版自管多账号渠道视图。
-// 登录走浏览器设备码授权；无签到、无任务（上游日额度自动发放）。
+// 登录走浏览器设备码授权；无签到、无任务。日钱包余额不等于登录赠分权益。
 export const qwenwork = managedChannel({
   id: 'qwenwork',
   title: '千问办公',

@@ -1,6 +1,6 @@
 // 按类型排布：Agent（账号池 + 自管多账号）在前，API（单 Key / Token Plan）在后。
 const registeredProviders = [
-  raccoon, raccoonPro, qodercn, trae, workbuddy, astudio, codearts, loomy, qwenwork,
+  raccoon, raccoonPro, qodercn, trae, workbuddy, astudio, codearts, loomy, qwenwork, minimaxCode,
   sensenova, agnes, unisound, qianfan, bailian, stepfun,
   ...[
     ['stepfun-api', 'api.stepfun.com/v1'], ['qianfan-api', 'qianfan.baidubce.com/v2'],
@@ -9,8 +9,8 @@ const registeredProviders = [
     id, host, title: channelSpec(id).title, metered: true,
     keyGuide: id === 'bailian-api' ? '请粘贴「北京工作空间 ID:普通 API Key」，例如 llm-…:sk-…，用于同时访问模型目录和推理。' : undefined,
   })),
-]
-export const PROVIDERS = Object.freeze(registeredProviders.filter(provider => provider.card !== false)
+].filter(provider => isRegisteredChannel(provider.id))
+export const PROVIDERS = Object.freeze(registeredProviders.filter(provider => channelSpec(provider.id).card !== false)
   .map(provider => provider.pack ? packSettings(provider) : provider))
 export const PROVIDER_GROUPS = Object.freeze([
   { id: 'agent', title: 'Agent', providers: Object.freeze(PROVIDERS.filter(p => AGENT_KINDS.includes(channelSpec(p.id)?.kind))) },

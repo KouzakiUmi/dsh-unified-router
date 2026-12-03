@@ -119,9 +119,12 @@ test('isConfinedRuntime：proot / 容器标记命中', () => {
 test('无图形桌面时回传官方登录页，调用方可改走系统浏览器 + 手工粘贴', async () => {
   const keys = ['DISPLAY', 'WAYLAND_DISPLAY', BROWSER_CDP_ENV]
   const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]))
-  for (const key of keys) delete process.env[key]
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
   let unavailable
   try {
+    // DISPLAY 只适用于 Linux；不要在 Windows/macOS 测试机真的打开浏览器。
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+    for (const key of keys) delete process.env[key]
     await assert.rejects(launchIsolatedBrowserCookieLogin({
       url: 'https://maas.unisound.com/login',
       matchCookies: () => null,
@@ -131,6 +134,7 @@ test('无图形桌面时回传官方登录页，调用方可改走系统浏览�
     assert.equal(unavailable.url, 'https://maas.unisound.com/login')
     assert.match(unavailable.reason, /粘贴凭据/)
   } finally {
+    Object.defineProperty(process, 'platform', platform)
     for (const key of keys) {
       if (saved[key] === undefined) delete process.env[key]
       else process.env[key] = saved[key]

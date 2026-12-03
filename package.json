@@ -1,11 +1,11 @@
 {
   "name": "dsh-unified-router",
-  "version": "0.8.42",
+  "version": "0.9.0",
   "type": "module",
   "main": "lib/web-host.js",
   "license": "MIT",
   "displayName": "Unified Router",
-  "description": "Raccoon、Qoder 中国版、TRAE、WorkBuddy、AStudio、CodeArts、Loomy、商汤 Token Plan、Agnes、云知声、千帆 Token Plan、阿里云百炼与 Step Plan 的模型、账号、额度与自动化管理：统一的 Web 设置页，仅 CN 版。",
+  "description": "统一管理国内 Agent 与九个 API 渠道；支持 MiniMax Code 账号登录、手动及自动签到，以及 M3.1-Flash、M4 模型路由。",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -21,9 +21,9 @@
     "qianfan",
     "bailian",
     "stepfun",
-    "astudio",
     "codearts",
-    "loomy"
+    "qwenwork",
+    "minimax-code"
   ],
   "repository": {
     "type": "git",
@@ -44,11 +44,14 @@
     "vendor/channel-pack/LICENSE*",
     "vendor/channel-pack/NOTICE.md",
     "cordis.patch.yml",
+    "scripts/check-client-releases.mjs",
     "README.md",
     "LICENSE",
     "NOTICE.md",
+    "docs/AGENT-PROVIDER-PROTOCOL-AUDIT.md",
     "docs/DESIGN-STANDARDS.md",
     "docs/APIKEY-CHANNELS.md",
+    "docs/credentials.md",
     "docs/MANAGED-CHANNELS.md",
     "docs/MODEL-SPECS.md",
     "docs/QODER-CLI.md"
@@ -63,6 +66,7 @@
     "build": "node scripts/build.mjs",
     "test": "node scripts/build.mjs && npm run test:run",
     "test:run": "node --test \"test/**/*.test.mjs\"",
+    "check:client-releases": "node scripts/check-client-releases.mjs",
     "check:residue": "node scripts/check-vendor-residue.mjs"
   },
   "dshGo": {

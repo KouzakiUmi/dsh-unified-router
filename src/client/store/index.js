@@ -3,6 +3,7 @@
 const LOAD_RETRY_DELAYS_MS = Object.freeze([300, 800, 1800])
 
 export function createRouterStore(call, provider = PROVIDERS[0].id) {
+  if (!allowed(provider)) provider = PROVIDERS[0].id
   const persisted = readChannelCache(cacheStorage())
   const cache = createClientCache(persisted)
   const snapshotProviders = PROVIDERS.filter(item => item.snapshot)
@@ -588,7 +589,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
   }
 
   /**
-   * 账号路由检测（当前只有 Loomy 声明 `blockedRoute` / `routeCheck`）。
+   * 账号路由检测只对已注册且声明 `routeCheck` 的渠道开放。
    *
    * 这里**不走 `mutate`**：单次检测要跑「目录 → 最小探测 → 台账核对」三步、可能十几秒，
    * 走 `mutate` 会把 `busy` 拉起来让整个设置页禁用，看起来就是「卡住」。改为：
@@ -637,7 +638,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
   }
 
   async function runRouteChecks(provider, accountIds) {
-    if (disposed || routeControllers.has(provider)) return false
+    if (disposed || !providerCaps(provider)?.routeCheck || routeControllers.has(provider)) return false
     const list = Array.isArray(accountIds) ? [...new Set(accountIds.filter(id => typeof id === 'string' && id))] : []
     if (!list.length) return false
     const controller = new AbortController()
@@ -734,7 +735,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       return true
     } catch {
       if (!disposed && state.provider === channel) publish({ notice: controller.signal.aborted
-        ? '请求已取消。' : '操作失败。' })
+        ? '请求已取消。' : options.failure || '操作失败。' })
       return false
     } finally {
       writes.delete(controller)
@@ -984,6 +985,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     dispose() {
       if (disposed) return
       lifetime.abort()
+      if (state.login?.provider) state = { ...state, login: null }
       disposed = true; revision++
       readController?.abort()
       balanceController?.abort(); balanceController = null

@@ -44,12 +44,13 @@ export const initial = provider => ({ provider, accounts: [], models: [], balanc
   pending: {},
   loading: false, busy: false, notice: '正在读取渠道状态…' })
 
-export function safeLoginUrl(value) {
+export function safeLoginUrl(value, expectedOrigin) {
   if (typeof value !== 'string' || value.length > 4096) throw new Error('登录地址不可用')
   let url
   try { url = new URL(value) } catch { throw new Error('登录地址不可用') }
   const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
   if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && local))) throw new Error('登录地址不可用')
+  if (expectedOrigin && (url.origin !== expectedOrigin || url.hash)) throw new Error('登录地址不可用')
   return url.href
 }
 // 账号行的字段与缺省值由契约层定义（`lib/channel-contract.js` 的 `accountView`）：
@@ -129,7 +130,7 @@ export function quotaPercentText(fraction) {
 export function quotaValue(value, unit) {
   return `${displayNumber(value)}${unit ? ` ${unit}` : ''}`
 }
-export function quotaWindow(window, caps = {}) {
+export function quotaWindow(window, caps = {}, showStandalone = false) {
   const style = caps.quotaWindow ?? caps
   const { limit, used, unit } = window
   const unitText = (style.creditUnit ? displayCreditUnit(unit) : unit) || (style.noFraction ? '积分' : '')
@@ -146,6 +147,10 @@ export function quotaWindow(window, caps = {}) {
     value = quotaPercentText(fraction)
   } else if (style.noFraction && window.display) {
     value = window.display
+  } else if (showStandalone && !window.display && Number.isFinite(window.amount)) {
+    value = `已用 ${quotaValue(window.amount, unitText)}`
+  } else if (showStandalone && !window.display && Number.isFinite(limit)) {
+    value = `上限 ${quotaValue(limit, unitText)}`
   } else {
     value = window.display ? `已用 ${window.display}` : ''
   }
@@ -158,13 +163,13 @@ export function quotaWindow(window, caps = {}) {
     expiringAmount: expiry === window.runsOutAt && window.runsOut > 0 ? quotaValue(window.runsOut, unitText) : '',
   }
 }
-export function quotaWindowItem(window, caps = {}) {
-  const detail = quotaWindow(window, caps)
+export function quotaWindowItem(window, caps = {}, showStandalone = false) {
+  const detail = quotaWindow(window, caps, showStandalone)
   const style = caps.quotaWindow ?? caps
   const unitText = (style.creditUnit ? displayCreditUnit(window.unit) : window.unit) || (style.noFraction ? '积分' : '')
   const notes = [
     window.estimate ? '估算' : '',
-    Number.isFinite(window.amount) ? `已用 ${displayNumber(Math.round(window.amount * 100) / 100)}${unitText ? ` ${unitText}` : ''}` : '',
+    Number.isFinite(window.amount) && !(showStandalone && detail.value.startsWith('已用 ')) ? `已用 ${displayNumber(Math.round(window.amount * 100) / 100)}${unitText ? ` ${unitText}` : ''}` : '',
     detail.reset ? `重置 ${displayTime(detail.reset)}` : '',
     detail.cycleEnd ? `周期结束 ${displayTime(detail.cycleEnd)}` : '',
     detail.expires ? `${(caps.quotaWindow ?? caps)?.expiryKind === 'runsOut' ? '预计用尽' : '到期'} ${displayTime(detail.expires)}${detail.expiringAmount ? ` · ${detail.expiringAmount}` : ''}` : '',
@@ -231,6 +236,7 @@ export function planModelFields(value) {
     maxOutputLength: number(value?.maxOutputLength), maxTokensOverride: number(value?.maxTokensOverride),
     thinkingLevels: Array.isArray(value?.thinkingLevels) ? PLAN_EFFORTS.filter(level => value.thinkingLevels.includes(level)) : [],
     ...(Array.isArray(value?.contextOptions) ? { contextOptions: value.contextOptions.filter(modelTokenValue).slice(0, 16) } : {}),
+    ...(value?.contextUnavailable === true ? { contextUnavailable: true } : {}),
     thinkingToggle: value?.thinkingToggle === true,
     thinkingAutomatic: value?.thinkingAutomatic === true,
     params: { maxTokens: number(value?.maxTokensOverride), ...normalizePlanParams(value?.params) },
