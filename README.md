@@ -166,6 +166,4 @@ dsh plugin --profile <profile> remove dsh-unified-router
 
 ## 来源与许可证
 
-MIT，见 [`package.json`](package.json) 的 `license` 字段。
-
-本仓库包含来自第三方 MIT 项目的 vendored 实现（channel-pack 账号池、商汤 Token Plan 认证与适配器、WorkBuddy 登录与用量原语等）。完整第三方组件、上游来源、版本与许可证清单见 [NOTICE.md](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/NOTICE.md) 及 `vendor/*/NOTICE.md`、`vendor/*/THIRD_PARTY_NOTICES.md`。
+本项目自身代码采用 [MIT](LICENSE)。随包复制或改编的第三方文件按各自的许可与署名处理；根许可证不替第三方二进制或数据授予权利。来源、原许可正文和仍待核实的材料见 [第三方声明](NOTICE.md)，包括 Qoder WASM 的独立再分发授权问题。

@@ -1,5 +1,6 @@
 // 会话图片工具卡片。keyed 槽按工具名分派（不是按当前模型/渠道）。
-// 呈现参照 dsh-grok-kit 的 MediaCardFrame 与 dsh-codex-connect 的 ResponsiveCard：
+// 媒体交互片段改编并适配了 dsh-grok-kit / dsh-codex-connect 的实现。
+// 原出处、Apache-2.0 许可及 NOTICE 见 lib/third-party-licenses/README.md。
 // 统一外框（标题 + 状态徽标 + 规格行），三态正文（进行中 / 失败 / 结果），
 // 结果媒体优先（有界画廊 + 缩放灯箱 + 下载/复制/再生成），长文本折进详情。
 // 图片 URL 一律走 owner 传入的宿主 loadImage（Gateway 授权、会话级缓存），

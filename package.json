@@ -1,6 +1,6 @@
 {
   "name": "dsh-unified-router",
-  "version": "0.8.41",
+  "version": "0.8.42",
   "type": "module",
   "main": "lib/web-host.js",
   "license": "MIT",
@@ -41,7 +41,7 @@
     "lib",
     "vendor/sensenova-token-plan",
     "vendor/workbuddy",
-    "vendor/channel-pack/LICENSE",
+    "vendor/channel-pack/LICENSE*",
     "vendor/channel-pack/NOTICE.md",
     "cordis.patch.yml",
     "README.md",

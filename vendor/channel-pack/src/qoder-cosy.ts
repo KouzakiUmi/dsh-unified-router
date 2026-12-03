@@ -1,11 +1,10 @@
 /**
- * Qoder COSY 请求签名（**移植自 MIT 许可的公开实现**）。
+ * Qoder COSY 请求签名（公开实现的移植；具体来源与许可核对见本目录上层 NOTICE.md）。
  *
  * ## 为什么不自己逆向 WASM
  *
  * 本插件原先的判断是「COSY 签名在专有 Rust WASM 里，重实现等于提取密钥」。
- * 该判断的事实基础已变：`dsh-qoder-connect`（MIT）与上游 `qoder2api`（MIT）
- * 都已公开这套协议 —— 设备指纹派生、RSA 临时密钥、AES-CBC 身份载荷、请求签名
+ * 既有移植记录提到 `dsh-qoder-connect` 和 `qoder2api` 曾公开这套协议 —— 设备指纹派生、RSA 临时密钥、AES-CBC 身份载荷、请求签名
  * 与自定义字母表编码。这里是**按公开算法移植**，没有从 WASM 提取任何密钥。
  *
  * ## 为什么需要它

@@ -1,4 +1,5 @@
 // 设置页和输入栏共用档位逻辑，外观与键盘交互沿用 OpenDesign CoRouter。
+// CoRouter / KXY 的来源与原 MIT 许可见 lib/third-party-licenses/README.md。
 // **默认**上下文档位（渠道没有自己声明时用这张表）。
 // 渠道差异不写进这张表：各渠道有自己的档位口径，经 `caps.contextTiers` 声明，
 // 见 `contextWindowTiers` 的第二个参数。

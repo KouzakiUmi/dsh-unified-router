@@ -1,59 +1,23 @@
-# vendor/channel-pack — 上游免费渠道包的来源与再构建
+# 渠道源码、移植与二进制的来源
 
-本目录基于 [Jet（iJetLi）](https://gitee.com/iJetLi) 发布的 MIT 渠道实现
-吸收并裁剪的渠道实现，由 `dsh-our-free-model` 的 Host 半身在独立 fiber 上挂载，
-提供 LobsterAI、Qoder、Qoder 中国版、TRAE、Cline、Loomy、Raccoon、MiniMax Code、ZCode、Gemini 十个账号渠道的
-登录流程、账号池、积分领取、模型黑名单与本地 OpenAI 网关可用。OFM 挂载时关闭上游 OpenCode 账号接入，原有匿名免费车道保持独立。
-目录名与内部标识符在本插件的再构建中统一改为 channel-pack；出处与许可证不变。
+本目录的基线是 [Ebony-Vinyl/dsh-our-free-model 2.8.0 的 `vendor/channel-pack`](https://github.com/Ebony-Vinyl/dsh-our-free-model/tree/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack)。Unified Router 裁剪、修改了渠道源码，并增加了本地模块；构建结果包括 `lib/backend.js` 和 `lib/managed-providers/loomy-login.js`。以下声明分别适用于所指实现，不是对同目录所有文件的统一授权。
 
-## 本地修改：按实际接入范围裁剪（2026-11-25）
+| 来源 | 本副本保留的内容 | 上游声明 |
+| --- | --- | --- |
+| [Jet（iJetLi）](https://gitee.com/iJetLi)，经上述渠道包带入 | 账号池、渠道适配器等 TypeScript 源码；[上游 NOTICE](https://github.com/Ebony-Vinyl/dsh-our-free-model/blob/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack/NOTICE.md) 记录吸收的渠道提交为 `345f0a07b22713c0ae189ca7d8b97ec4f64626c6`。 | [LICENSE](LICENSE)，`Copyright (c) 2026 Jet`，MIT。 |
+| [Ebony-Vinyl/dsh-our-free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model/blob/999e9f784ea3ea7a11cae383b142697b1ff2c42f/LICENSE) | 上游再构建时加入的实现，例如 `src/credential-expiry.ts` 与 `src/credit-expiry-window.ts`。 | [LICENSE.OFM](LICENSE.OFM)，`Copyright (c) 2026 Ebony-Vinyl`，MIT。 |
+| trae2api | `src/trae-errors.ts` 移植了 Go 的 [`Classify`](https://github.com/connectedGraph/trae2api-web/blob/3aabdaa5b02037469a8b019cf1c41d6261a87f49/internal/upstream/client.go#L61-L92) 和 [`SOLOStreamError.Kind`](https://github.com/connectedGraph/trae2api-web/blob/3aabdaa5b02037469a8b019cf1c41d6261a87f49/internal/upstream/solosse.go#L59-L68)，不是整个代理或冷却状态机。 | [LICENSE.trae2api](LICENSE.trae2api)，`Copyright (c) 2026 connectedGraph`，MIT。 |
+| [luckymiaow/trae-mate](https://github.com/luckymiaow/trae-mate/tree/dec60772dc01dbae13f6c925816179e492079c2b/src-tauri/src) | `src/trae-credits.ts` 注明重构自 `checkin.rs`、`credits.rs`；该提交用于核对来源，非原移植版本记录。 | [LICENSE.trae-mate](LICENSE.trae-mate)，`Copyright (c) 2026 TraeMate`，MIT。 |
+| [Project Nayuki / QR Code generator（TypeScript）](https://github.com/nayuki/QR-Code-generator/blob/720f62bddb7226106071d4728c292cb1df519ceb/typescript-javascript/qrcodegen.ts) | `src/raccoon-qr.ts` 注明按参考实现结构重写；定位图案、扫描和掩码评分仍有对应片段，不是整库引入。 | [LICENSE.Nayuki](LICENSE.Nayuki) 保留参考实现文件头的许可原文：`Copyright (c) Project Nayuki. (MIT License)`。 |
 
-本目录的**源代码已被裁剪**：只保留本插件实际接入的渠道（Qoder 国际版 / Qoder 中国版 /
-TRAE / Raccoon 家族）与它们共用的骨架。上面提到的 LobsterAI、Cline、Loomy、MiniMax Code、
-ZCode、Gemini、OpenCode **实现已全部删除**（对应源文件、RPC 分支、探测分支、captcha 载体与
-身份槽子系统），因此本副本不再提供这些渠道。上游的版权与许可声明（`LICENSE`）按 MIT 保留；
-裁剪只删代码，不改许可条款。
+## COSY 签名实现：直接来源与更早的授权链
 
-- 上游作者：Jet（https://gitee.com/iJetLi）
-- 吸收的提交：`345f0a07b22713c0ae189ca7d8b97ec4f64626c6`（2026-10-06）
-- 许可证：MIT（见 `LICENSE`，与上游一致）
+`src/qoder-cosy.ts` 的引入记录（本仓库 `6177ab0`）指名 `dsh-qoder-connect` / `qoder2api`，但未记录版本或提交。与之对应的 JS 实现为 [marsma-101/dsh-qoder-connect 的 `cosy.js`](https://github.com/marsma-101/dsh-qoder-connect/blob/22a92d1e9f5b887fcff3a383bd1ccc46ff2ab628/cosy.js)：设备指纹的三个派生函数、`signLegacy`、会话及请求头构造均有对应。该项目的 [LICENSE.qoder-connect](LICENSE.qoder-connect) 原文为 `Copyright (c) 2026 marsma-101`，MIT。此处保留其声明，并不借同名 npm 包推断其他权利人。`lib/managed-providers/qwenwork-cosy.js` 又由本目录的实现移植。
 
-## 目录内容
+更早的 Go 来源未确认授权链：上述 JS 文件头写 `Ported from qoder2api (MIT) internal/cosy`，但其 [README](https://github.com/marsma-101/dsh-qoder-connect/blob/22a92d1e9f5b887fcff3a383bd1ccc46ff2ab628/README.md) 的 qoder2api 链接仅指向 GitHub 首页。具有相应[指纹实现](https://github.com/Zhengyuuuui/qoder2api/blob/893e24484b8c07bfccf1a3447843c8ce2d51e456/internal/cosy/fingerprint.go)的 Go 仓库在该提交没有独立 `LICENSE`，其 [README 的 License 段](https://github.com/Zhengyuuuui/qoder2api/blob/893e24484b8c07bfccf1a3447843c8ce2d51e456/README.md#license) 原文为：“二次开发基于 [QCCG](https://github.com/wangtufly/QCCG) 的开源协议；请同时遵守原项目 [LICENSE](https://github.com/wangtufly/QCCG/blob/main/LICENSE) 的要求。”[QCCG 的许可证（固定提交）](https://github.com/wangtufly/QCCG/blob/af875b2fffede6393cfacf48e323352b839643ad/LICENSE) 为 GNU GPL version 3。以上不证明实际采用的是哪一版 Go 源码，不能由此断言整个插件适用 GPL，也不能用 JS 项目的 MIT 代替更早来源的授权。再分发相关移植前须核实真实来源与适用条件。
 
-| 路径 | 说明 |
-| --- | --- |
-| `src/` | 上游 TypeScript 源码，包含下述 OFM 本地适配（便于审计与再构建） |
-| `pack.js` | **插件运行时实际加载的代码**：直接由 `src/` 经 `scripts/build-channel-pack.mjs` 打包成单文件（undici 内联，`@deepseek-ai/*` 保持外部），使发布清单不超文件上限 |
-| `qoder-auth-wasm.wasm` | Qoder 加密推理所需的 WASM，必须与 `pack.js` 同目录（`pack.js` 按 `import.meta.url` 定位它） |
-| `locale/` | 上游文案 |
-| `scripts/`、`tsconfig.json`、`package.json` | 再构建所需的元数据（`lib/` 与 `node_modules/` 不入库，按下面步骤重建） |
+## Qoder WASM：文件来源已核对，再分发许可未核实
 
-宿主提供的依赖（`@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-credentials`、
-`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`）不在此目录，按 Node 解析规则
-从安装它的 profile 的 `node_modules` 取；缺少时渠道包整体降级（`/summary.channels`
-报告 `state: "failed"` 与原因），免费车道不受影响。
+`qoder-auth-wasm.wasm` 和 `src/qoder-auth-wasm.wasm` 都与[基线中的二进制](https://github.com/Ebony-Vinyl/dsh-our-free-model/blob/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack/qoder-auth-wasm.wasm)相同；构建时前者原样复制到 `lib/qoder-auth-wasm.wasm`。三份文件的 SHA-256 均为 `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d`。
 
-## 再构建
-
-直接从受版本管理的 `src/` 打包，不使用未入库的 `lib/`：
-
-```bash
-# 从锁文件安装再构建依赖，不执行生命周期脚本
-npm ci --ignore-scripts
-# esbuild 放在仓库外，不引入插件运行依赖
-npm install --prefix /tmp/ofm-channel-build --no-package-lock --ignore-scripts esbuild@0.25.12
-OFM_ESBUILD_DIR=/tmp/ofm-channel-build npm run channel-pack
-# qoder-auth-wasm.wasm 沿用上游已有文件，须与 pack.js 同目录
-```
-
-## OFM 本地适配
-
-- `src/index.ts`：增加可选 `disableOpencode` 挂载配置；OFM 开启它时跳过重复 OpenCode adapter、默认匿名账号和能力表预热，保留历史账号及凭据。省略时维持上游行为。
-- `src/channel-pack-rpc.ts`：追加同一配置，关闭时拒绝 `opencode.*` 与通用 `account.create(provider=opencode)`。
-- 打包入口改为 `src/index.ts`；宿主模块仍保持外部，undici 内联。
-- 再构建使用 esbuild 0.25.12，undici 8.11.2 沿用根目录锁文件，未借此升级运行依赖。
-- `src/credential-expiry.ts` 与 `src/credit-expiry-window.ts` 提供渠道间共享的纯函数。积分临时窗口默认 15 天，可通过 `DSH_CREDIT_EXPIRING_WINDOW_DAYS` 显式设置为非负天数。
-
-本目录**不含**上游的浏览器半身（`plugin-src/client`）与其设置页——
-界面由 `dsh-our-free-model` 自己的三页界面取代，渠道操作经上游的
-`/api/channel-pack` RPC 完成（`connection.rpc.call('/api', 'channel-pack', { method, payload })`）。
+上游称其为 Qoder 客户端内嵌的模块；在所核对的渠道包提交中未找到针对该二进制的权利人许可或明确的再分发授权。哈希只证明文件相同，不证明有权分发。Jet、OFM、上述签名实现和本项目的 MIT 均不能代替对这个二进制的独立授权；再分发前须取得或核实相应许可，否则应排除该文件。此限制与调用它的 TypeScript / JavaScript 桥接代码分开。

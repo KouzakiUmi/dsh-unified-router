@@ -1,24 +1,24 @@
-# NOTICE
+# 第三方来源与许可
 
-本插件包含下列第三方组件与参考实现。许可证原文位于各组件的 `LICENSE` 文件或对应上游发行物；本仓库根 `LICENSE` 为项目整体的 MIT 许可证。
+本项目自身代码使用根 [MIT 许可证](LICENSE)。下列声明区分复制、改编、生成数据和只用于对照的项目。根许可证不替第三方权利人授权；能从公开仓库下载、与上游字节相同，都不等于取得了再分发许可。表中标为未核实的材料，须在再次分发前取得授权依据，或移除、替换对应材料。
 
-| 组件 | 来源 | 版本 / 提交 | 许可证 | 本仓库路径 |
-| --- | --- | --- | --- | --- |
-| 免费渠道包（channel-pack，含 Qoder 加密推理 WASM `lib/qoder-auth-wasm.wasm`） | [Ebony-Vinyl/dsh-our-free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model)（Jet / iJetLi 的 MIT 渠道实现再构建） | 上游 2.8.0，提交 `999e9f784ea3ea7a11cae383b142697b1ff2c42f`；本插件吸收的渠道提交 `345f0a07b22713c0ae189ca7d8b97ec4f64626c6` | MIT（`vendor/channel-pack/LICENSE`） | `vendor/channel-pack/`（发布包内仅 `LICENSE` 与 `NOTICE.md`）；编译产物 `lib/backend.js` |
-| SenseNova Token Plan 认证 / 用量 / Pi-AI 适配器 | [eghrhegpe/dsh-connect-sensenova-token-plan](https://github.com/eghrhegpe/dsh-connect-sensenova-token-plan) | 0.8.5 | MIT（`vendor/sensenova-token-plan/LICENSE`） | `vendor/sensenova-token-plan/` |
-| WorkBuddy 登录与用量原语 | [`@magpie-community/opencode-workbuddy-auth`](https://github.com/magpie-community/plugins) | 0.2.35 | MIT（上游 package.json `license` 字段，见 `vendor/workbuddy/NOTICE.md`） | `vendor/workbuddy/` |
-| Qoder 中国版加密推理 WASM | 上游 Qoder 运行时随渠道包带入 | 与 channel-pack 同一上游提交 | 见 `vendor/channel-pack/NOTICE.md` | `lib/qoder-auth-wasm.wasm`（构建时自 `vendor/channel-pack/` 复制） |
-| 思维链死循环保护（`dsh-cot-loop-guard`） | 本地仓库 `dsh-cot-loop-guard`（周期 + 子句池三态滞回检测与有界续跑） | 2026 | MIT | `lib/cot-loop-guard/` |
-| 上下文分段控件 | [KouzakiUmi/dsh-opendesign-corouter](https://github.com/KouzakiUmi/dsh-opendesign-corouter)，其输入栏样式源于 `dsh-kxyai-provider` | CoRouter 0.3.4 / KXY 0.6.3 | MIT（Copyright (c) 2026 KouzakiUmi；Copyright (c) 2026 dsh-kxyai-provider contributors；许可正文见 `LICENSE`） | `src/client/context-pill.js`、`src/client/styles.js` |
+## 随包代码与资产
 
-## 构建期捆绑进 `lib/backend.js` 的组件
+| 分发内容 | 固定来源与使用范围 | 随包许可或未决事项 |
+| --- | --- | --- |
+| channel-pack 及由其生成的后端、Loomy 登录桥 | [dsh-our-free-model 2.8.0 内的 channel-pack](https://github.com/Ebony-Vinyl/dsh-our-free-model/tree/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack)，为 Jet 渠道包的再构建；本仓保留、裁剪并修改其中的源码。千问办公的 `qwenwork-cosy.js`、`qwenwork-wasm.js` 也移植了本仓的 Qoder JS/TS 实现。 | [Jet MIT](vendor/channel-pack/LICENSE)、[OFM MIT](vendor/channel-pack/LICENSE.OFM)；其余来源及适用范围见 [channel-pack 声明](vendor/channel-pack/NOTICE.md)。这两份 MIT 不替其他上游授权。COSY 的直接 JS 对照有 MIT 许可，但更早来源的条款有冲突，不能据此断言整段移植均为 MIT；WASM 另见下一行。 |
+| Qoder WASM 二进制 | [`qoder-auth-wasm.wasm` 上游文件](https://github.com/Ebony-Vinyl/dsh-our-free-model/blob/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack/qoder-auth-wasm.wasm) 随构建逐字节复制到 `lib/`，并非本仓从公开源码编译。 | **未核实该二进制的独立再分发授权**。详见 [channel-pack 声明](vendor/channel-pack/NOTICE.md)；发布含它的新版前应取得授权证明，或改为不随包分发。 |
+| SenseNova Token Plan | [dsh-connect-sensenova-token-plan 0.8.5](https://github.com/eghrhegpe/dsh-connect-sensenova-token-plan/tree/c3d118bb72c7048f48ae4905ea76e0b048ed9db7) 的 JS 构建产物；部分原样复制，部分经本地适配。 | [eghrhegpe MIT](vendor/sensenova-token-plan/LICENSE)；文件对应关系见 [SenseNova 声明](vendor/sensenova-token-plan/THIRD_PARTY_NOTICES.md)。 |
+| WorkBuddy | [`@magpie-community/opencode-workbuddy-auth` 0.2.35](https://github.com/magpie-community/plugins/tree/a05a0ef85c8f3a14e3db676977490796fff734f1/packages/workbuddy) 基线，另自 [0.2.47](https://github.com/magpie-community/plugins/tree/ab94f172e15831e7f07ad175b35fe75e92655919/packages/workbuddy) 回移部分聊天兼容逻辑；非整个 Magpie 网关。 | [magpie-community contributors MIT](vendor/workbuddy/LICENSE) 与 [WorkBuddy 声明](vendor/workbuddy/NOTICE.md)。 |
+| Pi-AI 模型规格数据 | `lib/pi-ai-catalog.js` 的模型索引由宿主目录数据筛选生成，并非把 Pi-AI 运行时打进插件。能用 `@earendil-works/pi-ai` 1.3.0 目录复现同一份索引；不据此推定原始宿主版本。 | MIT 原文与生成数据核对方法见[随包许可索引](lib/third-party-licenses/README.md)。 |
+| 思维链循环保护 | `lib/cot-loop-guard/` 为本项目维护者提供的实现。 | 随本插件发布的这部分代码沿用[本项目 MIT 许可证](LICENSE)。 |
+| 上下文分段控件 | `src/client/context-pill.js` 与 `src/client/styles.js`（随 `lib/client.js` 发布）的来源为 [CoRouter 0.3.4](https://github.com/KouzakiUmi/dsh-opendesign-corouter/tree/c16fc9a13b837ac75d059abee7bb751f4c54df02)，输入栏样式溯源至 `dsh-kxyai-provider` 0.6.3。 | [CoRouter MIT](lib/third-party-licenses/opendesign-corouter-LICENSE)、[KXY MIT](lib/third-party-licenses/kxyai-provider-LICENSE)。 |
+| 图片结果卡的下载、缩放和平移等交互 | `src/client/image-tool-view.js` 适配了 dsh-grok-kit / dsh-codex-connect 的相关代码；改动随 `lib/client.js` 分发。固定版本及对应片段见[随包许可索引](lib/third-party-licenses/README.md)。 | Apache-2.0；保留 [Grok Kit 的许可](lib/third-party-licenses/grok-kit-LICENSE)与[署名](lib/third-party-licenses/grok-kit-NOTICE)、[Codex Connect 的许可](lib/third-party-licenses/codex-connect-LICENSE)与[署名](lib/third-party-licenses/codex-connect-NOTICE)。 |
+| 云知声医疗文书分类提示词 | [`u1-ocr-med-pro` 1.0.0 官方包](https://skill.unisound.com/api/v1/skills/global/u1-ocr-med-pro/versions/1.0.0/download) 的 `references/task_prompt/文书分类.txt` → `lib/unisound-tools-prompts/medical-classify.txt`；内容仅差四个空格。| 在该发行包中未查到提示词的再分发许可；取得许可、替换或移除前，不应发布含它的新版。 |
+| 云知声通用 OCR 提示词 | [`u1-ocr-extract-pro` 1.0.4 官方包](https://skill.unisound.com/api/v1/skills/global/u1-ocr-extract-pro/versions/1.0.4/download) 的 `scripts/extract_image_info.py`：分类指令逐字复制到 `lib/unisound-tools.js`，schema 抽取指令沿用了相同的固定前缀；未分发整个 Python 脚本。[逐项比对](lib/third-party-licenses/README.md) | 在该发行包中同样未查到再分发许可；不能标为本项目 MIT。 |
 
-`lib/backend.js` 由 `src/backend.ts` 与渠道源码经 esbuild 打包；下列组件代码被内联进该产物（`@deepseek-ai/*` 与 `node:*` 保持外部引用，不内联）：
+## 非分发依赖与协议对照
 
-| 组件 | 来源 | 版本 | 许可证 |
-| --- | --- | --- | --- |
-| undici（含其内嵌的 ws / llhttp 代码，WS 部分保留 Einar Otto Stangvik 的 MIT 署名注释） | [nodejs/undici](https://github.com/nodejs/undici) | 8.11.2 | MIT |
-
-## 宿主提供的依赖（运行时不随包分发）
-
-以下依赖按 Cordis 插件约定由 DSH 宿主注入或按 Node 解析规则从所在 profile 的 `node_modules` 取，声明于 `package.json` `peerDependencies`，许可证以各自上游发行物为准：`@deepseek-ai/cordis`、`@deepseek-ai/dsh-credentials`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-llm-pi-ai`、`@deepseek-ai/schemastery`、`@earendil-works/pi-ai`。
+- `lib/backend.js` 由 esbuild 从 `src/backend.ts` 及可达源码构建。旧版说明所列的 undici、ws 和 llhttp 已不在本版后端构建输入中，不按随包组件列示。运行环境提供的 `fetch` 不等同于将其实现复制进插件。
+- DSH、Cordis、Schemastery、Pi-AI 等运行时代码由宿主提供，见 `package.json` 的 `peerDependencies`；不因本插件调用它们就把整个库列为 vendored 源码。
+- 对照 OpenCode、Magpie 的网关和其他 DSH 原生适配器的协议、测试行为，不等于复制其实现。上述 WorkBuddy 等明确移植的文件单独归属，不归入“只作参考”。

@@ -53,7 +53,7 @@ CI 与 release 工作流使用同一段内联校验脚本，对 `npm pack --igno
 | 必须包含的文件 | `package.json`、`README.md`、`LICENSE`、`NOTICE.md`、`cordis.patch.yml`、`lib/web-host.js`、`lib/client.js`、`lib/backend.js`、`lib/qoder-auth-wasm.wasm`、`vendor/sensenova-token-plan/index.js`、`vendor/workbuddy/index.mjs`、`vendor/channel-pack/LICENSE` |
 | 必须排除的文件 | 任何位于 `src/`、`test/`、`scripts/` 下的文件，任何 `*.tgz`，任何 `*.log` |
 
-`package.json` 的 `files` 白名单是打包内容的来源，改动发布内容时同步更新该白名单。
+两条工作流都会先运行[许可打包回归](../test/packed-notices.test.mjs)：它用 `npm pack --dry-run --ignore-scripts --json` 生成清单，交给[许可材料检查](../scripts/check-packed-notices.mjs)逐项核对。发布前也可将实际 `npm pack --json` 的输出交给同一检查。此检查只验证文件是否随包，不判断再分发授权。发布含第三方材料的新版前，须先核对 [NOTICE 中的未决授权](../NOTICE.md)。`package.json` 的 `files` 白名单是打包内容的来源，改动发布内容时同步更新该白名单。
 
 ## 可选：npm 发布
 

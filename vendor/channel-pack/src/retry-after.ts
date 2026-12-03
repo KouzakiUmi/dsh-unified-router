@@ -21,29 +21,9 @@
  * 形成**无限空转**（`opencode-product.ts` 的注释里记着这个坑）。
  */
 
-/**
- * 解析 `retry-after` 头值。
- *
- * @param raw 头部原文（`null` / 空串 / `undefined` 都表示「服务端没给」）。
- * @param nowMs 当前时刻（注入以便单测）。
- * @returns 等待毫秒数；`0` 表示「立即解除」；`undefined` 表示**服务端没有声明**
- *   （调用方必须与 `0` 区别对待）。
- */
-export function parseRetryAfterMs(
-  raw: string | null | undefined,
-  nowMs: number = Date.now(),
-): number | undefined {
-  if (raw === undefined || raw === null || raw === '') return undefined
-  // 先按「秒」判：只放行非负有限数（`Number('')` 已是 0，但空串在上面就返回了）。
-  const seconds = Number(raw)
-  // ⚠️ **负数按「无效」处理，不能落到 `Date.parse`**：`Date.parse('-5')` 是**合法**的
-  // （被当成 ISO 年份），于是 `at - now` 是个巨大负数、被 `Math.max(0, …)` 抹成 0
-  // （=「立即解除」）—— 一个畸形的头就能让刚被限流的账号立刻被重选。
-  // 无效头一律返回 `undefined`（= 服务端没声明），由调用方退到保守的兜底。
-  if (Number.isFinite(seconds)) return seconds >= 0 ? Math.ceil(seconds * 1000) : undefined
-  const at = Date.parse(raw)
-  return Number.isFinite(at) ? Math.max(0, at - nowMs) : undefined
-}
+// 与自管适配器、API Key 额度投影共用同一份解析器；保留原模块导出。
+import { parseRetryAfterMs } from '../../../lib/retry-after.js'
+export { parseRetryAfterMs }
 
 /**
  * 从 `fetch` 风格的响应头取（`headers.get('retry-after')`）。
