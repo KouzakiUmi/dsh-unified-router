@@ -51,7 +51,7 @@
 
 ## 4. Loomy（只保留官方 2.0 链路）
 
-渠道已恢复注册（`registered: true`、`card: true`）。**旧版 1.x 的会话、出站形态、扫码兜底与旧登录桥已整体移除**：登录只走 Loomy 自己的官网页，凭据只有一种形态（官网 `loomy_web_session` Cookie → 短期模型会话）。
+渠道已恢复注册（`registered: true`、`card: true`）。**旧版 1.x 的会话、出站形态、扫码兜底与旧登录桥已整体移除**：登录只走 Loomy 官方 2.0 的 Workspace 平面，凭据只有一种形态（官网 `loomy_web_session` Cookie → 短期模型会话）。浏览器登录、短信登录与 Cookie 粘贴都汇入这条链路。
 
 ### 4.1 登录与模型会话
 
@@ -61,7 +61,16 @@
 - **模型凭据**由 `POST /api/workspace/auth/model-session` 换出短命 `session`，只用于 `https://loomyad.xunfei.cn/api/v1`（`Bearer`）。响应必须是 `{session, baseUrl, expiresAt, userId, deviceId?}`；`baseUrl` 必须等于发布配置、`expiresAt` 必须在未来。
 - **到期再换**：`ensureCredential` 在到期前 5 秒用同一份 Cookie 重新换票，换出的 `userId` 必须与原账号一致。**Core 401 不等于网站登出**：只有换票返回 401 才判登录失效。
 
-插件提供两个入口：**浏览器登录**（打开 `https://loomy.xunfei.cn/login`，完成扫码或短信后用 CDP 收割 Cookie，再用 `auth/me` + 模型会话双验证）；**粘贴凭据**（`loomy_web_session` 的值，或 `{"website_session":"…"}`）。没有本机 Chromium 时明确报错并引导改用粘贴 Cookie。**不读取本机桌面端的登录态文件**——登录只走 Loomy 自己的方式。
+插件提供三个入口：**浏览器登录**（打开 `https://loomy.xunfei.cn/login`，完成扫码或短信后用 CDP 收割 Cookie，再用 `auth/me` + 模型会话双验证）；**短信登录**（官方 Workspace REST 两步流程，见下）；**粘贴凭据**（`loomy_web_session` 的值，或 `{"website_session":"…"}`）。没有本机 Chromium 时可用短信登录或粘贴 Cookie。**不读取本机桌面端的登录态文件**——登录只走 Loomy 自己的方式。
+
+**短信登录（与本机官方 2.0.0 源码一致）**：
+
+1. `POST /api/workspace/auth/sms-challenges`，body `{phone, purpose:"sms_login"}`，取得 `challengeId`、`claimToken`、`expiresAt` 与 `verificationUrl`。
+2. 只接受官网 `https://loomy.xunfei.cn/api/workspace/auth/sms-verification` 验证页，并要求 hash 中 `challengeId` / `pageToken` 与挑战匹配。设置页展示同一链接，用户完成官方人机验证；插件轮询 `sms-challenges/{id}/status`，只在 `verified` 后继续。
+3. `POST /api/workspace/auth/sms-code`，body `{phone, challengeId, claimToken}`，取得 5 分钟有效的 `messageId`。
+4. 用户输入 6 位验证码后 `POST /api/workspace/auth/login`，body `{phone, code, messageId}`。官网通过 `Set-Cookie: loomy_web_session=…` 建立会话；插件随即用 `auth/me` 核实身份，并按官方流程换模型会话。
+
+挑战、`claimToken` 与 `pageToken` 只留在本次登录内存中；验证地址只经 `localOnly` 即时轮询读取，不进入账号索引、普通设置快照、浏览器缓存或日志。取消、失败或过期时 best-effort 调用官方挑战取消端点；不伪造验证结果、不绕过风控。
 
 2.0 官方浏览器登录走 PKCE + `loomy-desktop://auth/callback` 自定义协议回调，第三方无法接收该协议回调，因此插件改用官网页面登录 + Cookie 收割这一等价形态。
 
@@ -73,7 +82,7 @@
 | --- | --- |
 | 鉴权 | `Authorization: Bearer <模型会话>`（不发明文 `token`） |
 | 身份头 | `X-Loomy-Client: loomy-desktop/2.0.0`；执行类 POST 另发 `X-Loomy-Kernel: pi/1.4.0` |
-| 追踪 | `traceparent`（`00-<32hex>-<16hex>-01`，每请求新建）、`ChatId` / `MsgId` / `TurnId`、`X-Loomy-Request-Purpose: chat.message`、`X-Loomy-Device-ID`（模型会话下发时才发） |
+| 追踪 | `traceparent`（`00-<32hex>-<16hex>-01`，每请求新建）、`ChatId` / `MsgId` / `TurnId`、`X-Loomy-Device-ID`（模型会话下发时才发） |
 | UA | `pi/1.4.0 (<platform>; node/<ver>; <arch>)`（官方内核 SDK 同形） |
 | 请求体 | **透传内核 body**，只补 `stream`、`stream_options.include_usage`、思考档方言；`auto` 模型补 `loomy_auto:{user_text,prev_user_text,attachments}` |
 
@@ -84,7 +93,7 @@
 ### 4.3 额度与每日积分
 
 - **钱包只读官网 summary**：`GET /api/workspace/auth/points-summary` 的字段是 **`permanent` / `daily` / `dailyCheckIn`**（官方 `points-service.js` 同形），总余额 = 每日 + 永久。没有官网 Cookie 的旧账号如实报「需重新登录」，不伪造额度。
-- **每日积分要主动领取**（官方海报文案「立即领取」）：`POST {modelBaseUrl}/points/daily-check-in`，body `{businessDate}`（UTC+8 的当天，与宿主 `dayOf(now, 0)` 同口径）。
+- **每日积分要主动领取**（官方海报文案「立即领取」）：`POST /api/workspace/points/daily-check-in`，body `{businessDate}`（UTC+8 的当天，与宿主 `dayOf(now, 0)` 同口径），使用官网 Cookie；不使用 Core Bearer。
 - **只认回执**：`data.dailyCheckIn{status, amount, businessDate, resetsAt}` 的 `status === 'claimed'` 且业务日是今天才判「已签到」；`inactive` 判「活动未开启」。渠道声明 `checkinBalanceEvidence: false`，**不允许用余额增量补确认**。
 - **状态核实**：`checkinStatus` 只读官网 summary 的同一份 `dailyCheckIn`；没有官网会话时如实返回「未核实」。
 - **安全验证**：上游要求 GT4 时返回明确错误（提示到官网领取），不假装成功、不重放领取。

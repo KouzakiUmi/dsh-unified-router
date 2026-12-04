@@ -244,6 +244,8 @@ Cookie）、鉴权头（XSRF 只给云知声）、成功码（`code:'200'` vs `e
 账号列表的位置也不用共享层猜结构：渠道各自提供 `accountsOf(state)`（`managed.js` 读
 `state.managed[id]`，`workbuddy.js` 读 `state.workbuddy`）。
 
+规格能力 `loginUrlEphemeral` 表示登录地址只能经 `managed.snapshot(localOnly: true)` 即时读取，普通快照与浏览器缓存必须留空；Loomy 的人机验证链接使用该能力。
+
 ### 守护用例（`test/client-channel-agnostic.test.mjs`）
 
 扫 `src/client/` 下**除 `providers/` 之外**的所有文件，禁止渠道名分派，`KNOWN_DEBT` 现已**清空**。

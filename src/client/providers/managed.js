@@ -5,7 +5,7 @@ const EMPTY_MANAGED = Object.freeze({
   accounts: [], models: [], modelSource: undefined, loginUrl: '',
 })
 
-const SOURCE_LABELS = { local: '本机导入', credential: '凭据导入', browser: '浏览器登录' }
+const SOURCE_LABELS = { local: '本机导入', credential: '凭据导入', browser: '浏览器登录', sms: '短信登录' }
 
 function contextOnlyModelRow(model, id) {
   const context = declaredContextView(model)
@@ -89,6 +89,7 @@ export function managedChannel({
   const hasModels = capabilities?.models !== false
   const contextOnly = capabilities?.modelParams === 'context-only'
   const canRefreshQuota = capabilities?.quota !== false
+  const ephemeralLoginUrl = capabilities?.loginUserCodeOrigin || capabilities?.loginUrlEphemeral
 
   const provider = {
     id,
@@ -119,7 +120,7 @@ export function managedChannel({
       fromRead([snapshot, models], state) {
         const previous = entry(state) ?? EMPTY_MANAGED
         const { managed, stale } = managedSnapshotFrom({ ...snapshot, models: models?.models, modelSource: models?.source }, previous)
-        return withEntry(state, { ...managed, loginUrl: capabilities?.loginUserCodeOrigin ? '' : previous.loginUrl || managed.loginUrl, ready: true, stale: stale || snapshot?.snapshot?.stale === true, usageStale: snapshot?.snapshot?.stale === true, error: false, liveAt: Date.now() })
+        return withEntry(state, { ...managed, loginUrl: ephemeralLoginUrl ? '' : previous.loginUrl || managed.loginUrl, ready: true, stale: stale || snapshot?.snapshot?.stale === true, usageStale: snapshot?.snapshot?.stale === true, error: false, liveAt: Date.now() })
       },
       apply(get, state) {
         const usage = get('managed.snapshot')
@@ -135,7 +136,7 @@ export function managedChannel({
           accounts: freshUsage?.value?.accounts ?? previous.accounts,
           models: freshModels?.value?.models,
           modelSource: freshModels?.value?.source,
-          loginUrl: previous.loginUrl,
+          loginUrl: ephemeralLoginUrl ? '' : previous.loginUrl,
         }, previous)
         return {
           ...withEntry(state, {
@@ -177,7 +178,7 @@ export function managedChannel({
       const methods = current.authMethods?.length ? authMethods.filter(method => current.authMethods.includes(method)) : authMethods
       // 设备授权的链接和公开手输码属于这一次登录，不来自账号/卡片快照。
       const deviceLogin = state.pending?.[`login:${id}`] && state.login?.provider === id ? state.login : null
-      const loginUrl = capabilities?.loginUserCodeOrigin ? deviceLogin?.url : current.loginUrl
+      const loginUrl = ephemeralLoginUrl ? deviceLogin?.url : current.loginUrl
       const pool = summarizePoolCredits(
         current.accounts
           .filter(account => account.enabled !== false && account.signedIn && (isAStudio || account.balance !== null))
@@ -201,14 +202,16 @@ export function managedChannel({
         // 路由检测（只有声明 `routeCheck` 的渠道会用到）：批量入口 + 实时进度。
         routeCheck: extraCaps.routeCheck ? routeCheckView(state, id, current) : undefined,
         quotaRefresh: extraCaps.routeCheck ? state.quotaRefresh?.[id] : undefined,
-        login: loginUrl ? { url: loginUrl, userCode: deviceLogin?.userCode, cancel: state.pending?.[`login:${id}`] ? [`${id}CancelLogin`] : null } : null,
+        login: loginUrl ? { url: loginUrl, userCode: deviceLogin?.userCode, canCopy: true, cancel: state.pending?.[`login:${id}`] ? [`${id}CancelLogin`] : null } : null,
         importForm: methods.includes('credential') ? {
           hint: current.credentialHint || credentialHint,
           call: [`${id}ImportCredential`],
         } : null,
+        smsForm: methods.includes('sms') ? { call: [`${id}SmsLogin`] } : null,
         actions: [
           methods.includes('local') && { label: '导入本机登录', call: [`${id}ImportLocal`], primary: !methods.includes('browser') },
           methods.includes('browser') && { label: '浏览器登录', call: [`${id}Login`], primary: true },
+          methods.includes('sms') && { label: '短信登录', call: ['toggleSmsForm', id] },
           methods.includes('credential') && { label: '粘贴凭据', call: ['toggleImportForm', id] },
           ...accountLinks,
         ],
@@ -338,7 +341,9 @@ export function managedChannel({
 
 function createManagedActions(provider, { getState, isDisposed, hasSnapshots, request, publish, mutate, loadManaged, loginUrlTimers, writes, persistCards, runRouteChecks, cancelRouteChecks }) {
   const { id, title } = provider
-  const deviceOrigin = channelSpec(id)?.capabilities?.loginUserCodeOrigin
+  const capabilities = channelSpec(id)?.capabilities
+  const deviceOrigin = capabilities?.loginUserCodeOrigin
+  const ephemeralLoginUrl = deviceOrigin || capabilities?.loginUrlEphemeral
   let activeLogin = null
   const clearDeviceLogin = () => { if (getState().login?.provider === id) publish({ login: null }) }
   const entry = state => state.managed?.[id] ?? EMPTY_MANAGED
@@ -358,6 +363,62 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       }
     },
   })
+  const applyLoginResult = (value, source) => {
+    if (value?.signedIn === true && value.id) {
+      patchEntry(cur => ({
+        ...cur,
+        ready: true,
+        enabled: typeof value.enabled === 'boolean' ? value.enabled : cur.enabled,
+        registered: typeof value.registered === 'boolean' ? value.registered : cur.registered,
+        accounts: [
+          ...(cur.accounts ?? []).filter(a => a.id !== value.id),
+          { id: value.id, name: value.name || value.id, uid: value.uid || '', enabled: true, source: value.source === 'sms' ? 'sms' : source, signedIn: true, plan: '', balance: null, unit: '', windows: [], updatedAt: Date.now(), error: '' },
+        ],
+      }))
+    }
+  }
+  const runLogin = (payload, options) => {
+    if (activeLogin) return Promise.resolve(false)
+    const controller = new AbortController()
+    activeLogin = controller
+    writes.add(controller)
+    if (ephemeralLoginUrl) controller.signal.addEventListener('abort', clearDeviceLogin, { once: true })
+    const loginOptions = { scope: `login:${id}`, controller, ...options }
+    const login = mutate('managed.login', { provider: id, ...payload }, loginOptions)
+    const polling = options.pollUrl !== false
+    let timer = null
+    const fetchUrl = async () => {
+      if (!polling || controller.signal.aborted || getState().provider !== id) return
+      try {
+        const value = await request('managed.snapshot', { provider: id, ...(ephemeralLoginUrl || hasSnapshots() ? { localOnly: true } : {}) }, controller.signal)
+        if (!polling || controller.signal.aborted || isDisposed() || getState().provider !== id) return
+        const loginUrl = safeLoginUrl(value?.loginUrl, deviceOrigin)
+        if (ephemeralLoginUrl) {
+          const userCode = publicLoginUserCode(deviceOrigin, loginUrl, value?.loginUserCode)
+          publish({ login: { provider: id, url: loginUrl, userCode } })
+        } else patchEntry(cur => ({ ...cur, loginUrl }))
+      } catch { if (ephemeralLoginUrl && activeLogin === controller) clearDeviceLogin() }
+    }
+    const schedule = (delay = 1000) => {
+      if (!polling || controller.signal.aborted || isDisposed() || typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') return
+      timer = setTimeout(async () => {
+        loginUrlTimers.delete(timer)
+        timer = null
+        await fetchUrl()
+        schedule(1000)
+      }, delay)
+      loginUrlTimers.add(timer)
+    }
+    if (polling) schedule(250)
+    return login.finally(() => {
+      activeLogin = null
+      controller.abort()
+      writes.delete(controller)
+      if (timer !== null) { clearTimeout(timer); loginUrlTimers.delete(timer) }
+      if (ephemeralLoginUrl) clearDeviceLogin()
+      else if (!isDisposed()) patchEntry(cur => ({ ...cur, loginUrl: '' }))
+    })
+  }
   return {
     [`${id}SetModelEnabled`](modelId, enabled) {
       return saveModels('managed.setModelEnabled', { modelId, enabled }, '模型开关已保存。')
@@ -384,65 +445,28 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
     },
     [`${id}CancelLogin`]() { activeLogin?.abort() },
     [`${id}Login`]() {
-      if (activeLogin) return Promise.resolve(false)
-      const controller = new AbortController()
-      activeLogin = controller
-      writes.add(controller)
-      if (deviceOrigin) controller.signal.addEventListener('abort', clearDeviceLogin, { once: true })
-      const options = {
-        scope: `login:${id}`,
-        controller,
+      return runLogin({}, {
         progress: `正在打开 ${title} 浏览器登录…`,
         message: value => value?.signedIn === true ? `已添加 ${title} 账号。` : provider.caps.loginFailure || `${title} 登录未完成，请重试。`,
         failure: provider.caps.loginFailure,
-        result(value) {
-          if (value?.signedIn === true && value.id) {
-            patchEntry(cur => ({
-              ...cur,
-              ready: true,
-              enabled: typeof value.enabled === 'boolean' ? value.enabled : cur.enabled,
-              registered: typeof value.registered === 'boolean' ? value.registered : cur.registered,
-              accounts: [
-                ...(cur.accounts ?? []).filter(a => a.id !== value.id),
-                { id: value.id, name: value.name || value.id, uid: value.uid || '', enabled: true, source: 'browser', signedIn: true, plan: '', balance: null, unit: '', windows: [], updatedAt: Date.now(), error: '' },
-              ],
-            }))
-          }
-        },
-      }
-      const login = mutate('managed.login', { provider: id }, options)
-      let polling = true, timer = null
-      const fetchUrl = async () => {
-        if (!polling || controller.signal.aborted || getState().provider !== id) return
-        try {
-          const value = await request('managed.snapshot', { provider: id, ...(deviceOrigin || hasSnapshots() ? { localOnly: true } : {}) }, controller.signal)
-          if (!polling || controller.signal.aborted || isDisposed() || getState().provider !== id) return
-          const loginUrl = safeLoginUrl(value?.loginUrl, deviceOrigin)
-          if (deviceOrigin) {
-            // 临时状态不进 managed，不经过 patchEntry / persistCards。
-            const userCode = publicLoginUserCode(deviceOrigin, loginUrl, value?.loginUserCode)
-            publish({ login: { provider: id, url: loginUrl, userCode } })
-          } else patchEntry(cur => ({ ...cur, loginUrl }))
-        } catch { if (deviceOrigin && activeLogin === controller) clearDeviceLogin() }
-      }
-      const schedule = (delay = 1000) => {
-        if (!polling || controller.signal.aborted || isDisposed() || typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') return
-        timer = setTimeout(async () => {
-          loginUrlTimers.delete(timer)
-          timer = null
-          await fetchUrl()
-          schedule(1000)
-        }, delay)
-        loginUrlTimers.add(timer)
-      }
-      schedule(250)
-      return login.finally(() => {
-        polling = false
-        activeLogin = null
-        controller.abort()
-        writes.delete(controller)
-        if (timer !== null) { clearTimeout(timer); loginUrlTimers.delete(timer) }
-        if (!deviceOrigin && !isDisposed()) patchEntry(cur => ({ ...cur, loginUrl: '' }))
+        result: value => applyLoginResult(value, 'browser'),
+      })
+    },
+    [`${id}SmsLogin`](input) {
+      const sms = input && typeof input === 'object' ? input : {}
+      const complete = typeof sms.code === 'string'
+      const payload = complete
+        ? { sms: { challengeId: text(sms.challengeId, 64), code: text(sms.code, 16) } }
+        : { sms: { phone: text(sms.phone, 32) } }
+      return runLogin(payload, {
+        returnResult: true,
+        pollUrl: !complete,
+        progress: complete ? `正在验证 ${title} 短信验证码…` : `正在获取 ${title} 短信验证码…`,
+        message: value => value?.signedIn === true ? `已添加 ${title} 账号。`
+          : value?.challengeId ? '验证码已发送，请查收短信。'
+            : provider.caps.loginFailure || `${title} 登录未完成，请重试。`,
+        failure: provider.caps.loginFailure,
+        result: value => applyLoginResult(value, 'sms'),
       })
     },
     [`${id}ImportLocal`]() {
@@ -549,6 +573,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
           const outcome = text(value?.outcome, 40)
           const evidence = checkinEvidenceLabel(value?.pendingReason, outcome)
           if (evidence) return `${evidence}。`
+          if (value?.actionRequired === true) return '每日积分需要到官网完成安全验证后领取。'
           if (outcome === 'claimed') return `签到成功${typeof value?.credit === 'number' ? `，领取 ${value.credit} 积分` : ''}。`
           if (outcome === 'done' || outcome === 'already-claimed') return '今日已签到。'
            if (outcome === 'inactive') return id === 'codearts' ? '未查到今日签到记录。' : '今日签到活动未开启。'

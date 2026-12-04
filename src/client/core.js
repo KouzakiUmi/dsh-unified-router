@@ -389,7 +389,7 @@ export function managedAccountFrom(value) {
   return {
     id, name: text(value.name, 80) || id, uid: text(value.uid, 120),
     enabled: value.enabled !== false,
-    source: ['browser', 'local', 'credential'].includes(value.source) ? value.source : 'browser',
+    source: ['browser', 'sms', 'local', 'credential'].includes(value.source) ? value.source : 'browser',
     signedIn: value.signedIn === true, plan: text(value.plan, 120),
     balance: number(value.balance), unit: text(value.unit, 24),
     windows: Array.isArray(value.windows) ? value.windows.slice(0, 16).map(workbuddyWindowFrom).filter(Boolean) : [],
@@ -428,7 +428,7 @@ export function managedSnapshotFrom(value, previous) {
     managed: {
       enabled: typeof source.enabled === 'boolean' ? source.enabled : previous?.enabled === true,
       registered: typeof source.registered === 'boolean' ? source.registered : (previous?.registered === true),
-      authMethods: Array.isArray(source.authMethods) ? source.authMethods.filter(m => ['browser', 'local', 'credential'].includes(m)) : (previous?.authMethods ?? ['browser']),
+      authMethods: Array.isArray(source.authMethods) ? source.authMethods.filter(m => ['browser', 'sms', 'local', 'credential'].includes(m)) : (previous?.authMethods ?? ['browser']),
       credentialHint: text(source.credentialHint, 160) || (previous?.credentialHint ?? ''),
       accounts: merged,
       models,
@@ -601,10 +601,12 @@ export function checkinEntry(state, provider, accountId) {
   const label = checkinEvidenceLabel(account?.pendingReason, kind)
     ?? (Object.hasOwn(overrides, kind) ? overrides[kind] : null)
     ?? (Object.hasOwn(CHECKIN_LABELS, kind) ? CHECKIN_LABELS[kind] : null)
-  if (!label) return null
+  const actionRequired = account?.actionRequired === true
+  const finalLabel = actionRequired ? '需到官网领取' : label
+  if (!finalLabel) return null
   // 「额度增长即确认」时把本次到账量写进标签，文案主体仍是「已签到」。
   const credit = Number.isFinite(account.credit) && account.credit > 0 ? account.credit : null
-  const text = credit === null ? label : `${label} +${credit}`
+  const text = credit === null ? finalLabel : `${finalLabel} +${credit}`
   return { tag: [text, kind === 'claimed' || kind === 'already-claimed' ? 'success' : 'warn'], locked: account.retryable !== true }
 }
 export function modelDisplayName(model) {

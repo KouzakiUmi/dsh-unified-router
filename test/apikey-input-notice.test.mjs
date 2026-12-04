@@ -3,12 +3,8 @@
 // 2. StepFun 按量目录混入非 chat 模型（音频 / 搜索 / GUI / 生图检索）
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { apikeyProvider } from '../lib/apikey-providers.js'
-
-const root = fileURLToPath(new URL('..', import.meta.url))
-const hostSource = readFileSync(new URL('../lib/web-host.js', import.meta.url), 'utf8')
+import { safePublicErrorMessage } from '../lib/channel-contract.js'
 
 // 本机实测的上游 `/v1/models` 真实 id（2026-12-01，15 条）。
 const REAL_STEPFUN_IDS = [
@@ -49,13 +45,10 @@ test('StepFun Plan 与按量共用同一套非 chat 判据', () => {
 })
 
 test('宿主透出本插件自己的输入校验文案，但仍吞掉其它错误', () => {
-  // 白名单前缀必须存在，且按前缀匹配而不是原样透传 error.message。
-  assert.match(hostSource, /SAFE_INPUT_NOTICE_PREFIXES/)
-  assert.match(hostSource, /safeInputNotice\(error, call\.method, call\.payload\.provider\)/)
-  assert.match(hostSource, /请输入百炼 API Key/)
-  // 兜底仍是通用文案：不得直接把 error.message 塞进响应。
-  assert.match(hostSource, /message\.length > 200\) return '操作失败。'/)
-  assert.match(hostSource, /return SAFE_INPUT_NOTICE_PREFIXES\.some\(prefix => message\.startsWith\(prefix\)\) \? message : '操作失败。'/)
+  assert.equal(safePublicErrorMessage('请输入百炼 API Key 后重试'), '请输入百炼 API Key 后重试')
+  assert.equal(safePublicErrorMessage('短信验证码已过期，请重新获取'), '短信验证码已过期，请重新获取')
+  assert.equal(safePublicErrorMessage('上游原始错误 SECRET'), '操作失败。')
+  assert.equal(safePublicErrorMessage('x'.repeat(201)), '操作失败。')
 })
 
 test('百炼按量：裸 Key 与工作空间形态都接受，坏形态给可行动提示', () => {

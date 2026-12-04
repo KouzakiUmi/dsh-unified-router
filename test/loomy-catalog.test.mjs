@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { channelSpec, isRegisteredChannel } from '../lib/channel-specs.js'
 import { publicManagedModel } from '../lib/managed-channel.js'
+import { toManagedModelDescriptor } from '../lib/managed-llm.js'
 import { loomySpec, parseLoomyModels } from '../lib/managed-providers/loomy.js'
 
 test('Loomy 2.0：带文本输出的行不要求 type，倍率、窗口与 Messages 协议来自结构化字段', () => {
@@ -60,4 +61,35 @@ test('Loomy：2.0 会话按目录发布 OpenAI 与 Anthropic 模型，渠道已�
   assert.equal(reads, 1)
   assert.equal(isRegisteredChannel('loomy'), true)
   assert.equal(channelSpec('loomy').card, true)
+})
+
+test('Loomy 思考档：DSH off 出站映射官方 none，并由 pi-ai 发送 reasoning_effort', () => {
+  const descriptor = toManagedModelDescriptor({ id: 'chat', efforts: ['off', 'high'], context: 128_000 }, 'loomy', loomySpec)
+  assert.equal(descriptor.thinkingLevelMap.off, 'none')
+  assert.equal(descriptor.thinkingLevelMap.high, 'high')
+  assert.equal(descriptor.compat.supportsReasoningEffort, true)
+  assert.equal(descriptor.compat.thinkingFormat, 'openai')
+})
+
+test('Loomy 目录：auto 等缺失容量沿用官方最保守目录窗口', () => {
+  const rows = parseLoomyModels({ data: [
+    { id: 'auto', protocol: 'openai' },
+    { id: 'large', protocol: 'openai', context_length: 128_000, max_output_tokens: 8_000 },
+    { id: 'small', protocol: 'openai', context_length: 64_000, max_output_tokens: 4_000 },
+  ] })
+  assert.equal(rows[0].context, 64_000)
+  assert.equal(rows[0].output, 4_000)
+})
+
+test('Loomy 目录：已有窗口的模型不补输出，回填组合不得输出大于上下文', () => {
+  const rows = parseLoomyModels({ data: [
+    { id: 'auto', protocol: 'openai' },
+    { id: 'large', protocol: 'openai', context_length: 100_000, max_output_tokens: 13_000 },
+    { id: 'small', protocol: 'openai', context_length: 5_000 },
+  ] })
+  assert.equal(rows[0].context, 5_000)
+  assert.equal(rows[0].output, undefined)
+  assert.equal(rows[1].output, 13_000)
+  assert.equal(rows[2].context, 5_000)
+  assert.equal(rows[2].output, undefined)
 })

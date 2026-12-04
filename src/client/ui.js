@@ -335,6 +335,62 @@ export function CredentialImportForm({ disabled, hint, onSave, onCancel }) {
       primary('导入凭据', undefined, disabled, { type: 'submit' }),
       onCancel ? button('取消', onCancel, disabled) : null))
 }
+export function SmsLoginForm({ disabled, onSave, onCancel }) {
+  const [phone, setPhone] = React.useState('')
+  const [code, setCode] = React.useState('')
+  const [challenge, setChallenge] = React.useState(null)
+  const [error, setError] = React.useState('')
+  const [now, setNow] = React.useState(Date.now())
+  React.useEffect(() => {
+    if (!challenge || typeof setInterval !== 'function') return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => { if (typeof clearInterval === 'function') clearInterval(timer) }
+  }, [challenge])
+  const send = async event => {
+    event.preventDefault()
+    const normalized = phone.replace(/\D/g, '').slice(0, 11)
+    if (!/^1[3-9]\d{9}$/.test(normalized)) return setError('请输入正确的手机号')
+    setError('')
+    const result = await onSave({ phone: normalized })
+    if (result?.challengeId) {
+      setChallenge(result)
+      setCode('')
+      setNow(Date.now())
+    } else if (result === false) setError('验证码发送失败，请重试。')
+  }
+  const verify = async event => {
+    event.preventDefault()
+    const normalized = code.replace(/\D/g, '').slice(0, 6)
+    if (!/^\d{6}$/.test(normalized)) return setError('请输入 6 位短信验证码')
+    setError('')
+    const result = await onSave({ challengeId: challenge.challengeId, code: normalized })
+    if (result === false) setError('验证失败，可重试；验证码过期请重新获取。')
+  }
+  const reset = () => { setChallenge(null); setCode(''); setError(''); setNow(Date.now()) }
+  const resendReady = !challenge || now >= (challenge.resendAfter ?? 0)
+  return h('form', { className: 'eac-account-form', onSubmit: challenge ? verify : send },
+    challenge ? h('label', { className: 'eac-field' },
+      h('span', null, '短信验证码'),
+      h('input', {
+        className: 'eac-input', type: 'text', inputMode: 'numeric', autoComplete: 'one-time-code',
+        required: true, disabled, maxLength: 6, value: code, placeholder: '6 位验证码',
+        onChange: event => setCode(event.target.value.replace(/\D/g, '').slice(0, 6)),
+      }),
+      h('p', { className: 'eac-params-note' }, challenge.maskedPhone ? `验证码已发送至 ${challenge.maskedPhone}。` : '验证码已发送。'))
+      : h('label', { className: 'eac-field' },
+        h('span', null, '手机号'),
+        h('input', {
+          className: 'eac-input', type: 'tel', inputMode: 'tel', autoComplete: 'tel',
+          required: true, disabled, maxLength: 11, value: phone, placeholder: '11 位手机号',
+          onChange: event => setPhone(event.target.value.replace(/\D/g, '').slice(0, 11)),
+        })),
+    h('p', { className: 'eac-params-note' }, '点击「打开登录页」完成官方人机验证后，等待验证码发送。'),
+    error ? h('p', { className: 'eac-model-reason', role: 'alert' }, error) : null,
+    h('div', { className: 'eac-form-actions' },
+      primary(challenge ? '验证并登录' : '获取验证码', undefined, disabled, { type: 'submit' }),
+      challenge ? button('重新获取', reset, disabled || !resendReady) : null,
+      onCancel ? button('取消', onCancel, disabled) : null))
+}
 export function PlanModelParams({ model, providerId, disabled, value, setValue, onSave }) {
   const [error, setError] = React.useState('')
   const draft = value ?? {}

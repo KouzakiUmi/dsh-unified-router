@@ -72,7 +72,7 @@ function renderLogin(login, ui) {
     h('div', { className: 'eac-callout-actions' },
       h('a', { href: login.url, target: '_blank', rel: 'noopener noreferrer', className: 'eac-button is-primary' }, '打开登录页'),
       login.cancel ? button('取消授权', () => ui.act(...login.cancel)) : null,
-      login.canCheck ? button('复制链接', async () => {
+      login.canCopy || login.canCheck ? button('复制链接', async () => {
         try {
           await globalThis.navigator.clipboard.writeText(login.url)
           ui.act('message', '登录链接已复制。')
@@ -127,6 +127,7 @@ function AccountsPanel(view, ui) {
   if (routeRunning) summary.push(tag(`检测 ${route.done}/${route.total}`))
   else if (route && route.problemCount) summary.push(tag(`${route.problemCount} 个路由异常`, 'warn'))
   const showImport = view.importForm && ui.importOpen === ui.providerId
+  const showSms = view.smsForm && ui.smsOpen === ui.providerId
   const refreshScope = `refresh:${ui.providerId}`
   const quota = view.quotaRefresh
   const quotaNotice = !quota ? null : h('p', { className: 'eac-muted', role: 'status', 'aria-live': 'polite' },
@@ -178,6 +179,17 @@ function AccountsPanel(view, ui) {
             return ok
           },
           onCancel: () => ui.act('toggleImportForm', ''),
+        })) : null,
+      showSms ? h('div', { className: 'eac-callout' },
+        h(SmsLoginForm, {
+          key: `sms:${ui.providerId}`,
+          disabled: ui.loading || ui.isPending(`login:${ui.providerId}`),
+          onSave: async input => {
+            const result = await ui.invoke(...view.smsForm.call, input)
+            if (result?.signedIn === true) ui.act('toggleSmsForm', '')
+            return result
+          },
+          onCancel: () => ui.act('toggleSmsForm', ''),
         })) : null,
       rows.length ? ListBox({ children: rows.map((row, index) => {
         const key = `${ui.providerId}:account:${row.id}`

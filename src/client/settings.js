@@ -51,6 +51,7 @@ export function Settings({ ctx }) {
   const [drafts, setDrafts] = React.useState({})
   const [editParams, setEditParams] = React.useState('')
   const [importOpen, setImportOpen] = React.useState('')
+  const [smsOpen, setSmsOpen] = React.useState('')
   const panels = panelsFor(state.provider)
   const panel = selection.provider === state.provider && panels.some(item => item.id === selection.panel) ? selection.panel : panels[0].id
   const setPanel = (tab, open) => {
@@ -104,11 +105,12 @@ export function Settings({ ctx }) {
     if (method === 'toggleParams') return setEditParams(previous => previous === args[0] ? '' : args[0])
     if (method === 'toggleMore') return setMore(previous => ({ ...previous, [args[0]]: !previous[args[0]] }))
     if (method === 'toggleImportForm') return setImportOpen(previous => previous === args[0] ? '' : (args[0] || ''))
+    if (method === 'toggleSmsForm') return setSmsOpen(previous => previous === args[0] ? '' : (args[0] || ''))
     void invoke(method, ...args)
   }
   function selectProvider(id) {
     try { globalThis.localStorage?.setItem(LAST_PROVIDER_KEY, id) } catch { /* Storage unavailable. */ }
-    setQuery(''); setPage(0); setEditParams(''); setImportOpen(''); setSelection({ provider: id, panel: panelsFor(id)[0].id })
+    setQuery(''); setPage(0); setEditParams(''); setImportOpen(''); setSmsOpen(''); setSelection({ provider: id, panel: panelsFor(id)[0].id })
     void invoke('load', id)
   }
   const provider = providerById(state.provider)
@@ -120,7 +122,7 @@ export function Settings({ ctx }) {
     : status.accounts === 0 ? (status.totalAccounts > 0 ? '账号已停用' : '待添加账号') : '渠道运行中'
     : state.loading ? '读取中…' : '状态未知')
   const ui = { providerId: provider.id, invoke, act, disabled, isPending, loading: state.loading,
-    failed: state.loadFailed || provider.snapshot?.failed(state), importOpen,
+    failed: state.loadFailed || provider.snapshot?.failed(state), importOpen, smsOpen,
     query, setQuery, page, setPage, enabledFirst, setEnabledFirst, more, drafts, setDrafts, editParams, setPanel,
     accountDisplayOrder, setAccountDisplayOrder }
   const providerIds = PROVIDERS.map(item => item.id)

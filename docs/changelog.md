@@ -2,7 +2,10 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
-## 未发布
+## 0.9.10（2026-12-04）
+
+- **Loomy 短信登录对齐本机官方 2.0.0**：新增「短信登录」，按官方 Workspace 的 `sms-challenges` → 人机验证页 → 状态轮询 → `sms-code` → `login` 链路建立 `loomy_web_session`，再换短期模型会话。挑战与验证码不落盘，不读取桌面登录态、不伪造验证结果、不使用账号平面私钥。浏览器登录与 Cookie 粘贴保持可用；proot 无 `xdg-open` 时仍回传官方链接，可复制到手机浏览器完成验证。
+- **Loomy 官方链路校正**：每日积分改走 Workspace Cookie 平面的 `POST /api/workspace/points/daily-check-in`；普通聊天移除自定义 `X-Loomy-Request-Purpose` 与 UA，`ChatId` 优先使用 DSH 会话 ID；思考 `off` 经 pi-ai 映射官方 `reasoning_effort: none`。回归 `test/loomy-sms.test.mjs`、`test/loomy-client.test.mjs` 与扩展后的 Loomy 链路测试。
 
 ## 0.9.9（2026-12-04）
 

@@ -65,7 +65,7 @@ node --check lib/web-host.js
 | 工具 | `unisound-tools.test.mjs`、`agnes-image-tool.test.mjs` | 云知声多模态工具、Agnes 生图工具的端到端装配 |
 | 退役清理 | `retired-channels.test.mjs`、`cleanup-loomy.test.mjs` | 退役渠道磁盘清扫幂等性与手动脚本 |
 | 静态核验工具 | `strip-comments.test.mjs`、`vendor-residue.test.mjs` | 注释剥离只吃真注释、模块说明符不算引用、1.x Loomy 模块确已移除 |
-| Loomy 2.0 | `loomy-catalog.test.mjs`、`loomy-workspace.test.mjs` | 模型会话换票与续期、Core 身份头、OpenAI/Anthropic 双协议、额度投影、每日积分领取与浏览器登录 |
+| Loomy 2.0 | `loomy-catalog.test.mjs`、`loomy-workspace.test.mjs`、`loomy-sms.test.mjs`、`loomy-client.test.mjs` | 模型会话换票与续期、Core 身份头、OpenAI/Anthropic 双协议、额度投影、Workspace 每日积分领取、浏览器登录与官方短信登录 |
 | 循环保护 | `cot-loop-guard.test.mjs` | 统一思考链死循环保护的状态机、事件广播与配置开关 |
 | 目录审计辅助 | `test/kernel.mjs` | 宿主契约桩（`Service`、`LlmAdapter`、`LlmError`、`credentialRef` 等），供后端挂载测试替换 `@deepseek-ai/*` 使用，本身不是测试文件 |
 

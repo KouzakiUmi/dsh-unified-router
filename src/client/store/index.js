@@ -80,7 +80,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       }
     } catch { throw new Error('主机请求未完成') }
     if (signal?.aborted || disposed) throw new Error('请求已结束')
-    if (result?.ok !== true) throw new Error('主机未能完成此操作')
+    if (result?.ok !== true) throw new Error(safePublicErrorMessage(result?.error?.message, '主机未能完成此操作'))
     if (cached && result.value?.snapshot) {
       sync.markSnapshotProtocol()
       if (result.value.snapshot.at !== null) snapshotServed.add(result.value)
@@ -732,10 +732,10 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
           publish({ notice: reloaded === false ? `${done}列表更新失败，显示上次结果。` : done })
         }
       }
-      return true
-    } catch {
+      return options.returnResult === true ? result : true
+    } catch (error) {
       if (!disposed && state.provider === channel) publish({ notice: controller.signal.aborted
-        ? '请求已取消。' : options.failure || '操作失败。' })
+        ? '请求已取消。' : safePublicErrorMessage(error?.message, options.failure || '操作失败。') })
       return false
     } finally {
       writes.delete(controller)

@@ -8,6 +8,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loomySpec, __testing } from '../lib/managed-providers/loomy.js'
 import { createManagedChannelManager } from '../lib/managed-channel.js'
+import { publicResult } from '../lib/web-host.js'
+import { publicCheckinStatus } from '../lib/settings-providers.js'
+import { createDailyCheckin } from '../lib/daily-checkin.js'
 
 const BASE = 'https://loomyad.xunfei.cn/api/v1'
 const WORKSPACE = 'https://loomy.xunfei.cn'
@@ -61,18 +64,18 @@ test('换票响应校验：地址/会话/到期时间/账号缺一不可', async
 test('模型会话出站头：2.0 身份头齐全，旧版指纹头一律不发', () => {
   const headers = __testing.workspaceChatHeaders(
     { auth_mode: 'workspace', access_token: 'ms-1', device_id: 'desktop-abc' },
-    { protocol: 'openai-completions', turnId: 'msg-known' },
+    { protocol: 'openai-completions', turnId: 'turn-known', chatId: 'session-known' },
   )
   assert.equal(headers.get('authorization'), 'Bearer ms-1')
   assert.equal(headers.get('x-loomy-client'), 'loomy-desktop/2.0.0')
   assert.equal(headers.get('x-loomy-kernel'), 'pi/1.4.0')
   assert.equal(headers.get('x-loomy-device-id'), 'desktop-abc')
-  assert.equal(headers.get('x-loomy-request-purpose'), 'chat.message')
-  assert.equal(headers.get('turnid'), 'msg-known')
-  assert.equal(headers.get('msgid'), 'msg-known')
-  assert.match(headers.get('chatid'), /^chat-[\da-f-]{36}$/)
+  assert.equal(headers.get('x-loomy-request-purpose'), null)
+  assert.equal(headers.get('turnid'), 'turn-known')
+  assert.match(headers.get('msgid'), /^msg-[\da-f-]{36}$/)
+  assert.equal(headers.get('chatid'), 'session-known')
   assert.match(headers.get('traceparent'), /^00-[\da-f]{32}-[\da-f]{16}-01$/)
-  assert.match(headers.get('user-agent'), /^pi\/1\.4\.0 \(/)
+  assert.equal(headers.get('user-agent'), null)
   // 2.0 客户端里不存在这些 1.x 头；发出去反而与官方形态不一致。
   assert.equal(headers.get('loomy-version'), null)
   assert.equal(headers.get('token'), null)
@@ -84,20 +87,21 @@ test('模型会话出站头：2.0 身份头齐全，旧版指纹头一律不发'
   assert.equal(anthropic.get('anthropic-version'), '2023-06-01')
 })
 
-test('2.0 请求体：透传内核 body，只补 stream/用量/思考档与 auto 提示', () => {
+test('2.0 请求体：透传内核 body，只补思考档与 auto 提示', () => {
   const body = __testing.buildWorkspaceChatBody({
     model: 'DeepSeek-V4.1-Flash', messages: [{ role: 'user', content: 'hi' }],
     max_completion_tokens: 100, tools: [{ type: 'function', function: { name: 'x' } }], tool_choice: 'auto',
   }, { protocol: 'openai-completions', effort: 'max' })
-  assert.equal(body.stream, true)
-  assert.deepEqual(body.stream_options, { include_usage: true })
-  assert.equal(body.max_tokens, 100)
+  assert.equal(body.stream, undefined)
+  assert.equal(body.stream_options, undefined)
+  assert.equal(body.max_completion_tokens, 100)
+  assert.equal(body.max_tokens, undefined)
   assert.equal(body.reasoning_effort, 'xhigh')
   assert.equal(body.tools.length, 1)
   assert.equal(body.tool_choice, 'auto')
 
   const anthropic = __testing.buildWorkspaceChatBody({ model: 'msgs-model', messages: [], max_tokens: 10 }, { protocol: 'anthropic-messages' })
-  assert.equal(anthropic.stream, true)
+  assert.equal(anthropic.stream, undefined)
   assert.equal(anthropic.stream_options, undefined)
 
   const auto = __testing.buildWorkspaceChatBody({
@@ -272,6 +276,32 @@ test('模型会话到期：用官网 Cookie 自动再换并回写凭据；账号
   await assert.rejects(() => loomySpec.fetchModels(stranger, {}), /账号已变化/)
 })
 
+test('Core 目录 401：按官方流程换票后重读一次，不把网站登录当失效', async () => {
+  let reads = 0, exchanges = 0, saved = null
+  const credential = { auth_mode: 'workspace', access_token: 'old', website_session: 'cookie-1', userid: 'u-1', expires_at: String(Date.now() + 3_600_000) }
+  const handle = {
+    transportScope: {},
+    getCredential: async () => credential,
+    saveCredential: async next => { saved = next; return true },
+    fetch: async url => {
+      const text = String(url)
+      if (text.endsWith('/model-session')) {
+        exchanges += 1
+        return Response.json({ success: true, data: { ...modelSession, expiresAt: Date.now() + 3_600_000 } })
+      }
+      if (text.endsWith('/desktop/models')) {
+        reads += 1
+        return reads === 1 ? Response.json({ code: 'UNAUTHENTICATED' }, { status: 401 }) : Response.json(catalog)
+      }
+      throw new Error(`意外的请求: ${text}`)
+    },
+  }
+  assert.deepEqual((await loomySpec.fetchModels(handle, {})).map(row => row.id), ['DeepSeek-V4.1-Flash', 'msgs-model'])
+  assert.equal(reads, 2)
+  assert.equal(exchanges, 1)
+  assert.equal(saved.access_token, modelSession.session)
+})
+
 test('额度：认官网 summary 的 permanent/daily，也认 Core 流水形状', async () => {
   // 官网真实形状（2026-12-04 实测）：{permanent, daily, dailyCheckIn}，没有 available*。
   assert.deepEqual(__testing.wallet({ data: { permanent: 1000, daily: 200 } }), {
@@ -306,10 +336,12 @@ test('每日积分主动领取：只认 claimed 回执；安全验证要报错',
     auth_mode: 'workspace', access_token: 'ms-1', userid: 'u-1', website_session: 'cookie-1',
     expires_at: String(Date.now() + 3_600_000),
   }
-  const claimFetch = async url => {
+  const seen = []
+  const claimFetch = async (url, init = {}) => {
     const text = String(url)
-    if (text.endsWith('/points/daily-check-in')) {
-      return Response.json({ code: '000000', data: { dailyCheckIn: {
+    seen.push({ url: text, headers: init?.headers })
+    if (text.endsWith('/api/workspace/points/daily-check-in')) {
+      return Response.json({ success: true, data: { dailyCheckIn: {
         status: 'claimed', amount: 5, businessDate, resetsAt: '2026-12-05T00:00:00.000Z',
       } } })
     }
@@ -317,17 +349,20 @@ test('每日积分主动领取：只认 claimed 回执；安全验证要报错',
   }
   const handle = { transportScope: {}, getCredential: async () => credential, fetch: claimFetch }
   assert.deepEqual(await loomySpec.checkin(handle, {}), { outcome: 'claimed', credit: 5 })
+  assert.equal(seen[0].url, `${WORKSPACE}/api/workspace/points/daily-check-in`)
+  assert.equal(seen[0].headers.Cookie, 'loomy_web_session=cookie-1')
+  assert.equal(seen[0].headers.Authorization, undefined)
 
-  // 上游要求安全验证：不假装成功，明确让用户去官网领取。
-  await assert.rejects(() => loomySpec.checkin({
+  // 上游要求安全验证：不假装成功，把“需官网处理”结构化透出。
+  assert.deepEqual(await loomySpec.checkin({
     transportScope: {}, getCredential: async () => credential,
-    fetch: async () => Response.json({ code: 'FREE_REWARD_VERIFICATION_REQUIRED', message: '领取奖励需要完成安全验证' }),
-  }, {}), /安全验证/)
+    fetch: async () => Response.json({ success: false, code: 'FREE_REWARD_VERIFICATION_REQUIRED' }),
+  }, {}), { outcome: 'failed', actionRequired: true, unsubmitted: true })
 
   // 回执形状不对：保留「待确认」，不把不可确认的响应当成已领取。
   const pending = await loomySpec.checkin({
     transportScope: {}, getCredential: async () => credential,
-    fetch: async () => Response.json({ code: '000000', data: {} }),
+    fetch: async () => Response.json({ success: true, data: {} }),
   }, {})
   assert.equal(pending.outcome, 'pending')
 })
@@ -357,4 +392,33 @@ test('签到状态：官网 summary 的 dailyCheckIn 决定已领取或未领取
   }, {})
   assert.equal(bare.outcome, 'failed')
   assert.equal(called, 0)
+})
+
+test('签到安全验证原因透出到 RPC 与账号行状态', () => {
+  const projected = publicResult('managed.checkin', { provider: 'loomy', outcome: 'failed', actionRequired: true })
+  assert.equal(projected.actionRequired, true)
+  const businessDate = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
+  const status = publicCheckinStatus({ enabled: true, providers: { loomy: {
+    date: businessDate, resetHour: 0, accounts: [{ accountId: 'loomy-1', kind: 'failed', actionRequired: true, retryable: true }],
+  } } })
+  assert.equal(status.providers.loomy.accounts[0].actionRequired, true)
+})
+
+test('真实签到账本保留 actionRequired，账号行能提示到官网领取', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-checkin-action-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const checkin = createDailyCheckin({
+    dir,
+    now: () => Date.parse('2026-12-04T06:00:00Z'),
+    adapters: new Map([['loomy', {
+      resetHour: 0,
+      list: async () => [{ id: 'loomy-1', name: '测试账号' }],
+      claim: async () => ({ kind: 'failed', actionRequired: true, unsubmitted: true }),
+    }]]),
+  })
+  t.after(() => checkin.dispose())
+  await checkin.claim('loomy', 'loomy-1')
+  const status = publicCheckinStatus(await checkin.status())
+  assert.equal(status.providers.loomy.accounts[0].actionRequired, true)
+  assert.equal(status.providers.loomy.accounts[0].retryable, true)
 })

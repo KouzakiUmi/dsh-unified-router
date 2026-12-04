@@ -11,7 +11,7 @@
 | WorkBuddy | [OpenCode 实现](https://github.com/leezone/opencode-workbuddy-connect)、[Buddy2api](https://github.com/wicm84266964/Buddy2api/blob/main/README_EN.md) | 已读取目录的输出、上下文和推理档位；独立通道保留工具与思考历史，另有原生 Messages 分支。API Key 网关的档位不能套用。 |
 | AStudio | [协议文档](https://github.com/keeptrue/astudio2api/blob/main/docs/PROTOCOL.md) | 支持目录的 max_tokens 输出别名，优先 max_output_tokens；继续走原生 Responses，不照搬 Chat Completions。 |
 | CodeArts | [同类 DSH 插件](https://github.com/ipfans/dsh-connect-codearts)、[公开协议说明](https://github.com/2951461586/CodeArts2API/blob/main/docs/RECON.md) | 保留 thinking-variants 的 none 档，在请求里使用原 wire 值。上游仍可能回传思考，不能把这个档当作所有模型都无思考输出的保证。 |
-| Loomy | [桌面链路协议说明](https://github.com/Patrick130306/loomy2api/blob/main/docs/PROTOCOL.md)（1.x 基线，仅作历史对照）、本机官方 2.0.0 运行时代码 | 2.0 改为官网登录换短期模型会话 + `X-Loomy-Client`/`X-Loomy-Kernel` 身份头，目录按 `protocol` 分流 OpenAI / Anthropic；每日积分改为主动领取。旧版 1.x 会话/出站形态已移除。 |
+| Loomy | [桌面链路协议说明](https://github.com/Patrick130306/loomy2api/blob/main/docs/PROTOCOL.md)（1.x 基线，仅作历史对照）、本机官方 2.0.0 运行时代码 | 2.0 改为官网浏览器 / 官方 Workspace 短信登录换短期模型会话 + `X-Loomy-Client`/`X-Loomy-Kernel` 身份头，目录按 `protocol` 分流 OpenAI / Anthropic；每日积分改走 Workspace 主动领取。旧版 1.x 会话/出站形态已移除。 |
 
 验证边界：静态对照、目录样本、合成 SSE/参数与设置读写不等于生产账号实测。尤其千问办公桌面目录的权限以及低/高档在旧推理入口的实际响应，还需要用具备对应权限的账号单独验证。
 
