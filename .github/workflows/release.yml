@@ -49,24 +49,7 @@ jobs:
       - name: Pack and validate release asset
         run: |
           npm pack --ignore-scripts --json > pack.json
-          node --input-type=module <<'NODE'
-          import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
-          import { basename, join } from 'node:path';
-          const info = JSON.parse(readFileSync('pack.json', 'utf8'));
-          if (!Array.isArray(info) || info.length !== 1) throw new Error('Expected exactly one npm package');
-          const pack = info[0];
-          if (pack?.name !== 'dsh-unified-router' || typeof pack.version !== 'string' || !/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(pack.version)) throw new Error('Unexpected package name/version');
-          if (basename(pack.filename) !== pack.filename || pack.filename !== `dsh-unified-router-${pack.version}.tgz`) throw new Error('Unexpected tarball filename');
-          const paths = new Set(pack.files.map(file => file.path));
-          for (const path of ['package.json', 'README.md', 'LICENSE', 'NOTICE.md', 'cordis.patch.yml', 'lib/web-host.js', 'lib/client.js', 'lib/backend.js', 'lib/qoder-auth-wasm.wasm', 'vendor/sensenova-token-plan/index.js', 'vendor/workbuddy/index.mjs', 'vendor/channel-pack/LICENSE']) {
-            if (!paths.has(path)) throw new Error(`Missing packaged file: ${path}`);
-          }
-          const excluded = pack.files.filter(file => /^(src|test|scripts)\//.test(file.path) || /\.tgz$/.test(file.path) || /\.log$/.test(file.path));
-          if (excluded.length) throw new Error(`Packaged files that must be excluded: ${excluded.map(file => file.path).join(', ')}`);
-          mkdirSync('dist', { recursive: true });
-          copyFileSync(pack.filename, join('dist', 'dsh-unified-router.tgz'));
-          console.log(`Verified ${pack.name}@${pack.version}: ${pack.files.length} files -> dist/dsh-unified-router.tgz`);
-          NODE
+          node scripts/verify-pack.mjs pack.json
 
       - name: Write release checksum
         run: (cd dist && sha256sum dsh-unified-router.tgz > dsh-unified-router.tgz.sha256)
