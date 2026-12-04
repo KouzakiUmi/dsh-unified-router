@@ -16,6 +16,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -33,6 +34,16 @@ jobs:
         run: |
           node --check lib/web-host.js
           node --check lib/backend.js
+
+      - name: Check removed vendor declarations
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            node scripts/check-vendor-residue.mjs --base "origin/${{ github.base_ref }}"
+          else
+            base=HEAD^
+            git rev-parse --verify "$base" >/dev/null 2>&1 || base=HEAD
+            node scripts/check-vendor-residue.mjs --base "$base"
+          fi
 
       - name: Pack and validate release asset
         run: |

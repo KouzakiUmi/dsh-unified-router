@@ -79,7 +79,8 @@
 - **模型目录与协议**：2.0 会话读 `GET {modelBaseUrl}/desktop/models`，逐条目按 `protocol` 分流——OpenAI `/chat/completions`、Anthropic `/messages`（`anthropic-version: 2023-06-01`）。旧版会话读 `GET /models`，只发布 OpenAI 模型。
 - **出站形态**：2.0 会话带 `X-Loomy-Client: loomy-desktop/2.0.0`，执行类 POST 另带 `X-Loomy-Kernel: pi/1.4.0`、`traceparent`、`ChatId`/`MsgId`/`TurnId` 与设备 ID；普通聊天不额外注入请求用途或自定义 UA。旧版 `loomy-version` / `X-Session-Affinity` / `$comment` 不出站。
 - **额度与领取**：钱包只读官网 summary（字段 `permanent` / `daily` / `dailyCheckIn`）。2.0 **不再自动发放每日积分**，要主动领取——官方 Workspace `POST /api/workspace/points/daily-check-in`，回执 `dailyCheckIn{status,amount,businessDate,resetsAt}` 的 `status === 'claimed'` 且业务日为当天才算成功（业务日按 UTC+8 换日）。插件把它接进统一的每日签到：账号行有「签到」按钮，自动签到默认开启；只认上游回执（`checkinBalanceEvidence: false`，余额增长不算证据）。需要 GT4 安全验证时明确提示到官网领取，不假装成功。
-- **限制**：设备取证头 `X-Loomy-Device-Token` 需要官方桌面端的第三方取证窗口并留存同意，插件不伪造；**账号级降级是服务端判定**，客户端形态只保证「像官方客户端一样做事」，不保证解除限制。2.0 不提供旧版 `by-turn` 路由检测。
+- **路由检测**：发一条 `max_tokens=1` 的最小探测，再用官网 `GET /api/workspace/points/by-turn?turnId=` 返回的 `modelName` 与请求模型族比较。2.0 的 `by-turn` 实测会投影实际模型名（包括 `spark-x2.6-low`），响应体回显不作证据；检测结果落盘，设置页可批量检测，`avoidRestrictedRoutes` 默认开启并跳过已知受限账号。
+- **限制**：设备取证头 `X-Loomy-Device-Token` 需要官方桌面端的第三方取证窗口并留存同意，插件不伪造；**账号级降级是服务端判定**，客户端形态只保证「像官方客户端一样做事」，不保证解除限制。
 
 ## 千问办公（QwenWork）
 

@@ -48,13 +48,14 @@
 | `unisound_list_voices` | 查询系统/已克隆音色 | `POST /v1/audio/voices/query` |
 | `unisound_synthesize` | U2-TTS 语音合成（≤5 万字；克隆音色 ≤2 万字），音频落盘返回路径 | `POST /v1/audio/speech/tasks` → `GET /v1/audio/speech/tasks?task_id=` 轮询 → `GET /v1/files/retrieve_content?file_id=` 下载 |
 | `unisound_clone_voice` | 声音克隆（参考音频 WAV → 自定义 voice_id） | 上传 purpose `voice_clone`/`prompt_audio` → `POST /v1/audio/voices/clone` |
-| `unisound_parse_document` | U2-OCR 文档解析（JPG/PNG/PDF → Markdown） | 上传 purpose `ocr_async_input` → `POST /v1/files/parser/tasks` → `GET /v1/files/parser/tasks/{id}` 轮询 → 下载 `md_file_url` |
+| `unisound_parse_document` | U2-OCR 文档解析（JPG/PNG/PDF/TXT → Markdown） | 上传 purpose `ocr_async_input` → `POST /v1/files/parser/tasks` → `GET /v1/files/parser/tasks/{id}` 轮询 → 优先按 `md_file_id` 下载，`md_file_url` 仅作受信 HTTPS 回退 |
 | `unisound_extract_image` | 图片信息抽取与分类（general/medical × classify/extract） | [POST /v1/ocr/image/extract](https://maas.unisound.com/docs/api/ocr-extract)：multipart `model=u2-ocr/u2-ocr-med`、`type=image`、`file`（Base64 Data URL）、`prompt`；图片 ≤10 MB |
 
 设计取舍：
 - **凭据不落盘**：调用时经 `resolveKey()` 从宿主 credentials 服务取 `UNIFIED_ROUTER_UNISOUND_API_KEY`，不写官方 Skill 的 `.env.local` / `api-keys.json`；Key 不进入返回值与错误文案。
 - **医疗分类候选 prompt** 从官方包提取到 `lib/unisound-tools-prompts/medical-classify.txt`（随 `lib` 打包）。[U Plan 订阅概要](https://maas.unisound.com/docs/token-plan/overview) 列明套餐包含 `u2-ocr-med` 赠送额度。
-- **输出有界**：转写/Markdown 超过 60K 字符时截断并落盘到状态目录 `unisound-tools-output/`，返回文件路径；音频下载到调用方指定路径或状态目录。
+- **输入/输出边界**：本地输入默认允许工作区、`/sdcard/Download` 与工具输出目录；可用 `UNIFIED_ROUTER_UNISOUND_ALLOWED_INPUT_DIRS` 覆盖默认根。输出只落 `unisound-tools-output/` 的直接子文件，0600、禁止覆盖；TTS 在创建计费任务前先独占预留目标。上传流式，JSON/Markdown/音频下载均有字节上限。
+- **Markdown 下载来源**：优先使用官方 `md_file_id`；`md_file_url` 回退仅允许 HTTPS `*.unisound.com`，可用 `UNIFIED_ROUTER_UNISOUND_TRUSTED_DOWNLOAD_HOSTS` 显式扩展，禁止重定向且不携带凭据。
 - **注册契约**：`ctx.tools.register(defineTool(...))`（`@deepseek-ai/dsh-tools`，动态 import，optional peer；旧核心无 tools 服务时开关报「未能启用」但不影响推理）。注册串行化，dispose 释放全部工具。
 - 业务码 `base_resp.status_code` 非 0 即失败，错误文案只带业务码与截断后的 `status_msg`。
 

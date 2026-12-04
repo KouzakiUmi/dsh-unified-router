@@ -26,8 +26,10 @@ function reactHarness() {
 }
 function loadClient() {
   const react = reactHarness(); let module
-  vm.runInNewContext(source, { URL, AbortController, navigator: {}, window: { __ModuleLoader__: { load(spec) { module = spec.factory(() => react) } } } }, { filename: 'client.js' })
-  return { module, react }
+  const context = { URL, AbortController, navigator: {}, window: { __ModuleLoader__: { load(spec) { module = spec.factory(() => react) } } } }
+  const exposed = source.replace("return { name: 'dsh-unified-router',", "globalThis.__providerById = providerById; return { name: 'dsh-unified-router',")
+  vm.runInNewContext(exposed, context, { filename: 'client.js' })
+  return { module, react, providerById: context.__providerById }
 }
 
 test('商汤密码登录动作发送 plan.loginWithPassword，空输入本地拒绝', async () => {
@@ -54,4 +56,16 @@ test('商汤密码登录动作发送 plan.loginWithPassword，空输入本地拒
     assert.equal(c.payload.provider, 'sensenova-token-plan')
     assert.equal(store.getSnapshot().plan.quota.status, 'ready')
   } finally { store.dispose() }
+})
+
+test('商汤无 Key 时显示待配置且禁用提供方开关，不报运行中', () => {
+  const { providerById, react } = loadClient()
+  const provider = providerById('sensenova-token-plan')
+  const plan = { hasApiKey: false, registerProvider: true, providerRegistered: true, models: [] }
+  assert.deepEqual(JSON.parse(JSON.stringify(provider.statusFrom({ plan }))), {
+    closed: false, accounts: 0, cardMeta: '待配置 Key · 0 模型', models: 0,
+    label: '待配置 Key', tone: 'warn',
+  })
+  assert.equal(provider.channel({ plan })[0].enabled, undefined)
+  react.dispose()
 })

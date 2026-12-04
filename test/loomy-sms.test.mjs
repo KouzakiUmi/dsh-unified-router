@@ -2,12 +2,13 @@
 // 全部使用离线桩，不发送真实短信、不打开浏览器、不读取真实账号。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beginLoomySms, normalizeLoomyPhone, normalizeLoomySmsCode, resolveLoomySmsVerificationUrl } from '../lib/managed-providers/loomy-sms.js'
 import { loomySpec, __testing as loomyTesting } from '../lib/managed-providers/loomy.js'
 import { createManagedChannelManager } from '../lib/managed-channel.js'
+import { createDailyCheckin } from '../lib/daily-checkin.js'
 import { publicResult } from '../lib/web-host.js'
 
 const WORKSPACE = 'https://loomy.xunfei.cn'
@@ -158,14 +159,14 @@ test('短信提交：官网 Set-Cookie 建立会话，再换 2.0 模型会话', 
     }
     throw new Error(`意外请求: ${text}`)
   }
-  const result = await loomySpec.completeSmsLogin({ fetch, phone, messageId: 'message-1', code: '123456' })
+  const result = await loomySpec.completeSmsLogin({ fetch, phone, messageId: 'message-1', ownerCookie: 'owner-secret', code: '123456' })
   assert.equal(result.uid, 'u-sms')
   assert.equal(result.name, '资料昵称')
   assert.equal(result.credential.auth_mode, 'workspace')
   assert.equal(result.credential.website_session, 'cookie-sms')
   assert.equal(result.credential.access_token, 'sms-model-session')
-  assert.deepEqual(JSON.parse(calls[0].init.body), { phone, code: '123456', messageId: 'message-1' })
-  assert.equal(calls[0].init.headers.Cookie, undefined)
+  assert.deepEqual(JSON.parse(calls[0].init.body), { phone, code: '123456', messageId: 'message-1', channel: '', visitedId: '', deviceId: '' })
+  assert.equal(calls[0].init.headers.Cookie, '__Host-loomy_sms_owner=owner-secret')
   assert.equal(calls.find(row => row.url.endsWith('/auth/me')).init.headers.Cookie, 'loomy_web_session=cookie-sms')
 })
 
@@ -207,9 +208,11 @@ test('管理器短信两步登录：挑战不落盘，完成后以 sms 来源保
     llm: { registerAdapter() { return () => {} }, emitAdaptersUpdated() {} },
   }
   const sentCookies = []
+  const requestCookies = []
   const fetch = async (url, init = {}) => {
     const text = String(url)
-    if (text.endsWith('/status') || text.endsWith('/api/workspace/auth/sms-code')) sentCookies.push(new Headers(init.headers).get('cookie'))
+    requestCookies.push({ url: text, cookie: new Headers(init.headers).get('cookie') })
+    if (text.endsWith('/status') || text.endsWith('/api/workspace/auth/sms-code') || text.endsWith('/api/workspace/auth/login')) sentCookies.push(new Headers(init.headers).get('cookie'))
     if (text.endsWith('/api/workspace/auth/sms-challenges')) return new Response(JSON.stringify({ success: true, data: challenge }), {
       headers: { 'set-cookie': '__Host-loomy_sms_owner=owner-secret; Path=/; Secure; HttpOnly; SameSite=Strict' },
     })
@@ -238,7 +241,9 @@ test('管理器短信两步登录：挑战不落盘，完成后以 sms 来源保
   assert.equal(begun.signedIn, false)
   assert.match(begun.challengeId, /^[0-9a-f-]{36}$/)
   assert.equal(begun.maskedPhone, '138****0000')
+  assert.equal(JSON.stringify(begun).includes('owner-secret'), false)
   assert.equal(JSON.stringify([...store.values()]).includes('claim-secret'), false)
+  assert.equal(JSON.stringify([...store.values()]).includes('owner-secret'), false)
   assert.ok(sentCookies.length >= 2)
   assert.ok(sentCookies.every(cookie => cookie === '__Host-loomy_sms_owner=owner-secret'), 'status 与 sms-code 必须带挑战 owner Cookie')
   await assert.rejects(() => manager.call('managed.login', { provider: 'loomy', sms: { phone } }), /操作过于频繁/)
@@ -246,11 +251,18 @@ test('管理器短信两步登录：挑战不落盘，完成后以 sms 来源保
   const done = await manager.call('managed.login', { provider: 'loomy', sms: { challengeId: begun.challengeId, code: '123456' } })
   assert.equal(done.signedIn, true)
   assert.equal(done.source, 'sms')
+  assert.ok(sentCookies.length >= 3)
+  assert.ok(sentCookies.every(cookie => cookie === '__Host-loomy_sms_owner=owner-secret'), '最终 login 也必须带挑战 owner Cookie')
+  for (const suffix of ['/auth/me', '/auth/profile', '/auth/model-session']) {
+    const row = requestCookies.find(row => row.url.endsWith(suffix))
+    assert.equal(row?.cookie, 'loomy_web_session=cookie-sms', `${suffix} 只带官网会话 Cookie`)
+  }
   const index = JSON.parse(store.get('UNIFIED_ROUTER_LOOMY_ACCOUNTS'))
   assert.equal(index[0].source, 'sms')
   const credential = JSON.parse(store.get(index[0].credentialRef))
   assert.equal(credential.auth_mode, 'workspace')
   assert.equal(credential.website_session, 'cookie-sms')
+  assert.equal(JSON.stringify(credential).includes('owner-secret'), false)
 })
 
 test('短信人机验证地址只出现在即时登录状态，不进普通快照', async t => {
@@ -289,13 +301,13 @@ test('短信登录公开投影不泄露 claimToken、pageToken、手机号或 Co
   const value = publicResult('managed.login', {
     provider: 'loomy', signedIn: false, challengeId: 'challenge-public', expiresAt: 123, resendAfter: 456,
     maskedPhone: '138****0000', source: 'sms', claimToken: 'CLAIM-SECRET', pageToken: 'PAGE-SECRET',
-    phone: '13800000000', website_session: 'COOKIE-SECRET',
+    phone: '13800000000', website_session: 'COOKIE-SECRET', ownerCookie: 'OWNER-COOKIE-SECRET',
   })
   assert.deepEqual(value, {
     provider: 'loomy', id: '', signedIn: false, name: '', uid: '',
     challengeId: 'challenge-public', expiresAt: 123, resendAfter: 456, maskedPhone: '138****0000', source: 'sms',
   })
-  assert.doesNotMatch(JSON.stringify(value), /CLAIM-SECRET|PAGE-SECRET|13800000000|COOKIE-SECRET/)
+  assert.doesNotMatch(JSON.stringify(value), /CLAIM-SECRET|PAGE-SECRET|13800000000|COOKIE-SECRET|OWNER-COOKIE-SECRET/)
 })
 
 test('验证终态先于 expiresAt：failed + CAPTCHA_RESTART_REQUIRED 保留具体安全错误', async () => {
@@ -342,4 +354,223 @@ test('短信安全错误公开投影：具体提示不退化成操作失败', as
     '短信发送结果未确认，请稍后查看短信，不要立即重发', 'Loomy 官网登录会话无效或已过期']) {
     assert.equal(safePublicErrorMessage(message), message)
   }
+})
+
+test('短信诊断日志只记录脱敏摘要，能区分验证后发码被拒', async () => {
+  const logs = []
+  const logger = { info: line => logs.push(['info', line]), warn: line => logs.push(['warn', line]) }
+  const fetch = async (url, init = {}) => {
+    const text = String(url)
+    if (text.endsWith('/sms-challenges')) return new Response(JSON.stringify({ success: true, data: challenge }), {
+      headers: { 'set-cookie': '__Host-loomy_sms_owner=owner-secret; Path=/; Secure; HttpOnly' },
+    })
+    if (text.endsWith('/status')) return Response.json({ success: true, data: { status: 'verified', expiresAt: Date.now() + 180_000 } })
+    if (text.endsWith('/sms-code')) return Response.json({ success: false, code: 'CAPTCHA_RESTART_REQUIRED', error: '请重新完成安全验证' }, { status: 409 })
+    if (text.endsWith('/cancel')) return Response.json({ success: true, data: {} })
+    throw new Error('unexpected')
+  }
+  await assert.rejects(() => loomySpec.beginSmsLogin({ fetch, phone, signal: new AbortController().signal, logger }), { code: 'CAPTCHA_RESTART_REQUIRED' })
+  const line = logs.find(([level]) => level === 'warn')?.[1]
+  assert.match(line, /^\[loomy-sms\] /)
+  const summary = JSON.parse(line.slice('[loomy-sms] '.length))
+  assert.equal(summary.stage, 'send')
+  assert.equal(summary.httpStatus, 409)
+  assert.equal(summary.businessCode, 'CAPTCHA_RESTART_REQUIRED')
+  assert.equal(summary.ownerIssued, true)
+  assert.equal(summary.ownerAttached, true)
+  assert.equal(summary.sendStarted, true)
+  assert.equal(summary.lastStatus, 'verified')
+  assert.ok(Number.isSafeInteger(summary.elapsedMs))
+  assert.ok(Number.isSafeInteger(summary.totalElapsedMs))
+  assert.doesNotMatch(line, /15800000000|13800000000|challenge-1|claim-secret|page-secret|owner-secret|message-1|sms-verification|set-cookie/i)
+})
+
+
+test('验证阶段诊断落盘：记录 login 的 HTTP/业务码且不泄露验证码', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-sms-diag-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const fetch = async url => {
+    if (String(url).endsWith('/api/workspace/auth/login')) return Response.json({ success: false, code: 'SMS_CODE_INVALID', error: '验证码错误' }, { status: 400 })
+    throw new Error('unexpected')
+  }
+  await assert.rejects(() => loomySpec.completeSmsLogin({
+    fetch, phone, messageId: 'message-secret', ownerCookie: 'owner-secret', code: '123456', stateDir: dir,
+  }), { code: 'SMS_CODE_INVALID', status: 400 })
+  const line = await readFile(join(dir, 'loomy-sms-diagnostics.log'), 'utf8')
+  const summary = JSON.parse(line.slice(line.indexOf('{') ))
+  assert.equal(summary.stage, 'login')
+  assert.equal(summary.httpStatus, 400)
+  assert.equal(summary.businessCode, 'SMS_CODE_INVALID')
+  assert.equal(summary.ownerAttached, true)
+  assert.doesNotMatch(line, /13800000000|15800000000|message-secret|123456|owner-secret|cookie-secret|token-secret/i)
+})
+
+test('浏览器 Cookie 只认精确官网域，手机号归一化后才掩码', () => {
+  const cookie = { name: 'loomy_web_session', value: 'cookie-value' }
+  assert.equal(loomyTesting.isLoomyWebsiteCookie({ ...cookie, domain: 'loomy.xunfei.cn' }), true)
+  assert.equal(loomyTesting.isLoomyWebsiteCookie({ ...cookie, domain: '.loomy.xunfei.cn' }), true)
+  for (const domain of [undefined, '', 'evil.example', 'loomy.xunfei.cn.evil.example', 'sub.loomy.xunfei.cn']) {
+    assert.equal(loomyTesting.isLoomyWebsiteCookie({ ...cookie, domain }), false, String(domain))
+  }
+  assert.equal(loomyTesting.maskPhone('138-0000-0000'), '138****0000')
+  assert.equal(loomyTesting.maskPhone(phone), '138****0000')
+  assert.equal(loomyTesting.maskPhone('not-a-phone'), '')
+  assert.equal(loomyTesting.maskPhone('138000000000'), '')
+})
+
+test('无图形桌面降级原因保留在安全公开错误中', async () => {
+  const { safePublicErrorMessage } = await import('../lib/channel-contract.js')
+  loomyTesting.setCookieLogin(async ({ onUnavailable }) => {
+    onUnavailable?.('', '当前宿主无图形桌面，无法自动拉起浏览器')
+    return null
+  })
+  try {
+    const error = await loomySpec.loginWithBrowser({
+      fetch: async () => { throw new Error('不应发请求') }, signal: new AbortController().signal,
+    }).then(() => null, value => value)
+    assert.match(error.message, /当前宿主无图形桌面/)
+    assert.match(error.message, /粘贴 Cookie/)
+    assert.equal(safePublicErrorMessage(error.message), error.message)
+  } finally {
+    loomyTesting.setCookieLogin(null)
+  }
+})
+
+test('短信诊断 status 使用枚举白名单，未知上游状态不落盘', async () => {
+  const logs = []
+  const logger = { info: line => logs.push(['info', line]), warn: line => logs.push(['warn', line]) }
+  const fetch = async url => {
+    const text = String(url)
+    if (text.endsWith('/sms-challenges')) return new Response(JSON.stringify({ success: true, data: challenge }), {
+      headers: { 'set-cookie': '__Host-loomy_sms_owner=owner-secret; Path=/; Secure; HttpOnly' },
+    })
+    if (text.endsWith('/status')) return Response.json({ success: true, data: { status: 'upstream-status-secret', expiresAt: Date.now() + 180_000 } })
+    if (text.endsWith('/cancel')) return Response.json({ success: true, data: {} })
+    throw new Error('unexpected')
+  }
+  await assert.rejects(() => loomySpec.beginSmsLogin({ fetch, phone, signal: new AbortController().signal, logger }), { code: 'SMS_VERIFICATION_INVALID' })
+  const line = logs[0]?.[1]
+  assert.match(line, /^\[loomy-sms\] /)
+  const summary = JSON.parse(line.slice('[loomy-sms] '.length))
+  assert.equal(summary.lastStatus, 'unknown')
+  assert.doesNotMatch(line, /upstream-status-secret/)
+})
+
+test('临时签到失败：网络/408/5xx/畸形 200 记 pending，只有 429 明确拒单才退避重提', async () => {
+  const credential = { auth_mode: 'workspace', access_token: 'model-token', website_session: 'website-cookie', userid: 'u-checkin' }
+  const handle = fetch => ({ transportScope: {}, getCredential: async () => credential, fetch })
+  assert.deepEqual(await loomySpec.checkin(handle(async () => { throw new TypeError('network failed') }), {}), {
+    outcome: 'pending', pendingReason: 'no-response',
+  })
+  for (const status of [408, 503]) {
+    assert.deepEqual(await loomySpec.checkin(handle(async () => Response.json({ success: false }, { status })), {}), {
+      outcome: 'pending', pendingReason: 'no-response',
+    })
+  }
+  assert.deepEqual(await loomySpec.checkin(handle(async () => Response.json({ success: true })), {}), {
+    outcome: 'pending', pendingReason: 'response-unconfirmed',
+  })
+  assert.deepEqual(await loomySpec.checkin(handle(async () => Response.json({ success: false }, { status: 429 })), {}), {
+    outcome: 'failed', retryable: true, unsubmitted: true,
+  })
+  assert.deepEqual(await loomySpec.checkin(handle(async () => Response.json({ success: false }, { status: 400 })), {}), {
+    outcome: 'failed',
+  })
+  await assert.rejects(() => loomySpec.checkin(handle(async () => Response.json({ success: false }, { status: 401 })), {}), /登录已失效/)
+})
+
+test('签到明确拒单写退避票据，到期后当天可自动重试', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-checkin-retry-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let now = Date.parse('2026-12-05T01:00:00Z')
+  let calls = 0
+  const businessDate = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
+  const credential = { auth_mode: 'workspace', access_token: 'model-token', website_session: 'website-cookie', userid: 'u-checkin' }
+  const handle = {
+    transportScope: {},
+    getCredential: async () => credential,
+    fetch: async () => {
+      calls += 1
+      if (calls === 1) return Response.json({ success: false }, { status: 429 })
+      return Response.json({ success: true, data: { dailyCheckIn: { status: 'claimed', amount: 5, businessDate } } })
+    },
+  }
+  const scheduler = createDailyCheckin({
+    dir,
+    now: () => now,
+    adapters: new Map([['loomy', {
+      resetHour: 0,
+      balanceEvidence: false,
+      list: async () => [{ id: 'loomy-1', name: '测试账号' }],
+      claim: async () => {
+        const result = await loomySpec.checkin(handle)
+        return { kind: result.outcome, pendingReason: result.pendingReason, unsubmitted: result.unsubmitted === true }
+      },
+    }]]),
+  })
+  t.after(() => scheduler.dispose())
+  const first = await scheduler.claim('loomy', undefined, undefined, true)
+  assert.equal(first[0].outcome.kind, 'failed')
+  assert.equal(calls, 1)
+  now += 16 * 60_000
+  const second = await scheduler.claim('loomy', undefined, undefined, true)
+  assert.equal(second[0].outcome.kind, 'claimed')
+  assert.equal(calls, 2)
+})
+
+test('签到 5xx 保留 pending，不重放，只读 summary 可确认', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-checkin-pending-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let now = Date.parse('2026-12-05T01:00:00Z')
+  let claimCalls = 0
+  let summaryReads = 0
+  const businessDate = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
+  const credential = { auth_mode: 'workspace', access_token: 'model-token', website_session: 'website-cookie', userid: 'u-checkin' }
+  const handle = {
+    transportScope: {},
+    getCredential: async () => credential,
+    fetch: async url => {
+      const text = String(url)
+      if (text.endsWith('/api/workspace/points/daily-check-in')) {
+        claimCalls += 1
+        return Response.json({ success: false }, { status: 503 })
+      }
+      if (text.endsWith('/api/workspace/auth/points-summary')) {
+        summaryReads += 1
+        return Response.json({ success: true, data: { dailyCheckIn: { status: 'claimed', amount: 5, businessDate } } })
+      }
+      throw new Error(`意外请求: ${text}`)
+    },
+  }
+  const scheduler = createDailyCheckin({
+    dir,
+    now: () => now,
+    adapters: new Map([['loomy', {
+      resetHour: 0,
+      balanceEvidence: false,
+      list: async () => [{ id: 'loomy-1', name: '测试账号' }],
+      claim: async () => {
+        const result = await loomySpec.checkin(handle)
+        return { kind: result.outcome, pendingReason: result.pendingReason, unsubmitted: result.unsubmitted === true }
+      },
+      verify: async () => {
+        const result = await loomySpec.checkinStatus(handle)
+        return { kind: result.outcome === 'done' ? 'already-claimed' : result.outcome, credit: result.credit }
+      },
+    }]]),
+  })
+  t.after(() => scheduler.dispose())
+  const first = await scheduler.claim('loomy', undefined, undefined, true)
+  assert.equal(first[0].outcome.kind, 'pending')
+  assert.equal(first[0].outcome.pendingReason, 'no-response')
+  now += 16 * 60_000
+  const second = await scheduler.claim('loomy', undefined, undefined, true)
+  assert.equal(second[0].outcome.kind, 'pending')
+  assert.equal(second[0].repeated, true)
+  assert.equal(claimCalls, 1, 'pending 主记录不得重放签到')
+  const verified = await scheduler.query('loomy', 'loomy-1')
+  assert.equal(verified[0].verified, true)
+  assert.equal(verified[0].outcome.kind, 'already-claimed')
+  assert.equal(summaryReads, 1)
+  assert.equal(claimCalls, 1)
 })

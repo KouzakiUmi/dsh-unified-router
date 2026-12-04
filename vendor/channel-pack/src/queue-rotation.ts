@@ -3,11 +3,18 @@ import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { AccountPool } from './account-pool.js'
 import { ModelQueuedError, QUEUE_MAX_ATTEMPTS, QUEUE_MAX_DELAY_MS } from './model-queue.js'
 import { reportLedgerAccount } from './token-ledger.js'
+import { accountCredentialContextOf, isDefaultCredentialContext, withAccountCredentialContext } from './account-pool.js'
 
 interface QueueOptions {
   accountPool?: AccountPool
   resolveCredential?: (model?: string) => Promise<unknown>
-  refresh?: (accountId?: string, reason?: 'auth') => Promise<unknown>
+  refresh?: (accountId?: string, reason?: 'auth', expectedGeneration?: number) => Promise<unknown>
+  refreshAccount?: (
+    accountId: string,
+    credentialRef: string,
+    expectedGeneration?: number,
+    reason?: 'auth',
+  ) => Promise<unknown>
   currentAccountId?: () => string | undefined
   nextAccount?: (model: string, tried: ReadonlySet<string>) => Promise<{ accountId: string; credential: unknown } | undefined>
 }
@@ -44,17 +51,22 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
 ): A {
   const now = timing.now ?? Date.now
   const sleep = timing.sleep ?? wait
+  const pool = options.accountPool
   const active = () => {
     const request = requests.getStore()
     return request?.owner === options ? request : undefined
   }
   const remember = (request: QueueRequest, account: Account) => {
+    const lease = accountCredentialContextOf(account.credential)
+    if (lease === undefined || pool === undefined || !pool.isAccountCredentialLeaseCurrent(lease)) {
+      throw new LlmError(`${provider}: 选中账号缺少有效租约或已删除`, 'MISSING_CREDENTIAL')
+    }
+    withAccountCredentialContext(account.credential as object, lease)
     request.account = account
     request.tried.add(account.entry.id)
     reportLedgerAccount(provider, account.entry.id)
   }
   const scoped: QueueOptions = { ...options }
-  const pool = options.accountPool
   if (pool !== undefined) {
     scoped.accountPool = new Proxy(pool, {
       get(target, prop) {
@@ -110,14 +122,18 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
         }
         const credential = await options.resolveCredential!(model)
         if (request !== undefined && credential !== null && typeof credential === 'object') {
-          // 凭据里的令牌字段名：本插件接入的渠道（qoder 家族 / trae / raccoon）一律是 access_token。
-          const field = 'access_token'
-          const token = (credential as Record<string, unknown>)[field]
-          if (typeof token === 'string' && token.length > 0) {
-            const id = await pool.findAccountIdByIdentityField(provider, field, token).catch(() => '')
-            const entry = pool.listAccountsByProvider(provider).find(account => account.id === id && account.enabled)
-            if (entry !== undefined) remember(request, { entry, credential: credential as Account['credential'] })
+          const lease = accountCredentialContextOf(credential)
+          if (lease === undefined) {
+            // 真正的默认单凭据 ref 没有账号池租约，按既有兼容路径放行；
+            // 池号路径若失去租约则必须失败，不能静默退回默认账号。
+            if (isDefaultCredentialContext(credential)) return credential
+            throw new LlmError(`${provider}: 凭据缺少有效账号租约或账号已停用`, 'MISSING_CREDENTIAL')
           }
+          const entry = pool.listAccountsByProvider(provider).find(account => account.id === lease.accountId && account.enabled)
+          if (entry === undefined || !pool.isAccountCredentialLeaseCurrent(lease)) {
+            throw new LlmError(`${provider}: 凭据缺少有效账号租约或账号已停用`, 'MISSING_CREDENTIAL')
+          }
+          remember(request, { entry, credential: credential as Account['credential'] })
         }
         return credential
       }
@@ -126,18 +142,30 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
       scoped.currentAccountId = () => active()?.account?.entry.id ?? options.currentAccountId!()
     }
   }
-  if (options.refresh !== undefined) {
-    scoped.refresh = async (accountId, reason) => {
-      const request = active()
-      const id = accountId ?? request?.account?.entry.id
-      if (request !== undefined) {
-        // 初始凭据刷新和服务端认证续期各保留一次，预算跨排队重启并按账号隔离。
-        const budget = reason === 'auth' ? request.authRefreshes : request.credentialRefreshes
-        if (budget.has(id)) throw new LlmError(`${provider}: 当前账号已尝试${reason === 'auth' ? '认证续期' : '凭据刷新'}，停止重复刷新`, 'AUTH')
-        budget.add(id)
-      }
-      return options.refresh!(id, reason)
+  const runRefresh = <T>(
+    accountId: string | undefined,
+    reason: 'auth' | undefined,
+    expectedGeneration: number | undefined,
+    invoke: (id: string | undefined, generation: number | undefined) => Promise<T>,
+  ): Promise<T> => {
+    const request = active()
+    const id = accountId ?? request?.account?.entry.id
+    if (request !== undefined) {
+      // 初始凭据刷新和服务端认证续期各保留一次，预算跨排队重启并按账号隔离。
+      // refresh 与 refreshAccount 必须共用预算，否则显式租约入口会绕过限制。
+      const budget = reason === 'auth' ? request.authRefreshes : request.credentialRefreshes
+      if (budget.has(id)) throw new LlmError(`${provider}: 当前账号已尝试${reason === 'auth' ? '认证续期' : '凭据刷新'}，停止重复刷新`, 'AUTH')
+      budget.add(id)
     }
+    return invoke(id, expectedGeneration)
+  }
+  if (options.refresh !== undefined) {
+    scoped.refresh = (accountId, reason, expectedGeneration) =>
+      runRefresh(accountId, reason, expectedGeneration, (id, generation) => options.refresh!(id, reason, generation))
+  }
+  if (options.refreshAccount !== undefined) {
+    scoped.refreshAccount = (accountId, credentialRef, expectedGeneration, reason) =>
+      runRefresh(accountId, reason, expectedGeneration, () => options.refreshAccount!(accountId, credentialRef, expectedGeneration, reason))
   }
   const adapter = create(scoped as O)
 

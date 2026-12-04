@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -162,6 +162,16 @@ function modelSettingsStub() {
   return {
     state,
     async list(catalog) { return describe(catalog) },
+    async snapshot() {
+      return {
+        disabled: Object.fromEntries([...state.disabled].map(id => [id, true])),
+        params: JSON.parse(JSON.stringify(state.params)),
+      }
+    },
+    async restore(saved) {
+      state.disabled = new Set(Object.entries(saved.disabled).filter(([, disabled]) => disabled === true).map(([id]) => id))
+      state.params = JSON.parse(JSON.stringify(saved.params))
+    },
     async change(method, payload, getCatalog, signal) {
       signal?.throwIfAborted()
       const catalog = getCatalog()
@@ -757,6 +767,81 @@ test('模型写失败（发布异常）：设置回滚到写前状态并抛错',
   assert.equal(settings.state.disabled.has('agnes-2.5-pro'), false)
   const snapshot = await manager.call('apikey.snapshot', { provider: 'agnes' })
   assert.equal(snapshot.models.find(row => row.id === 'agnes-2.5-pro').enabled, true)
+})
+
+test('模型参数发布失败：真实存储按完整原始映射回滚（空/非空/新增字段）', async t => {
+  const originals = [
+    { disabled: {}, params: { 'agnes-3.0-flash': {} } },
+    {
+      disabled: { 'agnes-2.5-pro': true },
+      params: {
+        'agnes-3.0-flash': { maxTokens: 4096, contextWindow: 200_000 },
+        'not-in-current-catalog': { supportsImage: false },
+      },
+    },
+  ]
+  for (const [index, original] of originals.entries()) await t.test(`原始映射 ${index}`, async t => {
+    const files = await tempPaths(t)
+    await writeFile(files.modelSettingsFile, JSON.stringify(original))
+    const creds = credentialsFixture()
+    const builds = { next: 0, calls: 0 }
+    const manager = createApiKeyManager(context(creds, { llm: llmStub() }), specStub(), {
+      ...files,
+      fetch: fetchStub(catalogRoutes({ data: CHAT_ROWS })).fetch,
+      loadLlmAdapter: adapterLoader(builds, calls => calls >= 2),
+    })
+    t.after(() => manager.dispose())
+    await manager.call('apikey.setKey', { provider: 'agnes', apiKey: KEY_A })
+    await manager.call('apikey.setEnabled', { provider: 'agnes', enabled: true })
+    await assert.rejects(manager.call('apikey.setModelParams', {
+      provider: 'agnes', modelId: 'agnes-3.0-flash',
+      params: { maxTokens: 12_345, supportsImage: false, reasoningEffort: 'high' },
+    }), /模型设置更新失败/)
+    assert.deepEqual(JSON.parse(readFileSync(files.modelSettingsFile, 'utf8')), original)
+  })
+})
+
+test('控制台会话清除失败可观测，不返回假成功', async t => {
+  const spec = specStub({ consoleCredentialRef: 'TEST_AGNES_CONSOLE' })
+  const creds = credentialsFixture(new Map([[spec.consoleCredentialRef, 'session=fixture']]))
+  const warnings = []
+  creds.unset = async () => { throw new Error('fixture unset failure') }
+  const manager = createApiKeyManager(context(creds, { logger: { warn: message => warnings.push(message), error() {}, info() {} } }), spec, {
+    ...await tempPaths(t), fetch: fetchStub(() => undefined).fetch,
+    modelSettings: modelSettingsStub(), loadLlmAdapter: adapterLoader(),
+  })
+  t.after(() => manager.dispose())
+  await assert.rejects(manager.call('apikey.clearConsoleSession', { provider: spec.id }), /控制台会话清除失败/)
+  assert.equal(creds.values.get(spec.consoleCredentialRef), 'session=fixture')
+  assert.equal(warnings.length, 1, '清理失败必须留下可观测日志')
+})
+
+test('控制台会话清除使在途浏览器登录失效，迟到 Cookie 不得写回', async t => {
+  const spec = specStub({
+    consoleCredentialRef: 'TEST_AGNES_CONSOLE',
+    consoleLogin: {
+      url: 'https://console.example.test/login', cookieDomains: ['console.example.test'], cookieNames: ['session'],
+      verify: async () => true,
+    },
+  })
+  const creds = credentialsFixture()
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let loginSignal = null
+  const { manager } = await makeManager(t, { spec, credentials: creds, browserLogin: async options => {
+    loginSignal = options.signal
+    entered.resolve()
+    await release.promise
+    return 'session=late-fixture'
+  } })
+  t.after(() => manager.dispose())
+  const pending = manager.call('apikey.consoleLogin', { provider: spec.id })
+  await entered.promise
+  await manager.call('apikey.clearConsoleSession', { provider: spec.id })
+  assert.equal(loginSignal.aborted, true)
+  assert.deepEqual(await manager.call('apikey.snapshot', { provider: spec.id, localOnly: true }), { consoleLoginUrl: null })
+  release.resolve()
+  await assert.rejects(pending, error => error?.name === 'AbortError' || /请求已结束/.test(error?.message ?? ''))
+  assert.equal(creds.values.has(spec.consoleCredentialRef), false, '清除后迟到登录不得重建会话')
 })
 
 // ---- 余额 -------------------------------------------------------------------

@@ -50,8 +50,12 @@ export const sensenova = {
   },
   statusFrom({ plan }) {
     if (!plan) return null
+    if (!plan.hasApiKey) return {
+      closed: !plan.registerProvider, accounts: 0, cardMeta: `待配置 Key · ${plan.models.length} 模型`, models: plan.models.length,
+      label: '待配置 Key', tone: 'warn',
+    }
     return {
-      closed: !plan.registerProvider, accounts: plan.hasApiKey ? 1 : 0, cardMeta: `${plan.hasApiKey ? 'Key 已配置' : '待配置 Key'} · ${plan.models.length} 模型`, models: plan.models.length,
+      closed: !plan.registerProvider, accounts: 1, cardMeta: `Key 已配置 · ${plan.models.length} 模型`, models: plan.models.length,
       label: !plan.registerProvider ? '渠道已关闭' : plan.providerRegistered ? '渠道运行中' : '待注册',
       tone: plan.providerRegistered ? 'success' : 'warn',
     }
@@ -87,7 +91,7 @@ export const sensenova = {
       metric: percentMetric(detail.fraction),
     })))
     return [
-      { id: 'models', name: '模型提供方', enabled: plan?.registerProvider, toggle: ['planSetEnabled', !plan?.registerProvider],
+      { id: 'models', name: '模型提供方', enabled: plan?.hasApiKey ? plan.registerProvider : undefined, toggle: ['planSetEnabled', !plan?.registerProvider],
         tags: [plan?.registerProvider && !plan.providerRegistered && ['待注册', 'warn']] },
       { id: 'key', name: '模型 API Key', tags: [[plan?.hasApiKey ? '已配置' : '待配置', plan?.hasApiKey ? 'success' : undefined]],
         form: { kind: 'key', call: ['planSetKey'] } },

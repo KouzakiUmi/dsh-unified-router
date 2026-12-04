@@ -233,6 +233,7 @@ export function sanitizeModelParams(raw: unknown): ModelParamMap {
       }
       if (typeof input.reasoningEffort === 'string' && input.reasoningEffort) clean.reasoningEffort = input.reasoningEffort
       if (typeof input.supportsImage === 'boolean') clean.supportsImage = input.supportsImage
+      if (typeof input.maxMode === 'boolean') clean.maxMode = input.maxMode
       if (Object.keys(clean).length) perProvider[id] = clean
     }
     if (Object.keys(perProvider).length) result[provider] = perProvider

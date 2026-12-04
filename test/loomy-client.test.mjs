@@ -6,6 +6,7 @@ import vm from 'node:vm'
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 const tick = () => new Promise(resolve => setImmediate(resolve))
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 
 function reactHarness() {
   const hooks = []; let cursor = 0; const scheduled = []
@@ -29,12 +30,14 @@ function reactHarness() {
 
 function loadClient(react, globals) {
   let module
-  vm.runInNewContext(source, {
+  const context = {
     URL, AbortController, AbortSignal, navigator: {},
     ...globals,
     window: { __ModuleLoader__: { load(spec) { module = spec.factory(() => react) } } },
-  }, { filename: 'client.js' })
-  return module
+  }
+  const exposed = source.replace("return { name: 'dsh-unified-router',", "globalThis.__providerById = providerById; globalThis.__renderSettingsPanel = renderSettingsPanel; globalThis.__smsLoginForm = SmsLoginForm; globalThis.__accountsPanel = AccountsPanel; return { name: 'dsh-unified-router',")
+  vm.runInNewContext(exposed, context, { filename: 'client.js' })
+  return { ...module, providerById: context.__providerById, renderSettingsPanel: context.__renderSettingsPanel, SmsLoginForm: context.__smsLoginForm, AccountsPanel: context.__accountsPanel }
 }
 
 function treeNodes(tree) {
@@ -118,7 +121,6 @@ test('Loomy 人机验证链接只走 localOnly 即时轮询，不写 managed 缓
     setTimeout: (fn, ms) => { timers.set(ms, fn); return ms }, clearTimeout: ms => timers.delete(ms),
   })
   const verificationUrl = 'https://loomy.xunfei.cn/api/workspace/auth/sms-verification#challengeId=c&pageToken=p'
-  const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
   const login = deferred(), calls = []
   const rpc = async (method, payload) => {
     calls.push({ method, payload })
@@ -137,13 +139,146 @@ test('Loomy 人机验证链接只走 localOnly 即时轮询，不写 managed 缓
     assert.equal(store.getSnapshot().login.url, verificationUrl)
     // 人机验证等待期间不能锁整页：否则「打开登录页」「取消」和所有设置都点不了。
     assert.equal(store.getSnapshot().busy, false)
-    assert.equal(store.getSnapshot().pending?.['login:loomy'], undefined)
+    assert.equal(store.getSnapshot().pending?.['login:loomy'], true, '非阻塞 pending 仍用于防止重复提交')
     assert.equal(store.getSnapshot().managed.loomy.loginUrl, '')
+    assert.equal(await store.loomySmsLogin({ phone: '13800000000' }), null, '重复提交不伪装成发送失败')
+    assert.equal(calls.filter(call => call.method === 'managed.login').length, 1)
+    const view = module.providerById('loomy').accounts(store.getSnapshot())
+    assert.equal(view.login.url, verificationUrl, '非阻塞等待期间必须保留验证页入口')
+    assert.equal(view.login.cancel.length, 1)
+    assert.equal(view.login.cancel[0], 'loomyCancelLogin', '非阻塞等待期间必须保留取消入口')
     assert.ok(calls.some(call => call.method === 'managed.snapshot' && call.payload.localOnly === true))
     assert.doesNotMatch(cacheWrites.join(' '), /pageToken|sms-verification/)
     login.resolve({ ok: true, value: { provider: 'loomy', signedIn: false, challengeId: 'challenge-public', expiresAt: Date.now() + 300_000, resendAfter: Date.now() + 60_000, maskedPhone: '138****0000' } })
     assert.equal((await pending).challengeId, 'challenge-public')
     assert.equal(store.getSnapshot().login, null)
+    assert.equal(store.getSnapshot().pending?.['login:loomy'], undefined)
+  } finally { store.dispose(); react.dispose() }
+})
+
+test('短信等待表单本地防重，取消保持可用且空结果不误报发送失败', async () => {
+  const react = reactHarness()
+  const module = loadClient(react)
+  const Form = module.SmsLoginForm
+  const gate = deferred()
+  let calls = 0
+  let response = gate.promise
+  const props = { disabled: false, onSave: () => { calls++; return response }, onCancel() {} }
+  const render = () => { react.begin(); const tree = Form(props); react.flush(); return tree }
+  try {
+    let tree = render()
+    treeNodes(tree).find(node => node.type === 'input' && node.props.type === 'tel').props.onChange({ target: { value: '13800000000' } })
+    tree = render()
+    const waiting = tree.props.onSubmit({ preventDefault() {} })
+    tree = render()
+    assert.equal(calls, 1)
+    assert.equal(treeNodes(tree).find(node => node.type === 'button' && node.props.type === 'submit').props.disabled, true)
+    assert.equal(treeNodes(tree).find(node => node.type === 'button' && node.children.includes('取消')).props.disabled, false)
+    await tree.props.onSubmit({ preventDefault() {} })
+    assert.equal(calls, 1, '同一帧重复提交也要被本地同步锁拦住')
+
+    gate.resolve(null)
+    assert.equal(await waiting, null)
+    tree = render()
+    assert.equal(treeNodes(tree).find(node => node.props.role === 'alert'), undefined, '取消/重复的空结果不能显示发送失败')
+    assert.equal(treeNodes(tree).find(node => node.type === 'button' && node.props.type === 'submit').props.disabled, false)
+
+    response = Promise.resolve(false)
+    await render().props.onSubmit({ preventDefault() {} })
+    assert.match(treeNodes(render()).find(node => node.props.role === 'alert').children[0], /验证码发送失败/)
+
+    response = Promise.resolve({ challengeId: 'challenge-public', resendAfter: Date.now() + 60_000, maskedPhone: '138****0000' })
+    await render().props.onSubmit({ preventDefault() {} })
+    tree = render()
+    assert.ok(treeNodes(tree).some(node => node.type === 'input' && node.props.inputMode === 'numeric'))
+    assert.ok(treeNodes(tree).some(node => node.type === 'button' && node.children.includes('验证并登录')))
+  } finally { react.dispose() }
+})
+
+test('短信表单取消先终止本渠道认证再关闭表单', () => {
+  const react = reactHarness()
+  const module = loadClient(react)
+  const calls = []
+  const view = { ready: true, rows: [], actions: [], smsForm: { call: ['loomySmsLogin'], cancel: ['loomyCancelSmsLogin'] } }
+  const ui = { providerId: 'loomy', smsOpen: 'loomy', loading: false, isPending: () => false,
+    act: (...args) => calls.push(args), invoke() {}, disabled: false, accountDisplayOrder: {}, more: {} }
+  const tree = module.AccountsPanel(view, ui)
+  const form = treeNodes(tree).find(node => node.type?.name === 'SmsLoginForm')
+  assert.ok(form)
+  form.props.onCancel()
+  assert.deepEqual(calls, [['loomyCancelSmsLogin'], ['toggleSmsForm', '']])
+  react.dispose()
+})
+
+test('空短信表单取消不终止同渠道正在进行的浏览器授权', async () => {
+  const timers = new Map()
+  const react = reactHarness()
+  const module = loadClient(react, {
+    document: { hidden: false },
+    localStorage: { getItem: () => null, setItem() {} },
+    setTimeout: (fn, ms) => { timers.set(ms, fn); return ms }, clearTimeout: ms => timers.delete(ms),
+  })
+  let loginSignal
+  const rpc = async (method, payload, signal) => {
+    if (method === 'managed.snapshot') return { ok: true, value: {
+      provider: 'loomy', enabled: false, registered: false, authMethods: ['browser', 'sms', 'credential'], accounts: [], loginUrl: '',
+    } }
+    if (method === 'managed.models') return { ok: true, value: { provider: 'loomy', models: [], source: 'fallback' } }
+    if (method === 'managed.login') {
+      loginSignal = signal
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    }
+    return { ok: true, value: {} }
+  }
+  const store = module.createRouterStore(rpc, 'loomy')
+  try {
+    await store.load('loomy')
+    const browser = store.loomyLogin()
+    await tick()
+    const view = module.providerById('loomy').accounts(store.getSnapshot())
+    assert.deepEqual(Array.from(view.smsForm.cancel), ['loomyCancelSmsLogin'])
+    store.loomyCancelSmsLogin()
+    await tick()
+    assert.equal(loginSignal.aborted, false, '空短信表单取消不能 abort 浏览器流程')
+    store.loomyCancelLogin()
+    assert.equal(await browser, false)
+    assert.equal(loginSignal.aborted, true)
+  } finally { store.dispose(); react.dispose() }
+})
+
+test('取消短信等待终止请求、清除非阻塞 pending 且不返回失败', async () => {
+  const timers = new Map()
+  const react = reactHarness()
+  const module = loadClient(react, {
+    document: { hidden: false },
+    localStorage: { getItem: () => null, setItem() {} },
+    setTimeout: (fn, ms) => { timers.set(ms, fn); return ms }, clearTimeout: ms => timers.delete(ms),
+  })
+  let loginSignal
+  const rpc = async (method, payload, signal) => {
+    if (method === 'managed.snapshot') return { ok: true, value: payload.localOnly
+      ? { loginUrl: 'https://loomy.xunfei.cn/api/workspace/auth/sms-verification#challengeId=c&pageToken=p' }
+      : { provider: 'loomy', enabled: false, registered: false, authMethods: ['sms'], accounts: [], loginUrl: '' } }
+    if (method === 'managed.models') return { ok: true, value: { provider: 'loomy', models: [], source: 'fallback' } }
+    if (method === 'managed.login') {
+      loginSignal = signal
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    }
+    return { ok: true, value: {} }
+  }
+  const store = module.createRouterStore(rpc, 'loomy')
+  try {
+    await store.load('loomy')
+    const waiting = store.loomySmsLogin({ phone: '13800000000' })
+    await tick()
+    assert.equal(store.getSnapshot().pending['login:loomy'], true)
+    store.loomyCancelLogin()
+    assert.equal(await waiting, null)
+    assert.equal(loginSignal.aborted, true)
+    assert.equal(store.getSnapshot().login, null)
+    assert.equal(store.getSnapshot().pending['login:loomy'], undefined)
+    assert.equal(store.getSnapshot().busy, false)
+    assert.match(store.getSnapshot().notice, /请求已取消/)
   } finally { store.dispose(); react.dispose() }
 })
 
@@ -180,4 +315,28 @@ test('签到安全验证结果在客户端提示到官网领取', async () => {
     assert.equal(await store.loomyCheckin('loomy-1'), true)
     assert.equal(store.getSnapshot().notice, '每日积分需要到官网完成安全验证后领取。')
   } finally { store.dispose(); react.dispose() }
+})
+
+test('Loomy 2.0 暴露路由检测与自动避开能力', () => {
+  const react = reactHarness()
+  const module = loadClient(react, { document: { hidden: false }, localStorage: { getItem: () => null, setItem() {} } })
+  const provider = module.providerById('loomy')
+  assert.equal(provider.caps.routeCheck, true)
+  const state = { managed: { loomy: { enabled: true, registered: true, accounts: [] } }, automation: { config: { avoidRestrictedRoutes: true, providers: {} } } }
+  const ui = { providerId: 'loomy', loading: false, isPending: () => false, act: () => {}, more: {} }
+  assert.match(JSON.stringify(module.renderSettingsPanel('channel', provider, state, ui)), /自动避开有问题路由/)
+  react.dispose()
+})
+
+test('Loomy 账号行显示路由结论与实际服务模型', () => {
+  const react = reactHarness()
+  const module = loadClient(react, { document: { hidden: false }, localStorage: { getItem: () => null, setItem() {} } })
+  const account = {
+    id: 'loomy-1', name: '测试账号', uid: 'u-1', enabled: true, signedIn: true, source: 'sms',
+    balance: 100, unit: '积分', windows: [], updatedAt: Date.now(), error: '',
+    routeObservation: { status: 'restricted', checkedAt: Date.now(), servedModel: 'spark-x2.6-low' },
+  }
+  const view = module.providerById('loomy').accounts({ managed: { loomy: { accounts: [account], enabled: true, registered: true } } })
+  assert.ok(view.rows[0].tags.some(tag => Array.isArray(tag) && tag[0] === '上游改路由或限制调用 · spark-x2.6-low'))
+  react.dispose()
 })

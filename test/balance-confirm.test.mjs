@@ -234,3 +234,47 @@ test('额度异常（非有限数 / 超上限 / 负数）不作为到账证据',
     } finally { tasks.dispose() }
   }
 })
+
+test('签到：额度基线期间取消不写 pending，也不调用上游', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'checkin-cancel-before-submit-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  let claims = 0
+  let checkin
+  checkin = createDailyCheckin({
+    dir,
+    adapters: new Map([['astudio', {
+      resetHour: 0,
+      list: async () => [{ id: 'a1', name: 'A1' }],
+      claim: async () => { claims++; return { kind: 'claimed' } },
+    }]]),
+    now: () => NOW,
+    readBalance: async () => { checkin.dispose(); return null },
+  })
+  try {
+    await assert.rejects(checkin.claim('astudio', 'a1'), { name: 'AbortError' })
+    assert.equal(claims, 0)
+    await assert.rejects(readFile(join(dir, 'astudio', '2026-11-20', sha('a1'))), /ENOENT/)
+  } finally { checkin.dispose() }
+})
+
+test('自动任务：额度基线期间取消不写 pending，也不调用上游', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'task-cancel-before-submit-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  let claims = 0
+  let tasks
+  tasks = createAutoTasks({
+    dir,
+    adapters: new Map([['astudio', {
+      resetHour: 0,
+      list: async () => [{ id: 'a1', name: 'A1' }],
+      claimRewards: async () => { claims++; return { kind: 'claimed' } },
+    }]]),
+    now: () => NOW,
+    readBalance: async () => { tasks.dispose(); return null },
+  })
+  try {
+    await assert.rejects(tasks.run('astudio', 'claimRewards', 'a1'), { name: 'AbortError' })
+    assert.equal(claims, 0)
+    await assert.rejects(readFile(join(dir, 'astudio', 'claimRewards', '2026-11-20', sha('a1'))), /ENOENT/)
+  } finally { tasks.dispose() }
+})

@@ -13,24 +13,26 @@
 3. **安装开发依赖**：`npm install --no-audit --no-fund --legacy-peer-deps`。peer 依赖由宿主提供，本地不安装，因此使用 `--legacy-peer-deps`。
 4. **构建并运行测试**：`npm test`（先 `node scripts/build.mjs` 再跑全部测试）。
 5. **产物语法检查**：`node --check lib/web-host.js` 与 `node --check lib/backend.js`。
-6. **打包并校验发布产物**：`npm pack --ignore-scripts --json > pack.json`，随后用内联 Node 脚本校验，规则见下文「打包校验规则」。校验通过后把 tarball 复制为 `dist/dsh-unified-router.tgz`。
+6. **打包并校验发布产物**：`npm pack --ignore-scripts --json > pack.json`，随后用 `scripts/verify-pack.mjs` 校验，规则见下文「打包校验规则」。校验通过后把 tarball 复制为 `dist/dsh-unified-router.tgz`。
 7. **上传构建产物**：仅当事件为 push 且分支是 `refs/heads/main` 时，用 `actions/upload-artifact@v4` 上传 `dist/dsh-unified-router.tgz`，artifact 名为 `build-package`，`if-no-files-found: error`，保留 7 天。
 
 分支推送与 Pull Request 只运行 CI，不产生 Release、不发布 npm。
 
 ## 版本标签流程
 
-[`release.yml`](../.github/workflows/release.yml) 只在**推送匹配 `v[0-9]*.[0-9]*.[0-9]*` 的标签**时触发。`release` job 使用 `environment: npm`、超时 20 分钟，权限为 `contents: write` 与 `id-token: write`，并通过并发组 `release-dsh-unified-router` 串行化（`cancel-in-progress: false`），避免多次发布互相覆盖。
+[`release.yml`](../.github/workflows/release.yml) 只在**推送匹配 `v[0-9]*.[0-9]*.[0-9]*` 的标签**时触发。`release` job 使用 `environment: npm`、超时 30 分钟，权限为 `contents: write` 与 `id-token: write`，并通过并发组 `release-dsh-unified-router` 串行化（`cancel-in-progress: false`），避免多次发布互相覆盖。
 
 流程：
 
-1. **检出代码**与**准备 Node 22 运行时**。
-2. **校验标签与包版本一致**：读取 `package.json` 的 `version`，要求 `github.ref_name` 等于 `v` 加该版本号，不一致直接失败。
-3. **安装开发依赖**与**构建并运行测试**：与 CI 相同的两条命令。
-4. **打包并校验发布产物**：与 CI 相同的校验脚本。
-5. **写校验和**：`(cd dist && sha256sum dsh-unified-router.tgz > dsh-unified-router.tgz.sha256)`。
-6. **创建版本化 GitHub Release**：`softprops/action-gh-release@v2`，`tag_name` 为当前标签，`target_commitish` 为当前提交，上传 `dist/dsh-unified-router.tgz` 与 `dist/dsh-unified-router.tgz.sha256` 两个资产，`fail_on_unmatched_files: true`，`generate_release_notes: true`，`make_latest: legacy`（由 GitHub 按版本与发布时间判定 latest）。
-7. **可选 npm 发布**：见下节。
+1. **检出代码**。
+2. **公开分发授权闸门**：`npm run check:redistribution`。NOTICE 仍声明未核实再分发授权时，必须在任何上传/发布前失败；本地开发与本地打包不受影响。
+3. **准备 Node 22 运行时**。
+4. **校验标签与包版本一致**：读取 `package.json` 的 `version`，要求 `github.ref_name` 等于 `v` 加该版本号，不一致直接失败。
+5. **安装开发依赖**与**构建并运行测试**：与 CI 相同的两条命令。
+6. **打包并校验发布产物**：与 CI 相同的校验脚本。
+7. **写校验和**：`(cd dist && sha256sum dsh-unified-router.tgz > dsh-unified-router.tgz.sha256)`。
+8. **创建版本化 GitHub Release**：`softprops/action-gh-release@v2`，`tag_name` 为当前标签，`target_commitish` 为当前提交，上传 `dist/dsh-unified-router.tgz` 与 `dist/dsh-unified-router.tgz.sha256` 两个资产，`fail_on_unmatched_files: true`，`generate_release_notes: true`，`make_latest: legacy`（由 GitHub 按版本与发布时间判定 latest）。
+9. **可选 npm 发布**：见下节。
 
 发布前由维护者在本地完成版本号与说明的更新，再推送标签：
 
@@ -43,7 +45,7 @@ git push origin vX.Y.Z
 
 ## 打包校验规则
 
-CI 与 release 工作流使用同一段内联校验脚本，对 `npm pack --ignore-scripts --json` 的输出逐项检查，任何一项不满足即失败：
+CI 与 release 工作流使用同一个 `scripts/verify-pack.mjs` 校验脚本，对 `npm pack --ignore-scripts --json` 的输出逐项检查，任何一项不满足即失败：
 
 | 检查项 | 规则 |
 |---|---|
@@ -51,9 +53,9 @@ CI 与 release 工作流使用同一段内联校验脚本，对 `npm pack --igno
 | 包名与版本 | 包名必须是 `dsh-unified-router`，版本号匹配 `^\d+\.\d+\.\d+(-[\w.]+)?$` |
 | tarball 文件名 | 文件名不能含路径分隔符，且必须等于 `dsh-unified-router-<版本>.tgz` |
 | 必须包含的文件 | `package.json`、`README.md`、`LICENSE`、`NOTICE.md`、`cordis.patch.yml`、`lib/web-host.js`、`lib/client.js`、`lib/backend.js`、`lib/qoder-auth-wasm.wasm`、`vendor/sensenova-token-plan/index.js`、`vendor/workbuddy/index.mjs`、`vendor/channel-pack/LICENSE` |
-| 必须排除的文件 | 任何位于 `src/`、`test/`、`scripts/` 下的文件，任何 `*.tgz`，任何 `*.log` |
+| 必须排除的文件 | 任何位于 `src/`、`test/` 下的文件；`scripts/` 仅放行 `package.json.files` 显式列出的文件；任何 `*.tgz`，任何 `*.log` |
 
-两条工作流都会先运行[许可打包回归](../test/packed-notices.test.mjs)：它用 `npm pack --dry-run --ignore-scripts --json` 生成清单，交给[许可材料检查](../scripts/check-packed-notices.mjs)逐项核对。发布前也可将实际 `npm pack --json` 的输出交给同一检查。此检查只验证文件是否随包，不判断再分发授权。发布含第三方材料的新版前，须先核对 [NOTICE 中的未决授权](../NOTICE.md)。`package.json` 的 `files` 白名单是打包内容的来源，改动发布内容时同步更新该白名单。
+两条工作流都会先运行[许可打包回归](../test/packed-notices.test.mjs)：它用 `npm pack --dry-run --ignore-scripts --json` 生成清单，交给[许可材料检查](../scripts/check-packed-notices.mjs)逐项核对。发布前也可将实际 `npm pack --json` 的输出交给同一检查。此检查只验证文件是否随包，不判断再分发授权。Release 在打包前额外运行 `npm run check:redistribution`；[NOTICE 中的未决授权](../NOTICE.md) 未解决时禁止公开上传/发布，但不阻塞本地开发或本地打包。`package.json` 的 `files` 白名单是打包内容的来源，改动发布内容时同步更新该白名单。
 
 ## 可选：npm 发布
 
@@ -65,7 +67,7 @@ npm 发布是**可选**步骤，由仓库变量 `PUBLISH_NPM` 控制：只有当
 - 发布脚本显式指定公共 registry `https://registry.npmjs.org/`，不生成空的令牌认证项；身份令牌由 GitHub 自动提供，不写入日志或仓库。
 - 发布前先查 registry：`npm view <包名>@<版本> version --json --prefer-online`。**已存在该版本则跳过发布**；registry 返回非 `E404` 的错误则直接失败，不尝试发布。
 - 发布命令为 `npm publish ./dist/dsh-unified-router.tgz --access public --ignore-scripts --json`。
-- 发布后核验可见性：每 10 秒查询一次，最多 31 次；读到该版本即成功，期间出现非 `E404` 错误则停止并失败。窗口耗尽仍读不到版本时，脚本以「发布核验失败」结束，此时先到 registry 核对实际状态，再决定是否重跑原标签的工作流。
+- 发布后核验可见性：每 10 秒查询一次，最多 60 次；读到该版本即成功，期间出现非 `E404` 错误则停止并失败。窗口耗尽仍读不到版本时，脚本以「发布核验失败」结束，此时先到 registry 核对实际状态，再决定是否重跑原标签的工作流。
 
 ## 固定下载地址
 

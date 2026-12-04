@@ -108,7 +108,7 @@ export interface AdapterRegisterTarget {
   registerAdapter(providers: readonly string[], adapter: unknown): unknown
 }
 
-import { recordTokenUsage, peekLedgerAccount } from './token-ledger.js'
+import { enterLedgerStream, recordTokenUsage, peekLedgerAccount } from './token-ledger.js'
 import { channelOfOptions } from './openai-gateway/channel.js'
 
 /**
@@ -242,6 +242,9 @@ export async function* recordThroughStream(
   openStream: () => AsyncIterable<unknown>,
   meta: { channel: 'direct' | 'gateway'; provider: string; model: string; startedAt: number },
 ): AsyncIterable<unknown> {
+  // 每个流独立账号上下文：report/peek 都绑定本次调用，避免同 provider 的
+  // 并发流按「最后回报」串号。必须在首个 await 前进入。
+  enterLedgerStream(meta.provider)
   let usageReported = false
   let inputTokens = 0
   let outputTokens = 0
@@ -256,11 +259,10 @@ export async function* recordThroughStream(
    */
   let ttftMs = 0
   /**
-   * 账号归属（第 2 期）：**usage 帧到达时**从回报表读取（彼时凭据必然已
+   * **账号归属**：usage 帧到达时读取当前流级上下文（彼时凭据必然已
    * 解析 —— `resolveCredential` / 池查询先于任何 SSE 帧）。流开始前读取
    * 会拿到「上一笔请求的账号」（生成器懒执行的时序陷阱），在 usage 帧
-   * 时读才是「本笔请求已解析出凭据」的时刻。精度边界见
-   * `token-ledger.ts` 的 `reportedAccounts` 注释。
+   * 时读才是「本笔请求已解析出凭据」的时刻。
    */
   let accountId = ''
   let failure: string | undefined
@@ -293,8 +295,8 @@ export async function* recordThroughStream(
   } finally {
     // ⚠️ finally 里记账（而不是成功分支）：cancel / 提前 return / 抛错都必须落账。
     // durationMs 用「现在 − 发起」：成功与失败同口径，就是请求全程耗时。
-    // 账号兜底：失败请求可能没等到 usage 帧（彼时才读账号）——失败行的
-    // 归属退回「最后一次解析出的账号」，比留空有用（排查「哪个号挂了」）。
+    // 账号兜底：失败请求可能没等到 usage 帧 —— finally 仍读当前流级
+    // 上下文，失败行也归到实际解析出凭据的账号。
     if (accountId === '') accountId = peekLedgerAccount(meta.provider)
     recordTokenUsage({
       channel: meta.channel,

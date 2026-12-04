@@ -230,6 +230,439 @@ test('仅有模型元信息、没有推理传输的规格不会注册到宿主',
   assert.deepEqual([snapshot.registered, attempts, host.registered.length], [false, 0, 0])
 })
 
+test('自管 logout 优先 unset；清理失败恢复索引并可重试', async () => {
+  const host = memoryHost()
+  const accountId = 'demo-aaaaaaaa', credentialRef = 'UNIFIED_ROUTER_DEMO_ACCOUNT_AAAAAA'
+  const rawIndex = JSON.stringify([{ id: accountId, credentialRef, name: '甲', uid: 'u-1' }])
+  host.store.set('UNIFIED_ROUTER_DEMO_ACCOUNTS', rawIndex)
+  host.store.set(credentialRef, '{"secret":"FIXTURE"}')
+  let fail = true
+  const unsets = []
+  host.credentials.unset = async ref => {
+    unsets.push(ref)
+    if (fail) throw new Error('fixture unset failure')
+    host.store.delete(ref)
+  }
+  host.credentials.delete = () => assert.fail('有 unset 时不得走 delete/set 空值兜底')
+  const manager = createManagedChannelManager(host, { id: 'demo', title: 'Demo', fallbackModels: [] })
+  try {
+    await assert.rejects(manager.call('managed.logout', { provider: 'demo', accountId }), /退出登录失败/)
+    assert.equal(host.store.get('UNIFIED_ROUTER_DEMO_ACCOUNTS'), rawIndex, '清理失败必须恢复原索引，用户才能重试')
+    assert.equal(host.store.has(credentialRef), true)
+    fail = false
+    await manager.call('managed.logout', { provider: 'demo', accountId })
+    assert.equal(host.store.has(credentialRef), false)
+    assert.deepEqual(JSON.parse(host.store.get('UNIFIED_ROUTER_DEMO_ACCOUNTS')), [])
+    assert.deepEqual(unsets, [credentialRef, credentialRef])
+  } finally { manager.dispose() }
+})
+
+test('自管 logout 中止在途浏览器登录，迟到结果不得建号', async () => {
+  const host = memoryHost()
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let loginSignal = null
+  const spec = {
+    id: 'demo', title: 'Demo', fallbackModels: [],
+    async parseCredential(raw) { return { uid: raw, credential: { tok: raw } } },
+    async loginWithBrowser({ signal }) {
+      loginSignal = signal
+      entered.resolve()
+      await release.promise
+      return { uid: 'late-user', credential: { tok: 'late-token' } }
+    },
+  }
+  const manager = createManagedChannelManager(host, spec)
+  try {
+    const existing = await manager.call('managed.importCredential', { provider: 'demo', credential: 'existing' })
+    const pending = manager.call('managed.login', { provider: 'demo' })
+    await entered.promise
+    await assert.rejects(manager.call('managed.logout', { provider: 'demo', accountId: 'demo-ffffffff' }), /账号已变化/)
+    assert.equal(loginSignal.aborted, false, '无效 accountId 不得中止当前登录')
+    await manager.call('managed.logout', { provider: 'demo', accountId: existing.id })
+    assert.equal(loginSignal.aborted, true, 'logout 必须立即使在途登录信号中止')
+    release.resolve()
+    await assert.rejects(pending, { name: 'AbortError' })
+    assert.deepEqual(await manager.listAccounts(), [], '迟到登录不得重新建号')
+  } finally { release.resolve(); manager.dispose() }
+})
+
+test('停用账号不参与自管签到/任务，异步返回后也会复核启用状态', async () => {
+  const host = memoryHost()
+  const disabledId = 'demo-aaaaaaaa', enabledId = 'demo-bbbbbbbb'
+  const disabledRef = 'UNIFIED_ROUTER_DEMO_ACCOUNT_AAAAAA', enabledRef = 'UNIFIED_ROUTER_DEMO_ACCOUNT_BBBBBB'
+  host.store.set('UNIFIED_ROUTER_DEMO_ACCOUNTS', JSON.stringify([
+    { id: disabledId, credentialRef: disabledRef, uid: 'u-1', enabled: false },
+    { id: enabledId, credentialRef: enabledRef, uid: 'u-2' },
+  ]))
+  host.store.set(disabledRef, '{"secret":"A"}')
+  host.store.set(enabledRef, '{"secret":"B"}')
+  const calls = []
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const spec = {
+    id: 'demo', title: 'Demo', fallbackModels: [],
+    async checkin() { calls.push('checkin'); entered.resolve(); await release.promise; return { outcome: 'claimed' } },
+    async claimRewards() { calls.push('claimRewards'); return { kind: 'claimed' } },
+    async completeTasks() { calls.push('completeTasks'); return { kind: 'completed' } },
+  }
+  const manager = createManagedChannelManager(host, spec)
+  try {
+    assert.deepEqual((await manager.listAccounts()).map(row => row.id), [enabledId])
+    for (const method of ['managed.checkin', 'managed.claimRewards', 'managed.completeTasks']) {
+      await assert.rejects(manager.call(method, { provider: 'demo', accountId: disabledId }), /账号已停用/)
+    }
+    assert.deepEqual(calls, [], '停用账号不得进入任何写操作')
+    const pending = manager.call('managed.checkin', { provider: 'demo', accountId: enabledId })
+    await entered.promise
+    await manager.call('managed.updateAccount', { provider: 'demo', accountId: enabledId, patch: { enabled: false } })
+    release.resolve()
+    await assert.rejects(pending, /账号已停用/)
+  } finally { release.resolve(); manager.dispose() }
+})
+
+test('自管管理写操作在真正 POST 前复核账号，停用后不得出站', async () => {
+  const host = memoryHost()
+  const accountId = 'demo-aaaaaaaa', credentialRef = 'UNIFIED_ROUTER_DEMO_ACCOUNT_AAAAAA'
+  host.store.set('UNIFIED_ROUTER_DEMO_ACCOUNTS', JSON.stringify([{ id: accountId, credentialRef, uid: 'u-1' }]))
+  host.store.set(credentialRef, '{"secret":"A"}')
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let requests = 0
+  const spec = {
+    id: 'demo', title: 'Demo', fallbackModels: [],
+    async checkin(handle) {
+      entered.resolve()
+      await release.promise
+      return handle.fetch('https://demo.invalid/checkin', { method: 'POST' })
+    },
+  }
+  const manager = createManagedChannelManager(host, spec, {
+    fetch: async () => { requests += 1; return Response.json({}) },
+  })
+  try {
+    const pending = manager.call('managed.checkin', { provider: 'demo', accountId })
+    await entered.promise
+    await manager.call('managed.updateAccount', { provider: 'demo', accountId, patch: { enabled: false } })
+    release.resolve()
+    await assert.rejects(pending, /停用|移除/)
+    assert.equal(requests, 0, '账号停用后不得发出管理写请求')
+  } finally { release.resolve(); manager.dispose() }
+})
+
+test('自管只读 POST 额度不受停用影响，rotating token 按 entry/ref/CAS 写回但旧代拒绝', async () => {
+  const host = memoryHost()
+  const accountId = 'demo-aaaaaaaa', credentialRef = 'UNIFIED_ROUTER_DEMO_ACCOUNT_AAAAAA'
+  host.store.set('UNIFIED_ROUTER_DEMO_ACCOUNTS', JSON.stringify([{ id: accountId, credentialRef, uid: 'u-1', enabled: false }]))
+  host.store.set(credentialRef, '{"tok":"OLD"}')
+  let oldHandle = null, requests = 0
+  const spec = {
+    id: 'demo', title: 'Demo', fallbackModels: [],
+    async parseCredential(raw) { return { uid: 'u-1', credential: { tok: raw } } },
+    async fetchUsage(handle) {
+      oldHandle = handle
+      const current = await handle.getCredential()
+      assert.equal(await handle.saveCredential({ tok: 'ROTATED' }, current), true)
+      const response = await handle.fetch('https://demo.invalid/usage', { method: 'POST' })
+      return { signedIn: true, balance: (await response.json()).balance, windows: [] }
+    },
+  }
+  const manager = createManagedChannelManager(host, spec, {
+    fetch: async () => { requests += 1; return Response.json({ balance: 7 }) },
+  })
+  try {
+    const snapshot = await manager.collectSnapshot()
+    assert.equal(requests, 1, '只读 POST 额度不应因账号停用被拒绝')
+    assert.equal(snapshot.accounts[0].enabled, false)
+    assert.equal(snapshot.accounts[0].balance, 7)
+    assert.equal(JSON.parse(host.store.get(credentialRef)).tok, 'ROTATED')
+    await manager.call('managed.importCredential', { provider: 'demo', credential: 'NEW_GENERATION' })
+    assert.equal(await oldHandle.saveCredential({ tok: 'STALE_GENERATION' }, { tok: 'ROTATED' }), false)
+    assert.equal(JSON.parse(host.store.get(credentialRef)).tok, 'NEW_GENERATION')
+  } finally { manager.dispose() }
+})
+
+test('自管取消登录的补偿删除核对 upsert 所有权，不误删并发 B 的新凭据', async () => {
+  const host = memoryHost()
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let catalogCalls = 0
+  const spec = {
+    id: 'demo', title: 'Demo', fallbackModels: [],
+    async parseCredential(raw) { return { uid: 'same-user', credential: { tok: raw } } },
+    async fetchModels() {
+      catalogCalls += 1
+      if (catalogCalls === 1) { entered.resolve(); await release.promise }
+      return []
+    },
+  }
+  const manager = createManagedChannelManager(host, spec)
+  try {
+    const controller = new AbortController()
+    const first = manager.call('managed.importCredential', { provider: 'demo', credential: 'A' }, controller.signal)
+    await entered.promise
+    await manager.call('managed.importCredential', { provider: 'demo', credential: 'B' })
+    controller.abort()
+    release.resolve()
+    await assert.rejects(first, { name: 'AbortError' })
+    const rows = JSON.parse(host.store.get('UNIFIED_ROUTER_DEMO_ACCOUNTS'))
+    assert.equal(rows.length, 1)
+    assert.equal(JSON.parse(host.store.get(rows[0].credentialRef)).tok, 'B')
+  } finally { release.resolve(); manager.dispose() }
+})
+
+test('自管取消登录清凭据失败时保留禁用待清理行，重试可删且不重新注册', async () => {
+  const host = memoryHost(), entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let failUnset = true
+  const unsets = []
+  host.credentials.unset = async ref => {
+    unsets.push(ref)
+    if (failUnset) throw new Error('fixture unset failure')
+    host.store.delete(ref)
+  }
+  const spec = {
+    id: 'demo', title: 'Demo', fallbackModels: [{ id: 'm' }],
+    async parseCredential(raw) { return { uid: 'same-user', credential: { tok: raw } } },
+    async fetchModels() { entered.resolve(); await release.promise; return [] },
+    async createTransport() { return { fetch: async () => new Response('{}') } },
+  }
+  const manager = createManagedChannelManager(host, spec, {
+    createAdapter: async ({ rows, selectTransport }) => ({ adapter: { rows, selectTransport } }),
+  })
+  try {
+    await manager.call('managed.setEnabled', { provider: 'demo', enabled: true })
+    const controller = new AbortController()
+    const pending = manager.call('managed.importCredential', { provider: 'demo', credential: 'A' }, controller.signal)
+    await entered.promise
+    controller.abort(); release.resolve()
+    await assert.rejects(pending, { name: 'AbortError' })
+    const rows = JSON.parse(host.store.get('UNIFIED_ROUTER_DEMO_ACCOUNTS'))
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].enabled, false, '清理失败不能恢复取消账号的启用状态')
+    assert.equal(rows[0].cleanupPending, true, '失败状态必须持久化以便后续实例重试')
+    assert.equal(host.store.has(rows[0].credentialRef), true)
+    assert.equal(host.registered.length, 0, '取消后的禁用账号不得重新注册')
+
+    failUnset = false
+    const retryManager = createManagedChannelManager(host, spec)
+    try {
+      const snapshot = await retryManager.collectSnapshot()
+      assert.deepEqual(snapshot.accounts, [], '新实例应凭持久待清理标记完成重试')
+      assert.equal(host.store.has(rows[0].credentialRef), false)
+      assert.deepEqual(JSON.parse(host.store.get('UNIFIED_ROUTER_DEMO_ACCOUNTS')), [])
+      assert.deepEqual(unsets, [rows[0].credentialRef, rows[0].credentialRef])
+      assert.equal(host.registered.length, 0)
+    } finally { retryManager.dispose() }
+  } finally { release.resolve(); manager.dispose() }
+})
+
+test('dispose 后旧实例的取消补偿按持久提交标记不删新实例同 UID 接管', async () => {
+  const host = memoryHost(), entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let catalogCalls = 0
+  const spec = {
+    id: 'demo', title: 'Demo', fallbackModels: [],
+    async parseCredential(raw) { return { uid: 'same-user', credential: { tok: raw } } },
+    async fetchModels() {
+      catalogCalls += 1
+      if (catalogCalls === 1) { entered.resolve(); await release.promise }
+      return []
+    },
+  }
+  const oldManager = createManagedChannelManager(host, spec)
+  const controller = new AbortController()
+  const pending = oldManager.call('managed.importCredential', { provider: 'demo', credential: 'A' }, controller.signal)
+  let newManager
+  try {
+    await entered.promise
+    const firstRows = JSON.parse(host.store.get('UNIFIED_ROUTER_DEMO_ACCOUNTS'))
+    const firstCommit = firstRows[0].commitId
+    assert.match(firstCommit, /^[0-9a-f-]{36}$/)
+    oldManager.dispose()
+
+    newManager = createManagedChannelManager(host, spec)
+    await newManager.call('managed.importCredential', { provider: 'demo', credential: 'B' })
+    const rows = JSON.parse(host.store.get('UNIFIED_ROUTER_DEMO_ACCOUNTS'))
+    assert.equal(rows.length, 1)
+    assert.notEqual(rows[0].commitId, firstCommit, '新实例接管必须生成新的持久所有权标记')
+    release.resolve()
+    await assert.rejects(pending, /请求已结束/)
+    assert.equal(JSON.parse(host.store.get(rows[0].credentialRef)).tok, 'B', '旧实例不能清掉新实例刚接管的凭据')
+  } finally { release.resolve(); oldManager.dispose(); newManager?.dispose() }
+})
+
+test('跨实例共享队列：旧补偿 unset 等待时新登录排队，不删新号', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'managed-cross-instance-cleanup-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const stateFile = join(dir, 'state.json'), host = memoryHost()
+  const catalogEntered = Promise.withResolvers(), releaseCatalog = Promise.withResolvers()
+  const unsetEntered = Promise.withResolvers(), releaseUnset = Promise.withResolvers()
+  let unsetCalls = 0
+  host.credentials.unset = async ref => {
+    unsetCalls += 1
+    if (unsetCalls === 1) { unsetEntered.resolve(); await releaseUnset.promise }
+    host.store.delete(ref)
+  }
+  let catalogCalls = 0
+  const spec = {
+    id: 'demo', title: 'Demo', fallbackModels: [],
+    async parseCredential(raw) { return { uid: 'same-user', credential: { tok: raw } } },
+    async fetchModels() {
+      catalogCalls += 1
+      if (catalogCalls === 1) { catalogEntered.resolve(); await releaseCatalog.promise }
+      return []
+    },
+  }
+  const oldManager = createManagedChannelManager(host, spec, { stateFile })
+  const controller = new AbortController()
+  const pending = oldManager.call('managed.importCredential', { provider: 'demo', credential: 'A' }, controller.signal)
+  let newManager
+  try {
+    await catalogEntered.promise
+    controller.abort(); releaseCatalog.resolve()
+    await unsetEntered.promise
+    const oldRef = JSON.parse(host.store.get('UNIFIED_ROUTER_DEMO_ACCOUNTS'))[0].credentialRef
+
+    newManager = createManagedChannelManager(host, spec, { stateFile })
+    let loginDone = false
+    const login = newManager.call('managed.importCredential', { provider: 'demo', credential: 'B' })
+      .then(result => { loginDone = true; return result })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(loginDone, false, '旧补偿持有共享队列时，新实例登录必须排队')
+    assert.equal(host.store.has(oldRef), true)
+
+    releaseUnset.resolve()
+    await assert.rejects(pending, { name: 'AbortError' })
+    await login
+    const rows = JSON.parse(host.store.get('UNIFIED_ROUTER_DEMO_ACCOUNTS'))
+    assert.equal(rows.length, 1)
+    assert.notEqual(rows[0].credentialRef, oldRef, '旧行清理完后新登录才创建新引用')
+    assert.equal(JSON.parse(host.store.get(rows[0].credentialRef)).tok, 'B')
+    assert.equal(host.store.has(oldRef), false)
+  } finally {
+    releaseCatalog.resolve(); releaseUnset.resolve()
+    oldManager.dispose(); newManager?.dispose()
+  }
+})
+
+test('跨实例共享队列：身份补全读取等待时新实例轮换排队，旧 patch 不回滚令牌', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'managed-cross-instance-patch-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const stateFile = join(dir, 'state.json'), host = memoryHost()
+  const accountId = 'demo-aaaaaaaa', credentialRef = 'UNIFIED_ROUTER_DEMO_ACCOUNT_AAAAAA'
+  host.store.set('UNIFIED_ROUTER_DEMO_ACCOUNTS', JSON.stringify([{ id: accountId, credentialRef, name: '甲', uid: 'u-1' }]))
+  host.store.set(credentialRef, '{"tok":"OLD"}')
+  let oldHandle
+  const spec = {
+    id: 'demo', title: 'Demo', fallbackModels: [],
+    async parseCredential(raw) { return { uid: 'u-1', credential: { tok: raw } } },
+    async fetchUsage(handle) { oldHandle = handle; return { signedIn: true, windows: [] } },
+  }
+  const oldManager = createManagedChannelManager(host, spec, { stateFile })
+  const newManager = createManagedChannelManager(host, spec, { stateFile })
+  const readEntered = Promise.withResolvers(), releaseRead = Promise.withResolvers()
+  const originalResolve = host.credentials.resolve
+  let blockRead = false
+  host.credentials.resolve = async ref => {
+    if (blockRead && ref === credentialRef) { readEntered.resolve(); await releaseRead.promise }
+    return originalResolve(ref)
+  }
+  try {
+    await oldManager.collectSnapshot()
+    const current = await oldHandle.getCredential()
+    blockRead = true
+    const patch = oldHandle.saveCredentialPatch({ realUserID: '77' }, current)
+    await readEntered.promise
+
+    let loginDone = false
+    const login = newManager.call('managed.importCredential', { provider: 'demo', credential: 'ROTATED_B' })
+      .then(result => { loginDone = true; return result })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(loginDone, false, '身份补全的读/比较/写必须与新实例轮换共用队列')
+
+    releaseRead.resolve()
+    assert.equal((await patch).realUserID, '77')
+    await login
+    assert.equal(JSON.parse(host.store.get(credentialRef)).tok, 'ROTATED_B', '旧实例不得在轮换后写回旧令牌')
+  } finally {
+    blockRead = false; releaseRead.resolve()
+    oldManager.dispose(); newManager.dispose()
+  }
+})
+
+test('cleanupPending 行保持不可用：拒绝启用且不参与选号', async () => {
+  const host = memoryHost()
+  const pendingId = 'demo-aaaaaaaa', pendingRef = 'UNIFIED_ROUTER_DEMO_ACCOUNT_AAAAAA'
+  const readyId = 'demo-bbbbbbbb', readyRef = 'UNIFIED_ROUTER_DEMO_ACCOUNT_BBBBBB'
+  host.store.set('UNIFIED_ROUTER_DEMO_ACCOUNTS', JSON.stringify([
+    { id: pendingId, credentialRef: pendingRef, name: '待清理', uid: 'pending', enabled: true, cleanupPending: true },
+    { id: readyId, credentialRef: readyRef, name: '正常', uid: 'ready', enabled: true },
+  ]))
+  host.store.set(pendingRef, '{"tok":"PENDING"}')
+  host.store.set(readyRef, '{"tok":"READY"}')
+  const sent = []
+  const spec = {
+    id: 'demo', title: 'Demo', fallbackModels: [{ id: 'm' }],
+    async parseCredential(raw) { return { uid: 'pending', credential: { tok: raw } } },
+    async createTransport(handle) { return { fetch: async () => { sent.push(handle.entry.uid); return new Response('ok') } } },
+  }
+  const manager = createManagedChannelManager(host, spec, {
+    createAdapter: async ({ rows, selectTransport }) => ({ adapter: { rows, selectTransport } }),
+  })
+  try {
+    await assert.rejects(manager.call('managed.updateAccount', { provider: 'demo', accountId: pendingId, patch: { enabled: true } }), /清理/)
+    await assert.rejects(manager.call('managed.importCredential', { provider: 'demo', credential: 'NEW' }), /清理/)
+    await manager.call('managed.setEnabled', { provider: 'demo', enabled: true })
+    const route = await host.registered.at(-1).adapter.selectTransport('m', {})
+    assert.equal(route.accountId, readyId)
+    await route.fetch()
+    assert.deepEqual(sent, ['ready'])
+    assert.deepEqual((await manager.listAccounts()).map(row => row.id), [readyId])
+  } finally { manager.dispose() }
+})
+
+test('自管备注按码点往返，41 个 emoji 不被截断或误报', async () => {
+  const host = memoryHost()
+  const accountId = 'demo-aaaaaaaa', credentialRef = 'UNIFIED_ROUTER_DEMO_ACCOUNT_AAAAAA'
+  host.store.set('UNIFIED_ROUTER_DEMO_ACCOUNTS', JSON.stringify([{ id: accountId, credentialRef, name: '旧备注', uid: 'u-1' }]))
+  host.store.set(credentialRef, '{"tok":"FIXTURE"}')
+  const manager = createManagedChannelManager(host, { id: 'demo', title: 'Demo', fallbackModels: [] })
+  try {
+    const nickname = '😀'.repeat(41)
+    const updated = await manager.call('managed.updateAccount', { provider: 'demo', accountId, patch: { nickname } })
+    assert.equal(updated.name, nickname)
+    const rows = JSON.parse(host.store.get('UNIFIED_ROUTER_DEMO_ACCOUNTS'))
+    assert.equal(rows[0].name, nickname)
+    assert.equal([...rows[0].name].length, 41)
+    assert.equal((await manager.collectSnapshot()).accounts[0].name, nickname)
+  } finally { manager.dispose() }
+})
+
+test('自管凭据身份字段独立合并，轮换按旧令牌与持久 owner CAS', async () => {
+  const host = memoryHost()
+  const accountId = 'demo-aaaaaaaa', credentialRef = 'UNIFIED_ROUTER_DEMO_ACCOUNT_AAAAAA'
+  host.store.set('UNIFIED_ROUTER_DEMO_ACCOUNTS', JSON.stringify([{ id: accountId, credentialRef, name: '甲', uid: 'u-1' }]))
+  host.store.set(credentialRef, '{"tok":"OLD"}')
+  let oldHandle
+  const spec = {
+    id: 'demo', title: 'Demo', fallbackModels: [],
+    async parseCredential(raw) { return { uid: 'u-1', credential: { tok: raw } } },
+    async fetchUsage(handle) { oldHandle = handle; return { signedIn: true, windows: [] } },
+  }
+  const manager = createManagedChannelManager(host, spec)
+  let newManager
+  try {
+    await manager.collectSnapshot()
+    const current = await oldHandle.getCredential()
+    const withIdentity = await oldHandle.saveCredentialPatch({ realUserID: '77' }, current)
+    assert.equal(withIdentity.realUserID, '77')
+    const rotated = await oldHandle.saveCredentialPatch({ tok: 'ROTATED' }, current)
+    assert.deepEqual(rotated, { tok: 'ROTATED', realUserID: '77' }, '令牌轮换不能抹掉并发补全的身份')
+    assert.equal(await oldHandle.saveCredentialPatch({ tok: 'STALE' }, current), null, '旧令牌 CAS 失败必须拒绝写回')
+
+    newManager = createManagedChannelManager(host, spec)
+    await newManager.call('managed.importCredential', { provider: 'demo', credential: 'NEW_OWNER' })
+    const latest = JSON.parse(host.store.get(credentialRef))
+    assert.equal(await oldHandle.saveCredentialPatch({ tok: 'OLD_HANDLE' }, latest), null, '持久 owner 变化后旧 handle 不得写回')
+    assert.equal(JSON.parse(host.store.get(credentialRef)).tok, 'NEW_OWNER')
+  } finally { manager.dispose(); newManager?.dispose() }
+})
+
 test('独立 CLI 账号资源：同资源重登不删，换资源、取消、删号只回收未再引用的目录', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'managed-profile-test-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -822,7 +1255,9 @@ test('自管管理器异步注册竞态与多账号故障切换：删号/dispose
     const savedIndex = JSON.parse(host.store.get('UNIFIED_ROUTER_RACE_ACCOUNTS'))
     const pLogout = manager.call('managed.logout', { provider: 'race', accountId: savedIndex[0].id })
     pendingRelease()
-    await Promise.all([pImport, pLogout])
+    // logout 会使尚未完成的登录提交失效；旧注册仍不得复活，但导入 RPC 明确失败。
+    await assert.rejects(pImport, /请求已结束/)
+    await pLogout
     assert.equal(host.registered.length, 0, '旧异步 factory 返回不得复活已删除账号的注册')
 
     // 故障切换：导入 bad-account 与 good-account，selectTransport 应跳过 bad-account 选到 good-account

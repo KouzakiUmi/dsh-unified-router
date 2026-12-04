@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   createWorkBuddyManager, WORKBUDDY_METHODS, WORKBUDDY_ACCOUNTS_REF,
-  WORKBUDDY_ACCOUNT_REF_PREFIX, WORKBUDDY_LEGACY_AUTH_REF, WORKBUDDY_MAX_ACCOUNTS,
+  WORKBUDDY_ACCOUNT_REF_PREFIX, WORKBUDDY_LEGACY_AUTH_REF, WORKBUDDY_LEGACY_ADOPTED_REF, WORKBUDDY_MAX_ACCOUNTS,
 } from '../lib/workbuddy.js'
 import { WorkBuddyAuthPlugin, _internal } from '../vendor/workbuddy/index.mjs'
 import { gunzipSync } from 'node:zlib'
@@ -435,6 +435,522 @@ test('浏览器登录新增账号：凭据落独立引用、索引追加、返�
   }
 })
 
+test('重复登录只按可验证 uid+enterpriseId 合并，保留原账号开关与备注', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: { ...SEED.a, name: '自定义备注', enabled: false }, auth: { type: 'oauth', access: 'OLD', uid: 'u-1', accountId: '同名显示名' } }])
+  const done = [
+    { type: 'success', access: 'PERSONAL', uid: 'u-1', accountId: '同名显示名' },
+    { type: 'success', access: 'OTHER_UID', uid: 'u-other', accountId: '同名显示名' },
+    { type: 'success', access: 'WORKSPACE_1', uid: 'u-1', enterpriseId: 'workspace-1', accountId: '同名显示名' },
+    { type: 'success', access: 'WORKSPACE_1_RELOGIN', uid: 'u-1', enterpriseId: 'workspace-1', accountId: '同名显示名' },
+    { type: 'success', access: 'WORKSPACE_2', uid: 'u-1', enterpriseId: 'workspace-2', accountId: '同名显示名' },
+  ]
+  let index = 0
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => done[index++] }),
+  })
+  try {
+    const ids = []
+    for (let i = 0; i < done.length; i += 1) ids.push((await manager.call('workbuddy.login', { provider: 'workbuddy' })).id)
+    assert.equal(ids[0], SEED.a.id, '个人账号双方均无 enterpriseId 才可按 uid 合并')
+    assert.notEqual(ids[1], ids[0], '相同显示名但 uid 不同不得合并')
+    assert.notEqual(ids[2], ids[0], '同 uid 不同工作区不得覆盖个人账号')
+    assert.equal(ids[3], ids[2], '同 uid 同 enterpriseId 才合并')
+    assert.notEqual(ids[4], ids[2], '同 uid 另一工作区不得合并')
+    const rows = indexOf(creds)
+    assert.equal(rows.length, 4)
+    assert.equal(rows[0].name, '自定义备注')
+    assert.equal(rows[0].enabled, false, '重复登录不得偷偷启用停用账号')
+    assert.deepEqual(rows.map(row => row.enterpriseId), ['', '', 'workspace-1', 'workspace-2'])
+    assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).access, 'PERSONAL')
+  } finally { manager.dispose() }
+})
+
+test('WorkBuddy 同身份重登递增插件代次，旧插件续期按代次与旧值 CAS 拒绝', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: { type: 'oauth', access: 'OLD', uid: 'u-1', accountId: '账号甲' } }])
+  const clients = []
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    plugin: (accountId, { client }) => {
+      clients.push({ accountId, client })
+      return { auth: { async usage() { return { windows: [] } } } }
+    },
+    authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => ({ type: 'success', access: 'RELOGIN', uid: 'u-1', accountId: '账号甲' }) }),
+  })
+  try {
+    await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
+    const oldClient = clients.find(row => row.accountId === SEED.a.id).client
+    creds.values.set(SEED.a.credentialRef, JSON.stringify({ type: 'oauth', access: 'EXTERNAL', uid: 'u-1', accountId: '账号甲' }))
+    await oldClient.auth.set({ body: { type: 'oauth', access: 'STALE_CAS', uid: 'u-1' } })
+    assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).access, 'EXTERNAL', '旧值 CAS 不匹配不得覆盖')
+
+    await manager.call('workbuddy.login', { provider: 'workbuddy' })
+    await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
+    const current = clients.filter(row => row.accountId === SEED.a.id)
+    assert.equal(current.length, 2, '重登后必须创建新插件实例')
+    await oldClient.auth.set({ body: { type: 'oauth', access: 'STALE_GENERATION', uid: 'u-1' } })
+    assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).access, 'RELOGIN')
+    await current[1].client.auth.set({ body: { type: 'oauth', access: 'FRESH', uid: 'u-1', accountId: '账号甲' } })
+    assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).access, 'FRESH')
+    await manager.call('workbuddy.setAccountEnabled', { provider: 'workbuddy', accountId: SEED.a.id, enabled: false })
+    await current[1].client.auth.set({ body: { type: 'oauth', access: 'ROTATED_WHILE_DISABLED', uid: 'u-1', accountId: '账号甲' } })
+    assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).access, 'ROTATED_WHILE_DISABLED', '停用不丢已发出的 rotating token')
+  } finally { manager.dispose() }
+})
+
+test('WorkBuddy logout 清理失败恢复原索引，重试可完成', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: { type: 'oauth', access: 'A', uid: 'u-1' } }])
+  const rawIndex = creds.values.get(WORKBUDDY_ACCOUNTS_REF)
+  const originalUnset = creds.unset
+  let fail = true
+  creds.unset = async key => {
+    if (key === SEED.a.credentialRef && fail) throw new Error('fixture unset failure')
+    return originalUnset(key)
+  }
+  const manager = createWorkBuddyManager(context(creds))
+  try {
+    await assert.rejects(manager.call('workbuddy.logout', { provider: 'workbuddy', accountId: SEED.a.id }), /退出登录失败/)
+    assert.equal(creds.values.get(WORKBUDDY_ACCOUNTS_REF), rawIndex)
+    assert.equal(creds.values.has(SEED.a.credentialRef), true)
+    fail = false
+    await manager.call('workbuddy.logout', { provider: 'workbuddy', accountId: SEED.a.id })
+    assert.deepEqual(indexOf(creds), [])
+    assert.equal(creds.values.has(SEED.a.credentialRef), false)
+  } finally { manager.dispose() }
+})
+
+test('WorkBuddy legacy 采纳后新号索引写失败，按迁移成功后的基线回滚', async () => {
+  const creds = credentialsFixture()
+  creds.values.set(WORKBUDDY_LEGACY_AUTH_REF, authJson('LEGACY', 'REFRESH', { uid: 'u-1', accountId: '旧账号' }))
+  const originalSet = creds.set
+  let indexWrites = 0
+  creds.set = async (key, value) => {
+    if (key === WORKBUDDY_ACCOUNTS_REF) {
+      indexWrites += 1
+      if (indexWrites === 2) throw new Error('fixture index write failure')
+    }
+    return originalSet(key, value)
+  }
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => ({ type: 'success', access: 'NEW', uid: 'u-2', accountId: '新账号' }) }),
+  })
+  try {
+    await assert.rejects(manager.call('workbuddy.login', { provider: 'workbuddy' }), /fixture index write failure/)
+    const rows = indexOf(creds)
+    assert.equal(rows.length, 1, '新号写失败不得抹掉刚采纳的旧账号')
+    assert.equal(rows[0].uid, 'u-1')
+    assert.equal(creds.values.has(WORKBUDDY_LEGACY_AUTH_REF), false)
+    assert.equal(JSON.parse(creds.values.get(WORKBUDDY_LEGACY_ADOPTED_REF)).state, 'committed')
+  } finally { manager.dispose() }
+})
+
+test('WorkBuddy 迁移后第二次基线读不可读时终止，不把 raw:null 当 absent', async () => {
+  const creds = credentialsFixture()
+  creds.values.set(WORKBUDDY_LEGACY_AUTH_REF, authJson('LEGACY', 'REFRESH', { uid: 'u-1', accountId: '旧账号' }))
+  const originalResolve = creds.resolve
+  let indexReads = 0
+  creds.resolve = async key => {
+    if (key === WORKBUDDY_ACCOUNTS_REF) {
+      indexReads += 1
+      if (indexReads === 2) throw new Error('fixture baseline read failure')
+    }
+    return originalResolve(key)
+  }
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => ({ type: 'success', access: 'NEW', uid: 'u-2' }) }),
+  })
+  try {
+    await assert.rejects(manager.call('workbuddy.login', { provider: 'workbuddy' }), /账号索引暂不可读/)
+    const rows = indexOf(creds)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].uid, 'u-1', '基线不可读不得误删已迁移索引')
+    assert.equal(creds.values.has(WORKBUDDY_LEGACY_AUTH_REF), false)
+    assert.equal(JSON.parse(creds.values.get(WORKBUDDY_LEGACY_ADOPTED_REF)).state, 'committed')
+  } finally { manager.dispose() }
+})
+
+test('WorkBuddy 重登读取原凭据不可读时终止，不把失败当 absent 清理', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: { type: 'oauth', access: 'OLD', uid: 'u-1', accountId: '账号甲' } }])
+  const rawIndex = creds.values.get(WORKBUDDY_ACCOUNTS_REF)
+  const originalResolve = creds.resolve
+  let credentialReads = 0
+  creds.resolve = async key => {
+    if (key === SEED.a.credentialRef) {
+      credentialReads += 1
+      if (credentialReads === 2) throw new Error('fixture credential read failure')
+    }
+    return originalResolve(key)
+  }
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => ({ type: 'success', access: 'NEW', uid: 'u-1', accountId: '账号甲' }) }),
+  })
+  try {
+    await assert.rejects(manager.call('workbuddy.login', { provider: 'workbuddy' }), /账号凭据暂不可读/)
+    assert.equal(creds.values.get(WORKBUDDY_ACCOUNTS_REF), rawIndex)
+    assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).access, 'OLD')
+  } finally { manager.dispose() }
+})
+
+test('WorkBuddy 登录最后异步回读期间取消，补偿区内回滚新增或重登状态', async t => {
+  await t.test('新增账号回滚', async () => {
+    const creds = credentialsFixture()
+    const controller = new AbortController()
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const originalResolve = creds.resolve, originalSet = creds.set
+    let armed = false, gate = false
+    // 写入索引后才打开最后回读的闸门。
+    creds.set = async (key, value) => {
+      const result = await originalSet(key, value)
+      if (key === WORKBUDDY_ACCOUNTS_REF && !armed) { armed = true; gate = true }
+      return result
+    }
+    creds.resolve = async key => {
+      const result = await originalResolve(key)
+      if (key === WORKBUDDY_ACCOUNTS_REF && gate) { entered.resolve(); await release.promise }
+      return result
+    }
+    const manager = createWorkBuddyManager(context(creds), {}, {
+      authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => ({ type: 'success', access: 'NEW', uid: 'u-1' }) }),
+    })
+    try {
+      const pending = manager.call('workbuddy.login', { provider: 'workbuddy' }, controller.signal)
+      await entered.promise
+      controller.abort()
+      release.resolve()
+      await assert.rejects(pending, { name: 'AbortError' })
+      assert.equal(creds.values.has(WORKBUDDY_ACCOUNTS_REF), false)
+      assert.equal([...creds.values.keys()].some(key => key.startsWith(WORKBUDDY_ACCOUNT_REF_PREFIX)), false)
+    } finally { release.resolve(); manager.dispose() }
+  })
+
+  await t.test('同身份重登回滚', async () => {
+    const creds = credentialsFixture()
+    seed(creds, [{ entry: { ...SEED.a, name: '原名', enabled: false }, auth: { type: 'oauth', access: 'OLD', uid: 'u-1', accountId: '账号甲' } }])
+    const rawIndex = creds.values.get(WORKBUDDY_ACCOUNTS_REF)
+    const controller = new AbortController()
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const originalResolve = creds.resolve, originalSet = creds.set
+    let gate = false
+    creds.set = async (key, value) => {
+      const result = await originalSet(key, value)
+      if (key === WORKBUDDY_ACCOUNTS_REF) gate = true
+      return result
+    }
+    creds.resolve = async key => {
+      const result = await originalResolve(key)
+      if (key === WORKBUDDY_ACCOUNTS_REF && gate) { entered.resolve(); await release.promise }
+      return result
+    }
+    const manager = createWorkBuddyManager(context(creds), {}, {
+      authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => ({ type: 'success', access: 'NEW', uid: 'u-1', accountId: '账号甲' }) }),
+    })
+    try {
+      const pending = manager.call('workbuddy.login', { provider: 'workbuddy' }, controller.signal)
+      await entered.promise
+      controller.abort()
+      release.resolve()
+      await assert.rejects(pending, { name: 'AbortError' })
+      assert.equal(creds.values.get(WORKBUDDY_ACCOUNTS_REF), rawIndex)
+      assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).access, 'OLD')
+    } finally { release.resolve(); manager.dispose() }
+  })
+
+  await t.test('最后回读期间 logout 中止旧登录并完成删号', async () => {
+    const creds = credentialsFixture()
+    seed(creds, [{ entry: SEED.a, auth: { type: 'oauth', access: 'OLD', uid: 'u-1', accountId: '账号甲' } }])
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const originalResolve = creds.resolve, originalSet = creds.set
+    let gate = false, gated = false
+    creds.set = async (key, value) => {
+      const result = await originalSet(key, value)
+      if (key === WORKBUDDY_ACCOUNTS_REF) gate = true
+      return result
+    }
+    creds.resolve = async key => {
+      const result = await originalResolve(key)
+      if (key === WORKBUDDY_ACCOUNTS_REF && gate && !gated) {
+        gated = true
+        entered.resolve()
+        await release.promise
+      }
+      return result
+    }
+    const manager = createWorkBuddyManager(context(creds), {}, {
+      authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => ({ type: 'success', access: 'NEW', uid: 'u-1', accountId: '账号甲' }) }),
+    })
+    try {
+      const pending = manager.call('workbuddy.login', { provider: 'workbuddy' })
+      const rejected = assert.rejects(pending, { name: 'AbortError' })
+      await entered.promise
+      const loggingOut = manager.call('workbuddy.logout', { provider: 'workbuddy', accountId: SEED.a.id })
+      await new Promise(resolve => setImmediate(resolve))
+      release.resolve()
+      await rejected
+      await loggingOut
+      assert.deepEqual(indexOf(creds), [])
+      assert.equal(creds.values.has(SEED.a.credentialRef), false)
+    } finally { release.resolve(); manager.dispose() }
+  })
+})
+
+test('WorkBuddy dispose 立即中止等待中的浏览器登录', async () => {
+  const creds = credentialsFixture()
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => {
+      entered.resolve()
+      await release.promise
+      return { type: 'success', access: 'NEW', uid: 'u-1' }
+    } }),
+  })
+  const pending = manager.call('workbuddy.login', { provider: 'workbuddy' })
+  const rejected = assert.rejects(pending, { name: 'AbortError' })
+  try {
+    await entered.promise
+    manager.dispose()
+    await rejected
+  } finally { release.resolve(); manager.dispose() }
+})
+
+test('WorkBuddy 重登等待期间退出按启动代次失效，之后新登录不受影响', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: { type: 'oauth', access: 'A', uid: 'u-1' } }])
+  const entered = [Promise.withResolvers(), Promise.withResolvers()]
+  const release = [Promise.withResolvers(), Promise.withResolvers()]
+  let index = 0
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    authorize: async () => {
+      const current = index++
+      return { url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => {
+        entered[current].resolve()
+        await release[current].promise
+        return { type: 'success', access: `LOGIN_${current}`, uid: 'u-1', accountId: '账号甲' }
+      } }
+    },
+  })
+  try {
+    const first = manager.call('workbuddy.login', { provider: 'workbuddy' })
+    const firstRejected = assert.rejects(first, { name: 'AbortError' })
+    await entered[0].promise
+    await manager.call('workbuddy.logout', { provider: 'workbuddy', accountId: SEED.a.id })
+    await firstRejected
+    release[0].resolve()
+    const second = manager.call('workbuddy.login', { provider: 'workbuddy' })
+    await entered[1].promise
+    release[1].resolve()
+    const result = await second
+    assert.notEqual(result.id, SEED.a.id)
+    assert.deepEqual(indexOf(creds).map(row => row.id), [result.id], '旧登录迟到不得先建号，新登录正常提交')
+  } finally { release.forEach(gate => gate.resolve()); manager.dispose() }
+})
+
+test('WorkBuddy 备注按码点保存，41 emoji 不被截断或误报', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: { type: 'oauth', access: 'A', uid: 'u-1' } }])
+  const manager = createWorkBuddyManager(context(creds))
+  try {
+    const nickname = '😀'.repeat(41)
+    const result = await manager.call('workbuddy.updateAccount', { provider: 'workbuddy', accountId: SEED.a.id, patch: { nickname } })
+    assert.equal(result.name, nickname)
+    assert.equal(indexOf(creds)[0].name, nickname)
+  } finally { manager.dispose() }
+})
+
+test('WorkBuddy legacy pending 标记保留行与引用，可续写索引并提交', async () => {
+  const creds = credentialsFixture()
+  const entry = { ...SEED.a, enterpriseId: '', createdAt: 1 }
+  const auth = { type: 'oauth', access: 'LEGACY', uid: 'u-1', accountId: '账号甲' }
+  creds.values.set(WORKBUDDY_LEGACY_AUTH_REF, JSON.stringify(auth))
+  creds.values.set(entry.credentialRef, JSON.stringify(auth))
+  creds.values.set(WORKBUDDY_LEGACY_ADOPTED_REF, JSON.stringify({ version: 2, state: 'pending', entry, at: 1 }))
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    plugin: { auth: { async usage() { return { windows: [] } } } },
+  })
+  try {
+    const snapshot = await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
+    assert.deepEqual(snapshot.accounts.map(row => row.id), [entry.id])
+    assert.deepEqual(indexOf(creds), [entry])
+    assert.equal(JSON.parse(creds.values.get(WORKBUDDY_LEGACY_ADOPTED_REF)).state, 'committed')
+    assert.equal(creds.values.has(WORKBUDDY_LEGACY_AUTH_REF), false)
+  } finally { manager.dispose() }
+})
+
+test('WorkBuddy legacy 残留只按确切身份清，不匹配时退出最后一号也不复活', async t => {
+  await t.test('身份精确匹配才清旧 ref', async () => {
+    const creds = credentialsFixture()
+    seed(creds, [{ entry: { ...SEED.a, enterpriseId: '' }, auth: { type: 'oauth', access: 'A', uid: 'u-1', accountId: '账号甲' } }])
+    creds.values.set(WORKBUDDY_LEGACY_AUTH_REF, authJson('LEGACY', 'REFRESH', { uid: 'u-1', accountId: '账号甲' }))
+    const manager = createWorkBuddyManager(context(creds), {}, { plugin: { auth: { async usage() { return { windows: [] } } } } })
+    try {
+      await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
+      assert.equal(creds.values.has(WORKBUDDY_LEGACY_AUTH_REF), false)
+      assert.equal(JSON.parse(creds.values.get(WORKBUDDY_LEGACY_ADOPTED_REF)).state, 'committed')
+      await manager.call('workbuddy.logout', { provider: 'workbuddy', accountId: SEED.a.id })
+      assert.deepEqual((await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })).accounts, [])
+    } finally { manager.dispose() }
+  })
+
+  await t.test('同 uid 不同工作区不清旧 ref，只写 retired', async () => {
+    const creds = credentialsFixture()
+    seed(creds, [{ entry: { ...SEED.a, enterpriseId: 'workspace-1' }, auth: { type: 'oauth', access: 'A', uid: 'u-1', enterpriseId: 'workspace-1' } }])
+    creds.values.set(WORKBUDDY_LEGACY_AUTH_REF, authJson('LEGACY', 'REFRESH', { uid: 'u-1', enterpriseId: 'workspace-2' }))
+    const manager = createWorkBuddyManager(context(creds), {}, { plugin: { auth: { async usage() { return { windows: [] } } } } })
+    try {
+      await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
+      assert.equal(creds.values.has(WORKBUDDY_LEGACY_AUTH_REF), true)
+      assert.equal(JSON.parse(creds.values.get(WORKBUDDY_LEGACY_ADOPTED_REF)).state, 'retired')
+      await manager.call('workbuddy.logout', { provider: 'workbuddy', accountId: SEED.a.id })
+      assert.deepEqual((await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })).accounts, [])
+      assert.equal(creds.values.has(WORKBUDDY_LEGACY_AUTH_REF), true)
+    } finally { manager.dispose() }
+  })
+})
+
+test('WorkBuddy 索引写共用串行队列：并发改名不丢失更新', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [
+    { entry: SEED.a, auth: { type: 'oauth', access: 'A', uid: 'u-1' } },
+    { entry: SEED.b, auth: { type: 'oauth', access: 'B', uid: 'u-2' } },
+  ])
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const originalSet = creds.set
+  let blocked = false
+  creds.set = async (key, value) => {
+    if (key === WORKBUDDY_ACCOUNTS_REF && !blocked) {
+      blocked = true
+      entered.resolve()
+      await release.promise
+    }
+    return originalSet(key, value)
+  }
+  const manager = createWorkBuddyManager(context(creds))
+  try {
+    const first = manager.call('workbuddy.updateAccount', { provider: 'workbuddy', accountId: SEED.a.id, patch: { nickname: '甲新名' } })
+    await entered.promise
+    const second = manager.call('workbuddy.updateAccount', { provider: 'workbuddy', accountId: SEED.b.id, patch: { nickname: '乙新名' } })
+    release.resolve()
+    await Promise.all([first, second])
+    assert.deepEqual(indexOf(creds).map(row => row.name), ['甲新名', '乙新名'])
+  } finally { release.resolve(); manager.dispose() }
+})
+
+test('并发快照共用旧账号采纳队列，只生成一个账号', async () => {
+  const creds = credentialsFixture()
+  creds.values.set(WORKBUDDY_LEGACY_AUTH_REF, authJson('LEGACY_ACCESS', 'LEGACY_REFRESH'))
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    plugin: { auth: { async usage() { return { windows: [] } } } },
+  })
+  try {
+    const [first, second] = await Promise.all([
+      manager.call('workbuddy.snapshot', { provider: 'workbuddy' }),
+      manager.call('workbuddy.snapshot', { provider: 'workbuddy' }),
+    ])
+    assert.equal(first.accounts.length, 1)
+    assert.deepEqual(second.accounts.map(row => row.id), first.accounts.map(row => row.id))
+    assert.equal(indexOf(creds).length, 1)
+    assert.equal(creds.operations.filter(([op, key]) => op === 'set' && key.startsWith(WORKBUDDY_ACCOUNT_REF_PREFIX)).length, 1)
+  } finally { manager.dispose() }
+})
+
+test('旧账号已采纳后，旧引用清除失败也不会在删空账号后复活', async () => {
+  const creds = credentialsFixture()
+  creds.values.set(WORKBUDDY_LEGACY_AUTH_REF, authJson('LEGACY_ACCESS', 'LEGACY_REFRESH'))
+  const originalUnset = creds.unset
+  creds.unset = async key => {
+    if (key === WORKBUDDY_LEGACY_AUTH_REF) throw new Error('fixture unset failure')
+    return originalUnset(key)
+  }
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    plugin: { auth: { async usage() { return { windows: [] } } } },
+  })
+  try {
+    const adopted = await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
+    assert.equal(adopted.accounts.length, 1)
+    assert.equal(creds.values.has(WORKBUDDY_LEGACY_AUTH_REF), true, '模拟旧引用清除失败')
+    await manager.call('workbuddy.logout', { provider: 'workbuddy', accountId: adopted.accounts[0].id })
+    const after = await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
+    assert.deepEqual(after.accounts, [], '持久迁移墓碑必须阻止二次采纳')
+    assert.deepEqual(indexOf(creds), [])
+    assert.equal(creds.values.has(WORKBUDDY_LEGACY_AUTH_REF), true, '失败旧引用仍保留，但不能复活账号')
+  } finally { manager.dispose() }
+})
+
+test('损坏索引下所有管理写操作失败关闭，不覆盖原数据', async () => {
+  const creds = credentialsFixture()
+  creds.values.set(WORKBUDDY_ACCOUNTS_REF, '{broken-index')
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => ({ type: 'success', access: 'NEW' }) }),
+  })
+  try {
+    await assert.rejects(manager.call('workbuddy.login', { provider: 'workbuddy' }), /账号索引异常/)
+    await assert.rejects(manager.call('workbuddy.updateAccount', { provider: 'workbuddy', accountId: SEED.a.id, patch: { nickname: 'x' } }), /账号索引异常/)
+    await assert.rejects(manager.call('workbuddy.setAccountEnabled', { provider: 'workbuddy', accountId: SEED.a.id, enabled: false }), /账号索引异常/)
+    await assert.rejects(manager.call('workbuddy.logout', { provider: 'workbuddy', accountId: SEED.a.id }), /账号索引异常/)
+    assert.equal(creds.values.get(WORKBUDDY_ACCOUNTS_REF), '{broken-index')
+  } finally { manager.dispose() }
+})
+
+test('停用账号不进入签到名单，手动签到也在提交前拒绝', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [
+    { entry: { ...SEED.a, enabled: false }, auth: { type: 'oauth', access: 'A', uid: 'u-1' } },
+    { entry: SEED.b, auth: { type: 'oauth', access: 'B', uid: 'u-2' } },
+  ])
+  let checkins = 0
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    plugin: { auth: { async checkin() { checkins += 1; return { outcome: 'claimed' } } } },
+  })
+  try {
+    assert.deepEqual((await manager.listCheckinAccounts()).map(row => row.id), [SEED.b.id])
+    await assert.rejects(manager.call('workbuddy.checkin', { provider: 'workbuddy', accountId: SEED.a.id }), /账号已停用/)
+    assert.equal(checkins, 0)
+    assert.equal((await manager.call('workbuddy.checkin', { provider: 'workbuddy', accountId: SEED.b.id })).outcome, 'claimed')
+    assert.equal(checkins, 1)
+  } finally { manager.dispose() }
+})
+
+test('WorkBuddy 签到在插件工厂与上游调用前后都复核账号启用状态', async t => {
+  await t.test('插件工厂等待期间被停用则不提交', async () => {
+    const creds = credentialsFixture()
+    seed(creds, [{ entry: SEED.a, auth: { type: 'oauth', access: 'A', uid: 'u-1' } }])
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    let checkins = 0
+    const manager = createWorkBuddyManager(context(creds), {}, {
+      plugin: async () => {
+        entered.resolve()
+        await release.promise
+        return { auth: { async checkin() { checkins += 1; return { outcome: 'claimed' } } } }
+      },
+    })
+    try {
+      const pending = manager.call('workbuddy.checkin', { provider: 'workbuddy', accountId: SEED.a.id })
+      await entered.promise
+      await manager.call('workbuddy.setAccountEnabled', { provider: 'workbuddy', accountId: SEED.a.id, enabled: false })
+      release.resolve()
+      await assert.rejects(pending, /账号已停用/)
+      assert.equal(checkins, 0)
+    } finally { release.resolve(); manager.dispose() }
+  })
+
+  await t.test('上游调用期间被停用则不接受迟到结果', async () => {
+    const creds = credentialsFixture()
+    seed(creds, [{ entry: SEED.a, auth: { type: 'oauth', access: 'A', uid: 'u-1' } }])
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const manager = createWorkBuddyManager(context(creds), {}, {
+      plugin: { auth: { async checkin() { entered.resolve(); await release.promise; return { outcome: 'claimed' } } } },
+    })
+    try {
+      const pending = manager.call('workbuddy.checkin', { provider: 'workbuddy', accountId: SEED.a.id })
+      await entered.promise
+      await manager.call('workbuddy.setAccountEnabled', { provider: 'workbuddy', accountId: SEED.a.id, enabled: false })
+      release.resolve()
+      await assert.rejects(pending, /账号已停用/)
+    } finally { release.resolve(); manager.dispose() }
+  })
+})
+
 test('登录地址非法时整个登录作废，不写凭据也不建账号', async () => {
   const creds = credentialsFixture()
   const manager = createWorkBuddyManager(context(creds), {}, {
@@ -827,7 +1343,8 @@ test('账号开关：停用写入索引并反映到快照，凭据保留', async
       assert.ok(creds.values.has(ref), '停用不得删除凭据（重新启用即恢复）')
       const snapshot = await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
       assert.equal(snapshot.accounts.find(row => row.id === id).enabled, false)
-      await manager.call('workbuddy.setAccountEnabled', { provider: 'workbuddy', accountId: id, enabled: true })
+      const enabled = await manager.call('workbuddy.setAccountEnabled', { provider: 'workbuddy', accountId: id, enabled: true })
+      assert.deepEqual(enabled, { id, enabled: true }, '索引省略 enabled 字段时仍须返回启用')
       assert.equal(indexOf(creds)[0].enabled, undefined, '启用时不写字段（缺省即启用）')
       await assert.rejects(
         manager.call('workbuddy.setAccountEnabled', { provider: 'workbuddy', accountId: id, enabled: 'yes' }),
@@ -921,6 +1438,23 @@ test('推理 429：自动切到下一个启用账号，跳过已停用账号', a
     manager.dispose()
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('WorkBuddy 重登快照乐观补丁按 id upsert，不追加双行或覆盖停用/备注', async () => {
+  const { updateSettingsSnapshots } = await import('../lib/settings-providers.js')
+  let current = { accounts: [{ id: 'workbuddy-aaaaaaaa', name: '自定义备注', uid: 'u-1', enabled: false, signedIn: false, windows: [{ name: '旧窗口' }] }] }
+  const snapshots = { changed(_key, patch) {
+    if (typeof patch === 'function') current = patch(current)
+    return Promise.resolve(true)
+  } }
+  await updateSettingsSnapshots(snapshots, 'workbuddy.login', { provider: 'workbuddy' }, {
+    id: 'workbuddy-aaaaaaaa', signedIn: true, accountId: '上游显示名', uid: 'u-1',
+  })
+  assert.equal(current.accounts.length, 1)
+  assert.equal(current.accounts[0].name, '自定义备注')
+  assert.equal(current.accounts[0].enabled, false)
+  assert.equal(current.accounts[0].signedIn, true)
+  assert.deepEqual(current.accounts[0].windows, [{ name: '旧窗口' }])
 })
 
 test('账号设置：改名与参与选号开关一次写入，写后必须让 workbuddy.snapshot 失效', async () => {

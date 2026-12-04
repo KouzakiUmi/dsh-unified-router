@@ -27,7 +27,7 @@ import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { randomUUID } from 'node:crypto'
-import { AccountPool, providerCatalogVisible } from './account-pool.js'
+import { AccountPool, accountCredentialContextOf, providerCatalogVisible, withAccountCredentialContext, type AccountCredentialLease } from './account-pool.js'
 import { isModelDisabled } from './model-selection.js'
 import { isQoderExpired, type QoderCredential } from './qoder.js'
 import { QoderEncryptedInfer, type QoderInferMessage, type QoderInferRequest, type QoderInferTool, type QoderInferToolCall } from './qoder-wasm.js'
@@ -482,6 +482,12 @@ export interface QoderAdapterOptions {
   resolveCredential: (modelId?: string) => Promise<QoderCredential | undefined>
   /** 静默续期凭据。 */
   refresh: (accountId?: string) => Promise<void>
+  /** 按请求租约显式续期，返回新凭据；不重新选号。 */
+  refreshAccount?: (
+    accountId: string,
+    credentialRef: string,
+    expectedGeneration?: number,
+  ) => Promise<unknown>
   /** 多账号池（用于限流时切换账号与模型黑名单）。 */
   accountPool?: AccountPool
   /**
@@ -914,10 +920,30 @@ export class QoderAdapter extends LlmAdapter {
 
     // 1. 获取凭据（过期则先静默续期）
     let initialCredential = await this.options.resolveCredential(options.model)
-    let activeAccountId = initialCredential === undefined ? undefined : await this.accountIdForCredential(initialCredential)
+    let activeLease = accountCredentialContextOf(initialCredential)
+    let activeAccountId = activeLease?.accountId
+      ?? (initialCredential === undefined ? undefined : await this.accountIdForCredential(initialCredential))
+    if (activeLease === undefined && activeAccountId !== undefined && this.options.accountPool !== undefined) {
+      activeLease = this.options.accountPool.credentialLeaseForAccount(activeAccountId)
+    }
     if (initialCredential === undefined || isQoderExpired(initialCredential)) {
-      initialCredential = await this.refreshCredential(options.model, activeAccountId)
-      if (activeAccountId === undefined && initialCredential !== undefined) activeAccountId = await this.accountIdForCredential(initialCredential)
+      if (activeLease !== undefined && this.options.refreshAccount !== undefined) {
+        const refreshed = await this.options.refreshAccount(
+          activeLease.accountId, activeLease.credentialRef, activeLease.generation,
+        )
+        if (typeof refreshed !== 'object' || refreshed === null
+          || typeof (refreshed as { access_token?: unknown }).access_token !== 'string') {
+          throw new LlmError('qoder: credential expired and refresh failed', 'AUTH')
+        }
+        initialCredential = refreshed as QoderCredential
+        activeLease = accountCredentialContextOf(initialCredential) ?? activeLease
+      } else {
+        initialCredential = await this.refreshCredential(options.model, activeAccountId, activeLease)
+        if (activeAccountId === undefined && initialCredential !== undefined) {
+          activeAccountId = await this.accountIdForCredential(initialCredential)
+        }
+        activeLease = accountCredentialContextOf(initialCredential) ?? activeLease
+      }
     }
     if (initialCredential === undefined || initialCredential.access_token.length === 0) {
       throw new LlmError('qoder: no usable credential; log in first', 'MISSING_CREDENTIAL')
@@ -1113,6 +1139,7 @@ export class QoderAdapter extends LlmAdapter {
           credential = switched.credential
           queueActiveAccountId = switched.accountId
           activeAccountId = switched.accountId
+          activeLease = accountCredentialContextOf(switched.credential)
           triedAccounts.add(switched.accountId)
           authRefreshed = false
           accountQueueAttempts = 0
@@ -1157,10 +1184,11 @@ export class QoderAdapter extends LlmAdapter {
         // （HTTP 200），但若哪天服务端改成用 HTTP 状态码下发，只处理一条就会漏。
         // 两处调用**同一个** `switchAccountOnQuota`，不会漂移。
         if (isBillingBusinessCode(response.status) || looksLikeBillingError(errorText)) {
-          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId)
+          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, activeLease?.generation)
           if (switched !== undefined) {
             credential = switched.credential
             activeAccountId = switched.accountId
+            activeLease = accountCredentialContextOf(switched.credential)
             authRefreshed = false // 新账号可再续期一次
             accountQueueAttempts = 0
             accountQueueStartedAt = undefined
@@ -1173,11 +1201,12 @@ export class QoderAdapter extends LlmAdapter {
         // 非排队：认证失败才续期（每个账号最多一次，避免刷爆 userinfo）。
         if (!authRefreshed) {
           authRefreshed = true
-          const refreshed = await this.refreshCredential(options.model, activeAccountId)
+          const refreshed = await this.refreshCredential(options.model, activeAccountId, activeLease)
           if (refreshed === undefined || refreshed.access_token.length === 0) {
             throw new LlmError('qoder: credential expired and refresh failed', 'AUTH', { status: response.status })
           }
           credential = await this.ensureUid(refreshed)
+          activeLease = accountCredentialContextOf(credential) ?? activeLease
           continue
         }
         throw new LlmError(`qoder: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
@@ -1229,10 +1258,11 @@ export class QoderAdapter extends LlmAdapter {
           // 实测以 **HTTP 200 + SSE 内嵌帧** 下发（与排队同通道），
           // 只在 HTTP 层处理会漏掉真实链路。
           if (isQuotaExceededError(error)) {
-            const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId)
+            const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, activeLease?.generation)
             if (switched !== undefined) {
               credential = switched.credential
               activeAccountId = switched.accountId
+              activeLease = accountCredentialContextOf(switched.credential)
               authRefreshed = false
               accountQueueAttempts = 0
               accountQueueStartedAt = undefined
@@ -1245,10 +1275,11 @@ export class QoderAdapter extends LlmAdapter {
           // 频率限制：与额度受限同样换号，但解禁时刻取上游声明（解析不到用 1 小时），
           // 不用自然日 —— 那会让标记过早失效、很快又撞同一面墙。
           if (error instanceof LlmError && error.code === 'RATE_LIMIT') {
-            const switched = await this.switchAccountOnRateLimit(options, triedAccounts, activeAccountId, error)
+            const switched = await this.switchAccountOnRateLimit(options, triedAccounts, activeAccountId, error, activeLease?.generation)
             if (switched !== undefined) {
               credential = switched.credential
               activeAccountId = switched.accountId
+              activeLease = accountCredentialContextOf(switched.credential)
               authRefreshed = false
               accountQueueAttempts = 0
               accountQueueStartedAt = undefined
@@ -1287,6 +1318,7 @@ export class QoderAdapter extends LlmAdapter {
     options: GenerateOptions,
     tried: Set<string>,
     activeAccountId: string | undefined,
+    expectedGeneration?: number,
   ): Promise<{ credential: QoderCredential; accountId: string } | undefined> {
     const pool = this.options.accountPool
     if (pool === undefined) return undefined
@@ -1302,7 +1334,7 @@ export class QoderAdapter extends LlmAdapter {
     // 下次取号又把 B 选中，导致在 A/B 之间**反复空转**（写单测时实测到了：
     // 标记记录是 `['acct-A','acct-A']` 而非 `['acct-A','acct-B']`）。
     if (activeAccountId !== undefined && activeAccountId.length > 0) {
-      await pool.updateModelRateLimit(activeAccountId, options.model, nextUtc8DayStartMs())
+      await pool.updateModelRateLimit(activeAccountId, options.model, nextUtc8DayStartMs(), expectedGeneration)
       tried.add(activeAccountId)
     }
 
@@ -1317,16 +1349,44 @@ export class QoderAdapter extends LlmAdapter {
 
     const credential = next.credential as QoderCredential
     // 切号后必须重新过一遍 uid 补齐（每个账号的 uid 不同）。
-    return { credential: await this.ensureUid(credential), accountId: next.entry.id }
+    return { credential: await this.bindAccountCredential(credential, next.entry), accountId: next.entry.id }
+  }
+
+  private async bindAccountCredential(
+    credential: QoderCredential,
+    entry: { id: string; credentialRef: string },
+  ): Promise<QoderCredential> {
+    const lease = accountCredentialContextOf(credential)
+    if (lease === undefined || lease.accountId !== entry.id || lease.credentialRef !== entry.credentialRef
+      || this.options.accountPool?.isAccountCredentialLeaseCurrent(lease) !== true) {
+      throw new LlmError('qoder: 选中账号已删除或凭据引用已变化', 'MISSING_CREDENTIAL')
+    }
+    const ensured = await this.ensureUid(credential)
+    if (this.options.accountPool?.isAccountCredentialLeaseCurrent(lease) !== true) {
+      throw new LlmError('qoder: 选中账号在补齐凭据期间已删除', 'MISSING_CREDENTIAL')
+    }
+    return withAccountCredentialContext(ensured, lease)
   }
 
   private async accountIdForCredential(credential: QoderCredential): Promise<string | undefined> {
+    const bound = accountCredentialContextOf(credential)
+    if (bound !== undefined) return bound.accountId
     return this.options.queueAccountIdForCredential !== undefined
       ? await this.options.queueAccountIdForCredential(credential)
       : this.options.currentAccountId?.()
   }
 
-  private async refreshCredential(model: string, accountId?: string): Promise<QoderCredential | undefined> {
+  private async refreshCredential(
+    model: string,
+    accountId?: string,
+    lease?: AccountCredentialLease,
+  ): Promise<QoderCredential | undefined> {
+    if (lease !== undefined && this.options.refreshAccount !== undefined) {
+      const refreshed = await this.options.refreshAccount(lease.accountId, lease.credentialRef, lease.generation)
+      return typeof refreshed === 'object' && refreshed !== null
+        ? refreshed as QoderCredential
+        : undefined
+    }
     await this.options.refresh(accountId)
     return accountId !== undefined && this.options.accountPool !== undefined
       ? await this.options.accountPool.resolveCredentialForAccount(accountId) as QoderCredential | undefined
@@ -1356,6 +1416,7 @@ export class QoderAdapter extends LlmAdapter {
     tried: Set<string>,
     activeAccountId: string | undefined,
     failure: LlmError,
+    expectedGeneration?: number,
   ): Promise<{ credential: QoderCredential; accountId: string } | undefined> {
     const pool = this.options.accountPool
     if (pool === undefined) return undefined
@@ -1366,6 +1427,7 @@ export class QoderAdapter extends LlmAdapter {
         activeAccountId,
         options.model,
         resetAt ?? Date.now() + RATE_LIMIT_FALLBACK_MS,
+        expectedGeneration,
       )
       tried.add(activeAccountId)
     }
@@ -1375,7 +1437,7 @@ export class QoderAdapter extends LlmAdapter {
     tried.add(next.entry.id)
 
     const credential = next.credential as QoderCredential
-    return { credential: await this.ensureUid(credential), accountId: next.entry.id }
+    return { credential: await this.bindAccountCredential(credential, next.entry), accountId: next.entry.id }
   }
 
   /**
@@ -1404,7 +1466,7 @@ export class QoderAdapter extends LlmAdapter {
         // 初始凭据可能来自单账号兼容入口，或账号反查暂时不可用；若池返回同一
         // 份凭据，跳过它继续找下一个，避免“看似换号、实际仍发给原账号”。
         if (candidate.access_token === activeCredential.access_token) continue
-        const credential = await this.ensureUid(candidate)
+        const credential = await this.bindAccountCredential(candidate, next.entry)
         return { credential, accountId: next.entry.id }
       } catch (error) {
         // 老账号可能缺 uid 且无法补齐；它不应阻挡后续健康账号。

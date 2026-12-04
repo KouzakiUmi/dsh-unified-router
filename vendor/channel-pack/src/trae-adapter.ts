@@ -14,7 +14,7 @@ import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { AccountPool, providerCatalogVisible } from './account-pool.js'
+import { AccountPool, accountCredentialContextOf, providerCatalogVisible } from './account-pool.js'
 import { canonicalEffortId, privateEffortFor, reasoningRankOf, uniqueCanonicalEfforts } from './reasoning-ladder.js'
 import { readCatalogCache, saveCatalogCache } from '../../../lib/catalog-cache.js'
 import { defaultModelEffort } from '../../../lib/model-catalog.js'
@@ -243,8 +243,15 @@ export interface TraeAdapterOptions {
    * 与 `LoomyAdapterOptions.resolveCredential` 同款（那里是既有正确实现）。
    */
   resolveCredential: (modelId?: string) => Promise<TraeCredential | undefined>
-  /** 静默续期凭据。 */
-  refresh: (accountId?: string, reason?: 'auth') => Promise<void>
+  /** 静默续期凭据；返回新凭据时适配器直接复用，不重新选号。 */
+  refresh: (accountId?: string, reason?: 'auth') => Promise<unknown>
+  /** 显式绑定本次请求的账号/ref/代次；提供时优先于通用 refresh。 */
+  refreshAccount?: (
+    accountId: string,
+    credentialRef: string,
+    expectedGeneration?: number,
+    reason?: 'auth',
+  ) => Promise<unknown>
   /** 动态拉取远端模型列表；失败时回退到 `product.fallbackModels`。 */
   fetchRemoteModels?: (force?: boolean) => Promise<TraeRemoteModel[]>
   catalogFile?: string
@@ -1047,30 +1054,55 @@ export class TraeAdapter extends LlmAdapter {
     // 它透传给 `getAvailableAccount` 的 `modelId` 过滤限流账号。传空串等于
     // 不按模型过滤，限流标记被忽略（用户报障「没有切换」的根因之一）。
     let credential = await this.options.resolveCredential(options.model)
+    let lease = accountCredentialContextOf(credential)
+    let currentAccountId = lease?.accountId ?? ''
+    let currentCredentialRef = lease?.credentialRef ?? ''
+
+    // 兼容未走 pooledCredentials 的调用方：只在初始化时反查一次，之后严格
+    // 绑定账号/ref/代次。停用、删除或重排都不能让 401/403 续期重新选号。
+    if ((currentAccountId === '' || currentCredentialRef === '')
+      && credential !== undefined && this.options.accountPool) {
+      currentAccountId = await this.options.accountPool.findAccountIdByCredential(
+        this.product.id,
+        credential.access_token,
+      ).catch(() => '')
+      const entry = currentAccountId === '' ? undefined : this.options.accountPool.findAccount(currentAccountId)
+      if (entry !== undefined) {
+        currentCredentialRef = entry.credentialRef
+        lease = this.options.accountPool.credentialLeaseForAccount(entry.id, entry.credentialRef)
+      } else {
+        currentAccountId = ''
+        currentCredentialRef = ''
+      }
+    }
+
     if (credential === undefined || isTraeExpired(credential)) {
-      await this.options.refresh()
-      // ⚠️ 传 `options.model`：选号必须按**本轮的模型**过滤限流账号，
-      // 否则刚标记的限流账号会被再次选中（见 options 类型处的说明）。
-      credential = await this.options.resolveCredential(options.model)
+      if (currentAccountId !== '' && currentCredentialRef !== '' && this.options.refreshAccount !== undefined) {
+        const refreshed = await this.options.refreshAccount(
+          currentAccountId, currentCredentialRef, lease?.generation,
+        )
+        if (typeof refreshed !== 'object' || refreshed === null
+          || typeof (refreshed as { access_token?: unknown }).access_token !== 'string') {
+          throw new LlmError('trae: credential expired and refresh failed', 'AUTH')
+        }
+        credential = refreshed as TraeCredential
+        lease = accountCredentialContextOf(credential) ?? lease
+      } else {
+        await this.options.refresh(currentAccountId === '' ? undefined : currentAccountId)
+        credential = await this.options.resolveCredential(options.model)
+        lease = accountCredentialContextOf(credential)
+        if (lease !== undefined) {
+          currentAccountId = lease.accountId
+          currentCredentialRef = lease.credentialRef
+        }
+      }
     }
     if (credential === undefined || credential.access_token.length === 0) {
       throw new LlmError('trae: no usable credential; log in first', 'MISSING_CREDENTIAL')
     }
 
-    // 2. 记录当前账号
-    let currentAccountId = ''
-    if (this.options.accountPool) {
-      try {
-        currentAccountId = await this.options.accountPool.findAccountIdByCredential(
-          this.product.id,
-          credential.access_token,
-        )
-        // Token 账本（第 2 期）：回报「本笔请求解析出的账号」（空串不回报）。
-        if (currentAccountId !== '') reportLedgerAccount(this.product.id, currentAccountId)
-      } catch {
-        // 账号不匹配不影响请求
-      }
-    }
+    // 2. 记录当前账号（Token 账本按流级上下文回报，不污染其它并发流）。
+    if (currentAccountId !== '') reportLedgerAccount(this.product.id, currentAccountId)
 
     // 3. 图片：按**模型**判定是否接受，并把字节读成 data URL
     //
@@ -1201,13 +1233,30 @@ export class TraeAdapter extends LlmAdapter {
     // 4. 发送请求（401/403 时刷新一次凭据后重试）
     let response = await this.send(credential, body, options)
     if (!response.ok && (response.status === 401 || response.status === 403)) {
-      await this.options.refresh(undefined, 'auth')
-      // 与主路径一致：按本模型选号（跳过正在限流的账号）。
-      const refreshed = await this.options.resolveCredential(options.model)
-      if (refreshed === undefined || refreshed.access_token.length === 0) {
-        throw new LlmError('trae: credential expired and refresh failed', 'AUTH', { status: response.status })
+      if (currentAccountId !== '' && currentCredentialRef !== '' && this.options.refreshAccount !== undefined) {
+        // 只续期本次请求实际使用的账号/ref；停用、删除、重排都不重选默认号。
+        const refreshed = await this.options.refreshAccount(
+          currentAccountId, currentCredentialRef, lease?.generation, 'auth',
+        )
+        if (typeof refreshed !== 'object' || refreshed === null
+          || typeof (refreshed as { access_token?: unknown }).access_token !== 'string') {
+          throw new LlmError('trae: credential expired and refresh failed', 'AUTH', { status: response.status })
+        }
+        credential = refreshed as TraeCredential
+        lease = accountCredentialContextOf(credential) ?? lease
+      } else {
+        await this.options.refresh(undefined, 'auth')
+        const refreshed = await this.options.resolveCredential(options.model)
+        if (refreshed === undefined || refreshed.access_token.length === 0) {
+          throw new LlmError('trae: credential expired and refresh failed', 'AUTH', { status: response.status })
+        }
+        credential = refreshed
+        lease = accountCredentialContextOf(credential)
+        if (lease !== undefined) {
+          currentAccountId = lease.accountId
+          currentCredentialRef = lease.credentialRef
+        }
       }
-      credential = refreshed
       response = await this.send(credential, body, options)
     }
     if (!response.ok) {
@@ -1239,15 +1288,21 @@ export class TraeAdapter extends LlmAdapter {
               currentAccountId,
               options.model,
               Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS,
+              lease?.generation,
             )
           }
           const next = await this.options.accountPool.getAvailableAccount(
             this.product.id, options.model, tried,
           )
           if (!next || tried.has(next.entry.id)) break
+          const nextLease = accountCredentialContextOf(next.credential)
+          if (nextLease === undefined || !this.options.accountPool.isAccountCredentialLeaseCurrent(nextLease)) break
           tried.add(next.entry.id)
           credential = next.credential as TraeCredential
           currentAccountId = next.entry.id
+          currentCredentialRef = next.entry.credentialRef
+          lease = nextLease
+          reportLedgerAccount(this.product.id, currentAccountId)
           response = await this.send(credential, body, options)
           if (response.ok) {
             yield* this.consumeSse(response, options)
@@ -1335,6 +1390,7 @@ export class TraeAdapter extends LlmAdapter {
               currentAccountId,
               options.model,
               Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS,
+              lease?.generation,
             )
           }
           // 取下一个账号。
@@ -1350,9 +1406,16 @@ export class TraeAdapter extends LlmAdapter {
           if (next === null || next === undefined || triedStreamAccounts.has(next.entry.id)) {
             throw new LlmError(error.message, 'QUOTA_EXCEEDED')
           }
+          const nextLease = accountCredentialContextOf(next.credential)
+          if (nextLease === undefined || !this.options.accountPool.isAccountCredentialLeaseCurrent(nextLease)) {
+            throw new LlmError(error.message, 'QUOTA_EXCEEDED')
+          }
           triedStreamAccounts.add(next.entry.id)
           credential = next.credential as TraeCredential
           currentAccountId = next.entry.id
+          currentCredentialRef = next.entry.credentialRef
+          lease = nextLease
+          reportLedgerAccount(this.product.id, currentAccountId)
           response = await this.send(credential, body, options)
           if (!response.ok) {
             const text = await response.text().catch(() => '')

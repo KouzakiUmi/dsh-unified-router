@@ -5,11 +5,13 @@
 ## 环境要求
 
 - **Node.js 22.19+**（`package.json` `engines.node` 为 `>=22.19.0`），构建与测试均使用该版本。
-- **构建工具目录**：构建需要 `esbuild 0.25.12` 与 `undici 8.11.2`（`package.json` `devDependencies`）。`scripts/build.mjs` 按以下顺序解析 esbuild 所在目录，命中即用：
+- **构建工具目录**：构建需要 `esbuild 0.25.12`（`package.json` `devDependencies`）。`scripts/build.mjs` 按以下顺序解析 esbuild 所在目录，命中即用：
 
   1. 环境变量 `UNIFIED_ROUTER_BUILD_TOOLS`
-  2. 仓库同级目录 `../unified-router-build`
-  3. 仓库根目录
+  2. 环境变量 `EAC_BUILD_TOOLS`
+  3. 仓库同级目录 `../unified-router-build`
+  4. 仓库同级目录 `../eac-router-build`
+  5. 仓库根目录
 
   解析方式是 `require.resolve('esbuild', { paths: [目录] })`。**只有 `MODULE_NOT_FOUND` / `ERR_MODULE_NOT_FOUND` 算未命中**；候选目录里 esbuild 的包损坏一类解析错误会立即抛出，不会静默改用另一个目录。全部未命中时报错并提示可用 `UNIFIED_ROUTER_BUILD_TOOLS` 指定工具目录。
 - **宿主依赖不本地安装**：`@deepseek-ai/*` 等 peer 依赖由 DSH 宿主注入或从所在 profile 的 `node_modules` 解析，安装依赖时使用 `--legacy-peer-deps`。构建时 `@deepseek-ai/*` 与 `node:*` 保持外部引用，不打进产物。
@@ -103,7 +105,7 @@ node --check lib/web-host.js
 
 | 产物 | 生成方式 |
 |---|---|
-| `lib/backend.js` | esbuild 打包 `src/backend.ts` 与内置的 vendored MIT 渠道源码，`format: esm`、`platform: node`、`target: node22`；`@deepseek-ai/*` 与 `node:*` 保持外部引用，`undici` 被内联进产物 |
+| `lib/backend.js` | esbuild 打包 `src/backend.ts` 与内置的 vendored 渠道源码，`format: esm`、`platform: node`、`target: node22`；`@deepseek-ai/*` 与 `node:*` 保持外部引用，`undici` 不在构建输入中 |
 | `lib/client.js` | `src/client/**/*.js` 按 `clientModules` 顺序拼接、剥掉行首 `export ` 前缀，再做构建期语法自检 |
 | `lib/qoder-auth-wasm.wasm` | 构建时从 `vendor/channel-pack/` 复制 |
 

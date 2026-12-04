@@ -130,6 +130,34 @@ test('setModelParams 合法参数落盘并生效', async () => {
   } finally { await f.cleanup() }
 })
 
+test('snapshot/restore 按完整覆盖映射整体替换，空参数与新增字段都逐键还原', async () => {
+  const f = await fixture()
+  try {
+    const originals = [
+      { disabled: {}, params: { 'agnes-3.0-flash': {} } },
+      {
+        disabled: { 'agnes-3.0-pro': true },
+        params: {
+          'agnes-3.0-flash': { maxTokens: 4096, contextWindow: 200_000 },
+          'not-in-current-catalog': { supportsImage: false },
+        },
+      },
+    ]
+    for (const original of originals) {
+      await writeFile(f.file, JSON.stringify(original))
+      const settings = f.create()
+      const snapshot = await settings.snapshot()
+      assert.deepEqual(snapshot, original)
+      await settings.change('apikey.setModelParams', {
+        modelId: 'agnes-3.0-flash', params: { maxTokens: 9999, supportsImage: false, reasoningEffort: 'high' },
+      }, getter(catalog()))
+      await settings.change('apikey.setModelEnabled', { modelId: 'agnes-3.0-pro', enabled: false }, getter(catalog()))
+      await settings.restore(snapshot)
+      assert.deepEqual(await f.saved(), original, 'restore 必须删掉本次新增字段并还原空对象')
+    }
+  } finally { await f.cleanup() }
+})
+
 test('setModelParams 拒绝未知档位、compat 与非法数值', async () => {
   const f = await fixture()
   try {

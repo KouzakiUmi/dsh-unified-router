@@ -281,15 +281,16 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     }
   }
 
-  async function readChannel(target, controller, selection) {
+  async function readChannel(target, controller, selection, { live = false } = {}) {
     const sides = modelProvidersOf(target)
     const started = Date.now()
+    const readPayload = payload => live ? { ...payload, live: true } : payload
     try {
       const results = await Promise.all([
-        request('provider.status', { providers: PACK_PROVIDERS.map(p => p.id) }, controller.signal),
-        request('account.list', { provider: target }, controller.signal),
-        ...sides.map(side => request('model.list', { provider: side }, controller.signal)),
-        ...sides.map(side => request('model.params', { provider: side }, controller.signal)),
+        request('provider.status', readPayload({ providers: PACK_PROVIDERS.map(p => p.id) }), controller.signal),
+        request('account.list', readPayload({ provider: target }), controller.signal),
+        ...sides.map(side => request('model.list', readPayload({ provider: side }), controller.signal)),
+        ...sides.map(side => request('model.params', readPayload({ provider: side }), controller.signal)),
       ])
       if (disposed || controller.signal.aborted) return false
       const [statuses, accounts] = results
@@ -325,7 +326,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     }
   }
 
-  async function load(target = state.provider, autoBalance = true, force = false) {
+  async function load(target = state.provider, autoBalance = true, force = false, { live = false } = {}) {
     if (disposed || !allowed(target)) return false
     if (!sync.hasSnapshots()) sync.resetCursor()
     if (target === PLAN_PROVIDER_ID) return loadPlan(target, force)
@@ -353,7 +354,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       notice: busy ? state.notice : cached || cachedEntry ? '' : initial(target).notice,
     })
     if (!same) { balanceController?.abort(); balanceController = null }
-    let rows = await readChannel(target, controller, selected)
+    let rows = await readChannel(target, controller, selected, { live })
     const contradictory = () => {
       if (rows === undefined || !Array.isArray(rows) || rows.length > 0) return false
       const status = state.statuses?.[target]
@@ -364,7 +365,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     for (let attempt = 0; canRetry && (rows === undefined || contradictory()) && attempt < LOAD_RETRY_DELAYS_MS.length; attempt++) {
       await new Promise(resolve => { const timer = setTimeout(resolve, LOAD_RETRY_DELAYS_MS[attempt]); loginUrlTimers.add(timer) })
       if (disposed || current !== revision || controller.signal.aborted) return false
-      rows = await readChannel(target, controller, selected)
+      rows = await readChannel(target, controller, selected, { live })
     }
     if (rows === undefined || contradictory()) {
       if (!disposed && current === revision && !controller.signal.aborted) {
@@ -537,10 +538,16 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     if (routed?.caps?.routeCheck === true) {
       const progress = patch => publish({ quotaRefresh: { ...state.quotaRefresh, [target]: patch } })
       progress({ running: true })
+      const writeAtStart = writeRevision
       try {
         const timeout = AbortSignal.timeout(45_000)
         const value = await request('managed.snapshot', { provider: target, live: true }, AbortSignal.any([lifetime.signal, timeout]))
         if (!Array.isArray(value?.accounts)) throw new Error('missing accounts')
+        // 采集期间账号可能已重登、停用或删除；旧整卡回包不能覆盖这些更新。
+        if (writeRevision !== writeAtStart) {
+          progress({ running: false, error: true })
+          return false
+        }
         const accounts = value.accounts.map(managedAccountFrom).filter(Boolean)
         const active = accounts.filter(account => account.enabled)
         const ok = active.filter(account => account.signedIn && !account.error && (account.balance !== null || account.windows.length > 0)).length
@@ -593,7 +600,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
    *
    * 这里**不走 `mutate`**：单次检测要跑「目录 → 最小探测 → 台账核对」三步、可能十几秒，
    * 走 `mutate` 会把 `busy` 拉起来让整个设置页禁用，看起来就是「卡住」。改为：
-   * - 独立 pending 域 `route:<provider>`，只锁检测相关按钮；
+   * - 独立非阻塞 pending 域 `route:<provider>`，只锁检测相关按钮，不计入全局 busy；
    * - 逐个账号串行（探测会消耗该账号少量积分，不能并发轰炸上游）；
    * - 每完成一个账号就发布一次进度，界面显示「2/5」与当前账号名。
    */
@@ -643,7 +650,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     if (!list.length) return false
     const controller = new AbortController()
     routeControllers.set(provider, controller)
-    const release = pending.enter(`route:${provider}`)
+    const release = pending.enterNonBlocking(`route:${provider}`)
     let done = 0, failed = 0, cancelled = false
     const results = []
     routeProgress(provider, { running: true, total: list.length, done: 0, failed: 0, current: list[0], queued: list.slice(1), startedAt: Date.now() })
@@ -679,7 +686,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       const unknown = results.filter(status => status === 'unknown').length
       const bad = results.length - normal - unknown
       publish({ notice: cancelled ? `已取消，完成 ${done}/${list.length}。`
-        : `路由检测完成：${normal} 个已核实${bad ? `，${bad} 个异常` : ''}${unknown ? `，${unknown} 个台账未能核实` : ''}${failed ? `，${failed} 个未完成` : ''}。` })
+        : `路由检测完成：${results.length} 个账号已检测，${normal} 个正常${bad ? `，${bad} 个异常` : ''}${unknown ? `，${unknown} 个台账未能核实` : ''}${failed ? `，${failed} 个未完成` : ''}。` })
     }
     return !cancelled && failed === 0
   }
@@ -700,7 +707,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     const channel = state.provider
     const scope = options.scope || scopeOf(method, payload, channel)
     // 同 scope 防重入；整页 loading 时不插队；不同 scope 可非阻塞并发（非独占）。
-    if (disposed || state.loading || pending.has(scope)) return false
+    if (disposed || state.loading || pending.has(scope)) return options.blocking === false ? null : false
     const known = !!payload.accountId && (state.accounts.some(a => a.id === payload.accountId)
       || !!providerById(state.provider)?.managedAccount?.(state, payload.accountId))
     if (payload.accountId && !['account.create', 'login.poll'].includes(method) && !known) {
@@ -715,7 +722,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     writes.add(controller)
     // 长轮询登录（如 Loomy 短信人机验证）不能在等待用户操作时锁住整页：
     // 请求仍在后台进行，但不进入全局 busy；验证页、取消与其它设置保持可点。
-    const release = options.blocking === false ? () => {} : pending.enter(scope)
+    const release = options.blocking === false ? pending.enterNonBlocking(scope) : pending.enter(scope)
     publish({ notice: options.progress || '正在应用，请稍候…' })
     try {
       const result = await request(method, { provider: targetProvider, ...payload }, controller.signal)
@@ -738,11 +745,13 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     } catch (error) {
       if (!disposed && state.provider === channel) publish({ notice: controller.signal.aborted
         ? '请求已取消。' : safePublicErrorMessage(error?.message, options.failure || '操作失败。') })
-      return false
+      return controller.signal.aborted && options.blocking === false ? null : false
     } finally {
       writes.delete(controller)
       release()
-      if (!disposed && sync.hasSnapshots()) void sync.readHostSnapshots()
+      // 登录写已完成实时重载；立刻再读宿主快照可能拿到采集前的旧账号列表，
+      // 把刚添加的账号覆盖掉。登录域只信任本次 live 重载。
+      if (!disposed && sync.hasSnapshots() && !scope.startsWith('login:')) void sync.readHostSnapshots()
     }
   }
 
@@ -979,7 +988,9 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
           logins.delete(channel)
           if (state.provider !== channel) return
           publish({ login: null })
-          if (value.success) refreshed = await load(channel, false, true)
+          // 登录写已成功，但宿主快照可能还没采集到新账号；仅这次重读取实时路径，
+          // 首屏与普通写后读取仍继续优先宿主持久化快照。
+          if (value.success) refreshed = await load(channel, false, true, { live: true })
         },
       })
     },

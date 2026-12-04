@@ -128,7 +128,7 @@ wireJson(value)       // 深度净化：丢弃 undefined / NaN / ±Infinity，-0
 `settings-providers.js` 加资源声明 → 若引入新方法，更新 `KIND_METHODS` 并跑
 `test/channel-method-parity.test.mjs`。
 
-**停用但保留**：AStudio 已确认封号情况严重，保留规格和实现，标记 `registered: false`、`card: false`。即使旧状态标为已开启也不装配；原有账号、凭据、设置不清理，也不进入 `RETIRED_CHANNEL_IDS`。**Loomy 已恢复注册**：只保留官方 2.0 桌面端链路（见[自管渠道契约](MANAGED-CHANNELS.md#4-loomy只保留官方-20-链路)），旧版 1.x 会话/出站与路由检测已移除。
+**停用但保留**：AStudio 已确认封号情况严重，保留规格和实现，标记 `registered: false`、`card: false`。即使旧状态标为已开启也不装配；原有账号、凭据、设置不清理，也不进入 `RETIRED_CHANNEL_IDS`。**Loomy 已恢复注册**：只保留官方 2.0 桌面端链路（见[自管渠道契约](MANAGED-CHANNELS.md#4-loomy只保留官方-20-链路)），旧版 1.x 会话/出站已移除；2.0 路由检测改用 Workspace `points/by-turn` 的实际 `modelName`。
 
 **退役并清理**：删实现 + 从 `CHANNEL_SPECS` 删规格 + **往 `RETIRED_CHANNEL_IDS` 追加一行**
 （独立模式启动时会清扫它的账号、黑名单、目录缓存与账本目录）。

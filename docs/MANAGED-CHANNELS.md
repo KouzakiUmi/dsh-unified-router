@@ -99,11 +99,15 @@
 - **安全验证**：上游要求 GT4 时返回明确错误（提示到官网领取），不假装成功、不重放领取。
 - **入口**：账号行「签到」按钮 + `automation.json` 的 `autoCheckin`（默认开）。2.0 之前的账号没有这个入口，请重新登录为 2.0 会话。
 
-### 4.4 不能对齐与救不回的部分
+### 4.4 路由检测
+
+- 发一条 `max_tokens=1` 的最小探测，再用官网 `GET /api/workspace/points/by-turn?turnId=` 的 `modelName` 与请求模型族比较；响应体里的 `model` 只是请求回显，不能作为实际模型证据。
+- 2.0 的 `by-turn` 实测返回 `found`、`ledger_count`、`points_consumed` 与 `modelName`；受限账号会返回 `spark-x2.6-low`。检测结果写入 `loomy-route-state.json`，设置页支持单账号与批量检测，`avoidRestrictedRoutes` 默认开启并在选号阶段跳过已知受限账号。
+
+### 4.5 不能对齐与救不回的部分
 
 - `X-Loomy-Device-Token` + `X-Loomy-Risk-Authorized`（腾讯 H5 设备取证）需要官方桌面端拉起取证窗口并留存用户同意，**插件不伪造**；官方实现自己写明缺失只触发后台续期、不阻塞请求。
 - **账号级降级是服务端判定**：历史实测把请求 1:1 复刻官方客户端仍会被落到 `spark-x2.6-low`，切换请求形态救不回账号。插件只保证「像官方客户端一样地做事」，不保证解除限制。
-- **不做路由检测**：1.x 的 `/points/by-turn` 判据依赖 `modelName`，2.0 的 `by-turn` 不投影它（真实出站模型只在 `points/records` 流水行里）；该能力已在移除 1.x 时一并下线。
 
 ## 5. 千问办公协议要点
 

@@ -47,7 +47,9 @@ export function createHostSync({
     try {
       const result = await request('settings.snapshot', { cursor: quotaRefresh ? null : hostCursor }, controller.signal)
       const state = getState()
-      const busy = quotaRefresh ? Object.keys(state.pending).some(scope => scope !== quotaRefresh.scope) : state.busy
+      // 显式刷新只由写版本/选择版本判定真实冲突；非阻塞 pending（路由检测、短信等待）
+      // 不应让已经完成的采集在回读时被误判为失败。
+      const busy = quotaRefresh ? false : state.busy
       if (isDisposed() || mutation !== getWriteRevision() || selection !== getReadRevision() || busy) return false
       if (typeof result?.cursor !== 'string') return false
       snapshotProtocol = true

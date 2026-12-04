@@ -33,7 +33,7 @@ import type {
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { canonicalEffortId, privateEffortFor, uniqueCanonicalEfforts } from './reasoning-ladder.js'
-import { AccountPool, providerCatalogVisible } from './account-pool.js'
+import { AccountPool, accountCredentialContextOf, providerCatalogVisible, type AccountCredentialLease } from './account-pool.js'
 import { readCatalogCache, saveCatalogCache } from '../../../lib/catalog-cache.js'
 import { isModelDisabled } from './model-selection.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
@@ -215,7 +215,14 @@ export interface RaccoonAdapterOptions {
   /** 解析当前可用凭据。 */
   resolveCredential: (modelId?: string) => Promise<RaccoonCredential | undefined>
   /** 凭据失效时的处理（raccoon 有 refresh 端点，会真续期）。 */
-  refresh: (accountId?: string, reason?: 'auth') => Promise<RaccoonCredential | void>
+  refresh: (accountId?: string, reason?: 'auth', expectedGeneration?: number) => Promise<RaccoonCredential | void>
+  /** 按请求租约显式续期；返回绑定同一账号的新凭据。 */
+  refreshAccount?: (
+    accountId: string,
+    credentialRef: string,
+    expectedGeneration?: number,
+    reason?: 'auth',
+  ) => Promise<unknown>
   /** Request-local rotation; callers must exclude already attempted accounts. */
   nextAccount?: (
     modelId: string,
@@ -532,16 +539,34 @@ export class RaccoonAdapter extends LlmAdapter {
       }
     }
 
-    // 1. 取凭据（过期则先续期）
+    // 1. 取凭据（过期则先续期）。账号身份来自选号时附带的租约，绝不靠
+    // enabled-only token 反查：A 停用后反查为空会错误切到 B/默认账号。
     let credential = await this.options.resolveCredential(options.model)
-    let accountId = credential === undefined ? undefined
-      : await this.options.accountPool?.findAccountIdByCredential(this.product.id, credential.access_token)
+    let lease = accountCredentialContextOf(credential)
+    let accountId = lease?.accountId
     if (credential === undefined && entry?.unifiedAvailability?.freeExcluded === true) {
       throw new LlmError('raccoon: 此模型没有可用订阅账号', 'MISSING_CREDENTIAL')
     }
     if (credential === undefined || isRaccoonExpired(credential)) {
-      credential = await this.options.refresh(accountId || undefined)
-        ?? await this.options.resolveCredential(options.model)
+      if (lease !== undefined && this.options.refreshAccount !== undefined) {
+        const refreshed = await this.options.refreshAccount(
+          lease.accountId, lease.credentialRef, lease.generation,
+        )
+        if (typeof refreshed !== 'object' || refreshed === null
+          || typeof (refreshed as { access_token?: unknown }).access_token !== 'string') {
+          throw new LlmError('raccoon: credential expired and refresh failed', 'AUTH')
+        }
+        credential = refreshed as RaccoonCredential
+        lease = accountCredentialContextOf(credential) ?? lease
+        accountId = lease.accountId
+      } else {
+        const refreshed = await this.options.refresh(accountId, undefined, lease?.generation)
+        credential = refreshed ?? (accountId !== undefined && this.options.accountPool !== undefined
+          ? await this.options.accountPool.resolveCredentialForAccount(accountId) as RaccoonCredential | undefined
+          : await this.options.resolveCredential(options.model)) ?? credential
+        lease = accountCredentialContextOf(credential)
+        accountId = lease?.accountId
+      }
     }
     if (credential === undefined || credential.access_token.length === 0) {
       throw new LlmError('raccoon: no usable credential; log in first', 'MISSING_CREDENTIAL')
@@ -552,6 +577,26 @@ export class RaccoonAdapter extends LlmAdapter {
     const wireModelOf = (accountId: string | undefined): string =>
       this.options.outboundModelId?.(options.model, accountId) ?? options.model
     let wireModel = wireModelOf(accountId)
+    const refreshActive = async (reason?: 'auth'): Promise<void> => {
+      if (lease !== undefined && this.options.refreshAccount !== undefined) {
+        const refreshed = await this.options.refreshAccount(
+          lease.accountId, lease.credentialRef, lease.generation, reason,
+        )
+        if (typeof refreshed !== 'object' || refreshed === null
+          || typeof (refreshed as { access_token?: unknown }).access_token !== 'string') {
+          throw new LlmError('raccoon: credential expired and refresh failed', 'AUTH')
+        }
+        credential = refreshed as RaccoonCredential
+      } else {
+        const refreshed = await this.options.refresh(accountId, reason, lease?.generation)
+        credential = refreshed ?? (accountId !== undefined && this.options.accountPool !== undefined
+          ? await this.options.accountPool.resolveCredentialForAccount(accountId) as RaccoonCredential | undefined
+          : await this.options.resolveCredential(options.model)) ?? credential
+      }
+      lease = accountCredentialContextOf(credential) ?? lease
+      accountId = lease?.accountId
+      wireModel = wireModelOf(accountId)
+    }
 
     /**
      * 前置 system 消息（若有）。
@@ -749,18 +794,29 @@ export class RaccoonAdapter extends LlmAdapter {
         let response = await send()
         if (response.status === 401 || response.status === 403) {
           await response.body?.cancel()
-          const refreshed = await this.options.refresh(accountId || undefined, 'auth')
-            ?? await this.options.resolveCredential(options.model)
-          if (refreshed === undefined || refreshed.access_token.length === 0) {
-            throw new LlmError('raccoon: credential expired and refresh failed', 'AUTH', { status: response.status })
-          }
-          credential = refreshed
-          // 续期失败时回退到 `resolveCredential()` 会**重新选号**，可能换到别的账号。
-          // 统一模式下出站 id 依赖账号套餐（订阅账号要加 `-p`），故账号与 wireModel
-          // 必须跟着重算，不能沿用上一轮的 accountId。
-          accountId = await this.options.accountPool?.findAccountIdByCredential(this.product.id, credential.access_token)
-          wireModel = wireModelOf(accountId)
-          response = await send()
+        let refreshed: unknown
+        if (lease !== undefined && this.options.refreshAccount !== undefined) {
+          refreshed = await this.options.refreshAccount(
+            lease.accountId, lease.credentialRef, lease.generation, 'auth',
+          )
+        } else {
+          const next = await this.options.refresh(accountId, 'auth', lease?.generation)
+          refreshed = next ?? (accountId !== undefined && this.options.accountPool !== undefined
+            ? await this.options.accountPool.resolveCredentialForAccount(accountId) as RaccoonCredential | undefined
+            : await this.options.resolveCredential(options.model))
+        }
+        if (refreshed === undefined || refreshed === null
+          || typeof (refreshed as { access_token?: unknown }).access_token !== 'string'
+          || (refreshed as { access_token: string }).access_token.length === 0) {
+          throw new LlmError('raccoon: credential expired and refresh failed', 'AUTH', { status: response.status })
+        }
+        credential = refreshed as RaccoonCredential
+        lease = accountCredentialContextOf(credential) ?? lease
+        accountId = lease?.accountId
+        // 统一模式下出站 id 依赖账号套餐（订阅账号要加 `-p`），账号与 wireModel
+        // 必须跟着租约重算，不能沿用上一轮或重新按 token 反查。
+        wireModel = wireModelOf(accountId)
+        response = await send()
         }
         if (!response.ok) {
           const errorText = await response.text().catch(() => '')
@@ -802,6 +858,7 @@ export class RaccoonAdapter extends LlmAdapter {
               accountId,
               wireModel,
               resetAt ?? Date.now() + RATE_LIMIT_FALLBACK_MS,
+              lease?.generation,
             )
           }
           // A new SSE consumer starts block indices at zero; never replay after output.
@@ -810,15 +867,14 @@ export class RaccoonAdapter extends LlmAdapter {
           if (nextOnLimit === undefined || tried.has(nextOnLimit.accountId)) throw error
           accountId = nextOnLimit.accountId
           credential = nextOnLimit.credential
+          lease = accountCredentialContextOf(credential)
           wireModel = wireModelOf(accountId)
-          if (isRaccoonExpired(credential)) {
-            credential = await this.options.refresh(accountId) ?? credential
-          }
+          if (isRaccoonExpired(credential)) await refreshActive()
           continue
         }
         if (error.code !== 'QUOTA_EXCEEDED') throw error
         if (accountId) {
-          await this.options.accountPool?.updateModelRateLimit(accountId, wireModel, nextUtc8DayStartMs())
+          await this.options.accountPool?.updateModelRateLimit(accountId, wireModel, nextUtc8DayStartMs(), lease?.generation)
         }
         // A new SSE consumer starts block indices at zero; never replay after output.
         if (emitted || attempt === 2 || this.options.nextAccount === undefined) throw error
@@ -826,10 +882,9 @@ export class RaccoonAdapter extends LlmAdapter {
         if (next === undefined || tried.has(next.accountId)) throw error
         accountId = next.accountId
         credential = next.credential
+        lease = accountCredentialContextOf(credential)
         wireModel = wireModelOf(accountId)
-        if (isRaccoonExpired(credential)) {
-          credential = await this.options.refresh(accountId) ?? credential
-        }
+        if (isRaccoonExpired(credential)) await refreshActive()
       }
     }
   }

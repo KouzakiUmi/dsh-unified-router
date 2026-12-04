@@ -40,9 +40,9 @@ import {
 } from './trae-oauth.js'
 import { classifyTraeError, isTraeTerminalError } from './trae-errors.js'
 import { RefreshScheduler } from './refresh.js'
-import { AccountPool } from './account-pool.js'
+import { AccountPool, type AccountCredentialLease } from './account-pool.js'
 import {
-  refreshAccountWithReconcile,
+  shouldRefreshNow,
   syncAccountExpiry,
   type ExpiryAccessors,
 } from './expiry-sync.js'
@@ -227,30 +227,31 @@ export class TraeAuth extends Service {
     flow: { access: string; expires: number; loginUrl: string; refreshable: boolean },
     flowOptions: { refName?: string; accountId?: string; pool?: AccountPool } = {},
   ): Promise<TraeLoginResult> {
-    const ref = flowOptions.refName ? credentialRef(flowOptions.refName) : credentialRef(this.credentialRefName)
-    await this.ctx.credentials.set(ref, flow.access)
+    const refName = flowOptions.refName ?? this.credentialRefName
+    const ref = credentialRef(refName)
+    const credential = parseCredential(flow.access)
+    if (flowOptions.accountId !== undefined && flowOptions.pool !== undefined) {
+      const lease = flowOptions.pool.credentialLeaseForAccount(flowOptions.accountId, refName)
+      if (lease === undefined) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
+      const written = await flowOptions.pool.writeAccountCredential(lease, flow.access)
+      if (!written) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
+      const updated = await flowOptions.pool.updateAccountCredentialMetadata(lease, {
+        // ⚠️ 用 `traeDisplayNickname`（手机号优先）而非直接取 `nickname`：
+        // 服务端的 ScreenName 是**按 uid 自动生成的默认名**，多账号无法区分。
+        nickname: traeDisplayNickname(credential, flowOptions.accountId),
+        expiresAt: credential ? traeCredentialExpiresAtMs(credential) : undefined,
+        refreshable: credential !== undefined && isTraeRefreshable(credential),
+      })
+      if (!updated) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝回填')
+    } else {
+      await this.ctx.credentials.set(ref, flow.access)
+    }
     this.refreshTokenInvalid = false
     this.lastRefreshError = undefined
     // 新凭据落地 → 作废模型缓存，让新登录的账号立刻能列出模型
     // （否则未登录期间缓存的空结果会挡住最长 30s）。
     this.modelsCache = undefined
-    this.scheduleRefresh()
-    const credential = parseCredential(flow.access)
-    if (flowOptions.accountId !== undefined && flowOptions.pool !== undefined) {
-      await flowOptions.pool.addAccount({
-        id: flowOptions.accountId,
-        provider: this.product.id,
-        // ⚠️ 用 `traeDisplayNickname`（手机号优先）而非直接取 `nickname`：
-        // 服务端的 ScreenName 是**按 uid 自动生成的默认名**，多账号无法区分。
-        // 见该函数的说明（用户报障 2026-09-27）。
-        nickname: traeDisplayNickname(credential, flowOptions.accountId),
-        enabled: true,
-        credentialRef: flowOptions.refName ?? this.credentialRefName,
-        createdAt: Date.now(),
-        expiresAt: credential ? traeCredentialExpiresAtMs(credential) : undefined,
-        refreshable: credential !== undefined && isTraeRefreshable(credential),
-      })
-    }
+    if (flowOptions.accountId === undefined || flowOptions.pool === undefined) this.scheduleRefresh()
     return {
       access: flow.access,
       expires: flow.expires,
@@ -334,8 +335,17 @@ export class TraeAuth extends Service {
     refName: string,
     pool?: AccountPool,
     accountId?: string,
-  ): Promise<void> {
+    expectedGeneration?: number,
+  ): Promise<TraeCredential> {
     const ref = credentialRef(refName)
+    const canGuard = pool !== undefined && accountId !== undefined
+      && typeof pool.credentialLeaseForAccount === 'function'
+      && typeof pool.writeAccountCredential === 'function'
+    const lease = canGuard ? pool!.credentialLeaseForAccount(accountId!, refName) : undefined
+    if (canGuard && (lease === undefined
+      || (expectedGeneration !== undefined && lease.generation !== expectedGeneration))) {
+      throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
+    }
     const resolved = await this.ctx.credentials.resolve(ref)
     if (!resolved) throw new Error('凭据未配置')
     const credential = parseCredential(resolved.value)
@@ -344,16 +354,33 @@ export class TraeAuth extends Service {
       throw new RefreshTokenExpiredError('无 refresh_token，请重新登录')
     }
     const refreshed = await this.refreshCredential(credential)
-    await this.ctx.credentials.set(ref, JSON.stringify(refreshed))
-    await syncAccountExpiry({
-      pool,
-      provider: this.product.id,
-      credential: refreshed,
-      accessors: TRAE_EXPIRY_ACCESSORS,
-      accountId,
-      tag: '[trae]',
-      warn: (message) => this.ctx.logger?.warn?.(message),
-    })
+    if (lease !== undefined && pool !== undefined) {
+      const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed))
+      if (!written) throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
+    } else {
+      await this.ctx.credentials.set(ref, JSON.stringify(refreshed))
+    }
+    if (lease !== undefined && pool !== undefined) {
+      const expiresAt = TRAE_EXPIRY_ACCESSORS.expiresAtOf(refreshed)
+      const refreshable = TRAE_EXPIRY_ACCESSORS.refreshableOf?.(refreshed)
+      if (expiresAt !== undefined || refreshable !== undefined) {
+        await pool.updateAccountCredentialMetadata(lease, {
+          ...(expiresAt === undefined ? {} : { expiresAt }),
+          ...(refreshable === undefined ? {} : { refreshable }),
+        })
+      }
+    } else {
+      await syncAccountExpiry({
+        pool,
+        provider: this.product.id,
+        credential: refreshed,
+        accessors: TRAE_EXPIRY_ACCESSORS,
+        accountId,
+        tag: '[trae]',
+        warn: (message) => this.ctx.logger?.warn?.(message),
+      })
+    }
+    return refreshed
   }
 
   /**
@@ -430,35 +457,42 @@ export class TraeAuth extends Service {
     const accounts = await pool.listAccounts(this.product.id)
     for (const entry of accounts) {
       if (!entry.refreshable) continue
+      let lease: AccountCredentialLease | undefined
       try {
+        // 必须先捕获租约再异步读凭据，否则同 id/ref 重建后会把旧值贴到新代次。
+        lease = pool.credentialLeaseForAccount(entry.id, entry.credentialRef)
+        if (lease === undefined) continue
         const ref = credentialRef(entry.credentialRef)
         const resolved = await this.ctx.credentials.resolve(ref)
         if (!resolved) {
-          await pool.updateAccount(entry.id, { refreshable: false })
+          await pool.updateAccountCredentialMetadata(lease, { refreshable: false })
           continue
         }
         const credential = parseCredential(resolved.value)
         if (!credential || !isTraeRefreshable(credential)) {
-          await pool.updateAccount(entry.id, { refreshable: false })
+          await pool.updateAccountCredentialMetadata(lease, { refreshable: false })
           continue
         }
-        await refreshAccountWithReconcile({
-          pool,
-          provider: this.product.id,
-          tag: '[trae]',
-          accountId: entry.id,
-          credential,
-          accessors: TRAE_EXPIRY_ACCESSORS,
-          current: entry,
-          refresh: (c) => this.refreshCredential(c),
-          save: (c) => this.ctx.credentials.set(ref, JSON.stringify(c)),
-          warn: (message) => this.ctx.logger?.warn?.(message),
+        const expiresAt = traeCredentialExpiresAtMs(credential)
+        if (!shouldRefreshNow(expiresAt)) {
+          await pool.updateAccountCredentialMetadata(lease, {
+            ...(expiresAt === undefined ? {} : { expiresAt }),
+            refreshable: true,
+          })
+          continue
+        }
+        const refreshed = await this.refreshCredential(credential)
+        const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed))
+        if (!written) throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
+        await pool.updateAccountCredentialMetadata(lease, {
+          expiresAt: traeCredentialExpiresAtMs(refreshed),
+          refreshable: isTraeRefreshable(refreshed),
         })
       } catch (error) {
         if (error instanceof RefreshTokenExpiredError) {
-          try {
-            await pool.updateAccount(entry.id, { refreshable: false })
-          } catch { /* 静默 */ }
+          if (lease !== undefined) {
+            try { await pool.updateAccountCredentialMetadata(lease, { refreshable: false }) } catch { /* 静默 */ }
+          }
           this.ctx.logger?.warn?.(`[trae] 账号 ${entry.id} 的 refresh_token 已失效，已标记为不可续期`)
         } else {
           this.ctx.logger?.warn?.(
@@ -505,6 +539,8 @@ export class TraeAuth extends Service {
 
     for (const entry of entries) {
       try {
+        const lease = pool.credentialLeaseForAccount(entry.id, entry.credentialRef)
+        if (lease === undefined) continue
         const ref = credentialRef(entry.credentialRef)
         const resolved = await this.ctx.credentials.resolve(ref)
         if (!resolved) continue
@@ -522,7 +558,8 @@ export class TraeAuth extends Service {
           // 昵称（`account.update` 是允许改昵称的），属于无谓且有害的写入。
           if (info === undefined) continue
           credential = withTraePhone(credential, info.phone, info.email)
-          await this.ctx.credentials.set(ref, JSON.stringify(credential))
+          const written = await pool.writeAccountCredential(lease, JSON.stringify(credential))
+          if (!written) continue
         }
 
         const target = traeDisplayNickname(credential, entry.id)

@@ -2,6 +2,7 @@ const GLOBAL_AUTOMATION_OPTIONS = [
   ['autoCheckin', '自动每日签到'],
   ['autoClaimRewards', '自动领取奖励'],
   ['autoCompleteTasks', '自动完成任务'],
+  ['avoidRestrictedRoutes', '自动避开有问题路由'],
   ['cotLoopGuard', '思考循环保护'],
 ]
 

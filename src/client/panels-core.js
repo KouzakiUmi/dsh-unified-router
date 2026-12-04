@@ -125,7 +125,7 @@ function AccountsPanel(view, ui) {
   const route = view.routeCheck
   const routeRunning = route?.running === true
   if (routeRunning) summary.push(tag(`检测 ${route.done}/${route.total}`))
-  else if (route && route.problemCount) summary.push(tag(`${route.problemCount} 个路由异常`, 'warn'))
+  else if (route && route.problemCount) summary.push(tag(`${route.problemCount} 个账号路由异常`, 'warn'))
   const showImport = view.importForm && ui.importOpen === ui.providerId
   const showSms = view.smsForm && ui.smsOpen === ui.providerId
   const refreshScope = `refresh:${ui.providerId}`
@@ -141,7 +141,7 @@ function AccountsPanel(view, ui) {
     h('div', { className: 'eac-route-check-copy' },
       h('span', null, routeRunning ? `正在检测 ${Math.min(route.done + 1, route.total)}/${route.total}`
         : route.done ? `已检测 ${route.done}/${route.total}` : '路由检测'),
-      h('span', { className: 'eac-muted' }, routeRunning ? '每个账号最多发一次探测。' : '聊天后自动核对；手动检测可能消耗积分。'),
+      h('span', { className: 'eac-muted' }, routeRunning ? '每个账号依次发最小探测，可能消耗积分。' : '仅手动检测会发最小探测，可能消耗积分。'),
       route.failed ? h('span', null, `${route.failed} 个未完成`) : null,
       h('div', { className: 'eac-route-check-actions' },
         routeRunning
@@ -189,7 +189,10 @@ function AccountsPanel(view, ui) {
             if (result?.signedIn === true) ui.act('toggleSmsForm', '')
             return result
           },
-          onCancel: () => ui.act('toggleSmsForm', ''),
+          onCancel: () => {
+            if (view.smsForm.cancel) ui.act(...view.smsForm.cancel)
+            ui.act('toggleSmsForm', '')
+          },
         })) : null,
       rows.length ? ListBox({ children: rows.map((row, index) => {
         const key = `${ui.providerId}:account:${row.id}`

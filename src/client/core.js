@@ -25,6 +25,7 @@ export const WORKBUDDY_ID = 'workbuddy'
 export const allowed = id => PROVIDERS.some(p => p.id === id)
 export const packAllowed = id => PACK_PROVIDERS.some(p => p.id === id)
 export const text = (value, max = 160) => typeof value === 'string' ? value.slice(0, max) : ''
+export const textPoints = (value, max = 160) => typeof value === 'string' ? Array.from(value).slice(0, max).join('') : ''
 export const number = value => typeof value === 'number' && Number.isFinite(value) ? value : null
 export const initial = provider => ({ provider, accounts: [], models: [], balances: [], statuses: {}, selected: '', loadFailed: false,
   checkin: null,
@@ -179,7 +180,7 @@ export function quotaWindowItem(window, caps = {}, showStandalone = false) {
 }
 export function balancesFrom(value) {
   return (Array.isArray(value?.accounts) ? value.accounts : []).filter(a => a && typeof a.accountId === 'string').map(a => ({
-    accountId: a.accountId, nickname: text(a.nickname, 80) || '未命名账号', total: number(a.balance?.total),
+    accountId: a.accountId, nickname: textPoints(a.nickname, 80) || '未命名账号', total: number(a.balance?.total),
     updatedAt: number(a.updatedAt), stale: Boolean(a.error),
     packages: (Array.isArray(a.balance?.packages) ? a.balance.packages : []).slice(0, 40).map(p => {
       const rawUnit = text(p.unit, 20)
@@ -333,6 +334,7 @@ export function workbuddyModelsFrom(value) {
       attachment: typeof m.attachment === 'boolean' ? m.attachment : null, reasoning: m.reasoning === true,
       efforts: Array.isArray(m.efforts) ? m.efforts.filter(e => typeof e === 'string').slice(0, 8) : [],
       free: m.free === true, enabled: m.enabled !== false, rate: viewRate(m.rate),
+      ...(m.busyLevel !== 'unknown' && WORKBUDDY_BUSY_LEVELS.includes(m.busyLevel) ? { busyLevel: m.busyLevel } : {}),
       ...planModelFields({ ...m, thinkingLevels: m.efforts }) }))
 }
 // 单账号快照收编：id 缺失或非对象直接丢弃（脏行不进界面）；窗口逐条白名单归一。
@@ -342,7 +344,7 @@ export function workbuddyAccountFrom(value) {
   if (!id) return null
   const rawError = text(value.error, 40)
   return {
-    id, name: text(value.name, 80) || id, uid: text(value.uid, 120),
+    id, name: textPoints(value.name, 80) || id, uid: text(value.uid, 120),
     // 账号开关（缺省启用）：与宿主投影、索引三处同一判据。
     enabled: value.enabled !== false,
     signedIn: value.signedIn === true, plan: text(value.plan, 160),
@@ -387,7 +389,7 @@ export function managedAccountFrom(value) {
   const rawError = text(value.error, 40)
   const route = projectRouteObservation(value.routeObservation)
   return {
-    id, name: text(value.name, 80) || id, uid: text(value.uid, 120),
+    id, name: textPoints(value.name, 80) || id, uid: text(value.uid, 120),
     enabled: value.enabled !== false,
     source: ['browser', 'sms', 'local', 'credential'].includes(value.source) ? value.source : 'browser',
     signedIn: value.signedIn === true, plan: text(value.plan, 120),
@@ -491,6 +493,7 @@ export function automationFrom(value) {
       raccoonUnifiedModels: cfg.raccoonUnifiedModels === true,
       traeMaxMode: cfg.traeMaxMode !== false,
       quotaIngest: cfg.quotaIngest === true,
+      imageGeneration: cfg.imageGeneration === true,
       routingMode: ['manual', 'free', 'expiring', 'sticky'].includes(cfg.routingMode) ? cfg.routingMode
         : cfg.preferExpiringQuota === true ? 'expiring' : 'manual',
       providers,
@@ -718,8 +721,14 @@ export function readChannelCache(storage) {
  */
 export function sanitizeCardSnapshots(parsed) {
   const plan = parsed?.plan && planSnapshotFrom(parsed.plan)
+  const cachedModels = Array.isArray(parsed?.workbuddy?.models)
+    ? parsed.workbuddy.models.map(model => {
+      if (!model || typeof model !== 'object' || Array.isArray(model)) return model
+      const { busyLevel: _busyLevel, ...row } = model
+      return row
+    }) : undefined
   const workbuddy = parsed?.workbuddy && workbuddySnapshotFrom({
-    accounts: parsed.workbuddy.accounts, models: parsed.workbuddy.models, enabled: parsed.workbuddy.enabled,
+    accounts: parsed.workbuddy.accounts, models: cachedModels, enabled: parsed.workbuddy.enabled,
   }).workbuddy
   return { plan, workbuddy, apikeys: apikeySnapshotsFrom(parsed?.apikeys), managed: managedSnapshotsFrom(parsed?.managed) }
 }

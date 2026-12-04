@@ -25,6 +25,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check redistribution authorization gate
+        run: npm run check:redistribution
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22

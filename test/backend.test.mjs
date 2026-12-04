@@ -220,9 +220,11 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
     // ⚠️ 每个被断言 `visible()` 的 provider 都必须有账号：适配器的
     // `providerCatalogVisible` 门禁在「无已登录账号」时返回 []（隐藏分组），
     // 不给 fixture 渠道加账号会让 `visible(provider)` 恒为空而非目录内容。
-    for (const provider of ['qodercn', 'trae']) await pool.addAccount({
-      id: `${provider}-fixture`, provider, nickname: '离线测试', credentialRef: 'FIXTURE', enabled: true, refreshable: false, createdAt: 3,
-    })
+    for (const provider of ['qodercn', 'trae']) {
+      if (pool.findAccount(`${provider}-fixture`) === undefined) await pool.addAccount({
+        id: `${provider}-fixture`, provider, nickname: '离线测试', credentialRef: 'FIXTURE', enabled: true, refreshable: false, createdAt: 3,
+      })
+    }
     // Raccoon 家族：**单池**（账号都在 `raccoon`），靠 `plan` 分流到两个模型面。
     // 免费侧要一个 plan≠'pro' 的账号、订阅侧要一个 plan==='pro' 的账号。
     await pool.addAccount({
@@ -244,6 +246,27 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       assert.equal(result.ok, true)
       return publicResult('model.list', result.value).models
     }
+
+    await t.test('停用账号不进入签到名单，raccoon.checkin 直接拒绝', async () => {
+      await pool.updateAccount('trae-second', { enabled: false })
+      await pool.updateAccount('raccoon-fixture', { enabled: false })
+      try {
+        const forCheckin = await rpc('account.list', { provider: 'trae', forCheckin: true })
+        assert.equal(forCheckin.ok, true)
+        assert.deepEqual(forCheckin.value.accounts.map(account => account.id), ['trae-fixture'])
+
+        const claim = await rpc('credits.claimAll', { provider: 'trae' })
+        assert.equal(claim.ok, true)
+        assert.deepEqual(claim.value.results.map(result => result.accountId), ['trae-fixture'])
+
+        const checkin = await rpc('raccoon.checkin', { provider: 'raccoon', accountId: 'raccoon-fixture' })
+        assert.equal(checkin.ok, false)
+        assert.match(checkin.error.message, /账号已停用/)
+      } finally {
+        await pool.updateAccount('trae-second', { enabled: true })
+        await pool.updateAccount('raccoon-fixture', { enabled: true })
+      }
+    })
 
     await t.test('关闭提供方阻止旧会话出站，不覆盖账号与模型状态', async () => {
       const provider = 'trae'
@@ -747,6 +770,23 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         await rpc('model.setParams', { provider, modelId, params: {} })
       }
       assert.equal((await adapter.resolveModel(provider, modelId)).reasoning.defaultEffort, baseline, '清掉覆盖后回到适配器默认档')
+    })
+
+    await t.test('模型参数并发写不同字段不丢失', async () => {
+      const provider = 'raccoon', modelId = 'sn-glm-5-3'
+      const reference = (await catalog(provider)).find(row => row.id === modelId).contextWindow
+      const contextWindow = reference - 1_000
+      try {
+        const [contextWrite, effortWrite] = await Promise.all([
+          rpc('model.setParams', { provider, modelId, contextOnly: true, params: { contextWindow } }),
+          rpc('model.setParams', { provider, modelId, field: 'reasoningEffort', params: { reasoningEffort: 'minimal' } }),
+        ])
+        assert.equal(contextWrite.ok, true)
+        assert.equal(effortWrite.ok, true)
+        assert.deepEqual(pool.modelParamsFor(provider, modelId), { contextWindow, reasoningEffort: 'minimal' })
+      } finally {
+        await pool.setModelParams(provider, modelId, undefined)
+      }
     })
 
     await t.test('联网目录缓存保留实时价格和能力；未知模型默认启用', async () => {
@@ -1269,6 +1309,10 @@ test('Qoder CN uses same-account quota userType and coalesces plan with credits 
     assert.equal((await list(true)).value.accounts[0].planLabel, '高级版')
     assert.equal(calls.length, 4, 'force refresh re-reads exactly the two enabled accounts')
     assert.ok(!calls.includes('Bearer fixture-qoder-off'))
+
+    const stops = cleanup.splice(0)
+    for (const stop of stops.reverse()) await stop()
+    await assert.rejects(pool.updateAccount('qodercn-a', { nickname: 'late' }), /已关闭/)
   } finally {
     for (const stop of cleanup.reverse()) await stop()
     hooks.deregister()

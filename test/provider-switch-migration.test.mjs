@@ -71,6 +71,42 @@ test('迁移：任何一步失败都不抛错、不写标记（下次启动重�
   await assert.rejects(readFile(markerFile, 'utf8'), /ENOENT/, '失败不得留下「已完成」标记')
 })
 
+test('迁移与自管 reader：损坏/错型状态保持关闭且不覆盖；缺文件才可按账号采纳', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'provider-switch-corrupt-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const invalidStates = ['{not-json', '[]', 'null', '{"enabled":"yes"}', '{"enabled":null}']
+  for (const [index, raw] of invalidStates.entries()) {
+    const stateFile = join(dir, `invalid-${index}.json`)
+    await writeFile(stateFile, raw)
+    let enabled = 0
+    const result = await migrateProviderSwitches({
+      markerFile: join(dir, `marker-${index}.json`),
+      candidates: [{ id: 'loomy', stateFile, hasAccounts: async () => true, enable: async () => { enabled += 1 } }],
+    })
+    assert.deepEqual(result.adopted, [], raw)
+    assert.equal(enabled, 0, '损坏/错型不得被当成合法旧对象采纳')
+    assert.equal(await readFile(stateFile, 'utf8'), raw, '原文件必须逐字保留')
+
+    const manager = createManagedChannelManager(memoryHost(), loomySpec, {
+      stateFile, catalogFile: join(dir, `catalog-${index}.json`), modelSettingsFile: join(dir, `models-${index}.json`),
+      createAdapter: async ({ providerId }) => ({ providerIds: [providerId], adapter: { id: providerId } }),
+      fetch: async () => Response.json({ code: '000000', data: [] }),
+    })
+    try {
+      assert.equal((await manager.call('managed.snapshot', { provider: 'loomy' })).enabled, false, raw)
+    } finally { manager.dispose() }
+  }
+
+  const missingState = join(dir, 'missing.json')
+  const adopted = []
+  const result = await migrateProviderSwitches({
+    markerFile: join(dir, 'marker-missing.json'),
+    candidates: [{ id: 'loomy', stateFile: missingState, hasAccounts: async () => true, enable: async () => { adopted.push('loomy') } }],
+  })
+  assert.deepEqual(result.adopted, ['loomy'], '缺文件 + 已有账号仍是可迁移的老安装')
+  assert.deepEqual(adopted, ['loomy'])
+})
+
 test('自管状态文件：存在但没有 enabled 键 = 升级前写的 → 视为启用；文件不存在 = 新装 → 关闭', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'managed-switch-'))
   t.after(() => rm(dir, { recursive: true, force: true }))

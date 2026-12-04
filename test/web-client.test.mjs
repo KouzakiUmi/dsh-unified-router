@@ -27,11 +27,13 @@ function reactHarness() {
 }
 function loadClient(react = reactHarness(), extraGlobals = {}, clientSource = source) {
   let module
-  vm.runInNewContext(clientSource, { URL, AbortController, AbortSignal, navigator: {}, ...extraGlobals, window: { __ModuleLoader__: { load(spec) {
+  const context = { URL, AbortController, AbortSignal, navigator: {}, ...extraGlobals, window: { __ModuleLoader__: { load(spec) {
     assert.equal(spec.id, 'dsh-unified-router')
     module = spec.factory(name => { assert.equal(name, 'react'); return react })
-  } } } }, { filename: 'client.js' })
-  return { module, react }
+  } } } }
+  const exposed = clientSource.replace("return { name: 'dsh-unified-router',", "globalThis.__providerById = providerById; return { name: 'dsh-unified-router',")
+  vm.runInNewContext(exposed, context, { filename: 'client.js' })
+  return { module, react, providerById: context.__providerById }
 }
 function hostFixture() {
   const calls = []; const overrides = new Map()
@@ -371,6 +373,58 @@ test('账号紧凑列表：两个账号同时可见，点「管理」展开后�
   react.dispose()
 })
 
+test('行内账号开关只更新启用状态，不清掉未保存备注草稿', () => {
+  const anchor = "  return { name: 'dsh-unified-router',"
+  const client = source.replace(anchor, "  return { __accountForm: AccountForm, name: 'dsh-unified-router',")
+  const { module, react } = loadClient(reactHarness(), {}, client)
+  const Form = module.__accountForm
+  let props = { account: { id: 'a', nickname: '远端备注', enabled: true }, disabled: false, save: async () => true }
+  const render = () => { react.begin(); const tree = Form(props); react.flush(); return tree }
+  const settleRender = () => { render(); return render() }
+  const nicknameInput = tree => treeNodes(tree).find(node => node.type === 'input' && node.props.type === 'text')
+  const enabledInput = tree => treeNodes(tree).find(node => node.type === 'input' && node.props.type === 'checkbox')
+  try {
+    nicknameInput(settleRender()).props.onChange({ target: { value: '未保存草稿' } })
+    props = { ...props, account: { ...props.account, enabled: false } }
+    let tree = settleRender()
+    assert.equal(nicknameInput(tree).props.value, '未保存草稿')
+    assert.equal(enabledInput(tree).props.checked, false)
+
+    props = { ...props, account: { ...props.account, nickname: '新的远端备注' } }
+    tree = settleRender()
+    assert.equal(nicknameInput(tree).props.value, '新的远端备注', '远端昵称真正变化时才重置草稿')
+
+    const emoji41 = '😀'.repeat(41)
+    nicknameInput(tree).props.onChange({ target: { value: emoji41 } })
+    tree = settleRender()
+    assert.equal(nicknameInput(tree).props.maxLength, undefined, '不能使用按 UTF-16 计数的原生 maxLength')
+    assert.equal(nicknameInput(tree).props.value, emoji41, '41 个 emoji 是 41 个码点，不能被截成 40')
+    nicknameInput(tree).props.onChange({ target: { value: '😀'.repeat(81) } })
+    tree = settleRender()
+    assert.equal(nicknameInput(tree).props.value, '😀'.repeat(80), '超过 80 个码点时才截断')
+  } finally { react.dispose() }
+})
+
+test('账号备注保存→快照回读→再次打开表单保持 41 个 emoji', async () => {
+  const { module, providerById } = loadClient(); const host = hostFixture()
+  host.overrides.set('workbuddy.snapshot', async () => workbuddySnapshot([accountRow('workbuddy-aaaaaaaa', '甲')]))
+  host.overrides.set('workbuddy.models', async () => ({ ok: true, value: { models: [] } }))
+  host.overrides.set('workbuddy.updateAccount', async payload => ({ ok: true, value: { name: payload.patch.nickname, enabled: payload.patch.enabled } }))
+  const store = module.createRouterStore(host.call, 'workbuddy')
+  try {
+    await store.load('workbuddy')
+    const emoji41 = '😀'.repeat(41)
+    assert.equal(await store.workbuddyUpdateAccount('workbuddy-aaaaaaaa', emoji41, true), true)
+    host.overrides.set('workbuddy.snapshot', async () => workbuddySnapshot([
+      accountRow('workbuddy-aaaaaaaa', '甲', { name: emoji41 }),
+    ]))
+    assert.equal(await store.load('workbuddy', false, true), true)
+    const view = providerById('workbuddy').accounts(store.getSnapshot())
+    assert.equal(view.rows[0].form.account.nickname, emoji41)
+    assert.equal(Array.from(view.rows[0].form.account.nickname).length, 41)
+  } finally { store.dispose() }
+})
+
 test('状态灯使用真实配色档；状态未知时渠道开关禁用且文案与动作不相反', async () => {
   const { module, react } = loadClient(); const host = hostFixture(); let Settings
   const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
@@ -510,6 +564,43 @@ test('登录成功但账号列表读取失败时提示未刷新', async () => {
     assert.match(store.getSnapshot().notice, /列表读取失败/)
     // 重读失败保留已展示的旧列表：清空配一句「登录成功」会让人误以为账号丢了。
     assert.ok(store.getSnapshot().accounts.length > 0, '重读失败不清空列表')
+  } finally { store.dispose() }
+})
+
+test('账号池登录成功后的重读强制实时，首屏仍优先快照', async () => {
+  const { module } = loadClient()
+  const calls = []
+  let loggedIn = false
+  const oldAccount = { id: 'raccoon-a', provider: 'raccoon', nickname: '旧账号', enabled: true }
+  const newAccount = { id: 'raccoon-new', provider: 'raccoon', nickname: '新登录账号', enabled: true }
+  const rpc = async (method, payload) => {
+    calls.push({ method, payload })
+    if (method === 'account.list') {
+      if (payload.snapshot) return { ok: true, value: { accounts: [oldAccount], snapshot: { at: 100, stale: false } } }
+      return { ok: true, value: { accounts: loggedIn ? [oldAccount, newAccount] : [oldAccount] } }
+    }
+    if (method === 'provider.status') {
+      const value = { statuses: { raccoon: { closed: false, accounts: { enabled: 1, total: 1 }, models: { total: 0 } } } }
+      return { ok: true, value: payload.snapshot ? { ...value, snapshot: { at: 100, stale: false } } : value }
+    }
+    if (method === 'model.list' || method === 'model.params') {
+      const value = method === 'model.list' ? { models: [], source: 'remote' } : { params: {} }
+      return { ok: true, value: payload.snapshot ? { ...value, snapshot: { at: 100, stale: false } } : value }
+    }
+    if (method === 'account.create') return { ok: true, value: { accountId: 'raccoon-pending', loginUrl: 'http://127.0.0.1:3311/login?state=fixture' } }
+    if (method === 'login.poll') { loggedIn = true; return { ok: true, value: { done: true, success: true } } }
+    return { ok: true, value: {} }
+  }
+  const store = module.createRouterStore(rpc, 'raccoon')
+  try {
+    assert.equal(await store.load('raccoon'), true)
+    assert.deepEqual(store.getSnapshot().accounts.map(account => account.id), ['raccoon-a'])
+    assert.equal(calls.find(call => call.method === 'account.list').payload.snapshot, true, '首屏仍读宿主持久化快照')
+    assert.equal(await store.startLogin(), true)
+    assert.equal(await store.pollLogin(), true)
+    assert.deepEqual(store.getSnapshot().accounts.map(account => account.id), ['raccoon-a', 'raccoon-new'])
+    const accountReads = calls.filter(call => call.method === 'account.list')
+    assert.equal(accountReads.at(-1).payload.snapshot, undefined, '登录后重读必须绕过旧快照')
   } finally { store.dispose() }
 })
 
@@ -922,6 +1013,56 @@ test('WorkBuddy 单账号软失败保留上次窗口并标 stale，别的账号�
     assert.equal(first.plan, 'Pro', '软失败保留上次套餐')
     assert.equal(second.error, '')
     assert.equal(second.windows.length, 1)
+  } finally { store.dispose() }
+})
+
+test('WorkBuddy 停用账号仍显示，但不计可用额度与连接数', async () => {
+  const { module, providerById } = loadClient(); const host = hostFixture()
+  host.overrides.set('workbuddy.snapshot', async () => workbuddySnapshot([
+    accountRow('workbuddy-aaaaaaaa', '甲', { enabled: false }),
+    accountRow('workbuddy-bbbbbbbb', '乙', { uid: 'u-2' }),
+  ]))
+  host.overrides.set('workbuddy.models', async () => ({ ok: true, value: { models: [] } }))
+  const store = module.createRouterStore(host.call, 'workbuddy')
+  try {
+    assert.equal(await store.load('workbuddy'), true)
+    const state = store.getSnapshot()
+    const provider = providerById('workbuddy')
+    const view = provider.accounts(state)
+    assert.equal(view.rows.length, 2, '停用账号仍保留在列表中')
+    const enabledOnly = { ...state, workbuddy: { ...state.workbuddy, accounts: state.workbuddy.accounts.filter(account => account.enabled !== false) } }
+    assert.equal(view.poolSummary, provider.accounts(enabledOnly).poolSummary, '汇总只含启用账号')
+    assert.equal(provider.statusFrom(state).accounts, 1)
+  } finally { store.dispose() }
+})
+
+test('WorkBuddy 模型快照保留用量 stale/error，并只收编白名单负载', async () => {
+  const { module } = loadClient(); const host = hostFixture()
+  let revision = 0
+  host.overrides.set('settings.snapshot', async () => {
+    revision++
+    if (revision === 1) return { ok: true, value: { cursor: 'wb-1', entries: {
+      'workbuddy/workbuddy.snapshot': { at: 100, stale: true },
+      'workbuddy/workbuddy.models': { at: 100, value: { models: [{ id: 'm1', name: '模型一' }] } },
+    } } }
+    return { ok: true, value: { cursor: 'wb-2', entries: {
+      'workbuddy/workbuddy.models': { at: 200, value: { models: [
+        { id: 'm1', name: '模型一', busyLevel: 'busy' },
+        { id: 'm2', name: '模型二', busyLevel: 'not-a-level' },
+      ] } },
+    } } }
+  })
+  const store = module.createRouterStore(host.call, 'workbuddy')
+  try {
+    assert.equal(await store.readHostSnapshots(), true)
+    assert.equal(store.getSnapshot().workbuddyStale, true)
+    assert.equal(store.getSnapshot().workbuddyError, true)
+    assert.equal(await store.readHostSnapshots(), true, '只有模型快照时背景读取仍应成功')
+    const state = store.getSnapshot()
+    assert.equal(state.workbuddyStale, true, '模型更新不能清掉用量陈旧状态')
+    assert.equal(state.workbuddyError, true, '模型更新不能清掉用量读取失败')
+    assert.equal(state.workbuddy.models[0].busyLevel, 'busy')
+    assert.equal(Object.hasOwn(state.workbuddy.models[1], 'busyLevel'), false, '未知负载值不进视图')
   } finally { store.dispose() }
 })
 
@@ -1505,7 +1646,7 @@ test('卡片级状态存 localStorage：重启后渠道 tab 首屏就有上次�
   host.overrides.set('workbuddy.snapshot', async () => ({ ok: true, value: {
     accounts: [{ id: 'wb-1', name: '账号甲', signedIn: true, plan: 'pro', windows: [], updatedAt: 1 }], models: [], loginUrl: '',
   } }))
-  host.overrides.set('workbuddy.models', async () => ({ ok: true, value: { models: [{ id: 'hy4std', name: 'Hy4', free: true }] } }))
+  host.overrides.set('workbuddy.models', async () => ({ ok: true, value: { models: [{ id: 'hy4std', name: 'Hy4', free: true, busyLevel: 'busy' }] } }))
   const first = module.createRouterStore(host.call)
   await first.load('trae')
   await first.prefetchCards?.()
@@ -1516,6 +1657,7 @@ test('卡片级状态存 localStorage：重启后渠道 tab 首屏就有上次�
   const saved = JSON.parse(raw)
   assert.equal(saved.plan.hasApiKey, true)
   assert.equal(saved.workbuddy.accounts[0].name, '账号甲')
+  assert.equal(Object.hasOwn(saved.workbuddy.models[0], 'busyLevel'), false, '模型负载只存内存，不随卡片快照落盘')
   first.dispose()
 
   // 「重启 DSH」：新 store 只靠持久化快照就该有卡片级状态，一次 RPC 都不用发。
@@ -2009,6 +2151,42 @@ test('MiniMax Code 的登录指引仅来自本次明确点击的 localOnly 轮�
   } finally { store.dispose() }
 })
 
+test('非临时 URL 自管登录按当前渠道流程暴露取消并终止 controller', async () => {
+  const anchor = "  return { name: 'dsh-unified-router',"
+  const client = source.replace(anchor, "  return { __providerById: providerById, name: 'dsh-unified-router',")
+  const timers = new Map()
+  const { module } = loadClient(reactHarness(), {
+    setTimeout: (fn, ms) => { timers.set(ms, fn); return ms }, clearTimeout: ms => timers.delete(ms),
+  }, client)
+  const url = 'https://example.com/codearts-login'
+  let active = false, loginSignal
+  const rpc = async (method, payload, signal) => {
+    if (method === 'managed.snapshot') return { ok: true, value: {
+      provider: 'codearts', enabled: true, registered: true, authMethods: ['browser'], accounts: [], loginUrl: active ? url : '',
+    } }
+    if (method === 'managed.models') return { ok: true, value: { provider: 'codearts', models: [], source: 'fallback' } }
+    if (method === 'managed.login') {
+      active = true
+      loginSignal = signal
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    }
+    return { ok: true, value: {} }
+  }
+  const store = module.createRouterStore(rpc, 'codearts')
+  try {
+    await store.load('codearts')
+    const login = store.codeartsLogin()
+    await timers.get(250)()
+    const view = module.__providerById('codearts').accounts(store.getSnapshot())
+    assert.equal(view.login.url, url)
+    assert.deepEqual(Array.from(view.login.cancel), ['codeartsCancelLogin'])
+    store.codeartsCancelLogin()
+    assert.equal(await login, false)
+    assert.equal(loginSignal.aborted, true)
+    assert.equal(store.getSnapshot().managed.codearts.loginUrl, '')
+  } finally { store.dispose() }
+})
+
 test('真实默认设置拒绝已启用的归档缓存与快照，不选卡、不装动作、不探测', async t => {
   const archived = ['astudio']
   const managed = Object.fromEntries(archived.map(id => [id, {
@@ -2069,8 +2247,7 @@ test('真实默认设置拒绝已启用的归档缓存与快照，不选卡、�
 function loadRouteFixture(react, globals) {
   const anchor = "  return { name: 'dsh-unified-router'"
   assert.ok(source.includes(anchor))
-  // 路由检测的通用视图仍保留，但当前没有渠道声明该能力；测试用一份显式能力位
-  // 挂在 qwenwork 上，不再借用某个真实渠道的 caps。
+  // 路由检测的通用视图用一份显式能力位挂在 qwenwork 上，避免依赖真实渠道的 caps。
   const client = source.replace(anchor, `  Object.assign(qwenwork, managedChannel({
     id: qwenwork.id, title: '测试路由视图',
     extraCaps: {
@@ -2101,7 +2278,7 @@ function routeHost() {
       ] } }
     if (method === 'managed.models') return { ok: true, value: { provider: payload.provider, models: [], source: 'remote' } }
     if (method === 'provider.status') return { ok: true, value: { statuses: {} } }
-    if (method === 'settings.snapshot') return { ok: true, value: { cursor: 1, entries: {} } }
+    if (method === 'settings.snapshot') return { ok: true, value: { cursor: '1', entries: {} } }
     return { ok: true, value: {} }
   }
   return { call, calls, overrides }
@@ -2157,6 +2334,7 @@ test('离线路由视图一键检测全部：串行推进、进度落进 state�
     assert.equal(state.routeChecks.qwenwork.total, 2)
     assert.equal(state.routeChecks.qwenwork.done, 2)
     assert.equal(state.routeChecks.qwenwork.failed, 0)
+    assert.match(state.notice, /2 个账号已检测，2 个正常/)
     assert.ok(state.managed.qwenwork.accounts.every(account => account.routeObservation.status === 'ready'))
   } finally { store.dispose() }
 })
@@ -2190,14 +2368,24 @@ test('离线路由视图检测中界面不整页禁用：独立 pending 域 + �
   const store = module.createRouterStore(host.call)
   try {
     await store.load('qwenwork')
+    assert.equal(await store.readHostSnapshots(), true, '先建立快照协议，显式刷新才走增量回读')
     const running = store.qwenworkRouteCheckAll()
     await tick()
     const during = store.getSnapshot()
     assert.equal(during.routeChecks.qwenwork.running, true)
     assert.equal(during.routeChecks.qwenwork.current, 'a')
     assert.deepEqual(Array.from(during.routeChecks.qwenwork.queued), ['b'])
+    assert.equal(during.busy, false, '路由检测不能计入全局 busy')
     assert.equal(during.pending.route, undefined, '整页 loading 不能被拉起')
     assert.equal(during.pending['route:qwenwork'], true, '只锁检测自己的作用域')
+    const accounts = store.getSnapshot().managed.qwenwork.accounts
+    host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: 'route-background', entries: {
+      'qwenwork/managed.snapshot': { at: Date.now() + 1000, value: { provider: 'qwenwork', enabled: true, registered: true,
+        accounts: accounts.map((account, index) => index === 0 ? { ...account, name: '后台更新账号' } : account) } },
+    } } }))
+    host.overrides.set('settings.refresh', async () => ({ ok: true, value: { updated: 1, failed: 0 } }))
+    assert.equal(await store.refreshChannel(), true, '显式刷新不能把非阻塞路由 pending 误判为写冲突')
+    assert.equal(store.getSnapshot().managed.qwenwork.accounts[0].name, '后台更新账号')
     // 走 provider 暴露的动作（界面上的「停止检测」按钮就是它），而不是内部函数。
     assert.equal(typeof store.qwenworkRouteCheckCancel, 'function')
     store.qwenworkRouteCheckCancel()
@@ -2236,6 +2424,28 @@ test('离线路由视图手动刷额度绕开旧快照，分别回填成功账�
     assert.equal(state.managed.qwenwork.accounts[0].balance, 0, '有效零余额也要立即更新')
     assert.equal(state.managed.qwenwork.accounts[1].balance, 20)
     assert.equal(state.managed.qwenwork.accounts[1].error, 'upstream_error')
+  } finally { store.dispose() }
+})
+
+test('额度采集延迟回包不覆盖期间成功的账号状态写入', async () => {
+  const { module, providerById } = loadRouteFixture(); const host = routeHost()
+  const gate = deferred()
+  const store = module.createRouterStore(host.call)
+  try {
+    await store.load('qwenwork')
+    assert.equal(providerById('qwenwork').caps.routeCheck, true)
+    const old = store.getSnapshot().managed.qwenwork.accounts
+    host.overrides.set('managed.snapshot', async () => gate.promise)
+    const refreshing = store.refreshQuota('qwenwork')
+    await tick()
+    assert.equal(await store.qwenworkUpdateAccount('a', '期间保存的备注', false), true)
+    gate.resolve({ ok: true, value: { provider: 'qwenwork', accounts: old.map(account => ({ ...account, balance: 0 })) } })
+    assert.equal(await refreshing, false, '出发后账号状态已变化时不能提交旧整卡回包')
+    const account = store.getSnapshot().managed.qwenwork.accounts.find(row => row.id === 'a')
+    assert.equal(account.name, '期间保存的备注')
+    assert.equal(account.enabled, false)
+    assert.equal(account.balance, 10, '旧额度回包也不能覆盖期间保留的读数')
+    assert.equal(store.getSnapshot().quotaRefresh.qwenwork.error, true)
   } finally { store.dispose() }
 })
 

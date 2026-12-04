@@ -712,6 +712,21 @@ test('WorkBuddy 投影逐账号白名单：错误码、窗口与登录地址过�
   assert.deepEqual(publicResult('workbuddy.logout', { signedIn: false, access: 'NEVER_DISPLAY' }), { signedIn: false })
 })
 
+test('账号备注公开投影按码点限长，41 个 emoji 不在 RPC 出口截断', () => {
+  const name = '😀'.repeat(41)
+  const projected = [
+    publicResult('managed.updateAccount', { id: 'demo-aaaaaaaa', name }),
+    publicResult('managed.login', { name }),
+    publicResult('managed.snapshot', { accounts: [{ id: 'demo-aaaaaaaa', name }] }).accounts[0],
+    publicResult('workbuddy.updateAccount', { name }),
+    publicResult('workbuddy.snapshot', { accounts: [{ id: 'workbuddy-aaaaaaaa', name }] }).accounts[0],
+  ]
+  for (const row of projected) {
+    assert.equal(row.name, name)
+    assert.equal([...row.name].length, 41)
+  }
+})
+
 test('WorkBuddy 写操作拒绝跨 Origin 请求，管理器与后端都不会被触达', async () => {
   const f = fixture()
   try {
@@ -937,6 +952,19 @@ test('独立模式使用四个签到渠道（含 Raccoon），共用模式由原
       codearts: { claimMethod: 'managed.checkin', claimShape: 'single', writeMethod: 'managed.checkin' },
     },
   )
+})
+
+test('独立模式签到名单过滤停用账号，只读状态查询不受影响', async () => {
+  const rpc = async (method, payload) => {
+    assert.equal(method, 'account.list')
+    return { accounts: [
+      { id: 'enabled', provider: payload.provider, nickname: '启用', enabled: true },
+      { id: 'disabled', provider: payload.provider, nickname: '停用', enabled: false },
+    ] }
+  }
+  const adapters = settingsCheckinAdapters({ standalone: true, rpc, workbuddy: {}, managed: new Map() })
+  assert.deepEqual(await adapters.get('trae').list(), [{ id: 'enabled', name: '启用' }])
+  assert.deepEqual(await adapters.get('raccoon').list(), [{ id: 'enabled', name: '启用' }])
 })
 
 test('只读预检暂不可领时隔一段时间重查，提交成功后停止', async t => {

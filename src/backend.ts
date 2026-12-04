@@ -139,6 +139,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
     if (accountId === undefined) return pool.getAvailableAccount(provider, '')
     const entry = pool.listAccountsByProvider(provider).find(account => account.id === accountId)
     if (entry === undefined) throw new LlmError(`${provider}: 当前请求的账号已移除`, 'MISSING_CREDENTIAL')
+    if (entry.enabled === false) throw new LlmError(`${provider}: 当前请求的账号已停用`, 'MISSING_CREDENTIAL')
     return { entry }
   }
 
@@ -235,14 +236,26 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   })
   ctx.provide('unifiedRouterPool', pool)
   const maintenance = new Set<(typeof providers)[number]>()
+  const maintenanceTasks = new Set<Promise<void>>()
+  let disposed = false
   const timer = setInterval(() => {
+    if (disposed) return
     for (const provider of providers) {
       if (maintenance.has(provider)) continue
       maintenance.add(provider)
-      void provider.maintain().catch(() => {}).finally(() => maintenance.delete(provider))
+      const task = provider.maintain().catch(() => {}).finally(() => maintenance.delete(provider))
+      maintenanceTasks.add(task)
+      void task.finally(() => maintenanceTasks.delete(task))
     }
   }, 60_000)
   timer.unref?.()
-  ctx.effect(() => () => clearInterval(timer))
+  ctx.effect(() => async () => {
+    // 先封住旧池写方，再等待已排队写入与在途维护收尾；旧 fiber 的迟到
+    // maintain 不能再覆盖新实例的状态文档。
+    disposed = true
+    clearInterval(timer)
+    await pool.close()
+    await Promise.allSettled([...maintenanceTasks])
+  }, 'channel-pack-maintenance')
   return pool
 }

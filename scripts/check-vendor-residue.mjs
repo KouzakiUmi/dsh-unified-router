@@ -11,6 +11,9 @@ import { stripComments } from './strip-comments.mjs'
 
 const SRC_DIRS = ['vendor/channel-pack/src', 'lib', 'src']
 const FILE_MATCH = /\.(ts|js)$/
+const baseIndex = process.argv.indexOf('--base')
+const baseRef = baseIndex >= 0 ? process.argv[baseIndex + 1] : process.env.UNIFIED_ROUTER_RESIDUE_BASE || 'HEAD'
+if (!baseRef || baseRef.startsWith('-')) throw new Error('请提供有效的 --base <git-ref>')
 // 故意保留的名字：
 // - `loomy`：退役渠道名单与清理脚本的字符串（不是代码引用）；
 // - `routeStatus` / `routeObservation` / `checkRoute` / `blockedRoute`：**能力位名与
@@ -68,7 +71,7 @@ const allCurrentNames = new Set()
 for (const text of currentStripped.values()) for (const name of moduleLevelNames(text)) allCurrentNames.add(name)
 
 const headText = file => {
-  try { return execFileSync('git', ['show', `HEAD:${file}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null }
+  try { return execFileSync('git', ['show', `${baseRef}:${file}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null }
 }
 
 // 1) 仍存在但改动过的文件：模块级声明做差
@@ -84,7 +87,7 @@ for (const file of files) {
   }
 }
 // 2) 整份删除的文件：它的模块级声明全算
-for (const line of execFileSync('git', ['diff', '--name-only', '--diff-filter=D', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n')) {
+for (const line of execFileSync('git', ['diff', '--name-only', '--diff-filter=D', baseRef], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n')) {
   const file = line.trim().replace(/\\/g, '/')
   if (!FILE_MATCH.test(file)) continue
   const head = headText(file)
@@ -105,7 +108,7 @@ for (const [name, from] of removed) {
   if (hits.length > 0) report.push({ name, from: [...from], hits })
 }
 
-console.log(`扫描 ${files.length} 个文件；模块级被删声明 ${removed.size} 个；当前仍有定义 ${allCurrentNames.size} 个`)
+console.log(`扫描 ${files.length} 个文件；基线 ${baseRef}；模块级被删声明 ${removed.size} 个；当前仍有定义 ${allCurrentNames.size} 个`)
 if (report.length === 0) console.log('✅ 没有「已删除、当前无定义、却仍被引用」的标识符')
 else {
   console.log(`⚠ 发现 ${report.length} 个：`)

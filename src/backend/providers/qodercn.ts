@@ -2,6 +2,7 @@ import { QoderAuth } from '../../../vendor/channel-pack/src/qoder-auth.js'
 import { QODER_CN } from '../../../vendor/channel-pack/src/qoder-product.js'
 import { registerQoderLlm } from '../../../vendor/channel-pack/src/qoder-adapter.js'
 import { type QoderCredential } from '../../../vendor/channel-pack/src/qoder.js'
+import { accountCredentialContextOf } from '../../../vendor/channel-pack/src/account-pool.js'
 import type { ProviderContext } from './context.js'
 import { pooledCredentials } from './pool-credentials.js'
 
@@ -22,10 +23,7 @@ export function mountQoderCN(context: ProviderContext, cliCatalogFile?: string) 
     // ⚠️ 取「**本次实际使用**的账号」而非池里默认那一个：池的默认账号可能与之
     // 不同（例如本账号被限流、池已切到别的账号），标错就会让标记落在无辜账号上。
     currentAccountId: () => currentAccountId,
-    queueAccountIdForCredential: async credential => {
-      const id = await pool.findAccountIdByCredential(QODER_CN.id, credential.access_token)
-      return id.length > 0 ? id : undefined
-    },
+    queueAccountIdForCredential: async credential => accountCredentialContextOf(credential)?.accountId,
     onQueueAccountSwitch: () => {
       ctx.logger?.info?.(`[channel-pack] ${QODER_CN.displayName} 排队时已尝试切换账号`)
     },

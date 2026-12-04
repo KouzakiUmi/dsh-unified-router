@@ -1,11 +1,22 @@
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { reportLedgerAccount } from '../../../vendor/channel-pack/src/token-ledger.js'
-import type { AccountPool } from '../../../vendor/channel-pack/src/account-pool.js'
+import {
+  accountCredentialContextOf,
+  withAccountCredentialContext,
+  withDefaultCredentialContext,
+  type AccountCredentialLease,
+  type AccountPool,
+} from '../../../vendor/channel-pack/src/account-pool.js'
 import type { ProviderContext } from './context.js'
 
 interface PoolAuth {
   refresh(): Promise<unknown>
-  refreshAccountCredential(ref: string, pool: AccountPool, id: string): Promise<unknown>
+  refreshAccountCredential(
+    ref: string,
+    pool: AccountPool,
+    id: string,
+    expectedGeneration?: number,
+  ): Promise<unknown>
 }
 
 export function pooledCredentials<T>(
@@ -15,6 +26,15 @@ export function pooledCredentials<T>(
   onAccount?: (id?: string) => void,
 ) {
   const ref = credentialRef(product.defaultCredentialRef)
+  const bind = <V>(credential: V, lease: AccountCredentialLease): V =>
+    typeof credential === 'object' && credential !== null
+      ? withAccountCredentialContext(credential, lease)
+      : credential
+  const leaseFor = (accountId: string, credentialRef: string): AccountCredentialLease => {
+    const lease = pool.credentialLeaseForAccount(accountId, credentialRef)
+    if (lease === undefined) throw new Error(`${product.id}: 当前请求的账号已移除或凭据引用已变化`)
+    return lease
+  }
   return {
     credentialRef: ref,
     async resolveCredential(modelId?: string): Promise<T | undefined> {
@@ -22,17 +42,57 @@ export function pooledCredentials<T>(
       onAccount?.(available?.entry.id)
       if (available) {
         reportLedgerAccount(product.id, available.entry.id)
-        return available.credential as T
+        const lease = accountCredentialContextOf(available.credential)
+        if (lease === undefined || !pool.isAccountCredentialLeaseCurrent(lease)) {
+          throw new Error(`${product.id}: 选中账号的凭据租约已失效`)
+        }
+        return bind(available.credential as T, lease)
       }
       throwIfAllAccountsRateLimited(product, modelId)
       const resolved = await ctx.credentials.resolve(ref)
       if (!resolved) return undefined
-      try { return JSON.parse(resolved.value) as T } catch { return undefined }
+      try {
+        const credential = JSON.parse(resolved.value) as T
+        return typeof credential === 'object' && credential !== null
+          ? withDefaultCredentialContext(credential)
+          : credential
+      } catch { return undefined }
     },
     async refresh(accountId?: string) {
       const available = await accountForRefresh(product.id, accountId)
-      if (available) await auth.refreshAccountCredential(available.entry.credentialRef, pool, available.entry.id)
-      else await auth.refresh()
+      if (available) {
+        const lease = leaseFor(available.entry.id, available.entry.credentialRef)
+        await auth.refreshAccountCredential(
+          available.entry.credentialRef, pool, available.entry.id, lease.generation,
+        )
+        onAccount?.(available.entry.id)
+        reportLedgerAccount(product.id, available.entry.id)
+        return
+      }
+      await auth.refresh()
+    },
+    /** 显式绑定本次请求的账号/ref/代次，绝不在续期后重新选号。 */
+    async refreshAccount(
+      accountId: string,
+      credentialRefName: string,
+      expectedGeneration?: number,
+      reason?: 'auth',
+    ) {
+      const entry = pool.findAccount(accountId)
+      if (entry === undefined || entry.provider !== product.id || entry.credentialRef !== credentialRefName) {
+        throw new Error(`${product.id}: 当前请求的账号已移除或凭据引用已变化`)
+      }
+      if (entry.enabled === false) throw new Error(`${product.id}: 当前请求的账号已停用`)
+      const lease = leaseFor(accountId, credentialRefName)
+      if (expectedGeneration !== undefined && lease.generation !== expectedGeneration) {
+        throw new Error(`${product.id}: 当前请求的账号已删除后重新添加，拒绝旧续期写回`)
+      }
+      const refreshed = await auth.refreshAccountCredential(
+        credentialRefName, pool, accountId, lease.generation,
+      )
+      onAccount?.(accountId)
+      reportLedgerAccount(product.id, accountId)
+      return bind(refreshed, lease)
     },
   }
 }

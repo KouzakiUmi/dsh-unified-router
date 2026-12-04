@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { minimaxCodeSpec as spec } from '../lib/managed-providers/minimax-code.js'
 import {
-  __testing as auth, freshMiniMaxCredential, miniMaxUid, sanitizeMiniMaxCredential, signedRequest,
+  __testing as auth, freshMiniMaxCredential, miniMaxBusinessRequest, miniMaxUid, sanitizeMiniMaxCredential, signedRequest,
 } from '../lib/managed-providers/minimax-code-auth.js'
 import { __testing as transportTesting, createMiniMaxTransport, turnHeaders } from '../lib/managed-providers/minimax-code-transport.js'
 import { minimaxCodeCheckin, minimaxCodeCheckinStatus } from '../lib/managed-providers/minimax-code-checkin.js'
@@ -23,6 +23,12 @@ function handle(fetchImpl, initial = credential()) {
     entry: { id: 'minimax-code-12345678', enabled: true }, fetch: fetchImpl, signal: new AbortController().signal,
     isAccountCurrent: async () => true, getCredential: async () => stored,
     saveCredential: async next => { stored = next; saved.push(next); return true },
+    saveCredentialPatch: async (patch, expected) => {
+      if (expected && (stored.accessToken !== expected.accessToken || stored.refreshToken !== expected.refreshToken || stored.loginEpoch !== expected.loginEpoch)) return null
+      stored = { ...stored, ...patch }
+      saved.push(stored)
+      return stored
+    },
     saved, get stored() { return stored },
   }
 }
@@ -85,6 +91,64 @@ test('凭据白名单：只收 v2 国内 OAuth 记录；临近过期按 refresh_
   assert.equal(h.saved.length, 1)
   const expired = handle(async () => Response.json({ error: 'invalid_grant' }, { status: 400 }), credential({ expiresAtMs: 0 }))
   await assert.rejects(freshMiniMaxCredential(expired), { code: 'MINIMAX_AUTH' })
+})
+
+test('MiniMax 轮换保存失败时不返回未持久化的新令牌', async () => {
+  const rotated = jwt({ scope: 'agent.default', n: 2 })
+  const h = handle(async () => Response.json({ access_token: rotated, token_type: 'Bearer', expires_in: 3600 }),
+    credential({ expiresAtMs: 0 }))
+  h.saveCredentialPatch = async () => null
+  await assert.rejects(freshMiniMaxCredential(h), /凭据保存失败/)
+  assert.equal(h.stored.accessToken, access, '保存失败不能假装轮换已提交')
+})
+
+test('MiniMax 身份补全晚于轮换只合并字段，不回滚旧令牌', async () => {
+  const identityEntered = Promise.withResolvers(), releaseIdentity = Promise.withResolvers()
+  const rotated = jwt({ scope: 'agent.default', n: 2 }), sent = []
+  const h = handle(async (url, init) => {
+    const u = new URL(url)
+    if (u.pathname === '/v1/api/user/info') {
+      identityEntered.resolve(); await releaseIdentity.promise
+      return Response.json({ data: { userInfo: { realUserID: '77' } } })
+    }
+    if (String(url) === auth.TOKEN_ENDPOINT) return Response.json({ access_token: rotated, token_type: 'Bearer', expires_in: 3600 })
+    sent.push(new Headers(init.headers).get('authorization'))
+    return Response.json({ data: { ok: true } })
+  }, credential({ expiresAtMs: Date.now() + 3_600_000 }))
+  try {
+    const pending = miniMaxBusinessRequest(h, { path: '/fixture/business' })
+    await identityEntered.promise
+    await freshMiniMaxCredential(h, { force: true })
+    assert.equal(h.stored.accessToken, rotated)
+    releaseIdentity.resolve()
+    assert.deepEqual(await pending, { ok: true })
+    assert.equal(h.stored.accessToken, rotated, '迟到的身份补全不得覆盖已轮换令牌')
+    assert.equal(h.stored.realUserID, '77')
+    assert.deepEqual(sent, [`Bearer ${rotated}`])
+  } finally { releaseIdentity.resolve() }
+})
+
+test('MiniMax 401 续轮换保留已补全身份，身份保存失败也不阻断本次只读业务', async () => {
+  const rotated = jwt({ scope: 'agent.default', n: 2 })
+  let businessCalls = 0
+  const h = handle(async url => {
+    const u = new URL(url)
+    if (u.pathname === '/v1/api/user/info') return Response.json({ data: { userInfo: { realUserID: '77' } } })
+    if (String(url) === auth.TOKEN_ENDPOINT) return Response.json({ access_token: rotated, token_type: 'Bearer', expires_in: 3600 })
+    businessCalls += 1
+    return businessCalls === 1 ? new Response('{}', { status: 401 }) : Response.json({ data: { ok: true } })
+  }, credential({ expiresAtMs: Date.now() + 3_600_000 }))
+  assert.deepEqual(await miniMaxBusinessRequest(h, { path: '/fixture/business' }), { ok: true })
+  assert.equal(h.stored.accessToken, rotated)
+  assert.equal(h.stored.realUserID, '77', '轮换不能丢掉先补全的身份')
+
+  const unsaved = handle(async url => new URL(url).pathname === '/v1/api/user/info'
+    ? Response.json({ data: { userInfo: { realUserID: '88' } } })
+    : Response.json({ data: { ok: true } }), credential({ expiresAtMs: Date.now() + 3_600_000 }))
+  unsaved.saveCredentialPatch = async () => null
+  assert.deepEqual(await miniMaxBusinessRequest(unsaved, { path: '/fixture/business' }), { ok: true })
+  assert.equal(unsaved.stored.accessToken, access)
+  assert.equal(unsaved.stored.realUserID, undefined, '身份保存失败不能写回旧整份凭据')
 })
 
 test('业务签名与官方 sYe 一致', () => {

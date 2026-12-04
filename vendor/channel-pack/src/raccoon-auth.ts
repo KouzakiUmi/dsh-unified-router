@@ -412,9 +412,15 @@ export class RaccoonAuth extends Service {
    */
   async persistLogin(
     credential: RaccoonCredential,
-    flowOptions: { refName?: string } = {},
+    flowOptions: { refName?: string; accountId?: string; pool?: AccountPool } = {},
   ): Promise<RaccoonLoginResult> {
     const refName = flowOptions.refName ?? this.credentialRefName
+    const lease = flowOptions.accountId !== undefined && flowOptions.pool !== undefined
+      ? flowOptions.pool.credentialLeaseForAccount(flowOptions.accountId, refName)
+      : undefined
+    if (flowOptions.accountId !== undefined && flowOptions.pool !== undefined && lease === undefined) {
+      throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
+    }
 
     // 尽力补全用户信息（id / 昵称 / 身份 / 手机号）：失败不影响登录。
     let enriched: RaccoonCredential = credential
@@ -437,7 +443,12 @@ export class RaccoonAuth extends Service {
     }
 
     const ref = credentialRef(refName)
-    await this.ctx.credentials.set(ref, JSON.stringify(enriched))
+    if (lease !== undefined && flowOptions.pool !== undefined) {
+      const written = await flowOptions.pool.writeAccountCredential(lease, JSON.stringify(enriched))
+      if (!written) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
+    } else {
+      await this.ctx.credentials.set(ref, JSON.stringify(enriched))
+    }
     this.lastRefreshError = undefined
 
     // 尽力领取**一次性**登录奖励（3000 分）。幂等：已领过返回 granted:false。
@@ -528,8 +539,17 @@ export class RaccoonAuth extends Service {
     refName: string,
     pool?: AccountPool,
     accountId?: string,
-  ): Promise<void> {
+    expectedGeneration?: number,
+  ): Promise<RaccoonCredential> {
     const ref = credentialRef(refName)
+    const canGuard = pool !== undefined && accountId !== undefined
+      && typeof pool.credentialLeaseForAccount === 'function'
+      && typeof pool.writeAccountCredential === 'function'
+    const lease = canGuard ? pool!.credentialLeaseForAccount(accountId!, refName) : undefined
+    if (canGuard && (lease === undefined
+      || (expectedGeneration !== undefined && lease.generation !== expectedGeneration))) {
+      throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
+    }
     const resolved = await this.ctx.credentials.resolve(ref)
     if (!resolved) throw new Error('凭据未配置')
     const credential = parseRaccoonCredential(resolved.value)
@@ -539,16 +559,33 @@ export class RaccoonAuth extends Service {
     }
     try {
       const next = await refreshRaccoonCredential(this.product, credential, this.fetchImpl)
-      await this.ctx.credentials.set(ref, JSON.stringify(next))
-      await syncAccountExpiry({
-        pool,
-        provider: this.product.id,
-        credential: next,
-        accessors: RACCOON_EXPIRY_ACCESSORS,
-        accountId,
-        tag: '[raccoon]',
-        warn: (message) => this.ctx.logger?.warn?.(message),
-      })
+      if (lease !== undefined && pool !== undefined) {
+        const written = await pool.writeAccountCredential(lease, JSON.stringify(next))
+        if (!written) throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
+      } else {
+        await this.ctx.credentials.set(ref, JSON.stringify(next))
+      }
+      if (lease !== undefined && pool !== undefined) {
+        const expiresAt = RACCOON_EXPIRY_ACCESSORS.expiresAtOf(next)
+        const refreshable = RACCOON_EXPIRY_ACCESSORS.refreshableOf?.(next)
+        if (expiresAt !== undefined || refreshable !== undefined) {
+          await pool.updateAccountCredentialMetadata(lease, {
+            ...(expiresAt === undefined ? {} : { expiresAt }),
+            ...(refreshable === undefined ? {} : { refreshable }),
+          })
+        }
+      } else {
+        await syncAccountExpiry({
+          pool,
+          provider: this.product.id,
+          credential: next,
+          accessors: RACCOON_EXPIRY_ACCESSORS,
+          accountId,
+          tag: '[raccoon]',
+          warn: (message) => this.ctx.logger?.warn?.(message),
+        })
+      }
+      return next
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (message.includes('重新登录')) throw new RefreshTokenExpiredError(message)
@@ -579,6 +616,9 @@ export class RaccoonAuth extends Service {
       // ⚠️ 判据只看 refreshable
       if (!entry.refreshable) continue
 
+      // 先捕获租约再异步读凭据，避免同 id/ref 重建后旧值贴到新代次。
+      const lease = pool.credentialLeaseForAccount(entry.id, entry.credentialRef)
+      if (lease === undefined) continue
       const resolved = await this.ctx.credentials.resolve(credentialRef(entry.credentialRef))
       if (!resolved) continue
       const credential = parseRaccoonCredential(resolved.value)
@@ -604,12 +644,14 @@ export class RaccoonAuth extends Service {
         // 容忍 1 秒误差（毫秒时间戳来自 JWT 的秒级 exp，换算后可能有舍入）
         if (actual !== undefined && Math.abs((entry.expiresAt ?? 0) - actual) > 1000) {
           try {
-            await pool.updateAccount(entry.id, { expiresAt: actual })
-            this.ctx.logger?.info?.(
-              `[raccoon] 已校正账号 ${entry.id} 的有效期显示`
-              + `（账号池 ${entry.expiresAt === undefined ? '无' : new Date(entry.expiresAt).toISOString()}`
-              + ` → ${new Date(actual).toISOString()}）`,
-            )
+            const updated = await pool.updateAccountCredentialMetadata(lease, { expiresAt: actual })
+            if (updated) {
+              this.ctx.logger?.info?.(
+                `[raccoon] 已校正账号 ${entry.id} 的有效期显示`
+                + `（账号池 ${entry.expiresAt === undefined ? '无' : new Date(entry.expiresAt).toISOString()}`
+                + ` → ${new Date(actual).toISOString()}）`,
+              )
+            }
           } catch (error) {
             this.ctx.logger?.warn?.(
               `[raccoon] 校正账号 ${entry.id} 的有效期失败（不影响使用）：`
@@ -623,7 +665,7 @@ export class RaccoonAuth extends Service {
       try {
         // ⚠️ 必须传 `pool` + `entry.id`：否则续期后不回写 `expiresAt`，
         // UI 会一直显示「已过期」（真实缺陷，见方法注释）。
-        await this.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+        await this.refreshAccountCredential(entry.credentialRef, pool, entry.id, lease.generation)
       } catch (error) {
         if (error instanceof RefreshTokenExpiredError) {
           this.ctx.logger?.warn?.(`[raccoon] 账号 ${entry.id} 的 refresh_token 已失效，需重新登录`)
@@ -817,6 +859,8 @@ export class RaccoonAuth extends Service {
 
     for (const entry of entries) {
       try {
+        const lease = pool.credentialLeaseForAccount(entry.id, entry.credentialRef)
+        if (lease === undefined) continue
         const ref = credentialRef(entry.credentialRef)
         const resolved = await this.ctx.credentials.resolve(ref)
         if (!resolved) continue
@@ -838,7 +882,8 @@ export class RaccoonAuth extends Service {
           }
           const changed = JSON.stringify(patched) !== JSON.stringify(credential)
           if (changed) {
-            await this.ctx.credentials.set(ref, JSON.stringify(patched))
+            const written = await pool.writeAccountCredential(lease, JSON.stringify(patched))
+            if (!written) continue
             next = patched
           }
         }

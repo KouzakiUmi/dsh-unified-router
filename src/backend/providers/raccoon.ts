@@ -5,7 +5,7 @@ import { RACCOON, RACCOON_PRO, type RaccoonProduct } from '../../../vendor/chann
 import { registerRaccoonLlm } from '../../../vendor/channel-pack/src/raccoon-adapter.js'
 import type { RaccoonRemoteModel } from '../../../vendor/channel-pack/src/raccoon-adapter.js'
 import { type RaccoonCredential } from '../../../vendor/channel-pack/src/raccoon.js'
-import { type AccountPool } from '../../../vendor/channel-pack/src/account-pool.js'
+import { accountCredentialContextOf, withAccountCredentialContext, withDefaultCredentialContext, type AccountPool } from '../../../vendor/channel-pack/src/account-pool.js'
 import type { ProviderContext } from './context.js'
 
 /**
@@ -226,6 +226,14 @@ export function mountRaccoon(
       return undefined
     }
   }
+  const bindRaccoonCredential = <T>(credential: T, account: { id: string; credentialRef: string }): T => {
+    const lease = accountCredentialContextOf(credential)
+    if (lease === undefined || lease.accountId !== account.id || lease.credentialRef !== account.credentialRef
+      || !pool.isAccountCredentialLeaseCurrent(lease)) {
+      throw new Error('raccoon: 选中账号已删除或凭据引用已变化')
+    }
+    return credential
+  }
   const mountRaccoon = (
     product: RaccoonProduct,
     auth: RaccoonAuth,
@@ -251,7 +259,7 @@ export function mountRaccoon(
         // Token 账本（第 2 期）：回报「本笔请求解析出的账号」。
         reportLedgerAccount(product.id, available.entry.id)
         if (modelId) noteQuotaAccount?.(product.id, available.entry.id, modelId)
-        return available.credential as unknown as RaccoonCredential
+        return bindRaccoonCredential(available.credential as unknown as RaccoonCredential, available.entry)
       }
       if (side === 'free' && unified()) {
         // 两侧分别核：能证明「全是限流」的那一侧给出精确的解禁时间；
@@ -266,28 +274,54 @@ export function mountRaccoon(
       const resolved = await ctx.credentials.resolve(credentialRef(product.defaultCredentialRef))
       if (!resolved) return undefined
       try {
-        return JSON.parse(resolved.value) as RaccoonCredential
+        const credential = JSON.parse(resolved.value) as RaccoonCredential
+        return withDefaultCredentialContext(credential)
       } catch {
         return undefined
       }
     },
-    refresh: async (accountId?: string) => {
+    refresh: async (accountId?: string, _reason?: 'auth', expectedGeneration?: number) => {
       // 账号都在 `raccoon` 池，故按池查（不能按 product.id 查，订阅侧查不到）。
       const entry = accountId === undefined ? undefined
         : pool.listAccountsByProvider(RACCOON.id).find(account => account.id === accountId)
       if (accountId !== undefined && entry === undefined) throw new Error(`${product.id}: account no longer exists`)
-      if (entry) await auth.refreshAccountCredential(entry.credentialRef, pool, entry.id)
-      else await auth.refresh()
+      if (entry?.enabled === false) throw new Error(`${product.id}: account disabled`)
+      if (entry) {
+        const lease = pool.credentialLeaseForAccount(entry.id, entry.credentialRef)
+        if (lease === undefined || (expectedGeneration !== undefined && lease.generation !== expectedGeneration)) {
+          throw new Error(`${product.id}: account lease no longer exists`)
+        }
+        await auth.refreshAccountCredential(entry.credentialRef, pool, entry.id, lease.generation)
+      } else await auth.refresh()
       const resolved = await ctx.credentials.resolve(credentialRef(entry?.credentialRef ?? product.defaultCredentialRef))
       if (!resolved) throw new Error(`${product.id}: credential no longer exists`)
       return JSON.parse(resolved.value) as RaccoonCredential
+    },
+    refreshAccount: async (
+      accountId: string,
+      credentialRefName: string,
+      expectedGeneration?: number,
+      _reason?: 'auth',
+    ) => {
+      const entry = pool.listAccountsByProvider(RACCOON.id).find(account => account.id === accountId)
+      if (entry === undefined || entry.credentialRef !== credentialRefName) {
+        throw new Error(`${product.id}: account no longer exists`)
+      }
+      if (entry.enabled === false) throw new Error(`${product.id}: account disabled`)
+      const lease = pool.credentialLeaseForAccount(accountId, credentialRefName)
+      if (lease === undefined || (expectedGeneration !== undefined && lease.generation !== expectedGeneration)) {
+        throw new Error(`${product.id}: account lease no longer exists`)
+      }
+      const next = await auth.refreshAccountCredential(credentialRefName, pool, accountId, lease.generation)
+      if (!pool.isAccountCredentialLeaseCurrent(lease)) throw new Error(`${product.id}: account lease no longer exists`)
+      return withAccountCredentialContext(next, lease)
     },
     nextAccount: async (modelId, tried) => {
       const next = await raccoonPick(side, modelId, tried)
       if (!next) return undefined
       reportLedgerAccount(product.id, next.entry.id)
       noteQuotaAccount?.(product.id, next.entry.id, modelId)
-      return { accountId: next.entry.id, credential: next.credential as unknown as RaccoonCredential }
+      return { accountId: next.entry.id, credential: bindRaccoonCredential(next.credential as unknown as RaccoonCredential, next.entry) }
     },
     // 远端模型目录：用**本侧账号**的凭据拉（`fetchModelsWithCredential` 负责
     // Bearer 头 + visible 过滤 + 含倍率的展示名）。上游给这个账号返回什么模型，

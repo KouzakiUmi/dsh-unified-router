@@ -251,11 +251,15 @@ export function MaxModeField({ value, global, maxContext, regularContext, disabl
 export function AccountForm({ account, disabled, save, enabledLabel = '参与自动选号' }) {
   const [nickname, setNickname] = React.useState(account.nickname)
   const [enabled, setEnabled] = React.useState(account.enabled)
-  React.useEffect(() => { setNickname(account.nickname); setEnabled(account.enabled) }, [account.id, account.nickname, account.enabled])
+  // 行内开关只改变 enabled；不能因此重置尚未保存的备注草稿。
+  React.useEffect(() => { setNickname(account.nickname) }, [account.id, account.nickname])
+  React.useEffect(() => { setEnabled(account.enabled) }, [account.id, account.enabled])
   return h('form', { className: 'eac-account-form', onSubmit: event => { event.preventDefault(); void save(account.id, nickname, enabled) } },
     h('label', { className: 'eac-field' },
       h('span', null, '账号备注'),
-      h('input', { className: 'eac-input', type: 'text', value: nickname, maxLength: 80, required: true, disabled, placeholder: '例如：主力账号', onChange: e => setNickname(e.target.value) })),
+      h('input', { className: 'eac-input', type: 'text', value: nickname, required: true, disabled, placeholder: '例如：主力账号',
+        // HTML maxLength 按 UTF-16 码元计数，会把一个 emoji 算成两个；这里按码点截到 80。
+        onChange: e => setNickname(Array.from(e.target.value).slice(0, 80).join('')) })),
     h('label', { className: 'eac-checkbox' },
       h('input', { type: 'checkbox', checked: enabled, disabled, onChange: e => setEnabled(e.target.checked) }),
       enabledLabel),
@@ -340,40 +344,62 @@ export function SmsLoginForm({ disabled, onSave, onCancel }) {
   const [code, setCode] = React.useState('')
   const [challenge, setChallenge] = React.useState(null)
   const [error, setError] = React.useState('')
+  const [phase, setPhase] = React.useState('')
+  const phaseRef = React.useRef('')
   const [now, setNow] = React.useState(Date.now())
   React.useEffect(() => {
     if (!challenge || typeof setInterval !== 'function') return
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => { if (typeof clearInterval === 'function') clearInterval(timer) }
   }, [challenge])
+  const submit = async (nextPhase, action, failure) => {
+    if (phaseRef.current || disabled) return null
+    phaseRef.current = nextPhase
+    setPhase(nextPhase)
+    setError('')
+    try {
+      const result = await action()
+      if (result === false) setError(failure)
+      return result
+    } finally {
+      phaseRef.current = ''
+      setPhase('')
+    }
+  }
   const send = async event => {
     event.preventDefault()
+    if (phaseRef.current || disabled) return
     const normalized = phone.replace(/\D/g, '').slice(0, 11)
     if (!/^1[3-9]\d{9}$/.test(normalized)) return setError('请输入正确的手机号')
-    setError('')
-    const result = await onSave({ phone: normalized })
-    if (result?.challengeId) {
-      setChallenge(result)
-      setCode('')
-      setNow(Date.now())
-    } else if (result === false) setError('验证码发送失败，请稍后重试。')
+    return submit('send', async () => {
+      const result = await onSave({ phone: normalized })
+      if (result?.challengeId) {
+        setChallenge(result)
+        setCode('')
+        setNow(Date.now())
+      }
+      return result
+    }, '验证码发送失败，请稍后重试。')
   }
   const verify = async event => {
     event.preventDefault()
+    if (phaseRef.current || disabled) return
     const normalized = code.replace(/\D/g, '').slice(0, 6)
     if (!/^\d{6}$/.test(normalized)) return setError('请输入 6 位短信验证码')
-    setError('')
-    const result = await onSave({ challengeId: challenge.challengeId, code: normalized })
-    if (result === false) setError('验证失败，可重试；验证码过期请重新获取。')
+    return submit('verify', () => onSave({ challengeId: challenge.challengeId, code: normalized }), '验证失败，可重试；验证码过期请重新获取。')
   }
   const reset = () => { setChallenge(null); setCode(''); setError(''); setNow(Date.now()) }
   const resendReady = !challenge || now >= (challenge.resendAfter ?? 0)
+  const busy = disabled || phase !== ''
+  const phaseNote = phase === 'send' ? '正在等待短信发送，请完成登录页验证。'
+    : phase === 'verify' ? '正在验证短信验证码…' : '点击「打开登录页」完成官方人机验证后，等待验证码发送。'
+  const submitLabel = phase === 'send' ? '等待验证码…' : phase === 'verify' ? '验证中…' : challenge ? '验证并登录' : '获取验证码'
   return h('form', { className: 'eac-account-form', onSubmit: challenge ? verify : send },
     challenge ? h('label', { className: 'eac-field' },
       h('span', null, '短信验证码'),
       h('input', {
         className: 'eac-input', type: 'text', inputMode: 'numeric', autoComplete: 'one-time-code',
-        required: true, disabled, maxLength: 6, value: code, placeholder: '6 位验证码',
+        required: true, disabled: busy, maxLength: 6, value: code, placeholder: '6 位验证码',
         onChange: event => setCode(event.target.value.replace(/\D/g, '').slice(0, 6)),
       }),
       h('p', { className: 'eac-params-note' }, challenge.maskedPhone ? `验证码已发送至 ${challenge.maskedPhone}。` : '验证码已发送。'))
@@ -381,15 +407,15 @@ export function SmsLoginForm({ disabled, onSave, onCancel }) {
         h('span', null, '手机号'),
         h('input', {
           className: 'eac-input', type: 'tel', inputMode: 'tel', autoComplete: 'tel',
-          required: true, disabled, maxLength: 11, value: phone, placeholder: '11 位手机号',
+          required: true, disabled: busy, maxLength: 11, value: phone, placeholder: '11 位手机号',
           onChange: event => setPhone(event.target.value.replace(/\D/g, '').slice(0, 11)),
         })),
-    h('p', { className: 'eac-params-note' }, '点击「打开登录页」完成官方人机验证后，等待验证码发送。'),
+    h('p', { className: 'eac-params-note' }, phaseNote),
     error ? h('p', { className: 'eac-model-reason', role: 'alert' }, error) : null,
     h('div', { className: 'eac-form-actions' },
-      primary(challenge ? '验证并登录' : '获取验证码', undefined, disabled, { type: 'submit' }),
-      challenge ? button('重新获取', reset, disabled || !resendReady) : null,
-      onCancel ? button('取消', onCancel, disabled) : null))
+      primary(submitLabel, undefined, busy, { type: 'submit' }),
+      challenge ? button('重新获取', reset, busy || !resendReady) : null,
+      onCancel ? button('取消', onCancel, false) : null))
 }
 export function PlanModelParams({ model, providerId, disabled, value, setValue, onSave }) {
   const [error, setError] = React.useState('')

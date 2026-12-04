@@ -32,6 +32,17 @@ const ROUTE_PHASE_LABELS = Object.freeze({
   ledger: '等待入账…',
 })
 
+const ROUTE_STATUS_LABELS = Object.freeze({
+  ready: ['路由正常 · 台账已核对', 'info'],
+  'catalog-missing': ['目录缺少探测模型', 'warn'],
+  restricted: ['上游改路由或限制调用', 'warn'],
+  exhausted: ['积分已用尽', 'warn'],
+  'rate-limited': ['上游限流', 'warn'],
+  expired: ['会话已过期', 'warn'],
+  'missing-credential': ['未配置登录凭据', 'warn'],
+  unknown: ['路由未核实', 'info'],
+})
+
 function currentAccountRoute(state, id, account) {
   const live = state.liveRoutes?.[id]?.[account.id]
   if (live?.routeObservation && (!account.routeObservation || live.routeObservation.checkedAt >= account.routeObservation.checkedAt
@@ -177,8 +188,13 @@ export function managedChannel({
       // 宿主快照可以收窄当前登录方式，不能添加此渠道不支持的导入入口。
       const methods = current.authMethods?.length ? authMethods.filter(method => current.authMethods.includes(method)) : authMethods
       // 设备授权的链接和公开手输码属于这一次登录，不来自账号/卡片快照。
-      const deviceLogin = state.pending?.[`login:${id}`] && state.login?.provider === id ? state.login : null
+      // 长轮询登录（Loomy 短信人机验证）使用非阻塞 pending：只锁重复提交，
+      // 不锁整页；因此这里按登录状态本身判断，不能再用 pending 作为链接/取消按钮的显示条件。
+      const deviceLogin = state.login?.provider === id ? state.login : null
       const loginUrl = ephemeralLoginUrl ? deviceLogin?.url : current.loginUrl
+      // 非临时 URL（CodeArts / 千问办公）只写 entry.loginUrl，按本渠道登录 pending
+      // 也能暴露取消；动作层只终止当前渠道的 activeLogin controller。
+      const loginCancellable = deviceLogin || state.pending?.[`login:${id}`] === true
       const pool = summarizePoolCredits(
         current.accounts
           .filter(account => account.enabled !== false && account.signedIn && (isAStudio || account.balance !== null))
@@ -202,12 +218,12 @@ export function managedChannel({
         // 路由检测（只有声明 `routeCheck` 的渠道会用到）：批量入口 + 实时进度。
         routeCheck: extraCaps.routeCheck ? routeCheckView(state, id, current) : undefined,
         quotaRefresh: extraCaps.routeCheck ? state.quotaRefresh?.[id] : undefined,
-        login: loginUrl ? { url: loginUrl, userCode: deviceLogin?.userCode, canCopy: true, cancel: state.pending?.[`login:${id}`] ? [`${id}CancelLogin`] : null } : null,
+        login: loginUrl ? { url: loginUrl, userCode: deviceLogin?.userCode, canCopy: true, cancel: loginCancellable ? [`${id}CancelLogin`] : null } : null,
         importForm: methods.includes('credential') ? {
           hint: current.credentialHint || credentialHint,
           call: [`${id}ImportCredential`],
         } : null,
-        smsForm: methods.includes('sms') ? { call: [`${id}SmsLogin`] } : null,
+        smsForm: methods.includes('sms') ? { call: [`${id}SmsLogin`], cancel: [`${id}CancelSmsLogin`] } : null,
         actions: [
           methods.includes('local') && { label: '导入本机登录', call: [`${id}ImportLocal`], primary: !methods.includes('browser') },
           methods.includes('browser') && { label: '浏览器登录', call: [`${id}Login`], primary: true },
@@ -229,6 +245,8 @@ export function managedChannel({
           const phase = extraCaps.routeCheck && account.enabled !== false && state.liveRoutes?.[id]?.[account.id]?.phase
           const phaseLabel = ROUTE_PHASE_LABELS[phase]
           const routeObservation = currentAccountRoute(state, id, account)
+          const routeLabel = routeObservation && ROUTE_STATUS_LABELS[routeObservation.status]
+          const routeTag = routeLabel ? [routeLabel[0] + (routeObservation.servedModel ? ` · ${routeObservation.servedModel}` : ''), routeLabel[1]] : null
           const quotaState = extraCaps.routeCheck ? state.quotaRefresh?.[id] : undefined
           const quotaRefreshing = quotaState?.running && account.enabled !== false
           // 不可主动查询不等于余额为零。已有快照读数优先，空态也不承诺稍后更新。
@@ -260,7 +278,7 @@ export function managedChannel({
               quotaRefreshing && ['正在读取额度…', 'info'],
               (phaseLabel || routeChecking) && !routeQueued && [phaseLabel ?? '核对目录与会话…', 'info'],
               routeQueued && ['等待检测', 'info'],
-              ...(!phaseLabel && !routeChecking && !routeQueued ? extraCaps.accountTags?.({ ...account, routeObservation }) ?? [] : []),
+              ...(!phaseLabel && !routeChecking && !routeQueued ? extraCaps.accountTags?.({ ...account, routeObservation }) ?? (routeTag ? [routeTag] : []) : []),
             ],
              metric,
             groups: account.windows.length ? [{
@@ -345,6 +363,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
   const deviceOrigin = capabilities?.loginUserCodeOrigin
   const ephemeralLoginUrl = deviceOrigin || capabilities?.loginUrlEphemeral
   let activeLogin = null
+  let activeLoginFlow = ''
   const clearDeviceLogin = () => { if (getState().login?.provider === id) publish({ login: null }) }
   const entry = state => state.managed?.[id] ?? EMPTY_MANAGED
   const patchEntry = update => {
@@ -378,9 +397,10 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
     }
   }
   const runLogin = (payload, options) => {
-    if (activeLogin) return Promise.resolve(false)
+    if (activeLogin) return Promise.resolve(null)
     const controller = new AbortController()
     activeLogin = controller
+    activeLoginFlow = options.flow === 'sms' ? 'sms' : 'browser'
     writes.add(controller)
     if (ephemeralLoginUrl) controller.signal.addEventListener('abort', clearDeviceLogin, { once: true })
     const loginOptions = { scope: `login:${id}`, controller, ...options }
@@ -411,7 +431,10 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
     }
     if (polling) schedule(250)
     return login.finally(() => {
-      activeLogin = null
+      if (activeLogin === controller) {
+        activeLogin = null
+        activeLoginFlow = ''
+      }
       controller.abort()
       writes.delete(controller)
       if (timer !== null) { clearTimeout(timer); loginUrlTimers.delete(timer) }
@@ -444,8 +467,11 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       })
     },
     [`${id}CancelLogin`]() { activeLogin?.abort() },
+    // 短信表单可能只是空着打开；取消不能误终止同渠道正在进行的浏览器授权。
+    [`${id}CancelSmsLogin`]() { if (activeLoginFlow === 'sms') activeLogin?.abort() },
     [`${id}Login`]() {
       return runLogin({}, {
+        flow: 'browser',
         progress: `正在打开 ${title} 浏览器登录…`,
         message: value => value?.signedIn === true ? `已添加 ${title} 账号。` : provider.caps.loginFailure || `${title} 登录未完成，请重试。`,
         failure: provider.caps.loginFailure,
@@ -459,10 +485,12 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         ? { sms: { challengeId: text(sms.challengeId, 64), code: text(sms.code, 16) } }
         : { sms: { phone: text(sms.phone, 32) } }
       return runLogin(payload, {
+        flow: 'sms',
         returnResult: true,
         pollUrl: !complete,
-        // 获取验证码需要等待用户在浏览器完成人机验证，后台轮询即可；不能锁死整页，
-        // 否则「打开登录页」和「取消」都点不了。提交验证码是短请求，仍按普通阻塞处理。
+        // 获取验证码需要等待用户在浏览器完成人机验证，后台轮询即可；使用非阻塞
+        // pending 只锁重复提交，不锁整页，「打开登录页」和「取消」保持可点。
+        // 提交验证码是短请求，仍按普通阻塞处理。
         ...(!complete ? { blocking: false } : {}),
         progress: complete ? `正在验证 ${title} 短信验证码…` : `正在获取 ${title} 短信验证码…`,
         message: value => value?.signedIn === true ? `已添加 ${title} 账号。`
@@ -530,7 +558,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         result(value) {
           patchEntry(cur => ({
             ...cur,
-            accounts: cur.accounts.map(a => a.id === accountId ? { ...a, name: value?.name ?? nickname.trim(), enabled: value?.enabled !== false } : a),
+            accounts: cur.accounts.map(a => a.id === accountId ? { ...a, name: value?.name ?? nickname.trim(), enabled: typeof value?.enabled === 'boolean' ? value.enabled : enabled !== false } : a),
           }))
         },
       })

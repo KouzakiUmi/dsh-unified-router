@@ -12,6 +12,61 @@ import type {
 export { CHANNEL_PACK_NS } from './channel-pack-store.js'
 export type { ModelDisableMap } from './channel-pack-store.js'
 
+/**
+ * 一次凭据写回所绑定的账号代次租约。
+ *
+ * `generation` 不落盘：它只存在于当前进程，用来区分「同一个 id/ref 被删除后
+ * 又重新添加」的新账号。旧请求即使拿着相同的 id/ref，也不能把已删除账号的
+ * secret 写回来。
+ */
+export interface AccountCredentialLease {
+  accountId: string
+  credentialRef: string
+  generation: number
+}
+
+/** 附在凭据对象上的非枚举请求级账号上下文（不会进入 JSON/上游请求）。 */
+export const ACCOUNT_CREDENTIAL_CONTEXT = Symbol.for('dsh-unified-router/account-credential-context')
+
+/** 明确标记来自默认单凭据 ref 的回退值，区别于失效的池号凭据。 */
+export const DEFAULT_CREDENTIAL_CONTEXT = Symbol.for('dsh-unified-router/default-credential-context')
+
+export function withDefaultCredentialContext<T extends object>(credential: T): T {
+  Object.defineProperty(credential, DEFAULT_CREDENTIAL_CONTEXT, {
+    value: true,
+    enumerable: false,
+    configurable: true,
+  })
+  return credential
+}
+
+export function isDefaultCredentialContext(credential: unknown): boolean {
+  return typeof credential === 'object' && credential !== null
+    && (credential as { [DEFAULT_CREDENTIAL_CONTEXT]?: unknown })[DEFAULT_CREDENTIAL_CONTEXT] === true
+}
+
+export function withAccountCredentialContext<T extends object>(
+  credential: T,
+  lease: AccountCredentialLease,
+): T {
+  Object.defineProperty(credential, ACCOUNT_CREDENTIAL_CONTEXT, {
+    value: lease,
+    enumerable: false,
+    configurable: true,
+  })
+  return credential
+}
+
+export function accountCredentialContextOf(credential: unknown): AccountCredentialLease | undefined {
+  if (typeof credential !== 'object' || credential === null) return undefined
+  const lease = (credential as { [ACCOUNT_CREDENTIAL_CONTEXT]?: unknown })[ACCOUNT_CREDENTIAL_CONTEXT]
+  if (typeof lease !== 'object' || lease === null) return undefined
+  const value = lease as Partial<AccountCredentialLease>
+  if (typeof value.accountId !== 'string' || typeof value.credentialRef !== 'string'
+    || typeof value.generation !== 'number') return undefined
+  return { accountId: value.accountId, credentialRef: value.credentialRef, generation: value.generation }
+}
+
 export interface QuotaAccountOrderContext {
   modelId: string
   provider?: string
@@ -32,6 +87,18 @@ declare module '@deepseek-ai/cordis' {
  * 没有黑名单；共享同一个冻结集合可以避免每次调用都分配一个新 Set。
  */
 const EMPTY_MODEL_SET: ReadonlySet<string> = new Set<string>()
+
+/** 清洗单模型参数覆盖；空补丁返回 undefined（删除该模型条目）。 */
+function sanitizeModelParamOverride(patch: ModelParamOverride | undefined): ModelParamOverride | undefined {
+  if (patch === undefined) return undefined
+  const clean: ModelParamOverride = {}
+  if (Number.isFinite(patch.contextWindow) && (patch.contextWindow as number) > 0) clean.contextWindow = Math.floor(patch.contextWindow as number)
+  if (Number.isFinite(patch.maxTokens) && (patch.maxTokens as number) > 0) clean.maxTokens = Math.floor(patch.maxTokens as number)
+  if (typeof patch.reasoningEffort === 'string' && patch.reasoningEffort !== '') clean.reasoningEffort = patch.reasoningEffort
+  if (typeof patch.supportsImage === 'boolean') clean.supportsImage = patch.supportsImage
+  if (typeof patch.maxMode === 'boolean') clean.maxMode = patch.maxMode
+  return Object.keys(clean).length > 0 ? clean : undefined
+}
 
 /**
  * 判定「某 provider 的启用账号是否**全部**因目标模型处于限流期」。
@@ -151,12 +218,20 @@ export class AccountPool {
   /** 是否已完成首次载入。 */
   private loaded = false
   /**
-   * 状态文档落盘的**串行链**（见 {@link queueStoreSave}）。
+   * 状态文档与凭据写回的**共同串行链**（见 {@link enqueueExclusive}）。
    *
    * ⚠ 它必须存在：内层重新读一次快照只能保证「读→改」这半原子，而
    * `store.save()` 本身是异步的，两个写者的 `save` 可以乱序完成。
    */
   private storeChain: Promise<void> = Promise.resolve()
+  /** 账号代次：删除后重新添加同一 id/ref 时，旧在途写回仍必须失效。 */
+  private nextAccountGeneration = 1
+  private readonly accountGenerations = new Map<string, number>()
+  /** 已删除账号的墓碑；删除落盘前阻止任何续期写回重建 secret。 */
+  private readonly accountTombstones = new Set<string>()
+  /** dispose 后不再接受新写方；已排队操作 drain 完即结束。 */
+  private closed = false
+  private closePromise: Promise<void> | undefined
   constructor(private readonly ctx: Context, private readonly quotaAccountOrder?: QuotaAccountOrder,
     private readonly noteQuotaAccount?: (provider: string, accountId: string, model?: string) => void) {
     this.store = createChannelPackStore(ctx)
@@ -183,7 +258,13 @@ export class AccountPool {
       this.gatewayEnabledCache = state.gatewayEnabled !== false
       // 供应商顺序同理：老文档没有该键 → 空数组（未自定义）。
       this.providerOrderCache = state.providerOrder ?? []
+      this.resetAccountGenerations(this.cache)
     }
+  }
+
+  private resetAccountGenerations(accounts: readonly ProviderAccountEntry[]): void {
+    this.accountGenerations.clear()
+    for (const entry of accounts) this.accountGenerations.set(entry.id, this.nextAccountGeneration++)
   }
 
   /** 读取账号列表（进程内权威副本）。 */
@@ -193,54 +274,149 @@ export class AccountPool {
   }
 
   /**
-   * 串行化状态文档的落盘，并在**轮到本次时**重新取一次快照。
+   * 所有账号索引变更与凭据写回共用的串行队列。
    *
-   * ## 为什么 `removeAccount` 里的重读不够（真实缺陷，审查发现）
-   *
-   * `await this.writeAccounts(this.readAccounts().filter(...))` 只保证了
-   * 「读 → 改」之间没有 `await`（内存那半确实原子），但
-   * {@link writeAccounts} 内部的 `await this.store.save(...)` 是**异步**的
-   * （`SettingsStore.save` → `await this.scope.replace(...)`）。两个写者各自的
-   * `save` 可以**乱序完成**：后完成者带着它更早的快照覆盖磁盘 ⇒ 磁盘与
-   * `this.cache` 分叉。实测形态（探针复现真实 IO 交错）：
-   *
-   * - 并发 `removeAccount('a')` / `removeAccount('b')`（先发起的后完成）：
-   *   `cache=["keep"]` 而 `disk=["b","keep"]` ⇒ **已删除的账号在磁盘上复活**，
-   *   下次进程启动它又回来；
-   * - `removeAccount('victim')` 与 `addAccount(added)` 交错：
-   *   `cache=["added","keep"]` 而 `disk=["keep"]` ⇒ **新增账号被静默丢失**。
-   *
-   * ⚠ 仅 `SettingsStore` 这类**异步** `replace` 后端中招；`FileStore.save` 是
-   * 同步的 `writeFileSync` + `renameSync`（见 `src/channel-pack-store.ts`），整段
-   * RMW 本来就原子、免疫此竞态。故不能靠「换个后端」绕过，只能在
-   * `AccountPool` 这一层把写排队。
-   *
-   * ## 做法
-   *
-   * 把本次写挂到 {@link storeChain} 尾部，**在轮到它执行时**才从进程内权威副本
-   * 取快照，于是「取快照」与「写磁盘」之间隔着前面所有已排队的写。磁盘上因此
-   * 永远是「最后一次排队的写」的内容，与 `this.cache` / `this.modelCache` 收敛。
-   *
-   * ⚠ 账号、黑名单、参数与开关**必须取自同一时刻**的快照。
-   *
-   * ⚠ 失败**照常向调用方抛出**（与改造前的 `writeAccounts` 一致：登录成功后落盘
-   * 失败必须让 `account.create` 报错，不能静默假装成功）。同时用一条
-   * `.catch()` 派生量更新 {@link storeChain}，让**链本身不被一次失败打断**
-   * ——否则后续所有写都会跟着拒绝，账号池进入永不落盘状态。
+   * 状态变更必须在 `store.save()` 成功后才提交内存；失败时调用方看到的是
+   * 前一快照。凭据写回也走同一条队列，因此删除账号的「墓碑 → unset →
+   * 索引落盘」不会与在途续期写回交错。
    */
-  private queueStoreSave(): Promise<void> {
-    if (this.store.kind === 'memory') return Promise.resolve()
-    const next = this.storeChain.then(async () => {
-      await this.store.save(this.stateDocument())
-    })
-    this.storeChain = next.catch(() => {})
+  private enqueueExclusive<T>(operation: () => T | Promise<T>): Promise<T> {
+    if (this.closed) return Promise.reject(new Error('AccountPool 已关闭，拒绝旧实例写回'))
+    const next = this.storeChain.then(operation)
+    this.storeChain = next.then(() => {}, () => {})
     return next
   }
 
-  private stateDocument(): ChannelPackState {
-    return { accounts: this.cache, disabledModels: this.modelCache, modelParams: this.paramCache,
-      providerEnabled: this.providerEnabledCache, providerEnabledLegacy: this.providerEnabledLegacy,
-      gatewayEnabled: this.gatewayEnabledCache, providerOrder: this.providerOrderCache }
+  /** 关闭旧实例并等待已排队的写入完成；后续写方立即失败。 */
+  close(): Promise<void> {
+    if (this.closePromise !== undefined) return this.closePromise
+    this.closed = true
+    this.closePromise = this.storeChain.then(() => {})
+    return this.closePromise
+  }
+
+  /** 深拷贝到独立快照，避免 mutator 在持久化成功前污染内存。 */
+  private snapshotState(): ChannelPackState {
+    const disabledModels: ModelDisableMap = {}
+    for (const [provider, models] of Object.entries(this.modelCache)) {
+      disabledModels[provider] = { ...models }
+    }
+    const modelParams: ModelParamMap = {}
+    for (const [provider, models] of Object.entries(this.paramCache)) {
+      modelParams[provider] = {}
+      for (const [modelId, params] of Object.entries(models)) {
+        modelParams[provider][modelId] = { ...params }
+      }
+    }
+    return {
+      accounts: this.cache.map(entry => ({
+        ...entry,
+        ...(entry.modelRateLimits === undefined ? {} : { modelRateLimits: { ...entry.modelRateLimits } }),
+      })),
+      disabledModels,
+      modelParams,
+      providerEnabled: { ...this.providerEnabledCache },
+      providerEnabledLegacy: this.providerEnabledLegacy,
+      gatewayEnabled: this.gatewayEnabledCache,
+      providerOrder: [...this.providerOrderCache],
+    }
+  }
+
+  private commitState(state: ChannelPackState): void {
+    this.cache = state.accounts
+    this.modelCache = state.disabledModels
+    this.paramCache = state.modelParams ?? {}
+    this.providerEnabledCache = state.providerEnabled ?? {}
+    this.providerEnabledLegacy = state.providerEnabledLegacy === true
+    this.gatewayEnabledCache = state.gatewayEnabled !== false
+    this.providerOrderCache = state.providerOrder ?? []
+    this.loaded = true
+  }
+
+  /**
+   * 串行执行一次状态变更：成功落盘后才提交内存，失败保持前一快照。
+   * 返回 `undefined` 表示无需写入。
+   */
+  private changeState<T>(
+    change: (state: ChannelPackState) => { state: ChannelPackState; result: T } | undefined,
+    afterCommit?: (state: ChannelPackState) => void,
+  ): Promise<T> {
+    return this.enqueueExclusive(async () => {
+      this.ensureLoaded()
+      const previous = this.snapshotState()
+      const outcome = change(previous)
+      if (outcome === undefined) return undefined as T
+      if (outcome.state === previous) return outcome.result
+      if (this.store.kind !== 'memory') await this.store.save(outcome.state)
+      this.commitState(outcome.state)
+      afterCommit?.(outcome.state)
+      return outcome.result
+    })
+  }
+
+  /** 为一次凭据写回取当前账号代次租约；账号不存在或 ref 已变时返回 undefined。 */
+  credentialLeaseForAccount(accountId: string, refName?: string): AccountCredentialLease | undefined {
+    this.ensureLoaded()
+    const entry = this.cache.find(account => account.id === accountId)
+    if (entry === undefined || (refName !== undefined && entry.credentialRef !== refName)) return undefined
+    let generation = this.accountGenerations.get(accountId)
+    if (generation === undefined) {
+      generation = this.nextAccountGeneration++
+      this.accountGenerations.set(accountId, generation)
+    }
+    return { accountId, credentialRef: entry.credentialRef, generation }
+  }
+
+  /** 复核租约仍对应当前池内账号；删除、换 ref、旧代次均为 false。 */
+  isAccountCredentialLeaseCurrent(lease: AccountCredentialLease): boolean {
+    this.ensureLoaded()
+    if (this.accountTombstones.has(lease.accountId)) return false
+    const entry = this.cache.find(account => account.id === lease.accountId)
+    return entry !== undefined
+      && entry.credentialRef === lease.credentialRef
+      && (this.accountGenerations.get(lease.accountId) ?? 0) === lease.generation
+  }
+
+  /**
+   * 仅在账号仍存在、ref 未变、代次未变且不在墓碑中时写回凭据。
+   * 与删除账号共用串行队列，旧续期响应不能重建已删除 secret。
+   */
+  async writeAccountCredential(lease: AccountCredentialLease, value: string): Promise<boolean> {
+    return this.enqueueExclusive(async () => {
+      this.ensureLoaded()
+      if (this.accountTombstones.has(lease.accountId)) return false
+      const entry = this.cache.find(account => account.id === lease.accountId)
+      if (entry === undefined || entry.credentialRef !== lease.credentialRef) return false
+      if ((this.accountGenerations.get(lease.accountId) ?? 0) !== lease.generation) return false
+      await this.ctx.credentials.set(credentialRef(lease.credentialRef), value)
+      return true
+    })
+  }
+
+  /** 租约仍有效时原子回写账号元数据；删除/换 ref/旧代次一律返回 false。 */
+  async updateAccountCredentialMetadata(
+    lease: AccountCredentialLease,
+    patch: Partial<Pick<ProviderAccountEntry,
+      'nickname' | 'enabled' | 'expiresAt' | 'refreshable' | 'plan' | 'planLabel'>>,
+  ): Promise<boolean> {
+    return this.changeState(state => {
+      if (this.accountTombstones.has(lease.accountId)) return { state, result: false }
+      const index = state.accounts.findIndex(account => account.id === lease.accountId)
+      const entry = index < 0 ? undefined : state.accounts[index]
+      if (entry === undefined || entry.credentialRef !== lease.credentialRef
+        || (this.accountGenerations.get(lease.accountId) ?? 0) !== lease.generation) {
+        return { state, result: false }
+      }
+      const clean: Partial<ProviderAccountEntry> = {}
+      for (const [key, value] of Object.entries(patch)) {
+        if (value !== undefined) (clean as Record<string, unknown>)[key] = value
+      }
+      const keys = Object.keys(clean) as (keyof typeof clean)[]
+      if (keys.length === 0 || keys.every(key => entry[key] === clean[key])) return { state, result: true }
+      const accounts = [...state.accounts]
+      accounts[index] = { ...entry, ...clean }
+      return { state: { ...state, accounts }, result: true }
+    })
   }
 
   /**
@@ -254,38 +430,36 @@ export class AccountPool {
     if (Object.hasOwn(this.providerEnabledCache, provider)) return this.providerEnabledCache[provider] === true
     if (!this.providerEnabledLegacy) return false
     // 采纳是幂等的：写进覆盖表后走上面的分支，不重复落盘。
-    const values = { ...this.providerEnabledCache, [provider]: true }
-    this.providerEnabledCache = values
-    void this.queueStoreSave().catch(() => {})
+    void this.changeState(state => {
+      if (Object.hasOwn(state.providerEnabled ?? {}, provider)) return undefined
+      return { state: { ...state, providerEnabled: { ...state.providerEnabled, [provider]: true } }, result: undefined }
+    }).catch(() => {})
     return true
   }
 
   async setProviderEnabled(provider: string, enabled: boolean): Promise<void> {
     this.ensureLoaded()
-    const next = this.storeChain.then(async () => {
-      if (this.providerEnabledCache[provider] === enabled) return
-      const values = { ...this.providerEnabledCache, [provider]: enabled }
-      await this.store.save({ ...this.stateDocument(), providerEnabled: values })
-      this.providerEnabledCache = values
+    await this.changeState(state => {
+      if ((state.providerEnabled ?? {})[provider] === enabled) return undefined
+      return {
+        state: { ...state, providerEnabled: { ...state.providerEnabled, [provider]: enabled } },
+        result: undefined,
+      }
     })
-    this.storeChain = next.catch(() => {})
-    await next
   }
 
-  /**
-   * 持久化账号列表（同时更新进程内权威副本）。
-   *
-   * **必须连同黑名单一起写回**：两种后端都是整体写入，
-   * 只写 `{ accounts }` 会把同一文档里的 `disabledModels` 抹掉。
-   */
-  private async writeAccounts(accounts: ProviderAccountEntry[]): Promise<void> {
-    this.cache = accounts
-    this.loaded = true
-    if (this.store.kind === 'memory') {
-      this.ctx.logger?.warn?.('[channel-pack] 无持久化后端，账号变更未落盘')
-      return
-    }
-    await this.queueStoreSave()
+  /** 在串行队列内基于最新快照修改账号列表。 */
+  private updateAccounts<T>(
+    change: (accounts: ProviderAccountEntry[]) => { accounts: ProviderAccountEntry[]; result: T } | undefined,
+    afterCommit?: (state: ChannelPackState) => void,
+  ): Promise<T> {
+    return this.changeState(state => {
+      const outcome = change(state.accounts)
+      if (outcome === undefined) return undefined
+      return outcome.accounts === state.accounts
+        ? { state, result: outcome.result }
+        : { state: { ...state, accounts: outcome.accounts }, result: outcome.result }
+    }, afterCommit)
   }
 
   /**
@@ -348,28 +522,33 @@ export class AccountPool {
    * 否则一次输入框空值的写入会让该模型从此调不动。
    */
   async setModelParams(provider: string, modelId: string, patch: ModelParamOverride | undefined): Promise<void> {
-    this.ensureLoaded()
-    const next: ModelParamMap = { ...this.paramCache }
-    const perProvider = { ...(next[provider] ?? {}) }
-    const clean: ModelParamOverride = {}
-    if (patch !== undefined) {
-      if (Number.isFinite(patch.contextWindow) && (patch.contextWindow as number) > 0) clean.contextWindow = Math.floor(patch.contextWindow as number)
-      if (Number.isFinite(patch.maxTokens) && (patch.maxTokens as number) > 0) clean.maxTokens = Math.floor(patch.maxTokens as number)
-      if (typeof patch.reasoningEffort === 'string' && patch.reasoningEffort !== '') clean.reasoningEffort = patch.reasoningEffort
-      if (typeof patch.supportsImage === 'boolean') clean.supportsImage = patch.supportsImage
-      if (typeof patch.maxMode === 'boolean') clean.maxMode = patch.maxMode
-    }
-    if (Object.keys(clean).length === 0) delete perProvider[modelId]
-    else perProvider[modelId] = clean
-    if (Object.keys(perProvider).length === 0) delete next[provider]
-    else next[provider] = perProvider
-    this.paramCache = next
-    this.loaded = true
-    if (this.store.kind === 'memory') {
-      this.ctx.logger?.warn?.('[channel-pack] 无持久化后端，模型参数变更未落盘')
-      return
-    }
-    await this.queueStoreSave()
+    await this.updateModelParamsAtomic(provider, modelId, () => ({ next: patch, result: undefined }))
+  }
+
+  /**
+   * 原子读取/校验/合并模型参数：回调在 changeState 队列内执行，读到的是
+   * 最新覆盖值；返回 error 时不落盘，否则 next 是完整合并后的行。
+   */
+  async updateModelParamsAtomic<T>(
+    provider: string,
+    modelId: string,
+    update: (current: ModelParamOverride | undefined) =>
+      | { next: ModelParamOverride | undefined; result: T }
+      | { error: string; result: T },
+  ): Promise<T> {
+    return this.changeState(state => {
+      const current = state.modelParams?.[provider]?.[modelId]
+      const outcome = update(current)
+      if ('error' in outcome) return { state, result: outcome.result }
+      const nextMap: ModelParamMap = { ...(state.modelParams ?? {}) }
+      const perProvider = { ...(nextMap[provider] ?? {}) }
+      const clean = sanitizeModelParamOverride(outcome.next)
+      if (clean === undefined) delete perProvider[modelId]
+      else perProvider[modelId] = clean
+      if (Object.keys(perProvider).length === 0) delete nextMap[provider]
+      else nextMap[provider] = perProvider
+      return { state: { ...state, modelParams: nextMap }, result: outcome.result }
+    })
   }
 
   /**
@@ -393,14 +572,10 @@ export class AccountPool {
    */
   async setGatewayEnabled(enabled: boolean): Promise<void> {
     this.ensureLoaded()
-    if (this.gatewayEnabledCache === enabled) return
-    this.gatewayEnabledCache = enabled
-    this.loaded = true
-    if (this.store.kind === 'memory') {
-      this.ctx.logger?.warn?.('[channel-pack] 无持久化后端，网关开关仅本次会话有效')
-      return
-    }
-    await this.queueStoreSave()
+    await this.changeState(state => {
+      if ((state.gatewayEnabled !== false) === enabled) return undefined
+      return { state: { ...state, gatewayEnabled: enabled }, result: undefined }
+    })
   }
 
   /**
@@ -424,15 +599,11 @@ export class AccountPool {
   async setProviderOrder(order: string[]): Promise<void> {
     this.ensureLoaded()
     const next = Array.isArray(order) ? [...order] : []
-    if (this.providerOrderCache.length === next.length
-      && this.providerOrderCache.every((id, index) => id === next[index])) return
-    this.providerOrderCache = next
-    this.loaded = true
-    if (this.store.kind === 'memory') {
-      this.ctx.logger?.warn?.('[channel-pack] 无持久化后端，供应商顺序仅本次会话有效')
-      return
-    }
-    await this.queueStoreSave()
+    await this.changeState(state => {
+      const current = state.providerOrder ?? []
+      if (current.length === next.length && current.every((id, index) => id === next[index])) return undefined
+      return { state: { ...state, providerOrder: next }, result: undefined }
+    })
   }
 
   /**
@@ -441,21 +612,32 @@ export class AccountPool {
    */
   async setModelDisabled(provider: string, modelId: string, disabled: boolean): Promise<void> {
     this.ensureLoaded()
-    if (this.modelCache[provider]?.[modelId] === disabled) return
-    const next: ModelDisableMap = { ...this.modelCache }
-    next[provider] = { ...(next[provider] ?? {}), [modelId]: disabled }
-    await this.writeModels(next)
+    await this.updateModels(current => {
+      if (current[provider]?.[modelId] === disabled) return undefined
+      const next: ModelDisableMap = { ...current }
+      next[provider] = { ...(next[provider] ?? {}), [modelId]: disabled }
+      return next
+    })
   }
 
   /** 批量关闭指定模型：逐项写入 `true`，保留其它模型的用户覆盖。 */
   async setModelsDisabled(provider: string, modelIds: readonly string[]): Promise<void> {
     if (modelIds.length === 0) return
     this.ensureLoaded()
-    const next: ModelDisableMap = { ...this.modelCache }
-    const perProvider = { ...(next[provider] ?? {}) }
-    for (const id of modelIds) perProvider[id] = true
-    next[provider] = perProvider
-    await this.writeModels(next)
+    await this.updateModels(current => {
+      const next: ModelDisableMap = { ...current }
+      const perProvider = { ...(next[provider] ?? {}) }
+      let changed = false
+      for (const id of modelIds) {
+        if (perProvider[id] !== true) {
+          perProvider[id] = true
+          changed = true
+        }
+      }
+      if (!changed) return undefined
+      next[provider] = perProvider
+      return next
+    })
   }
 
   /**
@@ -466,17 +648,19 @@ export class AccountPool {
   async clearModelsDisabled(provider: string, modelIds: readonly string[]): Promise<void> {
     if (modelIds.length === 0) return
     this.ensureLoaded()
-    const perProvider = { ...(this.modelCache[provider] ?? {}) }
-    let changed = false
-    for (const id of modelIds) {
-      if (perProvider[id] !== false) {
-        perProvider[id] = false
-        changed = true
+    await this.updateModels(current => {
+      const perProvider = { ...(current[provider] ?? {}) }
+      let changed = false
+      for (const id of modelIds) {
+        if (perProvider[id] !== false) {
+          perProvider[id] = false
+          changed = true
+        }
       }
-    }
-    if (!changed) return
-    const next: ModelDisableMap = { ...this.modelCache, [provider]: perProvider }
-    await this.writeModels(next)
+      if (!changed) return undefined
+      const next: ModelDisableMap = { ...current, [provider]: perProvider }
+      return next
+    })
   }
 
   /**
@@ -513,26 +697,27 @@ export class AccountPool {
   async setAccountsEnabled(provider: string, enabled: boolean): Promise<number> {
     // ⚠️ 必须先确保已载入：本类只在**读**方法里调 `ensureLoaded()`，若首次访问
     // 就是写操作，`this.cache` 还是初始空数组 —— 这里虽然会按 provider 过滤后
-    // 才写，但 `writeAccounts` 是**整体替换**，未载入时写回等于把磁盘上其它
+    // 才写，但账号列表是**整体替换**，未载入时写回等于把磁盘上其它
     // provider 的账号全部抹掉（与 setModelsDisabled 的教训同型，后果更严重）。
     this.ensureLoaded()
-    const accounts = this.cache
-    let changed = 0
-    const next = accounts.map((entry) => {
-      if (entry.provider !== provider) return entry
-      // 只把「显式 boolean」与目标比较：老文档里 enabled 可能缺失，
-      // 缺失语义等同启用（与适配器 `enabled !== false` 的判定保持一致）。
-      const current = entry.enabled !== false
-      if (current === enabled) return entry
-      changed++
-      return { ...entry, enabled }
+    const changed = await this.updateAccounts(accounts => {
+      let count = 0
+      const next = accounts.map((entry) => {
+        if (entry.provider !== provider) return entry
+        // 只把「显式 boolean」与目标比较：老文档里 enabled 可能缺失，
+        // 缺失语义等同启用（与适配器 `enabled !== false` 的判定保持一致）。
+        const current = entry.enabled !== false
+        if (current === enabled) return entry
+        count++
+        return { ...entry, enabled }
+      })
+      return count === 0 ? { accounts, result: 0 } : { accounts: next, result: count }
     })
-    // 无实际变更不落盘：避免一次「没有任何改动」的开关操作产生文档重写。
-    if (changed === 0) return 0
-    await this.writeAccounts(next)
-    this.ctx.logger?.info?.(
-      `[channel-pack] 已${enabled ? '启用' : '停用'} ${provider} 的 ${changed} 个账号`,
-    )
+    if (changed > 0) {
+      this.ctx.logger?.info?.(
+        `[channel-pack] 已${enabled ? '启用' : '停用'} ${provider} 的 ${changed} 个账号`,
+      )
+    }
     return changed
   }
 
@@ -547,11 +732,13 @@ export class AccountPool {
     // 会建立在未载入的空表上（磁盘上有黑名单却被判成无事可做）。
     this.ensureLoaded()
     const defaults = Object.fromEntries([...olderIds].map(id => [id, true]))
-    if (this.modelCache[provider] === undefined && Object.keys(defaults).length === 0) return
-    const next: ModelDisableMap = { ...this.modelCache }
-    delete next[provider]
-    if (Object.keys(defaults).length) next[provider] = defaults
-    await this.writeModels(next)
+    await this.updateModels(current => {
+      if (current[provider] === undefined && Object.keys(defaults).length === 0) return undefined
+      const next: ModelDisableMap = { ...current }
+      delete next[provider]
+      if (Object.keys(defaults).length) next[provider] = defaults
+      return next
+    })
   }
 
   /**
@@ -568,32 +755,34 @@ export class AccountPool {
    */
   async pruneDisabledModels(provider: string, keep: ReadonlySet<string>): Promise<string[]> {
     this.ensureLoaded()
-    const perProvider = this.modelCache[provider]
-    if (perProvider === undefined) return []
-    const stale = Object.keys(perProvider).filter((id) => !keep.has(id))
-    if (stale.length === 0) return []
-    const next: ModelDisableMap = { ...this.modelCache }
-    const kept: Record<string, boolean> = {}
-    for (const [id, disabled] of Object.entries(perProvider)) {
-      if (keep.has(id)) kept[id] = disabled
-    }
-    if (Object.keys(kept).length === 0) delete next[provider]
-    else next[provider] = kept
-    await this.writeModels(next)
-    return stale
+    return this.changeState(state => {
+      const perProvider = state.disabledModels[provider]
+      if (perProvider === undefined) return { state, result: [] as string[] }
+      const stale = Object.keys(perProvider).filter((id) => !keep.has(id))
+      if (stale.length === 0) return { state, result: [] as string[] }
+      const next: ModelDisableMap = { ...state.disabledModels }
+      const kept: Record<string, boolean> = {}
+      for (const [id, disabled] of Object.entries(perProvider)) {
+        if (keep.has(id)) kept[id] = disabled
+      }
+      if (Object.keys(kept).length === 0) delete next[provider]
+      else next[provider] = kept
+      return { state: { ...state, disabledModels: next }, result: stale }
+    })
   }
 
-  /** 持久化模型黑名单（同时更新进程内权威副本）。 */
-  private async writeModels(disabledModels: ModelDisableMap): Promise<void> {
-    this.modelCache = disabledModels
-    this.loaded = true
-    if (this.store.kind === 'memory') {
-      this.ctx.logger?.warn?.('[channel-pack] 无持久化后端，模型黑名单变更未落盘')
-      return
-    }
-    // 与 writeAccounts 对称：整体写入必须携带账号列表，否则会被清空 ——
-    // 快照由 queueStoreSave 在轮到本次时统一取（三份数据同源）。
-    await this.queueStoreSave()
+  /** 在串行队列内基于最新快照修改模型黑名单。 */
+  private updateModels(
+    change: (disabledModels: ModelDisableMap) => ModelDisableMap | undefined,
+  ): Promise<void> {
+    return this.changeState(state => {
+      const disabledModels = change(state.disabledModels)
+      return disabledModels === undefined
+        ? undefined
+        : disabledModels === state.disabledModels
+          ? { state, result: undefined }
+          : { state: { ...state, disabledModels }, result: undefined }
+    })
   }
 
   /** 列出某个 provider 的所有账号（含状态信息） */
@@ -626,8 +815,14 @@ export class AccountPool {
    * 若在这里筛字段就会在下一个版本被静默丢掉。
    */
   async addAccount(entry: ProviderAccountEntry): Promise<void> {
-    const accounts = [...this.readAccounts(), entry]
-    await this.writeAccounts(accounts)
+    this.ensureLoaded()
+    await this.updateAccounts(
+      accounts => ({ accounts: [...accounts, entry], result: undefined }),
+      () => {
+        this.accountTombstones.delete(entry.id)
+        this.accountGenerations.set(entry.id, this.nextAccountGeneration++)
+      },
+    )
   }
 
   /**
@@ -643,27 +838,88 @@ export class AccountPool {
     id: string,
     patch: Partial<Pick<ProviderAccountEntry, 'nickname' | 'enabled' | 'expiresAt' | 'refreshable' | 'plan'>>,
   ): Promise<void> {
-    const accounts = this.readAccounts()
-    const idx = accounts.findIndex(a => a.id === id)
-    if (idx === -1) throw new Error(`Account ${id} not found`)
-    const next = [...accounts]
-    next[idx] = { ...next[idx], ...patch }
-    await this.writeAccounts(next)
+    this.ensureLoaded()
+    await this.updateAccounts(accounts => {
+      const idx = accounts.findIndex(a => a.id === id)
+      if (idx === -1) throw new Error(`Account ${id} not found`)
+      const next = [...accounts]
+      next[idx] = { ...next[idx], ...patch }
+      return { accounts: next, result: undefined }
+    })
   }
 
-  /** 删除账号（同时清理凭据） */
+  /**
+   * 原子更新账号：回调在 changeState 队列内基于最新条目执行，可读取旧值、
+   * 合并字段、做联合校验并返回结果；落盘成功后才对调用方可见。
+   */
+  async updateAccountAtomic<T>(
+    id: string,
+    update: (current: ProviderAccountEntry | undefined) => {
+      patch: Partial<Pick<ProviderAccountEntry,
+        'nickname' | 'enabled' | 'expiresAt' | 'refreshable' | 'plan' | 'planLabel'>>
+      result: T
+    } | undefined,
+  ): Promise<T> {
+    return this.changeState(state => {
+      const index = state.accounts.findIndex(account => account.id === id)
+      const current = index < 0 ? undefined : state.accounts[index]
+      const outcome = update(current)
+      if (outcome === undefined) return { state, result: undefined as T }
+      if (current === undefined) throw new Error(`Account ${id} not found`)
+      const accounts = [...state.accounts]
+      accounts[index] = { ...current, ...outcome.patch }
+      return { state: { ...state, accounts }, result: outcome.result }
+    })
+  }
+
+  /** 删除账号（同时清理凭据）；索引落盘失败时补偿已删除的凭据。 */
   async removeAccount(id: string): Promise<void> {
-    const entry = this.readAccounts().find(a => a.id === id)
-    if (!entry) return
-    try {
-      await this.ctx.credentials.unset(credentialRef(entry.credentialRef))
-    } catch { /* 凭据可能已被删除 */ }
-    // ⚠ **必须重新读一次**（真实缺陷，审查发现）：`credentials.unset` 会挂起若干
-    // 微任务/IO，期间并发的 `addAccount` 已经把新条目写进 `this.cache` 与磁盘。
-    // 若此时拿 `await` **之前**的快照做 filter 再整体写回，那个新账号会被静默丢失
-    // —— 而 `account.create`（登录成功即 addAccount）与 `account.delete` 天然可并发。
-    // 重新读之后到 `writeAccounts` 之间没有 `await`，因而这一段是原子的。
-    await this.writeAccounts(this.readAccounts().filter(a => a.id !== id))
+    this.ensureLoaded()
+    await this.enqueueExclusive(async () => {
+      const previous = this.snapshotState()
+      const entry = previous.accounts.find(account => account.id === id)
+      if (entry === undefined) return
+      const ref = credentialRef(entry.credentialRef)
+      let previousValue: string | undefined
+      let resolveFailed = false
+      try {
+        previousValue = (await this.ctx.credentials.resolve(ref))?.value
+      } catch {
+        // 无法确认原凭据状态时不能静默留下 secret；删除会失败并由调用方观测。
+        resolveFailed = true
+      }
+
+      // 墓碑必须在 unset 前建立：与凭据写回共用队列，旧续期响应即使排在后
+      // 面也会在这里被拒绝，不能把 secret 重新写回来。
+      this.accountTombstones.add(id)
+      try {
+        try {
+          await this.ctx.credentials.unset(ref)
+        } catch (error) {
+          // 原凭据存在（或状态未知）却删除失败时，必须中止索引删除，避免
+          // 留下指向仍存在 secret 的幽灵条目。原本就没有凭据才可继续。
+          if (previousValue !== undefined || resolveFailed) throw error
+        }
+        const next: ChannelPackState = {
+          ...previous,
+          accounts: previous.accounts.filter(account => account.id !== id),
+        }
+        if (this.store.kind !== 'memory') await this.store.save(next)
+        this.commitState(next)
+      } catch (error) {
+        this.accountTombstones.delete(id)
+        if (previousValue !== undefined) {
+          try {
+            await this.ctx.credentials.set(ref, previousValue)
+          } catch (restoreError) {
+            this.ctx.logger?.warn?.(
+              `[channel-pack] 删除账号 ${id} 的索引失败，且凭据补偿失败: ${String(restoreError)}`,
+            )
+          }
+        }
+        throw error
+      }
+    })
   }
 
   /**
@@ -694,37 +950,39 @@ export class AccountPool {
    * @param orderedIds - 该 provider 全部账号 id 的目标顺序
    */
   async reorderAccounts(provider: string, orderedIds: readonly string[]): Promise<void> {
-    const accounts = this.readAccounts()
-    const indices: number[] = []
-    const currentIds: string[] = []
-    accounts.forEach((entry, index) => {
-      if (entry.provider === provider) {
-        indices.push(index)
-        currentIds.push(entry.id)
+    this.ensureLoaded()
+    await this.updateAccounts(accounts => {
+      const indices: number[] = []
+      const currentIds: string[] = []
+      accounts.forEach((entry, index) => {
+        if (entry.provider === provider) {
+          indices.push(index)
+          currentIds.push(entry.id)
+        }
+      })
+
+      // 集合一致性校验（顺序无关）。
+      const expected = new Set(currentIds)
+      const got = new Set(orderedIds)
+      const sameSet = orderedIds.length === currentIds.length
+        && got.size === orderedIds.length
+        && orderedIds.every(id => expected.has(id))
+      if (!sameSet) {
+        throw new Error(
+          `账号列表已变化，请刷新后重试（期望 ${currentIds.length} 个账号，收到 ${orderedIds.length} 个）`,
+        )
       }
-    })
 
-    // 集合一致性校验（顺序无关）。
-    const expected = new Set(currentIds)
-    const got = new Set(orderedIds)
-    const sameSet = orderedIds.length === currentIds.length
-      && got.size === orderedIds.length
-      && orderedIds.every(id => expected.has(id))
-    if (!sameSet) {
-      throw new Error(
-        `账号列表已变化，请刷新后重试（期望 ${currentIds.length} 个账号，收到 ${orderedIds.length} 个）`,
-      )
-    }
-
-    const next = [...accounts]
-    // 按新顺序回填到该 provider 原本占用的下标上。
-    indices.forEach((accountIndex, position) => {
-      const id = orderedIds[position]
-      const source = accounts.find(a => a.id === id)
-      // 上面的集合校验已保证 source 必定存在；这里的判断只为类型收窄。
-      if (source !== undefined) next[accountIndex] = source
+      const next = [...accounts]
+      // 按新顺序回填到该 provider 原本占用的下标上。
+      indices.forEach((accountIndex, position) => {
+        const id = orderedIds[position]
+        const source = accounts.find(a => a.id === id)
+        // 上面的集合校验已保证 source 必定存在；这里的判断只为类型收窄。
+        if (source !== undefined) next[accountIndex] = source
+      })
+      return { accounts: next, result: undefined }
     })
-    await this.writeAccounts(next)
     this.ctx.logger?.info?.(`[channel-pack] 已重排 ${provider} 账号顺序: ${orderedIds.join(', ')}`)
   }
 
@@ -860,35 +1118,39 @@ export class AccountPool {
    * @returns 实际清除的标记数。
    */
   async clearModelRateLimits(accountId: string, modelIds?: readonly string[]): Promise<number> {
-    const accounts = this.readAccounts()
-    const idx = accounts.findIndex(a => a.id === accountId)
-    if (idx === -1) return 0
-    const entry = accounts[idx]
-    const current = entry.modelRateLimits
-    if (!current || Object.keys(current).length === 0) return 0
+    this.ensureLoaded()
+    const outcome = await this.updateAccounts(accounts => {
+      const idx = accounts.findIndex(a => a.id === accountId)
+      if (idx === -1) return { accounts, result: { removed: 0, targets: [] as string[] } }
+      const entry = accounts[idx]
+      const current = entry.modelRateLimits
+      if (!current || Object.keys(current).length === 0) return { accounts, result: { removed: 0, targets: [] as string[] } }
 
-    const limits = { ...current }
-    let removed = 0
-    const targets = modelIds ?? Object.keys(limits)
-    for (const modelId of targets) {
-      if (Object.prototype.hasOwnProperty.call(limits, modelId)) {
-        delete limits[modelId]
-        removed++
+      const limits = { ...current }
+      let removed = 0
+      const targets = modelIds ?? Object.keys(limits)
+      for (const modelId of targets) {
+        if (Object.prototype.hasOwnProperty.call(limits, modelId)) {
+          delete limits[modelId]
+          removed++
+        }
       }
-    }
-    if (removed === 0) return 0
+      if (removed === 0) return { accounts, result: { removed: 0, targets: [] as string[] } }
 
-    const next = [...accounts]
-    const updated = { ...entry }
-    // 清空后删除字段本身，避免 settings 里留下空对象噪音。
-    if (Object.keys(limits).length === 0) delete updated.modelRateLimits
-    else updated.modelRateLimits = limits
-    next[idx] = updated
-    await this.writeAccounts(next)
-    this.ctx.logger?.info?.(
-      `[channel-pack] 已清除限流标记: 账号 ${accountId} 模型 ${targets.join(', ')}（共 ${removed} 条）`,
-    )
-    return removed
+      const next = [...accounts]
+      const updated = { ...entry }
+      // 清空后删除字段本身，避免 settings 里留下空对象噪音。
+      if (Object.keys(limits).length === 0) delete updated.modelRateLimits
+      else updated.modelRateLimits = limits
+      next[idx] = updated
+      return { accounts: next, result: { removed, targets: [...targets] } }
+    })
+    if (outcome.removed > 0) {
+      this.ctx.logger?.info?.(
+        `[channel-pack] 已清除限流标记: 账号 ${accountId} 模型 ${outcome.targets.join(', ')}（共 ${outcome.removed} 条）`,
+      )
+    }
+    return outcome.removed
   }
 
   /**
@@ -941,6 +1203,12 @@ export class AccountPool {
     // 逐个尝试解析凭据，跳过占位/损坏条目（并记录原因，避免静默失败）
     const failures: string[] = []
     for (const entry of candidates) {
+      // 先捕获代次租约；凭据读取是异步的，期间账号可能被删除/停用/重建。
+      const lease = this.credentialLeaseForAccount(entry.id, entry.credentialRef)
+      if (lease === undefined) {
+        failures.push(`${entry.id}: 账号租约已失效`)
+        continue
+      }
       let resolved
       try {
         resolved = await this.ctx.credentials.resolve(credentialRef(entry.credentialRef))
@@ -954,13 +1222,22 @@ export class AccountPool {
       }
       try {
         const credential = JSON.parse(resolved.value) as StoredTokenCredential
+        const current = this.findAccount(entry.id)
+        const limited = modelId.length > 0
+          && current !== undefined
+          && (current.modelRateLimits?.[modelId] ?? 0) > Date.now()
+        if (current === undefined || !current.enabled || limited || !this.isAccountCredentialLeaseCurrent(lease)) {
+          failures.push(`${entry.id}: 读取凭据期间账号状态已变化`)
+          continue
+        }
+        withAccountCredentialContext(credential, lease)
         if (failures.length > 0) {
           this.ctx.logger?.warn?.(
             `[channel-pack] ${failures.length} 个 ${provider} 账号不可用，已跳过：${failures.join('; ')}`,
           )
         }
-         if (modelId) this.noteQuotaAccount?.(provider, entry.id, modelId)
-         return { entry, credential }
+        if (modelId) this.noteQuotaAccount?.(provider, current.id, modelId)
+        return { entry: current, credential }
       } catch (error) {
         failures.push(`${entry.id}: 凭据 JSON 损坏 (${String(error)})`)
         continue
@@ -996,18 +1273,8 @@ export class AccountPool {
    * ⇒ 这里取「更长者」。真值被丢掉的风险不用担心：所有调用方写入的都是**未来**
    * 时刻，而过期的标记由 {@link sweepExpiredRateLimits} 清理。
    */
-  async updateModelRateLimit(accountId: string, modelId: string, resetAtMs: number): Promise<void> {
-    const accounts = this.readAccounts()
-    const idx = accounts.findIndex(a => a.id === accountId)
-    if (idx === -1) {
-      this.ctx.logger?.warn?.(
-        `[channel-pack] updateModelRateLimit: 账号 ${accountId} 不在账号列表中（已知: ${accounts.map(a => a.id).join(', ') || '空'}）`,
-      )
-      return
-    }
-    // ⚠️ 无效时刻（NaN / ±Infinity）必须**直接拒绝**，不能当「很短的解禁时刻」处理：
-    // 写进去之后所有比较都恒为 false（该模型被永久限流、sweep 也清不掉），
-    // 而 `new Date(NaN).toISOString()` 还会让下面那条日志直接抛 `Invalid time value`。
+  async updateModelRateLimit(accountId: string, modelId: string, resetAtMs: number, expectedGeneration?: number): Promise<void> {
+    this.ensureLoaded()
     if (!Number.isFinite(resetAtMs)) {
       this.ctx.logger?.warn?.(
         `[channel-pack] updateModelRateLimit: 账号 ${accountId} 模型 ${modelId} 收到非有限的解禁时刻 `
@@ -1015,42 +1282,60 @@ export class AccountPool {
       )
       return
     }
-    const current = accounts[idx]!.modelRateLimits?.[modelId]
-    // ⚠️ 判据用 `>=`：相等时无需写盘（省一次 IO），语义上也无差别。
-    // 现值非有限（旧数据损坏）时**允许**被新值修掉 —— 那正是写它的机会。
-    if (Number.isFinite(current) && current! >= resetAtMs) {
+    const changed = await this.updateAccounts(accounts => {
+      const idx = accounts.findIndex(a => a.id === accountId)
+      if (idx === -1) {
+        this.ctx.logger?.warn?.(
+          `[channel-pack] updateModelRateLimit: 账号 ${accountId} 不在账号列表中（已知: ${accounts.map(a => a.id).join(', ') || '空'}）`,
+        )
+        return { accounts, result: false }
+      }
+      if (expectedGeneration !== undefined
+        && (this.accountTombstones.has(accountId)
+          || (this.accountGenerations.get(accountId) ?? 0) !== expectedGeneration)) {
+        return { accounts, result: false }
+      }
+      const current = accounts[idx]!.modelRateLimits?.[modelId]
+      // ⚠️ 判据用 `>=`：相等时无需写盘（省一次 IO），语义上也无差别。
+      // 现值非有限（旧数据损坏）时**允许**被新值修掉 —— 那正是写它的机会。
+      if (Number.isFinite(current) && current! >= resetAtMs) {
+        this.ctx.logger?.info?.(
+          `[channel-pack] updateModelRateLimit: 账号 ${accountId} 模型 ${modelId} 已有更长的限流标记 `
+          + `(${new Date(current!).toISOString()} ≥ ${new Date(resetAtMs).toISOString()})，本次不覆盖`,
+        )
+        return { accounts, result: false }
+      }
+      const next = [...accounts]
+      const entry = { ...next[idx]! }
+      entry.modelRateLimits = { ...entry.modelRateLimits, [modelId]: resetAtMs }
+      next[idx] = entry
+      return { accounts: next, result: true }
+    })
+    if (changed) {
       this.ctx.logger?.info?.(
-        `[channel-pack] updateModelRateLimit: 账号 ${accountId} 模型 ${modelId} 已有更长的限流标记 `
-        + `(${new Date(current!).toISOString()} ≥ ${new Date(resetAtMs).toISOString()})，本次不覆盖`,
+        `[channel-pack] 已记录限流: 账号 ${accountId} 模型 ${modelId} 重置于 ${new Date(resetAtMs).toISOString()}`,
       )
-      return
     }
-    const next = [...accounts]
-    const entry = { ...next[idx]! }
-    entry.modelRateLimits = { ...entry.modelRateLimits, [modelId]: resetAtMs }
-    next[idx] = entry
-    await this.writeAccounts(next)
-    this.ctx.logger?.info?.(
-      `[channel-pack] 已记录限流: 账号 ${accountId} 模型 ${modelId} 重置于 ${new Date(resetAtMs).toISOString()}`,
-    )
   }
 
   /** 清理已过期的重置时间记录 */
   async sweepExpiredRateLimits(): Promise<void> {
-    const accounts = this.readAccounts()
-    let changed = false
-    const next = accounts.map((entry) => {
-      if (!entry.modelRateLimits) return entry
-      const limits = { ...entry.modelRateLimits }
-      for (const [modelId, resetAtMs] of Object.entries(limits)) {
-        if (resetAtMs > 0 && Date.now() >= resetAtMs) {
-          delete limits[modelId]
-          changed = true
+    this.ensureLoaded()
+    await this.updateAccounts(accounts => {
+      let changed = false
+      const next = accounts.map((entry) => {
+        if (!entry.modelRateLimits) return entry
+        const limits = { ...entry.modelRateLimits }
+        for (const [modelId, resetAtMs] of Object.entries(limits)) {
+          if (resetAtMs > 0 && Date.now() >= resetAtMs) {
+            delete limits[modelId]
+            changed = true
+          }
         }
-      }
-      return { ...entry, modelRateLimits: limits }
+        return { ...entry, modelRateLimits: limits }
+      })
+      return changed ? { accounts: next, result: undefined } : { accounts, result: undefined }
     })
-    if (changed) await this.writeAccounts(next)
   }
 
   /**
@@ -1064,20 +1349,22 @@ export class AccountPool {
    */
   async updateTraeCheckinDeviceGeneration(accountId: string, generation: number): Promise<void> {
     if (!Number.isFinite(generation) || generation <= 0) return
-    const accounts = this.readAccounts()
-    const idx = accounts.findIndex(a => a.id === accountId)
-    if (idx === -1) {
-      this.ctx.logger?.warn?.(
-        `[channel-pack] updateTraeCheckinDeviceGeneration: 账号 ${accountId} 不在账号列表中`,
-      )
-      return
-    }
-    const current = accounts[idx]!.traeCheckinDeviceGeneration ?? 0
-    if (generation <= current) return
-    const next = [...accounts]
-    next[idx] = { ...next[idx]!, traeCheckinDeviceGeneration: generation }
-    await this.writeAccounts(next)
-    this.ctx.logger?.info?.(`[channel-pack] 账号 ${accountId} 签到设备代次 → ${generation}`)
+    this.ensureLoaded()
+    const changed = await this.updateAccounts(accounts => {
+      const idx = accounts.findIndex(a => a.id === accountId)
+      if (idx === -1) {
+        this.ctx.logger?.warn?.(
+          `[channel-pack] updateTraeCheckinDeviceGeneration: 账号 ${accountId} 不在账号列表中`,
+        )
+        return { accounts, result: false }
+      }
+      const current = accounts[idx]!.traeCheckinDeviceGeneration ?? 0
+      if (generation <= current) return { accounts, result: false }
+      const next = [...accounts]
+      next[idx] = { ...next[idx]!, traeCheckinDeviceGeneration: generation }
+      return { accounts: next, result: true }
+    })
+    if (changed) this.ctx.logger?.info?.(`[channel-pack] 账号 ${accountId} 签到设备代次 → ${generation}`)
   }
 
   /** 读取 TRAE 签到设备轮换代次（未设置时为 0）。 */
@@ -1109,7 +1396,7 @@ export class AccountPool {
   /**
    * 整体替换账号列表与模型黑名单（备份导入用）。
    *
-   * 与 {@link writeAccounts} / {@link writeModels} 的约定一致：整体写入时
+   * 与 {@link changeState} 的约定一致：整体写入时
    * 必须同时携带账号与黑名单，否则会把另一份数据抹掉。这里一次落盘完成
    * 两件事，避免中间态。
    *
@@ -1122,11 +1409,16 @@ export class AccountPool {
     accounts: readonly ProviderAccountEntry[],
     disabledModels: ModelDisableMap,
   ): Promise<void> {
-    const next = sanitizeAccounts(accounts)
-    this.cache = next
-    this.modelCache = sanitizeDisabledModels(disabledModels)
-    this.loaded = true
-    await this.queueStoreSave()
+    this.ensureLoaded()
+    const nextAccounts = sanitizeAccounts(accounts)
+    const nextDisabledModels = sanitizeDisabledModels(disabledModels)
+    await this.changeState(state => ({
+      state: { ...state, accounts: nextAccounts, disabledModels: nextDisabledModels },
+      result: undefined,
+    }), () => {
+      this.resetAccountGenerations(nextAccounts)
+      for (const entry of nextAccounts) this.accountTombstones.delete(entry.id)
+    })
   }
 }
 

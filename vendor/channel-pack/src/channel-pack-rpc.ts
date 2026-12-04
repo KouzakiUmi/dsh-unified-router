@@ -17,7 +17,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { isSupportedProvider } from './channel-pack-store.js'
+import { isSupportedProvider, type ModelParamOverride } from './channel-pack-store.js'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { AccountPool } from './account-pool.js'
 import { isModelDisabled } from './model-selection.js'
@@ -390,9 +390,8 @@ export async function collectCreditsStatus<TCredential = unknown, TProduct = unk
 /**
  * 逐账号执行一键领取（顺序执行，单个账号失败不中断整体）。
  *
- * **包含已停用账号**：签到领取与「是否参与账号池自动选择」无关 —— 停用的
- * 账号同样有当日积分可领，用户点「一键领取」时期望所有账号都尝试一遍。
- * 停用只影响限流切换时的候选集合，不影响这里。
+ * **只包含启用账号**：停用表示用户不希望该账号继续参与自动或手动写操作，
+ * 签到领取也不例外；调用方会在进入本函数前过滤停用账号。
  *
  * 与 collectCreditsStatus 同理：凭据解析位于每个账号自己的 try 之内，
  * 异常只让该账号记为 failed。
@@ -1060,10 +1059,11 @@ function registerChannelPackEndpoints(
           }
         }
         if (config.nativeOnly && (payload as { forCheckin?: boolean }).forCheckin === true) {
-          const ready = await Promise.all(accounts.map(async account =>
+          const checkinAccounts = accounts.filter(account => account.enabled !== false)
+          const ready = await Promise.all(checkinAccounts.map(async account =>
             (account.expiresAt == null || account.expiresAt > Date.now()) &&
             !!await pool.resolveCredentialForAccount(account.id)))
-          return { ok: true, value: { accounts: accounts.filter((_account, index) => ready[index]) } }
+          return { ok: true, value: { accounts: checkinAccounts.filter((_account, index) => ready[index]) } }
         }
         return { ok: true, value: { accounts } }
       }
@@ -1088,7 +1088,7 @@ function registerChannelPackEndpoints(
           // ⚠️ 分支内一律用 `product` / `auth`，**不要**出现 `QODER` 字面量 ——
           // 否则中国版会拿国际版的域名与 client_id 发请求。
           const { product, auth } = requireQoderFamily(provider)
-          const started = await auth.startLogin({ refName })
+          const started = await auth.startLogin({ refName, accountId: id, pool })
           // 先登记启用的占位条目（无凭据），使前端 login.poll 能立即看到该账号；
           // 登录成功后再回填昵称/有效期等真实字段。
           await pool.addAccount({
@@ -1102,6 +1102,8 @@ function registerChannelPackEndpoints(
           })
           started.result.then(async (loginResult) => {
             const credential = parseQoderCredential(loginResult.access)
+            const lease = pool.credentialLeaseForAccount(id, refName)
+            if (lease === undefined) throw new Error('登录占位账号已删除或凭据引用已变化')
             // ⚠️ 设备码轮询响应**不带 `user_name`**，故 `credential.nickname` 恒为空
             // —— 必须补一次 userinfo 才能拿到真实名字，否则账号卡片只能显示
             // `qodercn-xxxx`（多账号无法区分）。见 `fetchQoderUserNickname` 的说明。
@@ -1115,14 +1117,16 @@ function registerChannelPackEndpoints(
               // 整体重写，而凭据里存一份才能在续期后与其它面板都稳定拿到。
               if (nickname !== undefined && loginResult.access.length > 0) {
                 const updated = withQoderNickname(credential, nickname)
-                await ctx.credentials.set(credentialRef(refName), JSON.stringify(updated))
+                const written = await pool.writeAccountCredential(lease, JSON.stringify(updated))
+                if (!written) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝昵称写回')
               }
             }
-            await pool.updateAccount(id, {
+            const updated = await pool.updateAccountCredentialMetadata(lease, {
               nickname: nickname !== undefined && nickname.length > 0 ? nickname : id,
               expiresAt: credential !== undefined ? qoderCredentialExpiresAtMs(credential) : undefined,
               refreshable: credential !== undefined && isQoderRefreshable(credential),
             })
+            if (!updated) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝回填')
           }).catch((error: unknown) => {
             ctx.logger.warn(`[channel-pack] background ${product.id} login failed for ${id}: ${String(error)}`)
             // 登录失败：移除占位条目，避免留下无凭据的幽灵账号
@@ -1131,7 +1135,7 @@ function registerChannelPackEndpoints(
           return { ok: true, value: { accountId: id, loginUrl: started.loginUrl } }
         } else if (provider === TRAE.id) {
 
-          const started = await trae.startLogin({ refName })
+          const started = await trae.startLogin({ refName, accountId: id, pool })
           // 先登记启用的占位条目（无凭据），使前端 login.poll 能立即看到该账号；
           // 登录成功后再回填昵称/有效期等真实字段。
           await pool.addAccount({
@@ -1145,7 +1149,9 @@ function registerChannelPackEndpoints(
           })
           started.result.then(async (loginResult) => {
             const credential = parseTraeCredential(loginResult.access)
-            await pool.updateAccount(id, {
+            const lease = pool.credentialLeaseForAccount(id, refName)
+            if (lease === undefined) throw new Error('登录占位账号已删除或凭据引用已变化')
+            const updated = await pool.updateAccountCredentialMetadata(lease, {
               // ⚠️ 用 `traeDisplayNickname`（手机号优先）而非直接取 `nickname`：
               // 服务端 ScreenName 是**按 uid 自动生成的默认名**，多账号无法区分
               // （用户报障 2026-09-27）。见该函数的说明。
@@ -1153,6 +1159,7 @@ function registerChannelPackEndpoints(
               expiresAt: credential !== undefined ? traeCredentialExpiresAtMs(credential) : undefined,
               refreshable: credential !== undefined && isTraeRefreshable(credential),
             })
+            if (!updated) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝回填')
           }).catch((error: unknown) => {
             ctx.logger.warn(`[channel-pack] background ${TRAE.id} login failed for ${id}: ${String(error)}`)
             // 登录失败：移除占位条目，避免留下无凭据的幽灵账号
@@ -1199,13 +1206,15 @@ function registerChannelPackEndpoints(
           }
 
           raccoonStarted.result.then(async (credential) => {
-            const result = await raccoonMember.auth.persistLogin(credential, { refName: raccoonRefName })
+            const result = await raccoonMember.auth.persistLogin(credential, { refName: raccoonRefName, accountId: id, pool })
+            const lease = pool.credentialLeaseForAccount(id, raccoonRefName)
+            if (lease === undefined) throw new Error('登录占位账号已删除或凭据引用已变化')
             const saved = JSON.parse(result.access) as RaccoonCredential
             // 套餐探测：登录**已成功**，探测只决定这个账号服务哪一侧的模型
             //（免费 / 订阅）。⚠️ 失败一律 `'unknown'`（按免费侧处理）且
             // **不阻塞登录** —— 拿不到套餐不该让用户反复重登。
             const plan = await raccoonMember.auth.fetchPlan(saved)
-            await pool.updateAccount(id, {
+            const updated = await pool.updateAccountCredentialMetadata(lease, {
               // ⚠️ 服务端的 `name` 是**自动生成的默认名**（本机账号是
               // `RaccoonAva`，即「Raccoon」+ 随机串），微信扫码**不回传微信昵称**
               //（`wechat_bindings` 只有绑定 id 与时间，无昵称/头像）。
@@ -1223,6 +1232,7 @@ function registerChannelPackEndpoints(
               // 且中途失败会留下「有昵称无套餐」的半态。
               plan,
             })
+            if (!updated) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝回填')
             ctx.logger.info(`[channel-pack] raccoon 账号 ${id} 套餐探测结果：${plan}`)
           }).catch((error: unknown) => {
             ctx.logger.warn(`[channel-pack] background ${provider} login failed for ${id}: ${String(error)}`)
@@ -1238,7 +1248,20 @@ function registerChannelPackEndpoints(
 
       case 'account.update': {
         const req = payload as RpcUpdateAccountRequest
-        await pool.updateAccount(req.accountId, req.patch)
+        const input = req.patch ?? {}
+        await pool.updateAccountAtomic(req.accountId, current => {
+          if (current === undefined) throw new Error(`Account ${req.accountId} not found`)
+          const patch: { nickname?: string; enabled?: boolean } = {}
+          if (input.nickname !== undefined) {
+            if (typeof input.nickname !== 'string') throw new Error('nickname 必须是字符串')
+            patch.nickname = input.nickname
+          }
+          if (input.enabled !== undefined) {
+            if (typeof input.enabled !== 'boolean') throw new Error('enabled 必须是布尔值')
+            patch.enabled = input.enabled
+          }
+          return { patch, result: undefined }
+        })
         return { ok: true, value: undefined }
       }
 
@@ -1505,6 +1528,9 @@ function registerChannelPackEndpoints(
         if (account === undefined) {
           return { ok: false, error: { code: 'bad-request', message: '账号不存在' } }
         }
+        if (account.enabled === false) {
+          return { ok: false, error: { code: 'bad-request', message: '账号已停用' } }
+        }
         const resolved = await ctx.credentials.resolve(credentialRef(account.credentialRef))
         if (!resolved) {
           return { ok: false, error: { code: 'bad-request', message: '凭据未配置' } }
@@ -1638,7 +1664,8 @@ function registerChannelPackEndpoints(
         const req = payload as RpcCreditsClaimAllRequest
         const targeted = config.nativeOnly && Array.isArray(req.accountIds)
         const all = await pool.listAccounts(req.provider)
-        const accounts = targeted ? all.filter(account => req.accountIds?.includes(account.id)) : all
+        const accounts = (targeted ? all.filter(account => req.accountIds?.includes(account.id)) : all)
+          .filter(account => account.enabled !== false)
         if (isQoderFamily(req.provider)) {
           const { product } = requireQoderFamily(req.provider)
           // Qoder 的领取流程**自带活动列表查询**（loadCampaigns → 逐个 claim），
@@ -2037,36 +2064,48 @@ function registerChannelPackEndpoints(
         if (typeof req.modelId !== 'string' || req.modelId.length === 0) {
           return { ok: false, error: { code: 'bad-request', message: 'modelId 必填' } }
         }
-        const previous = pool.modelParamsFor(req.provider, req.modelId)
         const field = req.contextOnly === true ? 'contextWindow' : req.field
         if (field !== undefined && !['contextWindow', 'maxTokens', 'reasoningEffort', 'supportsImage', 'maxMode'].includes(field)) {
           return { ok: false, error: { code: 'bad-request', message: '模型参数无效' } }
         }
+        const outcome = await pool.updateModelParamsAtomic<{
+          previous: ModelParamOverride | undefined
+          next: ModelParamOverride | undefined
+          changed: boolean
+          error?: string
+        }>(req.provider, req.modelId, current => {
+          const failure = (message: string) => ({
+            error: message,
+            result: { previous: current, next: current, changed: false, error: message },
+          })
         if (field === 'contextWindow') {
           const value = req.contextOnly === true ? req.params?.contextWindow : req.params?.contextWindow ?? null
           if (value !== null && (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0 || value > 10_000_000)) {
-            return { ok: false, error: { code: 'bad-request', message: 'contextWindow 必须是正整数或 null' } }
+            return failure('contextWindow 必须是正整数或 null')
           }
           const row = modelAdapters?.[req.provider]?.listAllModels().find(model => model.id === req.modelId)
           const capacity = row?.contextWindow
-          const output = previous?.maxTokens ?? row?.defaultMaxTokens
+          const output = current?.maxTokens ?? row?.defaultMaxTokens
           const target = value ?? capacity
           const supported = target !== undefined && (row?.contextOptions !== undefined
             ? row.contextOptions.includes(target) : capacity !== undefined && capacity > 0 && target <= capacity)
           if (!supported || (target !== undefined && output !== undefined && target <= output)) {
-            return { ok: false, error: { code: 'bad-request', message: '上下文窗口超出目录容量范围或小于等于输出预留' } }
+            return failure('上下文窗口超出目录容量范围或小于等于输出预留')
           }
-          const merged = { ...previous }
+          const merged: ModelParamOverride = { ...current }
           if (value === null) delete merged.contextWindow
           else merged.contextWindow = value
-          await pool.setModelParams(req.provider, req.modelId, merged)
+          return {
+            next: merged,
+            result: { previous: current, next: merged, changed: JSON.stringify(current) !== JSON.stringify(merged) },
+          }
         } else {
           // 思考档位必须是该模型**真实声明**的档位：设置页的档位同时是该模型的
           // 默认档（会被投影进 `resolveModel().reasoning.defaultEffort`，DSH 再拿
           // 它直接发请求），写进一个目录里不存在的档位会让选中它的会话报
           // `UNSUPPORTED_REASONING_EFFORT`。目录行拿不到时按原样放行（不猜）。
           const params = req.contextOnly === true ? undefined : req.params
-          const next = field === undefined ? params : { ...previous, [field]: params?.[field] }
+          const next = field === undefined ? params : { ...current, [field]: params?.[field] }
           if (['qodercn', 'trae'].includes(req.provider) && (field === undefined || field === 'maxTokens')) {
             const row = modelAdapters?.[req.provider]?.listAllModels().find(model => model.id === req.modelId)
             const requestedContext = next?.contextWindow
@@ -2076,7 +2115,7 @@ function registerChannelPackEndpoints(
             const output = next?.maxTokens ?? row?.defaultMaxTokens
             if (explicitlyWritten && !supported ||
                 context !== undefined && context > 0 && output !== undefined && output >= context) {
-              return { ok: false, error: { code: 'bad-request', message: '上下文档位未获目录确认，或窗口小于等于输出预留' } }
+              return failure('上下文档位未获目录确认，或窗口小于等于输出预留')
             }
           }
           // Max 模式只对目录声明了 Max 档的模型开放。
@@ -2084,26 +2123,27 @@ function registerChannelPackEndpoints(
           if ((field === undefined || field === 'maxMode') && next?.maxMode !== undefined) {
             const row = modelAdapters?.[req.provider]?.listAllModels().find(model => model.id === req.modelId)
             if (typeof next.maxMode !== 'boolean' || row?.maxModeCapable !== true) {
-              return { ok: false, error: { code: 'bad-request', message: '该模型不支持 Max 模式' } }
+              return failure('该模型不支持 Max 模式')
             }
           }
           const requestedEffort = field === undefined || field === 'reasoningEffort' ? next?.reasoningEffort : undefined
           if (typeof requestedEffort === 'string' && requestedEffort.length > 0) {
             const row = modelAdapters?.[req.provider]?.listAllModels().find(model => model.id === req.modelId)
             if (row !== undefined && Array.isArray(row.efforts) && !row.efforts.includes(requestedEffort)) {
-              return { ok: false, error: { code: 'bad-request', message: '该模型不支持此思考档位' } }
+              return failure('该模型不支持此思考档位')
             }
           }
-          await pool.setModelParams(req.provider, req.modelId, next)
+          return {
+            next,
+            result: { previous: current, next, changed: JSON.stringify(current) !== JSON.stringify(next) },
+          }
+          }
+        })
+        if ('error' in outcome) {
+          return { ok: false, error: { code: 'bad-request', message: outcome.error } }
         }
         // 能影响宿主预算和默认档的元数据变化要广播，避免会话继续使用旧目录。
-        const next = pool.modelParamsFor(req.provider, req.modelId)
-        if (previous?.contextWindow !== next?.contextWindow
-            || previous?.maxTokens !== next?.maxTokens
-            || previous?.reasoningEffort !== next?.reasoningEffort
-            || previous?.maxMode !== next?.maxMode) {
-          broadcastCatalogChanged(ctx)
-        }
+        if (outcome.changed) broadcastCatalogChanged(ctx)
         ctx.logger.info(`[channel-pack] 更新模型参数 ${req.provider}/${req.modelId}`)
         const value: RpcModelSetParamsResponse = {
           provider: req.provider,

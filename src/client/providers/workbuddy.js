@@ -11,7 +11,7 @@ const BUDDY_BUSY_TAGS = Object.freeze({
 
 function workbuddyPoolSummary(accounts) {
   const pool = summarizePoolCredits(
-    (accounts ?? []).filter(account => account?.signedIn)
+    (accounts ?? []).filter(account => account?.signedIn && account.enabled !== false)
       .map(account => workbuddyAccountCredits(account.windows) ?? { amount: null, unit: '积分' }),
     workbuddy.id,
   )
@@ -50,15 +50,17 @@ export const workbuddy = {
       const usage = get('workbuddy.snapshot')
       const models = get('workbuddy.models')
       if (!usage && !models?.value) return {}
+      const projected = workbuddySnapshotFrom({
+        enabled: usage?.value?.enabled,
+        accounts: usage?.value?.accounts ?? state.workbuddy.accounts,
+        models: models?.value?.models,
+        modelSource: models?.value?.source,
+      }, state.workbuddy)
       return {
-        workbuddy: workbuddySnapshotFrom({
-          enabled: usage?.value?.enabled,
-          accounts: usage?.value?.accounts ?? state.workbuddy.accounts,
-          models: models?.value?.models,
-          modelSource: models?.value?.source,
-        }, state.workbuddy).workbuddy,
-        workbuddyStale: usage?.stale === true,
-        workbuddyError: usage?.stale === true && !usage.value,
+        workbuddy: projected.workbuddy,
+        // 模型目录可以独立更新；用量缺席时不能把上次的 stale/error 清掉。
+        workbuddyStale: usage ? projected.stale || usage.stale === true : state.workbuddyStale,
+        workbuddyError: usage ? usage.stale === true && !usage.value : state.workbuddyError,
         workbuddyReady: !!usage?.value || state.workbuddyReady,
         ...(usage && state.provider === workbuddy.id ? { loading: false } : {}),
       }
@@ -67,10 +69,10 @@ export const workbuddy = {
   statusFrom(state) {
     const { accounts, models, enabled } = state.workbuddy
     if (!state.workbuddyReady && !accounts.length) return null
-    const signedIn = accounts.filter(account => account.signedIn).length
+    const signedIn = accounts.filter(account => account.signedIn && account.enabled !== false).length
     const closed = enabled !== true
     return {
-      closed, accounts: accounts.length, models: models.length,
+      closed, accounts: signedIn, models: models.length,
       label: closed ? '渠道已关闭' : signedIn ? 'WorkBuddy 已连接' : '待连接',
       tone: !closed && signedIn && !accounts.some(account => account.error) ? 'success' : 'warn',
     }
@@ -150,7 +152,7 @@ export const workbuddy = {
   },
   channel(state) {
     const { enabled, accounts } = state.workbuddy
-    const connected = accounts.some(account => account.signedIn)
+    const connected = accounts.some(account => account.signedIn && account.enabled !== false)
     return [
       { id: 'models', name: '模型提供方', providerSwitch: true,
         enabled: state.workbuddyReady ? enabled === true : undefined,

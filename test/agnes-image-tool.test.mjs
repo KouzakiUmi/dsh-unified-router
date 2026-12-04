@@ -158,6 +158,8 @@ test('读图工具返回 sha256 句柄：本地路径入库、会话附图可读
       async readImage() { throw new Error('读图工具不应重新读字节') },
     },
     limits: { maxImageBytes: 20 * 1024 * 1024 },
+    isEnabled: () => true,
+    allowedInputDirs: [dir],
   })
   try {
     assert.equal(definition.name, IMAGE_READ_TOOL_NAME)
@@ -331,4 +333,76 @@ test('宿主仍转码时（超尺寸/字节上限）：扩展名跟随宿主类�
     assert.deepEqual(calls.map(c => c[0]), ['saveImage'], '仍然只存一份')
     assert.equal(value.original, undefined)
   } finally { dispose() }
+})
+
+test('image_read 本地路径：总开关、批准目录、符号链接与 stat 限长共同门禁', async () => {
+  const { registerImageReadTool } = await import('../lib/image-tools.js')
+  const { mkdtemp, mkdir, writeFile, symlink, rm } = await import('node:fs/promises')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const dir = await mkdtemp(join(tmpdir(), 'image-read-boundary-'))
+  const approved = join(dir, 'approved')
+  await mkdir(approved)
+  const outside = join(dir, 'outside.png')
+  await writeFile(outside, PNG)
+  const link = join(approved, 'link.png')
+  await symlink(outside, link)
+  const huge = join(approved, 'huge.png')
+  await writeFile(huge, Buffer.concat([PNG, Buffer.alloc(64)]))
+  let enabled = false
+  let definition
+  const saved = []
+  const dispose = registerImageReadTool({
+    tools: { register(tool) { definition = tool; return () => {} } },
+    defineTool: value => value,
+    attachments: { async saveImage(input) { saved.push(input); return output } },
+    limits: { maxImageBytes: PNG.length },
+    isEnabled: () => enabled,
+    allowedInputDirs: [approved],
+  })
+  const signal = new AbortController().signal
+  try {
+    await assert.rejects(() => definition.execute({ path: huge }, { signal }), /未启用/)
+    assert.equal(saved.length, 0)
+    enabled = true
+    await assert.rejects(() => definition.execute({ path: outside }, { signal }), /批准/)
+    await assert.rejects(() => definition.execute({ path: link }, { signal }), /批准/)
+    await assert.rejects(() => definition.execute({ path: huge }, { signal }), /超过/)
+    assert.equal(saved.length, 0, '边界失败不得入库')
+    const session = renderImages(first)
+    const attached = await definition.execute({}, { signal, agent: { session } })
+    assert.equal(attached.attachmentId, first.attachmentId, '会话附件不依赖本地路径开关')
+    enabled = false
+    const stillAttached = await definition.execute({ attachmentId: first.attachmentId }, { signal, agent: { session } })
+    assert.equal(stillAttached.attachmentId, first.attachmentId)
+  } finally { dispose(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('image_read 本地路径：显式授权回调只批准精确 realpath', async () => {
+  const { registerImageReadTool } = await import('../lib/image-tools.js')
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const dir = await mkdtemp(join(tmpdir(), 'image-read-authorize-'))
+  const file = join(dir, 'a.png')
+  const other = join(dir, 'other.png')
+  await writeFile(file, PNG)
+  await writeFile(other, PNG)
+  let definition
+  const approved = []
+  const dispose = registerImageReadTool({
+    tools: { register(tool) { definition = tool; return () => {} } },
+    defineTool: value => value,
+    attachments: { async saveImage(input) { approved.push(input); return output } },
+    isEnabled: () => true,
+    allowedInputDirs: [],
+    authorizePath: async canonical => canonical === file,
+  })
+  try {
+    const signal = new AbortController().signal
+    const value = await definition.execute({ path: file }, { signal })
+    assert.equal(value.attachmentId, output.attachmentId)
+    assert.equal(approved.length, 1)
+    await assert.rejects(() => definition.execute({ path: other }, { signal }), /明确授权/)
+  } finally { dispose(); await rm(dir, { recursive: true, force: true }) }
 })

@@ -29,6 +29,8 @@
  * 推理失败。所有入参截断/钳制，`Object.freeze` 防止调用方修改共享对象。
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 /** 一条请求记录。 */
 export interface TokenLedgerEntry {
   /** 请求**发起**时刻（毫秒时间戳）。 */
@@ -154,56 +156,72 @@ export const TOKEN_LEDGER_LIMIT = 500
 let ledger: TokenLedgerEntry[] = []
 
 /**
- * 「该 provider 最近一次解析出的账号」注册表（第 2 期 · 账号维度）。
+ * 流级账号上下文。
  *
- * ## 为什么是「最近一次」而不是「本次」
+ * `recordThroughStream` 在每次流式调用入口建立独立 context；适配器/池查询
+ * 的 `reportLedgerAccount` 只更新当前 context，usage 与 finally 也只读当前
+ * context。这样同 provider 的 A/B 并发流不会互相覆盖归属。
  *
- * 账号归属的**权威**来源在各适配器内部（`currentAccountId` 局部变量），
- * 包装层（`recordThroughStream`）看不到它。为不重写 13 个适配器，采用
- * **侧信道回报**：`index.ts` 的 `resolveCredential` 回调与各适配器的
- * 凭据解析点调用 {@link reportLedgerAccount}，包装层在**收到 usage 帧**
- * 时读取（彼时凭据必然已解析，见 `llm-register-compat.ts` 的时序说明）。
- *
- * ## 归属精度（如实写进 issue 的近似声明）
- *
- * - **单账号 provider**（绝大多数用户每个 provider 只登一个号）⇒ 精确。
- * - **多账号 + 流内换号**：归属记录的是「解析出凭据的那个账号」——
- *   即本轮请求的**起点**。换号（额度用尽等）后 usage 归到新账号要等
- *   该账号再次回报；在换号即时性上它是**近似**，不是 cline-request-log
- *   那种「最终服务账号」的精确口径。
- * - 并发流共用同一 provider 的注册表槽位 ⇒ 交错时按「最后回报」归属。
- *   这是把改动收敛到侧信道的**有意取舍**（全量精确需改 13 个适配器的
- *   内部状态机，收益比不符）。
+ * 旧调用方（未经包装器的直接适配器调用）仍退回 provider 级最近回报表，
+ * 保持兼容；生产路径全部走包装器，不会使用这个近似回退。
  */
+interface LedgerStreamContext {
+  provider: string
+  accountId: string
+}
+
+const ledgerStreams = new AsyncLocalStorage<LedgerStreamContext>()
 const reportedAccounts = new Map<string, string>()
 
 /**
- * 回报「该 provider 最近解析出的账号」（凭据解析点调用）。
+ * 在流式调用入口建立账号上下文。
  *
- * ⚠️ 绝不抛错：它与 {@link recordTokenUsage} 同在推理关键路径上。
- * 空串 / 非串入参直接忽略（不清空旧值 —— 清空语义属于 {@link clearLedgerAccount}）。
+ * 必须用 `enterWith` 而不是 `run`：包装器自身是异步生成器，`run` 会在
+ * open 返回后恢复旧 context，导致后续 usage/finally 读不到本流账号。
+ */
+export function enterLedgerStream(provider: string): void {
+  try {
+    if (typeof provider !== 'string' || provider.length === 0) return
+    ledgerStreams.enterWith({ provider: provider.slice(0, 64), accountId: '' })
+  } catch {
+    // 记账上下文失败绝不反噬推理。
+  }
+}
+
+/**
+ * 回报当前流实际解析出的账号（凭据解析点调用）。
+ * 空串 / 非串入参直接忽略；不清空旧值。
  */
 export function reportLedgerAccount(provider: string, accountId: string): void {
   try {
     if (typeof provider !== 'string' || provider.length === 0) return
     if (typeof accountId !== 'string' || accountId.length === 0) return
-    reportedAccounts.set(provider.slice(0, 64), accountId.slice(0, 64))
+    const normalizedProvider = provider.slice(0, 64)
+    const normalizedAccount = accountId.slice(0, 64)
+    const context = ledgerStreams.getStore()
+    if (context !== undefined && context.provider === normalizedProvider) {
+      context.accountId = normalizedAccount
+      return
+    }
+    reportedAccounts.set(normalizedProvider, normalizedAccount)
   } catch {
     // 回报失败绝不反噬推理。
   }
 }
 
-/** 读取该 provider 当前记录的账号（包装层在 usage 帧到达时调用）。 */
+/** 读取当前流的账号；没有流级上下文时才退回 provider 级最近回报。 */
 export function peekLedgerAccount(provider: string): string {
+  const context = ledgerStreams.getStore()
+  if (context !== undefined && context.provider === provider) return context.accountId
   return reportedAccounts.get(provider) ?? ''
 }
 
-/** 诊断用：注册表当前条数。 */
+/** 诊断用：provider 级回退表当前条数。 */
 export function ledgerAccountCount(): number {
   return reportedAccounts.size
 }
 
-/** 测试专用：清空回报表。 */
+/** 测试专用：清空 provider 级回退表（流级 context 随调用自然销毁）。 */
 export function resetLedgerAccountsForTests(): void {
   reportedAccounts.clear()
 }
