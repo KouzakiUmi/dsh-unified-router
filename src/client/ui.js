@@ -180,8 +180,10 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
   const save = (values, field) => { if (!disabled) void onSave(values, field) }
   const set = (key, value) => { if (current[key] !== (value ?? undefined)) save({ ...current, [key]: value ?? undefined }, key) }
   const vision = typeof model.supportsImage === 'boolean' ? model.supportsImage : null
+  // TRAE 支持 Max 的模型，上下文由「Max 模式」开关决定，这里不再给上下文档位，避免两套控件重复。
+  const showContextTiers = model.maxModeCapable !== true
   return h('div', { className: 'eac-params' },
-    modelTokenValue(model.contextWindow) || modelTokenValue(current.contextWindow)
+    showContextTiers && (modelTokenValue(model.contextWindow) || modelTokenValue(current.contextWindow))
       ? ContextWindowField({ capacity: model.contextWindow, exact: model.contextOptions,
         override: contextOverride,
         reserve: current.maxTokens ?? model.defaultMaxTokens,

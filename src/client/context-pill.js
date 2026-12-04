@@ -126,6 +126,9 @@ async function readContextPill(call, kind, provider, modelId, signal) {
   if (!Array.isArray(rows)) throw new Error('模型目录待读取')
   const row = rows.find(entry => entry?.id === modelId)
   if (!row) return null
+  // TRAE 支持 Max 的模型：上下文大小由 Max 模式开关唯一决定（常规档 / Max 档），
+  // 不再渲染上下文档位药丸，避免和 Max 模式药丸重复。
+  if (row.maxModeCapable === true) return null
   if (channelSpec(provider)?.capabilities?.modelParams === 'context-only') return declaredContextView(row)
   const options = (kind === 'pack' ? params.value?.params?.[modelId] : row.params) ?? {}
   const declared = kind === 'pack' ? row.contextWindow : row.defaultContextWindow ?? row.contextWindow

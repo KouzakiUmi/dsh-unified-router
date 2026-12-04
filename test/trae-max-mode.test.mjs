@@ -30,7 +30,7 @@ import vm from 'node:vm'
 
 function loadClient() {
   let src = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  src = src.replace("return { name: 'dsh-unified-router',", "globalThis.__t = { maxModeSegments, MaxModeField, MaxModeControl, readMaxModePill }; return { name: 'dsh-unified-router',")
+  src = src.replace("return { name: 'dsh-unified-router',", "globalThis.__t = { maxModeSegments, MaxModeField, MaxModeControl, readMaxModePill, readContextPill }; return { name: 'dsh-unified-router',")
   const React = { createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
     useState: v => [v, () => {}], useRef: v => ({ current: v }), useEffect() {}, useCallback: f => f, useMemo: f => f(), useSyncExternalStore: (_s, g) => g() }
   const ctx = { window: { __ModuleLoader__: { load: def => def.factory(name => name === 'react' ? React : {}) } }, console }
@@ -70,4 +70,20 @@ test('输入栏药丸：只对目录确认有 Max 档的模型读出视图，并
   assert.equal(await client.readMaxModePill(call, 'trae', 'plain'), null)
   replies['automation.status'].value.maxModeProviders = []
   assert.equal(await client.readMaxModePill(call, 'trae', 'm'), null, '共用模式不显示')
+})
+
+
+test('去重：Max 能力模型不出上下文档位药丸，普通模型仍保留', async () => {
+  const replies = {
+    'model.list': { ok: true, value: { models: [
+      { id: 'max-model', contextWindow: 1_000_000, contextOptions: [1_000_000], maxModeCapable: true },
+      { id: 'plain-model', contextWindow: 256_000, contextOptions: [256_000] },
+    ] } },
+    'model.params': { ok: true, value: { contextQuickWrite: true, params: {} } },
+  }
+  const call = async method => replies[method]
+  assert.equal(await client.readContextPill(call, 'pack', 'trae', 'max-model'), null, 'Max 模型只保留 Max 模式控件')
+  const plain = await client.readContextPill(call, 'pack', 'trae', 'plain-model')
+  assert.equal(plain.capacity, 256_000)
+  assert.equal(JSON.stringify(plain.exact), '[256000]')
 })
