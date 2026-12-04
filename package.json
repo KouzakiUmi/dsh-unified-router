@@ -1,6 +1,6 @@
 {
   "name": "dsh-unified-router",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "type": "module",
   "main": "lib/web-host.js",
   "license": "MIT",
@@ -71,15 +71,25 @@
   },
   "dshGo": {
     "v": 1,
-    "title": { "zh": "统一额度", "en": "Unified Quota" },
+    "title": {
+      "zh": "统一额度",
+      "en": "Unified Quota"
+    },
     "icon": "wallet",
     "contributes": {
       "panels": [
         {
           "id": "quota",
-          "title": { "zh": "统一额度", "en": "Unified Quota" },
+          "title": {
+            "zh": "统一额度",
+            "en": "Unified Quota"
+          },
           "icon": "wallet",
-          "placement": ["chat.panel", "session.tab", "features"]
+          "placement": [
+            "chat.panel",
+            "session.tab",
+            "features"
+          ]
         }
       ]
     }
