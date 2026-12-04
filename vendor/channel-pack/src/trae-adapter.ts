@@ -759,11 +759,22 @@ export class TraeAdapter extends LlmAdapter {
     return this.remoteMeta.get(model)?.contextWindow ?? this.fallbackIndex.get(model)?.contextWindow
   }
 
+  /**
+   * 本次实际是否走 Max 档：单模型开关优先，缺省跟随全局开关。
+   *
+   * 旧版用「上下文选常规档」表达关闭，这里继续兼容：保存的上下文恰为常规窗口时
+   * 视同关闭（单模型开关显式为 true 时除外）。
+   */
   private maxModeContextFor(model: string): number | undefined {
-    const cap = this.maxModeCapabilityFor(model)
+    const cap = this.maxModeSupportFor(model)
+    if (cap === undefined) return undefined
+    const params = this.options.accountPool?.modelParamsFor?.(this.product.id, model)
+    const perModel = (params as { maxMode?: unknown } | undefined)?.maxMode
+    if (perModel === false) return undefined
+    if (perModel === true) return cap
+    if (this.options.isMaxModeEnabled?.() === false) return undefined
     const regular = this.regularContextFor(model)
-    const saved = this.options.accountPool?.modelParamsFor?.(this.product.id, model)?.contextWindow
-    return regular !== undefined && saved === regular ? undefined : cap
+    return regular !== undefined && params?.contextWindow === regular ? undefined : cap
   }
 
   /**
@@ -777,8 +788,8 @@ export class TraeAdapter extends LlmAdapter {
    *    "Never fabricate max limits for a model the account config does not mark"）；
    * 3. 若配置了白名单，模型须在其中。
    */
-  private maxModeCapabilityFor(model: string): number | undefined {
-    if (this.product.maxMode !== true || this.options.isMaxModeEnabled?.() === false) return undefined
+  private maxModeSupportFor(model: string): number | undefined {
+    if (this.product.maxMode !== true) return undefined
     const meta = this.remoteMeta.get(model)
     const max = meta?.maxContextWindow
     const regular = meta?.contextWindow ?? this.fallbackIndex.get(model)?.contextWindow
@@ -907,15 +918,23 @@ export class TraeAdapter extends LlmAdapter {
       const curated = this.fallbackIndex.get(model.id)
       const reasoning = this.reasoningFor(model.id)
       const maxOutput = this.maxOutputTokensFor(model.id)
-      const maxContext = this.maxModeCapabilityFor(model.id)
+      const supportContext = this.maxModeSupportFor(model.id)
+      const maxContext = this.maxModeContextFor(model.id)
       const regularContext = this.regularContextFor(model.id)
-      const contextOptions = [...new Set([regularContext, maxContext].filter((value): value is number => value !== undefined))]
+      // 上下文只列本次实际生效的那一档：Max 与常规由开关决定，不再借上下文档位切换。
+      const effectiveContext = maxContext ?? regularContext
+      const contextOptions = effectiveContext === undefined ? [] : [effectiveContext]
       const supportsImage = this.remoteMeta.get(model.id)?.multimodal ?? curated?.multimodal
       return {
         id: model.id,
         name: readableModelName(model.id, traeDisplayName(model)),
-        contextWindow: maxContext ?? regularContext,
+        contextWindow: effectiveContext,
         ...(contextOptions.length ? { contextOptions } : {}),
+        ...(supportContext !== undefined ? {
+          maxModeCapable: true,
+          maxModeContextWindow: supportContext,
+          ...(regularContext !== undefined ? { regularContextWindow: regularContext } : {}),
+        } : {}),
         ...(maxOutput !== undefined ? { maxTokens: maxOutput, defaultMaxTokens: maxOutput } : {}),
         ...(supportsImage !== undefined ? { supportsImage } : {}),
         rateBadge: this.rateBadgeFor(model.id),

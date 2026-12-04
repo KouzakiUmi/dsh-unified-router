@@ -661,6 +661,7 @@ export interface ModelCatalogSource {
     id: string; name: string; isFree?: boolean; subscriptionOnly?: boolean; stale?: boolean; staleReason?: string
     contextWindow?: number; contextOptions?: readonly number[]; maxTokens?: number; defaultMaxTokens?: number; efforts?: readonly string[]
     defaultEffort?: string; supportsImage?: boolean; rateBadge?: ModelRateBadge
+    maxModeCapable?: boolean; maxModeContextWindow?: number; regularContextWindow?: number
   }[]
   /**
    * 手动刷新远端目录（可选能力）。返回本次目录的来源与条数。
@@ -1845,6 +1846,7 @@ function registerChannelPackEndpoints(
           id: string; name: string; isFree?: boolean; subscriptionOnly?: boolean
           contextWindow?: number; contextOptions?: readonly number[]; maxTokens?: number; defaultMaxTokens?: number; stale?: boolean; staleReason?: string
           efforts?: readonly string[]; defaultEffort?: string; supportsImage?: boolean; rateBadge?: ModelRateBadge
+          maxModeCapable?: boolean; maxModeContextWindow?: number; regularContextWindow?: number
         }>
         if (all !== undefined) {
           catalog = [...all]
@@ -1914,7 +1916,12 @@ function registerChannelPackEndpoints(
             ...model.efforts === undefined ? {} : { efforts: [...model.efforts] },
             ...model.defaultEffort === undefined ? {} : { defaultEffort: model.defaultEffort },
             // 默认能力优先取未应用用户覆盖的完整目录，避免把手动关图误标为不支持。
-            ...model.supportsImage !== undefined ? { supportsImage: model.supportsImage } : {}
+            ...model.supportsImage !== undefined ? { supportsImage: model.supportsImage } : {},
+            ...model.maxModeCapable === true ? {
+              maxModeCapable: true,
+              ...model.maxModeContextWindow === undefined ? {} : { maxModeContextWindow: model.maxModeContextWindow },
+              ...model.regularContextWindow === undefined ? {} : { regularContextWindow: model.regularContextWindow },
+            } : {},
           })),
         }
         return { ok: true, value }
@@ -2032,7 +2039,7 @@ function registerChannelPackEndpoints(
         }
         const previous = pool.modelParamsFor(req.provider, req.modelId)
         const field = req.contextOnly === true ? 'contextWindow' : req.field
-        if (field !== undefined && !['contextWindow', 'maxTokens', 'reasoningEffort', 'supportsImage'].includes(field)) {
+        if (field !== undefined && !['contextWindow', 'maxTokens', 'reasoningEffort', 'supportsImage', 'maxMode'].includes(field)) {
           return { ok: false, error: { code: 'bad-request', message: '模型参数无效' } }
         }
         if (field === 'contextWindow') {
@@ -2072,6 +2079,14 @@ function registerChannelPackEndpoints(
               return { ok: false, error: { code: 'bad-request', message: '上下文档位未获目录确认，或窗口小于等于输出预留' } }
             }
           }
+          // Max 模式只对目录声明了 Max 档的模型开放。
+          if (next?.maxMode === null) delete (next as { maxMode?: unknown }).maxMode
+          if ((field === undefined || field === 'maxMode') && next?.maxMode !== undefined) {
+            const row = modelAdapters?.[req.provider]?.listAllModels().find(model => model.id === req.modelId)
+            if (typeof next.maxMode !== 'boolean' || row?.maxModeCapable !== true) {
+              return { ok: false, error: { code: 'bad-request', message: '该模型不支持 Max 模式' } }
+            }
+          }
           const requestedEffort = field === undefined || field === 'reasoningEffort' ? next?.reasoningEffort : undefined
           if (typeof requestedEffort === 'string' && requestedEffort.length > 0) {
             const row = modelAdapters?.[req.provider]?.listAllModels().find(model => model.id === req.modelId)
@@ -2085,7 +2100,8 @@ function registerChannelPackEndpoints(
         const next = pool.modelParamsFor(req.provider, req.modelId)
         if (previous?.contextWindow !== next?.contextWindow
             || previous?.maxTokens !== next?.maxTokens
-            || previous?.reasoningEffort !== next?.reasoningEffort) {
+            || previous?.reasoningEffort !== next?.reasoningEffort
+            || previous?.maxMode !== next?.maxMode) {
           broadcastCatalogChanged(ctx)
         }
         ctx.logger.info(`[channel-pack] 更新模型参数 ${req.provider}/${req.modelId}`)

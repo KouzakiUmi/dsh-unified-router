@@ -357,6 +357,7 @@ export class AccountPool {
       if (Number.isFinite(patch.maxTokens) && (patch.maxTokens as number) > 0) clean.maxTokens = Math.floor(patch.maxTokens as number)
       if (typeof patch.reasoningEffort === 'string' && patch.reasoningEffort !== '') clean.reasoningEffort = patch.reasoningEffort
       if (typeof patch.supportsImage === 'boolean') clean.supportsImage = patch.supportsImage
+      if (typeof patch.maxMode === 'boolean') clean.maxMode = patch.maxMode
     }
     if (Object.keys(clean).length === 0) delete perProvider[modelId]
     else perProvider[modelId] = clean

@@ -95,6 +95,7 @@ export function paramsFrom(value, provider) {
       ...(number(entry.maxTokens) !== null ? { maxTokens: entry.maxTokens } : {}),
       ...(typeof entry.reasoningEffort === 'string' && entry.reasoningEffort ? { reasoningEffort: entry.reasoningEffort } : {}),
       ...(typeof entry.supportsImage === 'boolean' ? { supportsImage: entry.supportsImage } : {}),
+      ...(typeof entry.maxMode === 'boolean' ? { maxMode: entry.maxMode } : {}),
     }]))
 }
 export function replaceProviderParams(params, value, provider) {
@@ -666,6 +667,7 @@ export function sanitizeCacheEntry(entry, provider) {
       ...(number(value.maxTokens) !== null ? { maxTokens: value.maxTokens } : {}),
       ...(typeof value.reasoningEffort === 'string' && value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}),
       ...(typeof value.supportsImage === 'boolean' ? { supportsImage: value.supportsImage } : {}),
+      ...(typeof value.maxMode === 'boolean' ? { maxMode: value.maxMode } : {}),
     }]))
   const rawSource = entry.modelSource && typeof entry.modelSource === 'object' ? entry.modelSource : {}
   const modelSource = Object.fromEntries(sides

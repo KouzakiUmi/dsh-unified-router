@@ -24,3 +24,50 @@ test('共用模式或其它账号池渠道不显示该开关', () => {
   assert.equal(row(trae, { ...base, automation: { ...base.automation, maxModeProviders: [] } }), undefined)
   assert.equal(row(qodercn, base), undefined)
 })
+
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+function loadClient() {
+  let src = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  src = src.replace("return { name: 'dsh-unified-router',", "globalThis.__t = { maxModeSegments, MaxModeField, MaxModeControl, readMaxModePill }; return { name: 'dsh-unified-router',")
+  const React = { createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
+    useState: v => [v, () => {}], useRef: v => ({ current: v }), useEffect() {}, useCallback: f => f, useMemo: f => f(), useSyncExternalStore: (_s, g) => g() }
+  const ctx = { window: { __ModuleLoader__: { load: def => def.factory(name => name === 'react' ? React : {}) } }, console }
+  ctx.globalThis = ctx
+  vm.runInNewContext(src, ctx)
+  return ctx.__t
+}
+const client = loadClient()
+
+test('Max 模式三段：跟随 / Max / 常规，缺省按下「跟随」', () => {
+  const segs = client.maxModeSegments({ value: undefined, global: true, maxContext: 1_000_000, regularContext: 200_000 })
+  assert.equal(JSON.stringify(segs.map(s => [s.label, s.value, s.pressed])), JSON.stringify([['跟随', null, true], ['Max', true, false], ['常规', false, false]]))
+  assert.match(segs[0].title, /当前开启/)
+  assert.match(segs[1].title, /1M/)
+  const off = client.maxModeSegments({ value: false, global: false })
+  assert.equal(JSON.stringify(off.map(s => s.pressed)), '[false,false,true]')
+  assert.match(off[0].title, /当前关闭/)
+})
+
+test('设置页字段点击写入对应值', () => {
+  const writes = []
+  const tree = client.MaxModeField({ value: true, global: true, onChange: v => writes.push(v) })
+  const buttons = tree.children[1].children
+  for (const b of buttons) b.props.onClick()
+  assert.deepEqual(writes, [null, false], '已按下的 Max 不重复写')
+})
+
+test('输入栏药丸：只对目录确认有 Max 档的模型读出视图，并带全局值', async () => {
+  const replies = {
+    'model.list': { ok: true, value: { models: [{ id: 'm', maxModeCapable: true, maxModeContextWindow: 1_000_000, regularContextWindow: 200_000 }, { id: 'plain' }] } },
+    'model.params': { ok: true, value: { params: { m: { maxMode: false } } } },
+    'automation.status': { ok: true, value: { config: { traeMaxMode: true }, maxModeProviders: ['trae'] } },
+  }
+  const call = async method => replies[method]
+  const view = await client.readMaxModePill(call, 'trae', 'm')
+  assert.equal(JSON.stringify(view), JSON.stringify({ value: false, global: true, maxContext: 1_000_000, regularContext: 200_000 }))
+  assert.equal(await client.readMaxModePill(call, 'trae', 'plain'), null)
+  replies['automation.status'].value.maxModeProviders = []
+  assert.equal(await client.readMaxModePill(call, 'trae', 'm'), null, '共用模式不显示')
+})

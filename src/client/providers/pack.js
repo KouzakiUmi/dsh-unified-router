@@ -103,6 +103,8 @@ export function packSettings(provider) {
       return { groups: shown.map(side => {
         const rows = state.models.filter(model => model.provider === side.id).map(model => ({
           ...model,
+          // 单模型 Max 开关的「跟随全局」显示需要全局值。
+          ...(model.maxModeCapable ? { globalMaxMode: state.automation?.config?.traeMaxMode !== false } : {}),
           enabled: !model.disabled && !model.dead,
           toggle: ['toggleModel', model.key],
           defaults: defaultParamSummary(model),

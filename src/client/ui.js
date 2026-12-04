@@ -216,10 +216,35 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
           title: enabled === vision ? '恢复默认图片输入' : undefined,
           onClick: () => set('supportsImage', enabled === vision ? null : enabled),
         }, enabled ? '开' : '关')))) : null,
+    // Max 模式（TRAE 上下文扩展）：跟随全局 / 开 / 关 三段；只对目录确认有 Max 档的模型出现。
+    model.maxModeCapable ? MaxModeField({ value: current.maxMode, global: model.globalMaxMode !== false,
+      maxContext: model.maxModeContextWindow, regularContext: model.regularContextWindow,
+      disabled, onChange: value => set('maxMode', value) }) : null,
     // 说明性段落一律不渲染：档位与上限本身就是信息，解释它们只会把页面读成说明书。
-    !modelTokenValue(model.contextWindow) && !modelTokenValue(current.contextWindow) && !outputTiers.length && current.maxTokens === undefined && !efforts.length && vision === null
+    !modelTokenValue(model.contextWindow) && !modelTokenValue(current.contextWindow) && !outputTiers.length && current.maxTokens === undefined && !efforts.length && vision === null && !model.maxModeCapable
       ? h('p', { className: 'eac-muted' }, '该模型未上报可调能力')
       : null)
+}
+/**
+ * Max 模式三段：跟随全局 / 开 / 关。`value` 缺省 = 跟随全局（`global`）。
+ * 设置页与会话输入栏药丸共用，写入 `maxMode`（`null` 清除覆盖）。
+ */
+export function maxModeSegments({ value, global, maxContext, regularContext }) {
+  const label = n => modelTokenValue(n) ? formatTokens(n) : ''
+  return [
+    { key: 'follow', value: null, label: '跟随', title: `跟随全局（当前${global ? '开启' : '关闭'}）` },
+    { key: 'on', value: true, label: 'Max', title: `Max 档${label(maxContext) ? ` · 上下文 ${label(maxContext)}` : ''} · 按 Max 档计费` },
+    { key: 'off', value: false, label: '常规', title: `常规档${label(regularContext) ? ` · 上下文 ${label(regularContext)}` : ''}` },
+  ].map(item => ({ ...item, pressed: item.value === null ? typeof value !== 'boolean' : value === item.value }))
+}
+export function MaxModeField({ value, global, maxContext, regularContext, disabled, onChange }) {
+  return h('div', { className: 'eac-param-group' },
+    h('p', { className: 'eac-group-title' }, 'Max 模式'),
+    h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': 'Max 模式' },
+      ...maxModeSegments({ value, global, maxContext, regularContext }).map(item => h('button', {
+        key: item.key, type: 'button', className: 'eac-tier', disabled, 'aria-pressed': item.pressed, title: item.title,
+        onClick: () => { if (!disabled && !item.pressed) onChange(item.value) },
+      }, item.label))))
 }
 export function AccountForm({ account, disabled, save, enabledLabel = '参与自动选号' }) {
   const [nickname, setNickname] = React.useState(account.nickname)

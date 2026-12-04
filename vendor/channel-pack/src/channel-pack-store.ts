@@ -74,6 +74,12 @@ export interface ModelParamOverride {
    * 于是宿主把图片当占位符处理（适合该渠道图片总是失败的情况）。
    */
   supportsImage?: boolean
+  /**
+   * TRAE 单模型「Max 模式」（上下文扩展）覆盖。
+   *
+   * 缺省 = 跟随全局开关；`true` / `false` 只作用于该模型。
+   */
+  maxMode?: boolean
 }
 
 /** 模型参数表：provider id → modelId → 覆盖值。 */

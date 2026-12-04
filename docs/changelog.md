@@ -5,6 +5,7 @@
 ## 未发布
 
 - **Qoder 中国版上下文与输出默认值**：默认上下文改为该模型声明的最大档（目录通常是 200K / 400K / 1M，默认取 1M），不再取目录 `is_default` 的 200K，用户不必逐个调大；仍可在模型参数里改回 200K / 400K。输出上限按「目录声明 → 官方模型规格 → 64K 兜底」给出，设置页始终有输出档位可选；默认输出预算从 32K 提到 64K（不超过模型上限）。
+- **TRAE 单模型 Max 模式**：支持 Max 档的模型在模型参数与会话输入栏各有「跟随 / Max / 常规」三段开关，单模型设置优先于全局「上下文扩展」开关，缺省跟随全局。
 - **TRAE 上下文扩展开关**：渠道分区新增「上下文扩展」（官方 Max 模式，默认开启）。开启后，目录标了 `max_mode` 的模型路由到 Max 档（`strategy=max`），上下文切到 1M，输出上限取 Max 明细；关闭后全部回到常规档。切换即时生效并刷新目录。仍支持用 `DSH_TRAE_MAX_MODE=0` 在进程级关闭。
 - **MiniMax Code 鉴权与模型调用改为原生实现**：登录、推理与签到按官方 `mcode` 0.8.2 的协议形态由插件直接完成，不再需要本机安装 CLI 或交互终端。旧版账号需重新登录。
 - **Loomy 只保留官方 2.0 链路（旧版 1.x 功能整体移除）**：登录只走官网页（`loomy.xunfei.cn/login`）收割 `loomy_web_session` Cookie，经 `POST /api/workspace/auth/model-session` 换短期模型会话并自动续期；Core 请求带 `X-Loomy-Client: loomy-desktop/2.0.0`，执行类 POST 另带 `X-Loomy-Kernel: pi/1.4.0`、`traceparent` 与 `ChatId`/`MsgId`/`TurnId`；目录改读 `GET /desktop/models`，按 `protocol` 分流 OpenAI `/chat/completions` 与 Anthropic `/messages`。移除 1.x 会话/出站形态、微信扫码兜底、旧登录桥与路由检测（含 vendor `loomy-*` 源码与构建步骤）。设备取证头不伪造、账号级降级不保证解除。见[自管渠道契约](MANAGED-CHANNELS.md#4-loomy只保留官方-20-链路)。

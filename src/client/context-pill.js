@@ -219,6 +219,89 @@ function ContextTierPill({ directory, call, sessionId }) {
   })
 }
 
+// ── Max 模式药丸（TRAE 上下文扩展）：跟随 / Max / 常规 三段 ─────────────────────
+// 只在当前模型由账号池渠道提供、且目录确认有 Max 档时出现；写 `maxMode` 单字段。
+async function readMaxModePill(call, provider, modelId, signal) {
+  const [catalog, params, automation] = await Promise.all([
+    call('model.list', { provider, snapshot: true }, signal),
+    call('model.params', { provider }, signal),
+    call('automation.status', {}, signal).catch(() => null),
+  ])
+  if (catalog?.ok !== true || params?.ok !== true) throw new Error('模型参数读取失败')
+  const row = (catalog.value?.models ?? []).find(entry => entry?.id === modelId)
+  if (row?.maxModeCapable !== true || !modelTokenValue(row.maxModeContextWindow)) return null
+  if (automation?.ok === true && Array.isArray(automation.value?.maxModeProviders) && !automation.value.maxModeProviders.includes(provider)) return null
+  const value = params.value?.params?.[modelId]?.maxMode
+  return {
+    value: typeof value === 'boolean' ? value : undefined,
+    global: automation?.value?.config?.traeMaxMode !== false,
+    maxContext: row.maxModeContextWindow, regularContext: row.regularContextWindow,
+  }
+}
+
+function MaxModeControl({ call, provider, modelId, selecting, directoryModels }) {
+  const [view, setView] = React.useState(null)
+  const [pending, setPending] = React.useState(undefined)
+  const [feedback, setFeedback] = React.useState(null)
+  const writer = React.useRef(null)
+  React.useEffect(() => () => writer.current?.abort(), [])
+  React.useEffect(() => {
+    const operation = new AbortController()
+    void readMaxModePill(call, provider, modelId, operation.signal).then(next => {
+      if (!operation.signal.aborted && !writer.current) setView(next)
+    }, () => { if (!operation.signal.aborted && !writer.current) setView(null) })
+    return () => operation.abort()
+  }, [call, provider, modelId, directoryModels])
+  if (!view) return null
+  const busy = pending !== undefined
+  const select = async next => {
+    if (writer.current || busy || selecting) return
+    const operation = new AbortController()
+    writer.current = operation
+    setPending(next)
+    setFeedback(null)
+    try {
+      const result = await call('model.setParams', { provider, modelId, field: 'maxMode', params: { maxMode: next } }, operation.signal)
+      if (operation.signal.aborted) return
+      if (result?.ok !== true) throw new Error('模型参数保存失败')
+      setView({ ...view, value: typeof next === 'boolean' ? next : undefined })
+      setFeedback({ text: 'Max 模式设置已保存' })
+    } catch {
+      if (!operation.signal.aborted) setFeedback({ error: true, text: '保存失败 · 可重试' })
+    } finally {
+      writer.current = null
+      if (!operation.signal.aborted) setPending(undefined)
+    }
+  }
+  const shown = busy ? (typeof pending === 'boolean' ? pending : undefined) : view.value
+  const error = feedback?.error === true
+  const segments = maxModeSegments({ ...view, value: shown }).map(item => h('button', {
+    key: item.key, type: 'button', className: 'eac-context-segment', 'aria-pressed': item.pressed, 'data-tier': item.key,
+    'aria-label': `Max 模式 ${item.title}`, title: item.title, disabled: busy || selecting,
+    onClick: () => { if (!item.pressed) void select(item.value) },
+  }, item.label))
+  return h('span', { className: 'eac-context-pill', 'data-disabled': busy || selecting, 'data-error': error,
+    'data-error-message': error ? feedback.text : undefined, title: error ? feedback.text : '此模型的 Max 模式设置在会话间共享' },
+    h('span', { className: 'eac-context-control' },
+      h('span', { className: 'eac-context-caption' }, 'Max'),
+      h('span', { className: 'eac-context-tiers', role: 'group', 'aria-label': 'Max 模式', onKeyDown: moveContextFocus }, ...segments)),
+    busy || feedback ? h('span', { className: 'eac-context-feedback', role: error ? 'alert' : 'status' },
+      busy ? '正在保存 Max 模式设置…' : feedback.text) : null)
+}
+
+function MaxModePill({ directory, call, sessionId }) {
+  const subscribe = React.useCallback(listener => directory.subscribe(listener), [directory])
+  const getSnapshot = React.useCallback(() => directory.getSnapshot(), [directory])
+  const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const provider = state?.current?.provider
+  const modelId = state?.current?.model
+  if (!provider || !providerCaps(provider)?.maxMode || pillKindFor(provider) !== 'pack' || typeof modelId !== 'string' || !modelId) return null
+  return h(MaxModeControl, {
+    key: JSON.stringify([sessionId, provider, modelId]), call, provider, modelId,
+    selecting: state.status === 'selecting' || state.pending != null, directoryModels: state.groups,
+  })
+}
+
 export function registerContextPill(ctx) {
   if (typeof ctx.inject !== 'function') return
   const call = (method, payload, signal) => ctx.connection.rpc.call('/api', 'unified-router', { method, payload }, signal)
@@ -227,5 +310,9 @@ export function registerContextPill(ctx) {
       name: 'conversation.input.right', id: 'unified-router-context-tier', order: 8,
       inject: sessionId => ({ directory: scope.modelDirectories.directoryFor(sessionId).store, call, sessionId }),
     }, ContextTierPill)), 'unified-router: context tier pill')
+    scope.effect(() => scope.slots.inject('conversation.input.right', () => scope.slots.register({
+      name: 'conversation.input.right', id: 'unified-router-max-mode', order: 9,
+      inject: sessionId => ({ directory: scope.modelDirectories.directoryFor(sessionId).store, call, sessionId }),
+    }, MaxModePill)), 'unified-router: max mode pill')
   })
 }

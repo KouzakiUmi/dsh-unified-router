@@ -581,6 +581,37 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         assert.equal((await request('trae-confirmed', 64_000)).model_auto_selection?.strategy, undefined)
         adapter.options.isMaxModeEnabled = () => true
         assert.equal(await context('trae-confirmed'), 1_000_000)
+        // 单模型开关优先于全局：全局开时单独关、全局关时单独开。
+        await pool.setModelParams('trae', 'trae-confirmed', { maxMode: false })
+        assert.equal(await context('trae-confirmed'), 256_000)
+        assert.equal((await request('trae-confirmed', 64_000)).model_auto_selection?.strategy, undefined)
+        adapter.options.isMaxModeEnabled = () => false
+        await pool.setModelParams('trae', 'trae-confirmed', { maxMode: true })
+        assert.equal(await context('trae-confirmed'), 1_000_000)
+        assert.equal((await request('trae-confirmed')).model_auto_selection.strategy, 'max')
+        await pool.setModelParams('trae', 'trae-flag-off', { maxMode: true })
+        assert.equal(await context('trae-flag-off'), 256_000, '目录未标 max_mode 的模型单独开也不生效')
+        await pool.setModelParams('trae', 'trae-flag-off', undefined)
+        adapter.options.isMaxModeEnabled = () => true
+        // RPC：目录投影 Max 能力；只有支持的模型能写 maxMode。
+        const oldRemote = adapter.remoteModels
+        adapter.remoteModels = [...adapter.remoteMeta.values()].map(m => ({ ...m, usage: 'chat_completion', isEnabled: true, isCustomModel: false }))
+        try {
+          await pool.setModelParams('trae', 'trae-confirmed', undefined)
+          const rows = (await rpc('model.list', { provider: 'trae' })).value.models
+          const confirmed = rows.find(m => m.id === 'trae-confirmed')
+          assert.deepEqual([confirmed.maxModeCapable, confirmed.maxModeContextWindow, confirmed.regularContextWindow, confirmed.contextWindow],
+            [true, 1_000_000, 256_000, 1_000_000])
+          assert.equal(rows.find(m => m.id === 'trae-flag-off')?.maxModeCapable, undefined)
+          const set = (modelId, maxMode) => rpc('model.setParams', { provider: 'trae', modelId, field: 'maxMode', params: { maxMode } })
+          assert.equal((await set('trae-confirmed', false)).ok, true)
+          assert.equal(pool.modelParamsFor('trae', 'trae-confirmed').maxMode, false)
+          assert.equal((await rpc('model.list', { provider: 'trae' })).value.models.find(m => m.id === 'trae-confirmed').contextWindow, 256_000)
+          assert.equal((await set('trae-confirmed', null)).ok, true)
+          assert.equal(pool.modelParamsFor('trae', 'trae-confirmed'), undefined, '清除覆盖回到跟随全局')
+          assert.equal((await set('trae-flag-off', true)).ok, false)
+          assert.equal((await set('trae-confirmed', 'yes')).ok, false)
+        } finally { adapter.remoteModels = oldRemote }
       } finally {
         await pool.setModelParams('trae', 'trae-confirmed', undefined)
         delete adapter.options.isMaxModeEnabled
