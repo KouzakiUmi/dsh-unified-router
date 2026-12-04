@@ -6,7 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beginLoomySms, normalizeLoomyPhone, normalizeLoomySmsCode, resolveLoomySmsVerificationUrl } from '../lib/managed-providers/loomy-sms.js'
-import { loomySpec } from '../lib/managed-providers/loomy.js'
+import { loomySpec, __testing as loomyTesting } from '../lib/managed-providers/loomy.js'
 import { createManagedChannelManager } from '../lib/managed-channel.js'
 import { publicResult } from '../lib/web-host.js'
 
@@ -189,6 +189,11 @@ test('短信账号无昵称时只展示掩码手机号，完整号码仅留凭�
   assert.equal(result.credential.phone, phone)
 })
 
+test('短信挑战 owner Cookie：从 Set-Cookie 解析并在后续请求原样带回', () => {
+  assert.equal(loomyTesting.smsOwnerCookieFrom(new Headers({ 'set-cookie': '__Host-loomy_sms_owner=owner-secret; Path=/; Secure; HttpOnly' })), 'owner-secret')
+  assert.equal(loomyTesting.smsOwnerCookieFrom(new Headers({ 'set-cookie': 'loomy_web_session=other; Path=/' })), '')
+})
+
 test('管理器短信两步登录：挑战不落盘，完成后以 sms 来源保存 workspace 凭据', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'loomy-sms-manager-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
@@ -201,9 +206,13 @@ test('管理器短信两步登录：挑战不落盘，完成后以 sms 来源保
     },
     llm: { registerAdapter() { return () => {} }, emitAdaptersUpdated() {} },
   }
+  const sentCookies = []
   const fetch = async (url, init = {}) => {
     const text = String(url)
-    if (text.endsWith('/api/workspace/auth/sms-challenges')) return Response.json({ success: true, data: challenge })
+    if (text.endsWith('/status') || text.endsWith('/api/workspace/auth/sms-code')) sentCookies.push(new Headers(init.headers).get('cookie'))
+    if (text.endsWith('/api/workspace/auth/sms-challenges')) return new Response(JSON.stringify({ success: true, data: challenge }), {
+      headers: { 'set-cookie': '__Host-loomy_sms_owner=owner-secret; Path=/; Secure; HttpOnly; SameSite=Strict' },
+    })
     if (text.endsWith('/status')) return Response.json({ success: true, data: { status: 'verified', expiresAt: Date.now() + 180_000 } })
     if (text.endsWith('/api/workspace/auth/sms-code')) return Response.json({ success: true, data: { messageId: 'message-1', expiresIn: 300 } })
     if (text.endsWith('/api/workspace/auth/login')) {
@@ -230,6 +239,8 @@ test('管理器短信两步登录：挑战不落盘，完成后以 sms 来源保
   assert.match(begun.challengeId, /^[0-9a-f-]{36}$/)
   assert.equal(begun.maskedPhone, '138****0000')
   assert.equal(JSON.stringify([...store.values()]).includes('claim-secret'), false)
+  assert.ok(sentCookies.length >= 2)
+  assert.ok(sentCookies.every(cookie => cookie === '__Host-loomy_sms_owner=owner-secret'), 'status 与 sms-code 必须带挑战 owner Cookie')
   await assert.rejects(() => manager.call('managed.login', { provider: 'loomy', sms: { phone } }), /操作过于频繁/)
   await assert.rejects(() => manager.call('managed.login', { provider: 'loomy', sms: { challengeId: 'wrong', code: '123456' } }), /短信登录会话无效/)
   const done = await manager.call('managed.login', { provider: 'loomy', sms: { challengeId: begun.challengeId, code: '123456' } })
