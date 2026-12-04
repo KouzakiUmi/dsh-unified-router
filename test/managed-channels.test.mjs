@@ -147,7 +147,8 @@ test('MiniMax Code：签到绑定不自动开推理，显式开启才发布，�
   const [row] = (await manager.call('managed.models', { provider })).models
   assert.deepEqual([row.contextOptions, row.contextWindow, row.vision, row.params], [contextOptions, 400_000, false, {}])
   const params = value => manager.call('managed.setModelParams', { provider, modelId, params: value })
-  for (const patch of [{ contextWindow: 999999 }, { supportsImage: true }, { maxTokens: 4 }, { compat: {} }, { reasoningEffort: 'off' }]) await assert.rejects(params(patch), /上下文/)
+  for (const patch of [{ contextWindow: 999999 }, { supportsImage: true }, { maxTokens: 4 }, { compat: {} }]) await assert.rejects(params(patch), /上下文/)
+  await assert.rejects(params({ reasoningEffort: 'off' }), /模型参数无效/, '目录未声明的思考档位不可写')
   assert.equal((await manager.call('managed.setEnabled', { provider, enabled: true })).registered, true)
   assert.equal(host.registered[0].adapter.rows[0].contextWindow, 400_000)
   await params({ contextWindow: 1_000_000 })

@@ -222,8 +222,18 @@ function AccountsPanel(view, ui) {
 function renderModelEditor(model, ui, modelDisabled) {
   const { editor, key } = model
   const onSave = (...args) => ui.invoke(...editor.call, ...args)
-  if (editor.kind === 'context-only') return ContextWindowField({ ...editor.context, disabled: modelDisabled,
-    onChange: contextWindow => onSave({ contextWindow }) })
+  if (editor.kind === 'context-only') return h('div', { className: 'eac-params', key },
+    editor.context ? ContextWindowField({ ...editor.context, disabled: modelDisabled,
+      onChange: contextWindow => onSave({ contextWindow }) }) : null,
+    editor.efforts?.length ? h('div', { className: 'eac-param-group' },
+      h('p', { className: 'eac-group-title' }, '思考深度'),
+      h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '思考深度' },
+        h('button', { type: 'button', className: 'eac-tier', disabled: modelDisabled, 'aria-pressed': !editor.effort,
+          title: '不指定档位，由服务端按模型默认', onClick: () => { if (editor.effort) onSave({ reasoningEffort: null }) } }, '默认'),
+        ...editor.efforts.map(level => h('button', {
+          key: level, type: 'button', className: 'eac-tier', disabled: modelDisabled, 'aria-pressed': editor.effort === level,
+          onClick: () => { if (editor.effort !== level) onSave({ reasoningEffort: level }) },
+        }, EFFORT_LABELS[level] || level)))) : null)
   const providerId = model.provider || ui.providerId
   if (editor.kind === 'tiers') return h(ModelParams, { key, model, providerId, value: editor.value, disabled: modelDisabled, onSave })
   const draft = ui.drafts[key]

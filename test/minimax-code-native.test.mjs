@@ -128,7 +128,9 @@ test('推理出站对齐官方托管路由：Bearer + sk-xxx、Mavis 会话/轮�
   assert.equal(headers.get('x-mavis-turn-phase'), 'iteration')
   assert.equal(headers.get('anthropic-version'), '2023-06-01')
   const outgoing = JSON.parse(init.body)
-  assert.equal(outgoing.thinking, undefined); assert.equal(outgoing.output_config, undefined); assert.equal(outgoing.max_tokens, 8)
+  assert.equal(outgoing.thinking, undefined); assert.deepEqual(outgoing.output_config, { effort: 'high' }, '只保留用户选定的思考深度'); assert.equal(outgoing.max_tokens, 8)
+  assert.deepEqual(transportTesting.managedBody({ thinking: { type: 'disabled' }, output_config: { effort: 'high', format: {} } }), {}, '关闭思考或未选档位不发 effort')
+  assert.deepEqual(transportTesting.managedBody({ output_config: { effort: 'default' } }), {})
   // 同一用户轮次的首调与工具续调共用轮次 ID。
   const initial = turnHeaders({ messages: body.messages.slice(0, 1) }, { sessionId: 'session-1' })
   assert.equal(initial.phase, 'initial'); assert.equal(initial.turnId, headers.get('x-mavis-turn-id'))
@@ -248,4 +250,27 @@ test('额度：未订阅只给积分不查窗口；读不到工作区如实报�
   assert.equal((await fetchMiniMaxUsage(expired)).error, 'auth_expired')
   assert.equal(membershipOf({ has_token_plan: true }).credits, undefined)
   assert.equal(planWindows({ model_remains: [{ model_name: 'general', current_interval_status: 3 }] }).fiveHour.unlimited, true)
+})
+
+import { createManagedModelSettings } from '../lib/managed-models.js'
+import { mkdtemp as mkdtempNative, rm as rmNative } from 'node:fs/promises'
+import { tmpdir as tmpdirNative } from 'node:os'
+import { join as joinNative } from 'node:path'
+
+test('思考深度：目录档位可写、未声明档位与其它参数仍拒绝，「默认」不填默认档', async t => {
+  const dir = await mkdtempNative(joinNative(tmpdirNative(), 'mm-effort-'))
+  t.after(() => rmNative(dir, { recursive: true, force: true }))
+  const settings = createManagedModelSettings(joinNative(dir, 'p.json'), 'minimax-code', { contextOnly: true })
+  const catalog = [{ id: 'MiniMax-M4', context: 400_000, contextOptions: [400_000, 1_000_000], output: 128_000,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoning: true, serverDefaultEffort: true }]
+  const [initial] = await settings.list(catalog)
+  assert.equal(initial.defaultEffort, undefined, '服务端默认：不替用户选档')
+  assert.equal(initial.effectiveEffort, undefined)
+  const set = params => settings.change('managed.setModelParams', { modelId: 'MiniMax-M4', params }, () => catalog)
+  const [after] = await set({ reasoningEffort: 'xhigh' })
+  assert.deepEqual(after.params, { reasoningEffort: 'xhigh' }); assert.equal(after.effectiveEffort, 'xhigh')
+  await assert.rejects(set({ reasoningEffort: 'off' }), /模型参数无效/)
+  await assert.rejects(set({ maxTokens: 4096 }), /上下文档位与思考深度/)
+  const [cleared] = await set({ reasoningEffort: null })
+  assert.equal(cleared.params.reasoningEffort, undefined)
 })

@@ -43,8 +43,10 @@ test('匿名读取固定 CN/prod 目录；上下文默认值不是最大档，DS
   })
   assert.equal(calls, 1)
   assert.deepEqual(rows, [
-    { id: m4, name: 'M4', context: 400_000, contextOptions: [400_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages' },
-    { id: flash, name: 'M3.1-Flash', context: 512_000, contextOptions: [512_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages' },
+    { id: m4, name: 'M4', context: 400_000, contextOptions: [400_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages',
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoning: true, serverDefaultEffort: true },
+    { id: flash, name: 'M3.1-Flash', context: 512_000, contextOptions: [512_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages',
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoning: true, serverDefaultEffort: true },
   ])
 })
 

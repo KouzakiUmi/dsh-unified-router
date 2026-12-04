@@ -4,6 +4,10 @@
 
 ## 未发布
 
+## 0.9.5（2026-12-04）
+
+- **MiniMax Code 思考深度**：M3.1-Flash 与 M4 的模型参数与会话选择器新增思考深度（默认 / 低 / 中 / 高 / 极高 / 最大，取自目录 `effort_options`）。选定档位时出站只发 `output_config.effort`，与官方 `mcode` 一致；「默认」不发 effort，由服务端按模型默认。
+
 ## 0.9.4（2026-12-04）
 
 - **MiniMax Code 额度读取**：账号行与额度药丸显示积分、M Plan 档位与到期，以及 5 小时 / 每周窗口剩余，接口与字段对照官方 `mcode` 的 `/status`、`/usage`。积分取 `op_credit_summary.total_remaining_amount`（拆出赠送与购买），不用工作区行里恒为 0 的 `opcredit_balance`。
