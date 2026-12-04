@@ -555,28 +555,25 @@ test('千问办公优先显示真实积分，多账号汇总并取最旧更新�
   assert.equal(pool.at, 100)
 })
 
-test('不可查询额度的自管账号：空态有原因，真实的零值和窗口读数仍展示', () => {
+test('MiniMax Code 账号：尚无读数不冒充免费，积分、零值与窗口读数照实展示', () => {
   const sample = values => data('minimax-code', { value: { accounts: [{ id: 'cn', name: '测试账号', signedIn: true, ...values }] } })
-  const missing = sample({ plan: '个人账号', balance: null, windows: [] })
-  assert.equal(missing.summary, '不提供额度查询')
-  assert.equal(missing.viewed.empty, '不提供额度查询')
+  const missing = sample({ plan: 'M Plan', balance: null, windows: [] })
+  assert.notEqual(missing.summary, '不提供额度查询', '已支持额度读取')
+  assert.doesNotMatch(String(missing.summary), /免费|0 积分/)
   const serving = quotaPillData('minimax-code', 'managed', { entries: [{ value: { accounts: [
     { id: 'a', name: '默认账号', signedIn: true }, { id: 'b', name: '实际调用账号', signedIn: true },
   ] } }] }, { accountId: 'b', live: true }, '', 'MiniMax-M4')
   assert.equal(serving.serving.label, '实际调用账号')
-  assert.equal(serving.summary, '不提供额度查询', '知道谁在推理不等于知道该账号余额，更不能冒充免费')
+  assert.doesNotMatch(String(serving.summary), /免费/, '知道谁在推理不等于知道该账号余额，更不能冒充免费')
+  const credits = sample({ balance: 1234, unit: '积分', windows: [{ name: '积分', balance: 1234, unit: '积分' }, { name: '5 小时额度', used: 30, balance: 70, limit: 100, unit: '%' }] })
+  assert.equal(credits.summary, '70%', '有套餐窗口时摘要取最紧的窗口')
+  assert.ok(credits.viewed.details.some(item => /1,234/.test(item.value)), '积分作为明细展示')
   const zero = sample({ balance: 0, unit: '积分' })
   assert.equal(zero.summary, '0 积分')
   assert.equal(zero.viewed.empty, '')
   const window = sample({ windows: [{ name: '测试窗口', balance: 2, limit: 5 }] })
   assert.equal(window.summary, '40%')
   assert.equal(window.viewed.empty, '')
-  for (const [field, label] of [['balance', '0 次'], ['amount', '已用 0 次'], ['limit', '上限 0 次']]) {
-    const only = sample({ windows: [{ name: '测试窗口', unit: '次', [field]: 0 }] })
-    assert.equal(only.summary, label)
-    assert.equal(only.viewed.details[0].value, label)
-    assert.equal(only.viewed.empty, '')
-  }
 })
 
 test('WorkBuddy Token 窗口不冒充积分，估算与转付费状态完整透传', () => {

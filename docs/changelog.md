@@ -4,6 +4,10 @@
 
 ## 未发布
 
+## 0.9.4（2026-12-04）
+
+- **MiniMax Code 额度读取**：账号行与额度药丸显示积分、M Plan 档位与到期，以及 5 小时 / 每周窗口剩余，接口与字段对照官方 `mcode` 的 `/status`、`/usage`。积分取 `op_credit_summary.total_remaining_amount`（拆出赠送与购买），不用工作区行里恒为 0 的 `opcredit_balance`。
+
 ## 0.9.3（2026-12-04）
 
 - **发布流程修复**：CI 与 Release 的打包校验抽成共用脚本 `scripts/verify-pack.mjs`，`scripts/` 的放行范围改从 `package.json` 的 `files` 读取。旧规则手抄在两个工作流里，`files` 收录维护脚本 `check-client-releases.mjs` 后两边同时失败，v0.9.2 因此没有产出 Release 与 npm 版本。本版内容与 0.9.2 相同。

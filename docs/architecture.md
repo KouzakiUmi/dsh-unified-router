@@ -100,7 +100,7 @@ flowchart TD
 |---|---|---|
 | 账号池渠道 | Raccoon（含 `raccoon-pro`）、Qoder 中国版、TRAE | 设置页 → 账号池渠道 RPC → `lib/rpc.js` → 独立后端 channel-pack RPC（共用模式走 `sharedTransport`，独立模式走 `mountBackend`）；账号池 `AccountPool` 负责选号、限流、凭据续期与账本归属 |
 | 自管单渠道路由 | WorkBuddy | 设置页 → `workbuddy.*` RPC → `lib/workbuddy.js` 多账号管理器 → `vendor/workbuddy` 的登录与用量原语；账号索引凭据引用存账号列表，每账号一个 `WorkBuddyAuthPlugin` 实例，续期只回写本账号引用 |
-| 自管多账号渠道 | CodeArts、千问办公、MiniMax Code | 设置页 → `managed.*` RPC → `lib/managed-channel.js` → `lib/managed-providers/` 的渠道规格。MiniMax Code 从国内公开目录选取两个模型，按独立开关启用推理；账号签到与模型调用不读余额。详见[传输与计量边界](MANAGED-CHANNELS.md#6-minimax-code国内版)。 |
+| 自管多账号渠道 | CodeArts、千问办公、MiniMax Code | 设置页 → `managed.*` RPC → `lib/managed-channel.js` → `lib/managed-providers/` 的渠道规格。MiniMax Code 从国内公开目录选取两个模型，按独立开关启用推理；账号额度读取积分与套餐窗口。详见[传输与计量边界](MANAGED-CHANNELS.md#6-minimax-code国内版)。 |
 | API Key 渠道 | 商汤 Token Plan、Agnes、云知声、千帆 Token Plan、阿里云百炼、Step Plan，以及 StepFun、千帆、百炼的独立按量卡片 | 设置页 → `plan.*` / `apikey.*` RPC → `lib/sensenova.js` / `lib/apikey-channel.js` 管理器 → 上游目录与可用的用量接口；满足启用条件时注册推理适配器 |
 
 ## API Key 渠道的四层

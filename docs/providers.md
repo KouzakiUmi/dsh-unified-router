@@ -94,7 +94,7 @@
 
 - `MiniMax-M3.1-Flash`：默认 512,000 上下文，可选 1,000,000。免费账号的签到赠分可用于此型号。
 - `MiniMax-M4`：默认 400,000 上下文，可选 1,000,000。签到赠分不可用；不要因它出现在目录里而当作免费模型。
-- 两者的 1M 档均标 `higher_usage`（用量较高），无精确倍率。插件不查余额，实际用量在同账号的官方「用量」页查看。各套餐档位见[签到赠分与 M Plan 窗口对照](MANAGED-CHANNELS.md#6-minimax-code国内版)。
+- 两者的 1M 档均标 `higher_usage`（用量较高），无精确倍率。「账号与额度」显示积分与套餐窗口剩余。各套餐档位见[签到赠分与 M Plan 窗口对照](MANAGED-CHANNELS.md#6-minimax-code国内版)。
 
 ## 商汤 Token Plan
 

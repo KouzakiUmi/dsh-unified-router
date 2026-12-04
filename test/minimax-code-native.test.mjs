@@ -186,5 +186,66 @@ test('规格：原生 OAuth 与 Anthropic 网关，不再依赖本机 CLI', () =
   assert.equal(spec.baseUrl, 'https://agent.minimax.cn/mavis/api/v1/llm')
   assert.equal(spec.setupNotice, undefined); assert.equal(spec.releaseCredential, undefined)
   assert.equal(typeof spec.checkinStatus, 'function')
-  assert.equal(spec.retryRateLimited, false); assert.equal(spec.retryModelCall, false); assert.equal(spec.fetchUsage, undefined)
+  assert.equal(spec.retryRateLimited, false); assert.equal(spec.retryModelCall, false); assert.equal(typeof spec.fetchUsage, 'function')
+})
+
+import { fetchMiniMaxUsage, membershipOf, planWindows } from '../lib/managed-providers/minimax-code-usage.js'
+
+test('额度：个人工作区 + 会员合并 + 套餐窗口，按官方字段读取', async () => {
+  const calls = []
+  const reset = Date.parse('2026-12-04T15:00:00Z'), week = Date.parse('2026-12-08T00:00:00Z'), expires = Date.parse('2027-01-01T00:00:00Z')
+  const h = handle(async (url, init) => {
+    const u = new URL(url)
+    calls.push([init.method, u.origin + u.pathname, init.body, new Headers(init.headers).get('x-group-id')])
+    if (u.pathname === '/matrix/api/v1/user/get_user_extra_info') {
+      assert.equal(u.origin, 'https://agent.minimax.cn')
+      assert.equal(u.searchParams.get('client'), 'desktop'); assert.equal(u.searchParams.get('region'), 'cn'); assert.equal(u.searchParams.get('user_id'), '42')
+      return Response.json({ statusInfo: { code: 0 }, data: { workspaces: [
+        { workspace_type: 1, workspace_id: 'team' },
+        // 实测：工作区行的 opcredit_balance 为 0，真实余额在详情的 op_credit_summary。
+        { workspace_type: 0, workspace_id: 77, has_token_plan: true, op_group_id: 9001, opcredit_balance: 0 },
+      ] } })
+    }
+    if (u.pathname === '/matrix/api/v1/commerce/get_membership_info') {
+      assert.deepEqual(JSON.parse(init.body), { workspace_id: 77 })
+      return Response.json({ base_resp: { status_code: 0 }, token_plan_tier: 'Build', token_plan_expires_at: expires, opcredit_balance: 0,
+        op_credit_summary: { total_remaining_amount: '1234.5', free_remaining_amount: '1200', purchased_remaining_amount: '34.5' } })
+    }
+    if (u.pathname === '/v1/api/openplatform/coding_plan/remains') {
+      assert.equal(u.origin, 'https://www.minimaxi.com'); assert.equal(u.searchParams.get('business'), 'Agent')
+      return Response.json({ base_resp: { status_code: 0 }, model_remains: [
+        { model_name: 'video', current_interval_total_count: 5 },
+        { model_name: 'general', current_interval_remaining_percent: 62, end_time: reset, current_weekly_total_count: 200, current_weekly_usage_count: 50, weekly_end_time: week },
+      ] })
+    }
+    throw new Error('unexpected ' + url)
+  }, credential({ realUserID: '42' }))
+  const usage = await fetchMiniMaxUsage(h)
+  assert.equal(usage.plan, 'M Plan Build')
+  assert.equal(usage.balance, 1234.5, '积分取 op_credit_summary，不被 opcredit_balance 的 0 覆盖')
+  assert.equal(usage.windows[0].display, '赠送 1,200 · 购买 34.5')
+  assert.deepEqual(usage.windows.map(w => w.name), ['积分', '5 小时额度', '每周额度', '套餐到期'])
+  assert.deepEqual([usage.windows[1].used, usage.windows[1].resetsAt], [38, new Date(reset).toISOString()])
+  assert.deepEqual([usage.windows[2].used, usage.windows[2].balance], [75, 25])
+  assert.equal(usage.windows[3].display, '2027-01-01')
+  assert.equal(calls.find(c => c[1].endsWith('/remains'))[3], '9001')
+  assert.doesNotMatch(JSON.stringify(usage), /refresh|eyJ/)
+})
+
+test('额度：未订阅只给积分不查窗口；读不到工作区如实报错，不当成 0', async () => {
+  let remains = 0
+  const free = handle(async url => {
+    const u = new URL(url)
+    if (u.pathname.endsWith('/remains')) { remains += 1; return Response.json({}) }
+    if (u.pathname.endsWith('get_user_extra_info')) return Response.json({ data: { workspaces: [{ workspace_type: 0, workspace_id: 'w', has_token_plan: false, opcredit_balance: 300 }] } })
+    return Response.json({ data: {} })
+  }, credential({ realUserID: '42' }))
+  const usage = await fetchMiniMaxUsage(free)
+  assert.deepEqual([usage.plan, usage.balance, remains], ['未订阅套餐', 300, 0])
+  const broken = handle(async () => new Response('x', { status: 500 }), credential({ realUserID: '42' }))
+  assert.deepEqual(await fetchMiniMaxUsage(broken), { signedIn: true, error: 'upstream_error', balance: null, windows: [] })
+  const expired = handle(async () => Response.json({ statusInfo: { code: 1000048 } }), credential({ realUserID: '42' }))
+  assert.equal((await fetchMiniMaxUsage(expired)).error, 'auth_expired')
+  assert.equal(membershipOf({ has_token_plan: true }).credits, undefined)
+  assert.equal(planWindows({ model_remains: [{ model_name: 'general', current_interval_status: 3 }] }).fiveHour.unlimited, true)
 })
