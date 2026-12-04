@@ -274,3 +274,25 @@ test('思考深度：目录档位可写、未声明档位与其它参数仍拒�
   const [cleared] = await set({ reasoningEffort: null })
   assert.equal(cleared.params.reasoningEffort, undefined)
 })
+
+test('手机无系统浏览器可执行时：不注入 openBrowser 也不报错，登录链接仍经 onUrl 回传', async () => {
+  const notified = []
+  const fetchImpl = async url => {
+    const href = String(url)
+    if (href.includes('/oauth2/device/code')) return Response.json({
+      device_code: 'dev-2', user_code: 'XY-ZW', verification_uri_complete: 'https://account.minimax.cn/device?user_code=XY-ZW',
+      verification_uri: 'https://account.minimax.cn/device', expires_in: 600, interval: 0.001,
+    })
+    if (href.includes('/oauth2/token')) {
+      if (pollCount < 1) { pollCount += 1; return Response.json({ error: 'authorization_pending' }, { status: 400 }) }
+      return Response.json({ access_token: 'at-2', refresh_token: 'rt-2', token_type: 'Bearer', expires_in: 3600,
+        scope: 'agent.default', subject: 'sub-2', account_id: 'acct-2' })
+    }
+    throw new Error('unexpected ' + href)
+  }
+  let pollCount = 0
+  // 不传 openBrowser：模拟手机上 xdg-open 缺失；设备码轮询不依赖它，登录应照常完成。
+  const result = await spec.loginWithBrowser({ fetch: fetchImpl, onUrl: (...a) => notified.push(a) })
+  assert.match(notified[0][0], /^https:\/\/account\.minimax\.cn/)
+  assert.equal(result.credential.accessToken, 'at-2')
+})
