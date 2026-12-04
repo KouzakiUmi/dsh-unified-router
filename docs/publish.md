@@ -25,7 +25,7 @@
 流程：
 
 1. **检出代码**。
-2. **公开分发授权闸门**：`npm run check:redistribution`。NOTICE 仍声明未核实再分发授权时，必须在任何上传/发布前失败；本地开发与本地打包不受影响。
+2. **公开分发第三方材料声明闸门**：`npm run check:redistribution`。NOTICE 必须把 Qoder WASM 与两类云知声提示词单独列为“不适用本项目 MIT”，并注明来源与版权归属；缺少任一声明时禁止公开上传/发布。本地开发与本地打包不受影响。
 3. **准备 Node 22 运行时**。
 4. **校验标签与包版本一致**：读取 `package.json` 的 `version`，要求 `github.ref_name` 等于 `v` 加该版本号，不一致直接失败。
 5. **安装开发依赖**与**构建并运行测试**：与 CI 相同的两条命令。
@@ -55,7 +55,7 @@ CI 与 release 工作流使用同一个 `scripts/verify-pack.mjs` 校验脚本�
 | 必须包含的文件 | `package.json`、`README.md`、`LICENSE`、`NOTICE.md`、`cordis.patch.yml`、`lib/web-host.js`、`lib/client.js`、`lib/backend.js`、`lib/qoder-auth-wasm.wasm`、`vendor/sensenova-token-plan/index.js`、`vendor/workbuddy/index.mjs`、`vendor/channel-pack/LICENSE` |
 | 必须排除的文件 | 任何位于 `src/`、`test/` 下的文件；`scripts/` 仅放行 `package.json.files` 显式列出的文件；任何 `*.tgz`，任何 `*.log` |
 
-两条工作流都会先运行[许可打包回归](../test/packed-notices.test.mjs)：它用 `npm pack --dry-run --ignore-scripts --json` 生成清单，交给[许可材料检查](../scripts/check-packed-notices.mjs)逐项核对。发布前也可将实际 `npm pack --json` 的输出交给同一检查。此检查只验证文件是否随包，不判断再分发授权。Release 在打包前额外运行 `npm run check:redistribution`；[NOTICE 中的未决授权](../NOTICE.md) 未解决时禁止公开上传/发布，但不阻塞本地开发或本地打包。`package.json` 的 `files` 白名单是打包内容的来源，改动发布内容时同步更新该白名单。
+两条工作流都会先运行[许可打包回归](../test/packed-notices.test.mjs)：它用 `npm pack --dry-run --ignore-scripts --json` 生成清单，交给[许可材料检查](../scripts/check-packed-notices.mjs)逐项核对。发布前也可将实际 `npm pack --json` 的输出交给同一检查。此检查只验证文件是否随包，不判断再分发授权。Release 在打包前额外运行 `npm run check:redistribution`；[NOTICE 中的三类第三方材料](../NOTICE.md) 必须单独声明“不适用本项目 MIT”、来源与版权归属，否则禁止公开上传/发布，但不阻塞本地开发或本地打包。`package.json` 的 `files` 白名单是打包内容的来源，改动发布内容时同步更新该白名单。
 
 ## 可选：npm 发布
 

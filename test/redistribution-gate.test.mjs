@@ -2,19 +2,23 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { unresolvedRedistribution, assertRedistributionAllowed } from '../scripts/check-redistribution-gate.mjs'
 
-test('公开分发闸门：NOTICE 未决授权逐项列出并拒绝', () => {
-  const notice = [
-    '| Qoder WASM | **未核实该二进制的独立再分发授权** |',
-    '| 云知声医疗文书分类提示词 | 未查到提示词的再分发许可 |',
-    '| 云知声通用 OCR 提示词 | 未查到再分发许可 |',
-  ].join('\n')
-  assert.deepEqual(unresolvedRedistribution(notice), [
-    'qoder-auth-wasm', 'unisound-medical-prompt', 'unisound-ocr-prompt',
-  ])
-  assert.throws(() => assertRedistributionAllowed(notice), /禁止公开分发/)
+const separateNotice = [
+  '## 不适用本项目 MIT 的第三方材料',
+  '### Qoder WASM 二进制',
+  '本项目 MIT 不覆盖该二进制',
+  '### 云知声医疗文书分类提示词',
+  '本项目 MIT 不覆盖该提示词',
+  '### 云知声通用 OCR 提示词',
+  '本项目 MIT 不覆盖该提示词',
+].join('\n')
+
+test('公开分发闸门：三类第三方材料单独列示且不覆盖 MIT 时通过', () => {
+  assert.deepEqual(unresolvedRedistribution(separateNotice), [])
+  assert.equal(assertRedistributionAllowed(separateNotice), true)
 })
 
-test('公开分发闸门：已解决或本仓自有不阻止本地工作', () => {
-  assert.deepEqual(unresolvedRedistribution('所有材料均为本项目自有或已取得授权'), [])
-  assert.equal(assertRedistributionAllowed('所有材料均为本项目自有或已取得授权'), true)
+test('公开分发闸门：缺少任一单独声明时拒绝', () => {
+  assert.deepEqual(unresolvedRedistribution(separateNotice.replace('### 云知声通用 OCR 提示词', '')), ['unisound-ocr-prompt'])
+  assert.deepEqual(unresolvedRedistribution('本项目 MIT'), ['qoder-auth-wasm', 'unisound-medical-prompt', 'unisound-ocr-prompt'])
+  assert.throws(() => assertRedistributionAllowed('本项目 MIT'), /未单独列示/)
 })

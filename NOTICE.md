@@ -1,21 +1,40 @@
 # 第三方来源与许可
 
-本项目自身代码使用根 [MIT 许可证](LICENSE)。下列声明区分复制、改编、生成数据和只用于对照的项目。根许可证不替第三方权利人授权；能从公开仓库下载、与上游字节相同，都不等于取得了再分发许可。表中标为未核实的材料，须在再次分发前取得授权依据，或移除、替换对应材料。
+本项目自身代码使用根 [MIT 许可证](LICENSE)。下列声明区分复制、改编、生成数据和只用于对照的项目。根许可证不替第三方权利人授权；能从公开仓库下载、与上游字节相同，都不等于取得了再分发许可。三类不适用本项目 MIT 的材料在下方单独列示，保留其来源与上游条款说明。
 
 ## 随包代码与资产
 
 | 分发内容 | 固定来源与使用范围 | 随包许可或未决事项 |
 | --- | --- | --- |
-| channel-pack 及由其生成的后端 | [dsh-our-free-model 2.8.0 内的 channel-pack](https://github.com/Ebony-Vinyl/dsh-our-free-model/tree/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack)，为 Jet 渠道包的再构建；本仓保留、裁剪并修改其中的源码。千问办公的 `qwenwork-cosy.js`、`qwenwork-wasm.js` 也移植了本仓的 Qoder JS/TS 实现。 | [Jet MIT](vendor/channel-pack/LICENSE)、[OFM MIT](vendor/channel-pack/LICENSE.OFM)；其余来源及适用范围见 [channel-pack 声明](vendor/channel-pack/NOTICE.md)。这两份 MIT 不替其他上游授权。COSY 的直接 JS 对照有 MIT 许可，但更早来源的条款有冲突，不能据此断言整段移植均为 MIT；WASM 另见下一行。 |
-| Qoder WASM 二进制 | [`qoder-auth-wasm.wasm` 上游文件](https://github.com/Ebony-Vinyl/dsh-our-free-model/blob/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack/qoder-auth-wasm.wasm) 随构建逐字节复制到 `lib/`，并非本仓从公开源码编译。 | **未核实该二进制的独立再分发授权**。详见 [channel-pack 声明](vendor/channel-pack/NOTICE.md)；发布含它的新版前应取得授权证明，或改为不随包分发。 |
+| channel-pack 及由其生成的后端 | [dsh-our-free-model 2.8.0 内的 channel-pack](https://github.com/Ebony-Vinyl/dsh-our-free-model/tree/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack)，为 Jet 渠道包的再构建；本仓保留、裁剪并修改其中的源码。千问办公的 `qwenwork-cosy.js`、`qwenwork-wasm.js` 也移植了本仓的 Qoder JS/TS 实现。 | [Jet MIT](vendor/channel-pack/LICENSE)、[OFM MIT](vendor/channel-pack/LICENSE.OFM)；其余来源及适用范围见 [channel-pack 声明](vendor/channel-pack/NOTICE.md)。这两份 MIT 不替其他上游授权。COSY 的直接 JS 对照有 MIT 许可，但更早来源的条款有冲突，不能据此断言整段移植均为 MIT；WASM 另见下文。 |
 | SenseNova Token Plan | [dsh-connect-sensenova-token-plan 0.8.5](https://github.com/eghrhegpe/dsh-connect-sensenova-token-plan/tree/c3d118bb72c7048f48ae4905ea76e0b048ed9db7) 的 JS 构建产物；部分原样复制，部分经本地适配。 | [eghrhegpe MIT](vendor/sensenova-token-plan/LICENSE)；文件对应关系见 [SenseNova 声明](vendor/sensenova-token-plan/THIRD_PARTY_NOTICES.md)。 |
 | WorkBuddy | [`@magpie-community/opencode-workbuddy-auth` 0.2.35](https://github.com/magpie-community/plugins/tree/a05a0ef85c8f3a14e3db676977490796fff734f1/packages/workbuddy) 基线，另自 [0.2.47](https://github.com/magpie-community/plugins/tree/ab94f172e15831e7f07ad175b35fe75e92655919/packages/workbuddy) 回移部分聊天兼容逻辑；非整个 Magpie 网关。 | [magpie-community contributors MIT](vendor/workbuddy/LICENSE) 与 [WorkBuddy 声明](vendor/workbuddy/NOTICE.md)。 |
 | Pi-AI 模型规格数据 | `lib/pi-ai-catalog.js` 的模型索引由宿主目录数据筛选生成，并非把 Pi-AI 运行时打进插件。能用 `@earendil-works/pi-ai` 1.3.0 目录复现同一份索引；不据此推定原始宿主版本。 | MIT 原文与生成数据核对方法见[随包许可索引](lib/third-party-licenses/README.md)。 |
 | 思维链循环保护 | `lib/cot-loop-guard/` 为本项目维护者提供的实现。 | 随本插件发布的这部分代码沿用[本项目 MIT 许可证](LICENSE)。 |
 | 上下文分段控件 | `src/client/context-pill.js` 与 `src/client/styles.js`（随 `lib/client.js` 发布）的来源为 [CoRouter 0.3.4](https://github.com/KouzakiUmi/dsh-opendesign-corouter/tree/c16fc9a13b837ac75d059abee7bb751f4c54df02)，输入栏样式溯源至 `dsh-kxyai-provider` 0.6.3。 | [CoRouter MIT](lib/third-party-licenses/opendesign-corouter-LICENSE)、[KXY MIT](lib/third-party-licenses/kxyai-provider-LICENSE)。 |
 | 图片结果卡的下载、缩放和平移等交互 | `src/client/image-tool-view.js` 适配了 dsh-grok-kit / dsh-codex-connect 的相关代码；改动随 `lib/client.js` 分发。固定版本及对应片段见[随包许可索引](lib/third-party-licenses/README.md)。 | Apache-2.0；保留 [Grok Kit 的许可](lib/third-party-licenses/grok-kit-LICENSE)与[署名](lib/third-party-licenses/grok-kit-NOTICE)、[Codex Connect 的许可](lib/third-party-licenses/codex-connect-LICENSE)与[署名](lib/third-party-licenses/codex-connect-NOTICE)。 |
-| 云知声医疗文书分类提示词 | [`u1-ocr-med-pro` 1.0.0 官方包](https://skill.unisound.com/api/v1/skills/global/u1-ocr-med-pro/versions/1.0.0/download) 的 `references/task_prompt/文书分类.txt` → `lib/unisound-tools-prompts/medical-classify.txt`；内容仅差四个空格。| 在该发行包中未查到提示词的再分发许可；取得许可、替换或移除前，不应发布含它的新版。 |
-| 云知声通用 OCR 提示词 | [`u1-ocr-extract-pro` 1.0.4 官方包](https://skill.unisound.com/api/v1/skills/global/u1-ocr-extract-pro/versions/1.0.4/download) 的 `scripts/extract_image_info.py`：分类指令逐字复制到 `lib/unisound-tools.js`，schema 抽取指令沿用了相同的固定前缀；未分发整个 Python 脚本。[逐项比对](lib/third-party-licenses/README.md) | 在该发行包中同样未查到再分发许可；不能标为本项目 MIT。 |
+
+## 不适用本项目 MIT 的第三方材料
+
+以下三项单独列示，**不受本项目 MIT 许可证覆盖**。相关版权归各自上游权利人所有；本项目仅调用或按固定来源引用，不声称对其拥有权利，也不以本项目 MIT 重新许可。各按其上游来源与条款使用。
+
+### Qoder WASM 二进制
+
+- 随包文件：`lib/qoder-auth-wasm.wasm`。
+- 固定来源：[`qoder-auth-wasm.wasm` 上游文件](https://github.com/Ebony-Vinyl/dsh-our-free-model/blob/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack/qoder-auth-wasm.wasm)，已确认其来源为 Qoder 官方客户端内嵌模块。
+- 本项目 MIT 不覆盖该二进制；[Qoder 产品服务协议](https://qoder.com/product-service)适用。该协议 §4.2 授予有限、不可转让、不可再许可的使用权，§3.2.8/3.2.9 禁止修改与逆向；本声明不构成额外授权。
+
+### 云知声医疗文书分类提示词
+
+- 随包文件：`lib/unisound-tools-prompts/medical-classify.txt`。
+- 固定来源：[`u1-ocr-med-pro` 1.0.0 官方包](https://skill.unisound.com/api/v1/skills/global/u1-ocr-med-pro/versions/1.0.0/download) 的 `references/task_prompt/文书分类.txt`，内容仅差四个空格。
+- 本项目 MIT 不覆盖该提示词；[Unisound/unisound.github.io](https://github.com/Unisound/unisound.github.io) 的 MIT 仅覆盖该文档站仓库，不覆盖本 SkillHub 资产。
+
+### 云知声通用 OCR 提示词
+
+- 随包位置：`lib/unisound-tools.js` 内的分类指令与 schema 抽取固定前缀。
+- 固定来源：[`u1-ocr-extract-pro` 1.0.4 官方包](https://skill.unisound.com/api/v1/skills/global/u1-ocr-extract-pro/versions/1.0.4/download) 的 `scripts/extract_image_info.py`；未分发整个 Python 脚本。[逐项比对](lib/third-party-licenses/README.md)。
+- 本项目 MIT 不覆盖该提示词；Unisound 文档站仓库的 MIT 同样不覆盖本 SkillHub 资产。
 
 ## 非分发依赖与协议对照
 
