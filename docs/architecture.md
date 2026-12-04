@@ -17,7 +17,7 @@ flowchart TD
   B -->|"其余套餐与按量 API Key 渠道"| F["lib/apikey-channel.js（apikey.*）"]
   C --> G["上游目录与账单"]
   D -->|"仅接入相应能力的渠道"| G
-  D -->|"MiniMax Code"| K["官方 mcode 专用账号：PTY 签到；模型提供方显式启用后用本地模型运行时推理"]
+  D -->|"MiniMax Code"| K["官方 OAuth 账号（对齐 mcode 0.8.2）：HTTP 签到；模型提供方显式启用后 Anthropic Messages 直连托管网关"]
   E --> G
   F --> G
   B --> H["lib/web-host.js publicResult 公开字段投影"]

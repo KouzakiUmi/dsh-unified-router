@@ -16,14 +16,14 @@
 |---|---|---|
 | 用什么 | 浏览器授权后的登录态，或本机导入的登录凭据 | 你在上游平台申请的 Key |
 | 怎么拿 | 点「添加账号」，按该渠道支持的方式登录、导入或粘贴凭据 | 到平台控制台创建后复制 |
-| 谁存 | DSH 按账号保存凭据引用；MiniMax Code 的登录令牌由官方 CLI 在该账号的专用目录管理 | DSH 凭据服务（一个渠道一个引用名） |
+| 谁存 | DSH 按账号保存凭据引用 | DSH 凭据服务（一个渠道一个引用名） |
 | 涉及渠道 | Raccoon、Qoder 中国版、TRAE、WorkBuddy、CodeArts、Loomy、千问办公、MiniMax Code | 商汤 Token Plan、Agnes、云知声、千帆 Token Plan、阿里云百炼、Step Plan，以及 StepFun、千帆、百炼的独立按量卡片 |
 
 账号池渠道的登录地址由插件在设置页生成，页面不填写或显示系统密钥。**登录地址按授权流程临时读取**，凭据与上游响应原文均通过投影过滤，不进入账号或额度快照。
 
 ## 凭据存在哪
 
-- 大多数渠道把凭据值交给宿主 `credentials` 服务，插件以引用名读取。MiniMax Code 只保存官方 CLI 专用账号目录的绑定信息。公开快照、日志和错误文案不包含 Key 或令牌。
+- 大多数渠道把凭据值交给宿主 `credentials` 服务，插件以引用名读取。公开快照、日志和错误文案不包含 Key 或令牌。
 - 账号与额度、状态的最近一次结果以公开字段投影写入 profile 状态目录的 `dsh-unified-router/settings.json`，不含凭据值。
 - 商汤渠道的状态目录与凭据命名空间为 `dsh-unified-router-sensenova`。
 
@@ -154,29 +154,15 @@
 
 ### MiniMax Code（国内版）
 
-要在 DSH 对话中使用 MiniMax Code，请先登录国内账号，再单独启用模型提供方。只想签到可跳过启用步骤。无需开放平台按量 API Key，也不用粘贴令牌或复制桌面、默认 CLI 的登录目录。
+要在 DSH 对话中使用 MiniMax Code，请先登录国内账号，再单独启用模型提供方。只想签到可跳过启用步骤。无需开放平台按量 API Key，也不需要在本机安装 `mcode`。
 
-1. **在运行 DSH 宿主的机器上安装固定版本**，不是只在打开设置页的电脑上安装。使用 [MiniMax Code 0.8.2](https://unpkg.com/@minimax-ai/code@0.8.2/README.md) 支持的 Node.js：22.x 从 22.19 起，或 24.x 至 26.x。
+1. **登录国内账号**：设置 → 能力 → Unified Router → **MiniMax Code → 账号与额度 → 浏览器登录**。插件按官方 `mcode` 0.8.2 的设备码流程向 `account.minimax.cn` 申请授权并打开官方页面；若页面要求输入用户码，按卡片上显示的码填写。令牌（含续期用的 refresh token）保存在宿主凭据服务：索引 `UNIFIED_ROUTER_MINIMAX_CODE_ACCOUNTS`，每账号 `UNIFIED_ROUTER_MINIMAX_CODE_ACCOUNT_<6 位大写十六进制>`。临近过期时自动续期。
+2. **启用并选择模型**：在卡片的「渠道」打开「模型提供方」，到「模型」确认要用的型号已启用。在 DSH 对话模型选择器的 **MiniMax Code** 分组选择 **M3.1-Flash**（默认 512,000）或 **M4**（默认 400,000）。需要 1,000,000 上下文时，在该模型行的「参数 → 上下文」选 `1M`，也可在会话输入栏切换。1M 用量较高。已有签到账号也需要手动开推理。
+3. **按需签到**：手动在对应账号的「管理」中点「签到」。自动则在「渠道 → 自动每日签到」选择「单独开启」或跟随已开启的全局设置。签到不需要打开模型提供方。
 
-   ```sh
-   npm install -g @minimax-ai/code@0.8.2 --allow-scripts=@minimax-ai/code,better-sqlite3 --registry=https://registry.npmjs.org/
-   mcode --version
-   ```
+「自动每日签到 → 查询状态」读取官方签到面板，不发领取请求；如果已提交但未收到明确回执，本周期保留「签到待确认」，不会再签一次。**签到赠分在这两个型号中只适用于 M3.1-Flash**；M Plan 的套餐窗口另算。核对实际用量请登录同一账号的[国内官网](https://agent.minimax.cn/)，插件不读余额。[赠分有效期、M4 限制与套餐窗口](MANAGED-CHANNELS.md#6-minimax-code国内版)
 
-   常规全局安装不需要额外设置。如果使用自定义安装位置，可在 **DSH 宿主进程的环境变量**中设置以下路径，再让宿主使用新环境启动。它们不是卡片中的凭据字段：
-
-   | 环境变量 | 应填的绝对路径 |
-   |---|---|
-   | `UNIFIED_ROUTER_MINIMAX_CODE_CLI` | 官方包的 `cli.js`。可用 `npm root -g` 找到全局包根，再接 `@minimax-ai/code/cli.js`；不要指向 `mcode.cmd`、`mcode.ps1` 或工作区脚本。 |
-   | `UNIFIED_ROUTER_MINIMAX_CODE_NODE` | 受支持的 Node.js 可执行文件，例如 Windows 的 `C:\Program Files\nodejs\node.exe` 或 Linux 的 `/usr/bin/node`。 |
-
-2. **登录国内账号**：设置 → 能力 → Unified Router → **MiniMax Code → 账号与额度 → 浏览器登录**。在国内官方页面完成授权；若官网要求输入用户码，请从正在登录的账号页读取并填写。插件不缓存用户码。每个账号有独立的 CLI 目录；不用重置或导入已有桌面登录（[官方桌面与 CLI 登录说明](https://code.minimax.cn/docs/code/help/faq.md)）。令牌由官方 CLI 保管，宿主凭据索引 `UNIFIED_ROUTER_MINIMAX_CODE_ACCOUNTS` 与每账号的 `UNIFIED_ROUTER_MINIMAX_CODE_ACCOUNT_<6 位大写十六进制>` 只记录账号与目录的绑定。
-3. **启用并选择模型**：在卡片的「渠道」打开「模型提供方」，到「模型」确认要用的型号已启用。在 DSH 对话模型选择器的 **MiniMax Code** 分组选择 **M3.1-Flash**（默认 512,000）或 **M4**（默认 400,000）。需要 1,000,000 上下文时，在该模型行的「参数 → 上下文」选 `1M`，也可在会话输入栏切换。1M 用量较高。已有签到账号也需要手动开推理。
-4. **按需签到**：手动在对应账号的「管理」中点「签到」。自动则在「渠道 → 自动每日签到」选择「单独开启」或跟随已开启的全局设置，保持该账号启用、宿主在后台运行。两种方式都需要宿主支持交互终端（PTY），不需要打开模型提供方。没有 PTY 时不会提交领取，仍可在官方 MiniMax Code 中签到。
-
-「自动每日签到 → 查询状态」只重读本地签到记录；如果已提交但未收到明确回执，本周期保留「签到待确认」，不会再签一次。**签到赠分在这两个型号中只适用于 M3.1-Flash**；M Plan 的套餐窗口另算。核对实际用量请登录同一账号的[国内官网](https://agent.minimax.cn/)，插件不读余额。[赠分有效期、M4 限制与套餐窗口](MANAGED-CHANNELS.md#6-minimax-code国内版)
-
-**Windows 的自定义长路径**：若使用很深的 `DSH_HOME` 或很长的 Profile 名，官方 `mcode` 交互终端可能在创建 SQLite 迁移备份时退出，尚未执行签到。此时可在官方 MiniMax Code 中签到；不要搬移已有登录目录或禁用备份。插件推理使用每次调用独占的短临时目录，不依赖账号目录的深度。
+**从旧版升级**：旧版账号行只记录本机 CLI 目录的绑定，不含令牌，升级后显示凭据失效。请在卡片里删掉旧账号后重新「浏览器登录」。
 
 ## 常见现象对照
 

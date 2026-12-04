@@ -54,7 +54,7 @@ node --check lib/web-host.js
 | 商汤 | `sensenova-manager.test.mjs`、`sensenova-models.test.mjs` | 独立管理器安全空快照、凭据只写引用、状态目录搬迁与并发、模型白名单与非法 ID、目录与参数跨重启 |
 | WorkBuddy | `workbuddy.test.mjs` | 多账号索引、浏览器登录、续期不串号、按账号签到/退出、目录选择、凭据不外泄 |
 | 自管渠道 | `managed-channels.test.mjs` | 多账号框架、登录、目录、额度与推理装配；对保留实现的隔离回归不表示渠道在运行时注册 |
-| MiniMax Code | `minimax-code-channel.test.mjs`、`minimax-code-checkin.test.mjs`、`minimax-code-models.test.mjs` | 官方 CLI 与独立账号绑定；缺少 PTY 不签到、回执不明不重放；只从国内目录选两种型号与精确上下文档位 |
+| MiniMax Code | `minimax-code-native.test.mjs`、`minimax-code-models.test.mjs` | 官方 OAuth 设备码与续期、托管网关请求头、签到签名与回执；回执不明不重放；只从国内目录选两种 `forced_on` 型号与精确上下文档位 |
 | 倍率徽标 | `model-rate-badge.test.mjs`、`model-rate-badge-paths.test.mjs` | 倍率徽标四态、订阅限定徽标、四渠道选择器与设置页共享同一徽标、路径归一 |
 | 公开发行 | `client-releases.test.mjs` | 用离线样本区分国内正式组件、灰度、不同产品与格式不明的来源；不下载安装包 |
 | Qoder | `qoder-cli.test.mjs` | 纯名称与显式 key 的文本表、未知或歧义项、CLI 入口、完整缓存与部分目录不剪枝 |

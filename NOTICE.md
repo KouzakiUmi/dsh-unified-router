@@ -21,5 +21,5 @@
 
 - `lib/backend.js` 由 esbuild 从 `src/backend.ts` 及可达源码构建。旧版说明所列的 undici、ws 和 llhttp 已不在本版后端构建输入中，不按随包组件列示。运行环境提供的 `fetch` 不等同于将其实现复制进插件。
 - DSH、Cordis、Schemastery、Pi-AI 等运行时代码由宿主提供，见 `package.json` 的 `peerDependencies`；不因本插件调用它们就把整个库列为 vendored 源码。
-- MiniMax Code 渠道使用用户自行安装的[官方 `@minimax-ai/code` 0.8.2](https://unpkg.com/@minimax-ai/code@0.8.2/package.json)。本包不分发该 CLI 的代码，也不包含 Magpie 的 MiniMax 网关。MiniMax Code 是所接产品的名称，不表示 MiniMax 官方支持本插件。
+- MiniMax Code 渠道按[官方 `@minimax-ai/code` 0.8.2](https://unpkg.com/@minimax-ai/code@0.8.2/package.json) 的公开协议形态自行实现登录、推理与签到。本包不分发该 CLI 的代码，也不包含 Magpie 的 MiniMax 网关。MiniMax Code 是所接产品的名称，不表示 MiniMax 官方支持本插件。
 - 对照 OpenCode、Magpie 的网关和其他 DSH 原生适配器的协议、测试行为，不等于复制其实现。上述 WorkBuddy 等明确移植的文件单独归属，不归入“只作参考”。

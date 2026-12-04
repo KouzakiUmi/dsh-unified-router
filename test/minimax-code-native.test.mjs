@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import test from 'node:test'
+import { minimaxCodeSpec as spec } from '../lib/managed-providers/minimax-code.js'
+import {
+  __testing as auth, freshMiniMaxCredential, miniMaxUid, sanitizeMiniMaxCredential, signedRequest,
+} from '../lib/managed-providers/minimax-code-auth.js'
+import { __testing as transportTesting, createMiniMaxTransport, turnHeaders } from '../lib/managed-providers/minimax-code-transport.js'
+import { minimaxCodeCheckin, minimaxCodeCheckinStatus } from '../lib/managed-providers/minimax-code-checkin.js'
+
+// 不触达真实网络：所有请求由夹具 fetch 应答。
+const md5 = value => createHash('md5').update(value).digest('hex')
+const jwt = claims => `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`
+const access = jwt({ sub: 'fixture-sub', scope: 'agent.default' })
+const credential = (extra = {}) => ({ version: 2, region: 'cn', accessToken: access, refreshToken: 'refresh-1',
+  expiresAtMs: Date.now() + 3_600_000, loginEpoch: '11111111-2222-4333-8444-555555555555', subject: 'fixture-sub', ...extra })
+const form = init => Object.fromEntries(new URLSearchParams(init.body))
+
+function handle(fetchImpl, initial = credential()) {
+  let stored = initial
+  const saved = []
+  return {
+    entry: { id: 'minimax-code-12345678', enabled: true }, fetch: fetchImpl, signal: new AbortController().signal,
+    isAccountCurrent: async () => true, getCredential: async () => stored,
+    saveCredential: async next => { stored = next; saved.push(next); return true },
+    saved, get stored() { return stored },
+  }
+}
+
+test('设备码登录对齐官方参数：PKCE S256、mcode-public、轮询 pending → 令牌，授权页带官方 surface 参数', async () => {
+  const calls = [], opened = [], notified = []
+  const fetchImpl = async (url, init) => {
+    const href = String(url)
+    calls.push([href, init])
+    if (href === auth.DEVICE_ENDPOINT) return Response.json({ device_code: 'dev-1', user_code: 'ABCD-EFGH', verification_uri: 'https://account.minimax.cn/device', expires_in: 600, interval: 0.001 })
+    if (href === auth.TOKEN_ENDPOINT) {
+      const tokenCalls = calls.filter(([u]) => u === auth.TOKEN_ENDPOINT).length
+      return tokenCalls === 1 ? Response.json({ error: 'authorization_pending' }, { status: 400 })
+        : Response.json({ access_token: access, refresh_token: 'refresh-1', token_type: 'Bearer', expires_in: 3600 })
+    }
+    if (href.startsWith('https://agent.minimaxi.com/v1/api/user/info?')) return Response.json({ data: { userInfo: { realUserID: '9001' } }, statusInfo: { code: 0 } })
+    throw new Error('unexpected ' + href)
+  }
+  const result = await spec.loginWithBrowser({ fetch: fetchImpl, onUrl: (...a) => notified.push(a), openBrowser: url => opened.push(url) })
+  const start = form(calls[0][1])
+  assert.deepEqual(Object.keys(start).sort(), ['audience', 'client_id', 'code_challenge', 'code_challenge_method', 'scope'])
+  assert.deepEqual([start.client_id, start.scope, start.audience, start.code_challenge_method], ['mcode-public', 'agent.default', 'agent-backend', 'S256'])
+  const poll = form(calls[2][1])
+  assert.equal(poll.grant_type, 'urn:ietf:params:oauth:grant-type:device_code')
+  assert.equal(poll.device_code, 'dev-1')
+  assert.equal(createHash('sha256').update(poll.code_verifier, 'ascii').digest('base64url'), start.code_challenge)
+  const page = 'https://account.minimax.cn/device?client_surface=tui&download_source=mcode-internal'
+  assert.deepEqual(opened, [page]); assert.deepEqual(notified, [[page, 'ABCD-EFGH']])
+  assert.equal(result.credential.realUserID, '9001')
+  assert.equal(result.uid, miniMaxUid(result.credential)); assert.match(result.uid, /^mc-[0-9a-f]{32}$/)
+  assert.doesNotMatch(JSON.stringify({ uid: result.uid, name: result.name }), /refresh|fixture-sub|eyJ/)
+})
+
+test('拒绝授权与非官方授权页都不算登录成功', async () => {
+  const denied = async url => String(url) === auth.DEVICE_ENDPOINT
+    ? Response.json({ device_code: 'd', user_code: 'C', verification_uri: 'https://account.minimax.cn/device', expires_in: 60, interval: 0.001 })
+    : Response.json({ error: 'access_denied' }, { status: 400 })
+  await assert.rejects(spec.loginWithBrowser({ fetch: denied, openBrowser() {} }), /拒绝/)
+  const foreign = async () => Response.json({ device_code: 'd', user_code: 'C', verification_uri: 'https://evil.invalid/device', expires_in: 60 })
+  await assert.rejects(spec.loginWithBrowser({ fetch: foreign, openBrowser: () => assert.fail('不得打开') }), /登录失败/)
+})
+
+test('凭据白名单：只收 v2 国内 OAuth 记录；临近过期按 refresh_token 续期、并发只续一次并写回', async () => {
+  assert.equal(sanitizeMiniMaxCredential({ ...credential(), region: 'en' }), null)
+  assert.equal(sanitizeMiniMaxCredential({ version: 1, profileId: 'a'.repeat(32) }), null, '旧版 CLI 目录绑定需重新登录')
+  assert.deepEqual(Object.keys(sanitizeMiniMaxCredential({ ...credential(), extra: 'x' })).sort(),
+    ['accessToken', 'expiresAtMs', 'loginEpoch', 'refreshToken', 'region', 'subject', 'version'])
+  let refreshes = 0
+  const h = handle(async (url, init) => {
+    assert.equal(String(url), auth.TOKEN_ENDPOINT)
+    const body = form(init)
+    assert.deepEqual([body.grant_type, body.refresh_token, body.client_id], ['refresh_token', 'refresh-1', 'mcode-public'])
+    refreshes += 1
+    return Response.json({ access_token: jwt({ scope: 'agent.default' }), token_type: 'bearer', expires_in: 3600 })
+  }, credential({ expiresAtMs: Date.now() + 1000 }))
+  const [a, b] = await Promise.all([freshMiniMaxCredential(h), freshMiniMaxCredential(h)])
+  assert.equal(refreshes, 1); assert.equal(a, b)
+  assert.equal(a.refreshToken, 'refresh-1', '响应缺 refresh_token 时沿用旧值')
+  assert.equal(a.subject, 'fixture-sub', '续期不丢账号标识')
+  assert.equal(h.saved.length, 1)
+  const expired = handle(async () => Response.json({ error: 'invalid_grant' }, { status: 400 }), credential({ expiresAtMs: 0 }))
+  await assert.rejects(freshMiniMaxCredential(expired), { code: 'MINIMAX_AUTH' })
+})
+
+test('业务签名与官方 sYe 一致', () => {
+  const now = 1_700_000_000_123
+  const { url, init } = signedRequest({ path: '/minimax-cloud/api/v1/signin/claim', method: 'POST', accessToken: 't', realUserID: '42', body: '{}', now })
+  assert.equal(url.origin, 'https://agent.minimaxi.com')
+  for (const [k, v] of [['device_platform', 'web'], ['biz_id', '3'], ['app_id', '3001'], ['version_code', '22201'], ['is_desktop', '1'],
+    ['desktop_version', '0.8.2'], ['unix', String(now)], ['user_id', '42'], ['client', 'mcode'], ['browser_name', 'mcode'], ['lang', 'zh']]) {
+    assert.equal(url.searchParams.get(k), v, k)
+  }
+  const ts = Math.floor(now / 1000)
+  assert.equal(init.headers['x-signature'], md5(`${ts}${auth.SIGN_SALT}{}`))
+  assert.equal(init.headers.yy, md5(`${encodeURIComponent(url.pathname + url.search)}_{}${md5(String(now))}ooui`))
+  assert.equal(init.headers['User-Agent'], 'MiniMaxCode'); assert.equal(init.headers.Authorization, 'Bearer t')
+})
+
+test('推理出站对齐官方托管路由：Bearer + sk-xxx、Mavis 会话/轮次头，删掉强制思考模型的 thinking；401 续期重放一次', async () => {
+  const sent = []
+  let first = true
+  const h = handle(async (url, init) => {
+    if (String(url) === auth.TOKEN_ENDPOINT) return Response.json({ access_token: jwt({ scope: 'agent.default', n: 2 }), token_type: 'Bearer', expires_in: 3600 })
+    sent.push([String(url), init])
+    if (first) { first = false; return new Response('{}', { status: 401 }) }
+    return new Response('data: {}\n\n', { headers: { 'content-type': 'text/event-stream' } })
+  })
+  const transport = createMiniMaxTransport(h, { modelId: 'MiniMax-M4' })
+  const body = { model: 'MiniMax-M4', stream: true, max_tokens: 8, thinking: { type: 'adaptive' }, output_config: { effort: 'high' },
+    messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'r', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] }] }
+  const response = await transport.fetch(transportTesting.ENDPOINT, { method: 'POST', headers: { 'x-api-key': 'minimax-code', 'anthropic-version': '2023-06-01' }, body: JSON.stringify(body) },
+    { request: { sessionId: 'session-1' }, row: { id: 'MiniMax-M4' } })
+  assert.equal(response.status, 200)
+  assert.equal(sent.length, 2)
+  const [url, init] = sent[1], headers = new Headers(init.headers)
+  assert.equal(url, 'https://agent.minimax.cn/mavis/api/v1/llm/v1/messages')
+  assert.equal(headers.get('x-api-key'), 'sk-xxx')
+  assert.notEqual(headers.get('authorization'), new Headers(sent[0][1].headers).get('authorization'), '重放使用续期后的令牌')
+  assert.equal(headers.get('user-agent'), 'MiniMaxAgent')
+  assert.equal(headers.get('x-mavis-session-id'), 'session-1')
+  assert.equal(headers.get('x-mavis-agent-id'), 'main')
+  assert.equal(headers.get('x-mavis-turn-phase'), 'iteration')
+  assert.equal(headers.get('anthropic-version'), '2023-06-01')
+  const outgoing = JSON.parse(init.body)
+  assert.equal(outgoing.thinking, undefined); assert.equal(outgoing.output_config, undefined); assert.equal(outgoing.max_tokens, 8)
+  // 同一用户轮次的首调与工具续调共用轮次 ID。
+  const initial = turnHeaders({ messages: body.messages.slice(0, 1) }, { sessionId: 'session-1' })
+  assert.equal(initial.phase, 'initial'); assert.equal(initial.turnId, headers.get('x-mavis-turn-id'))
+  assert.equal((await transport.fetch(transportTesting.ENDPOINT, { method: 'POST', body: JSON.stringify({ ...body, model: 'MiniMax-M3' }) })).status, 400, '不得改用其他型号')
+})
+
+test('推理 403/5xx 不透传上游正文', async () => {
+  const transport = createMiniMaxTransport(handle(async () => new Response('secret-upstream-detail', { status: 503 })), { modelId: 'MiniMax-M4' })
+  const response = await transport.fetch(transportTesting.ENDPOINT, { method: 'POST', body: JSON.stringify({ model: 'MiniMax-M4', messages: [] }) })
+  assert.equal(response.status, 502)
+  assert.doesNotMatch(await response.text(), /secret-upstream-detail/)
+})
+
+const panel = (todayStatus, extra = {}) => ({ scene: 2, days: Array.from({ length: 7 }, (_, i) => ({
+  day_no: i + 1, points: 10 * (i + 1), is_today: i === 2, status: i < 2 ? 3 : i === 2 ? todayStatus : 1,
+})), ...extra })
+
+test('签到：先读面板，可领才提交；只认官方回执', async () => {
+  const paths = []
+  const fetchImpl = async (url, init) => {
+    const u = new URL(url)
+    paths.push([init.method, u.pathname])
+    if (u.pathname.endsWith('/signin/status')) return Response.json({ base_resp: { status_code: 0 }, data: panel(2) })
+    if (u.pathname.endsWith('/signin/claim')) return Response.json({ base_resp: { status_code: 0 }, data: { claim_id: 'c1', claim_result: 1, day_no: 3, points: 30, expire_at_ms: 1, panel: panel(3) } })
+    throw new Error('unexpected')
+  }
+  const h = handle(fetchImpl, credential({ realUserID: '42' }))
+  assert.deepEqual(await minimaxCodeCheckin(h), { outcome: 'claimed', credit: 30, streak: 3 })
+  assert.deepEqual(paths, [['GET', '/minimax-cloud/api/v1/signin/status'], ['POST', '/minimax-cloud/api/v1/signin/claim']])
+  const done = handle(async () => Response.json({ data: panel(3) }), credential({ realUserID: '42' }))
+  assert.deepEqual(await minimaxCodeCheckin(done), { outcome: 'already-claimed', streak: 3 })
+  assert.deepEqual(await minimaxCodeCheckinStatus(done), { outcome: 'done', credit: 30, streak: 3 })
+  const ambiguous = handle(async url => new URL(url).pathname.endsWith('/status') ? Response.json({ data: panel(2) }) : new Response('x', { status: 500 }), credential({ realUserID: '42' }))
+  assert.deepEqual(await minimaxCodeCheckin(ambiguous), { outcome: 'pending', pendingReason: 'response-unconfirmed' })
+  const unreadable = handle(async () => Response.json({ data: { days: [] } }), credential({ realUserID: '42' }))
+  assert.deepEqual(await minimaxCodeCheckin(unreadable), { outcome: 'failed', unsubmitted: true })
+})
+
+test('签到缺 realUserID 时先读官方账号信息并写回凭据', async () => {
+  const h = handle(async url => {
+    const u = new URL(url)
+    if (u.pathname === '/v1/api/user/info') {
+      assert.equal(u.searchParams.get('device_platform'), 'mcode'); return Response.json({ data: { user_info: { real_user_id: '77' } } })
+    }
+    assert.equal(u.searchParams.get('user_id'), '77')
+    return Response.json({ data: panel(3) })
+  })
+  assert.equal((await minimaxCodeCheckin(h)).outcome, 'already-claimed')
+  assert.equal(h.stored.realUserID, '77')
+})
+
+test('规格：原生 OAuth 与 Anthropic 网关，不再依赖本机 CLI', () => {
+  assert.deepEqual(spec.authMethods, ['browser'])
+  assert.equal(spec.protocol, 'anthropic-messages')
+  assert.equal(spec.baseUrl, 'https://agent.minimax.cn/mavis/api/v1/llm')
+  assert.equal(spec.setupNotice, undefined); assert.equal(spec.releaseCredential, undefined)
+  assert.equal(typeof spec.checkinStatus, 'function')
+  assert.equal(spec.retryRateLimited, false); assert.equal(spec.retryModelCall, false); assert.equal(spec.fetchUsage, undefined)
+})

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fetchModels, miniMaxModelSelector } from '../lib/managed-providers/minimax-code-models.js'
+import { fetchModels, miniMaxModelWindow } from '../lib/managed-providers/minimax-code-models.js'
 
 const url = 'https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod'
 const flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4', m3 = 'MiniMax-M3'
@@ -11,6 +11,7 @@ function fixture() {
   const model = (name, context) => ({
     name, limit: { context, output: 128_000 }, context_window_options: [context, 1_000_000],
     context_window_option_hints: { '1000000': 'higher_usage' }, reasoning: true, attachment: true, tool_call: true,
+    modalities: { input: ['text', 'image', 'video'], output: ['text'] },
     thinking_config: { mode: 'forced_on' }, variants: { thinking: {}, 'none-thinking': {} },
     effort_options: ['low', 'medium', 'high', 'xhigh', 'max', 'default'], default_effort: 'default',
   })
@@ -42,10 +43,9 @@ test('匿名读取固定 CN/prod 目录；上下文默认值不是最大档，DS
   })
   assert.equal(calls, 1)
   assert.deepEqual(rows, [
-    { id: m4, name: 'M4', context: 400_000, contextOptions: [400_000, 1_000_000], output: 128_000, attachment: false },
-    { id: flash, name: 'M3.1-Flash', context: 512_000, contextOptions: [512_000, 1_000_000], output: 128_000, attachment: false },
+    { id: m4, name: 'M4', context: 400_000, contextOptions: [400_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages' },
+    { id: flash, name: 'M3.1-Flash', context: 512_000, contextOptions: [512_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages' },
   ])
-  assert.deepEqual(rows.map(row => miniMaxModelSelector(row.id)), [`minimax/${m4}`, `minimax/${flash}`])
 })
 
 test('只认已启用的国内官方模型键，不从 M Plan、BYOK、别名或已撤回项目补齐型号', async () => {
@@ -67,7 +67,7 @@ test('只认已启用的国内官方模型键，不从 M Plan、BYOK、别名或
   delete conf.whitelist
   assert.deepEqual(await catalog(snapshot), [])
   for (const id of [m3, 'M4', 'MiniMax-M3.1', `minimax/${m4}`, `${m4}#1m`, `${flash} `, m4.toLowerCase(), null, '__proto__']) {
-    assert.throws(() => miniMaxModelSelector(id), { message: 'MiniMax Code 模型不受支持' })
+    assert.throws(() => miniMaxModelWindow(id, 400_000), { message: 'MiniMax Code 模型不受支持' })
   }
 })
 
@@ -138,4 +138,10 @@ test('调用前取消不发请求；请求或读流期间取消会传播，并�
   lifetime.abort()
   await assert.rejects(result, { name: 'AbortError' })
   assert.equal(canceled, true)
+})
+
+test('只发布官方托管路由会删掉 thinking 的强制思考模型', async () => {
+  const snapshot = fixture()
+  snapshot.providers[0].config.models[m4].thinking_config = { mode: 'switchable', default_value: 'true' }
+  assert.deepEqual((await catalog(snapshot)).map(row => row.id), [flash])
 })

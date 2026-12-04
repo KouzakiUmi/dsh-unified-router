@@ -70,7 +70,7 @@ dsh plugin --profile <profile> add <路径>
 | WorkBuddy | 自管账号 | 官方浏览器授权（主机轮询授权结果，最长约 5 分钟） | 套餐与积分窗口（Credits / Extra credits） | 有 | 上游 `GET /v3/config` 的 `agents[cli].models` |
 | CodeArts | 自管账号 | 本机导入、浏览器授权或粘贴凭据 | 用量与免费日池 | 有 | 上游内置模型与免费权益目录 |
 | 千问办公 | 自管账号 | 浏览器设备码授权（打开系统浏览器授权后自动完成）；也可粘贴 device token | 个人版三档积分（每日 / 月度 / 长期）与剩余额度 | 无；[每日赠分并非普遍权益](https://docs.qwenwork.cn/benefits/personal) | 上游 `qwork` 模型目录（COSY 签名） |
-| [MiniMax Code（国内版）](docs/MANAGED-CHANNELS.md#6-minimax-code国内版) | 自管账号 | 官方 `mcode` 0.8.2 浏览器登录，不需开放平台按量 Key | 余额在官方「用量」页查看 | 手动 / 自动，均需宿主交互终端（PTY） | 国内产品目录，仅 M3.1-Flash、M4 |
+| [MiniMax Code（国内版）](docs/MANAGED-CHANNELS.md#6-minimax-code国内版) | 自管账号 | 官方 OAuth 浏览器登录（对齐 `mcode` 0.8.2），不需本机 CLI 或按量 Key | 余额在官方「用量」页查看 | 手动 / 自动 | 国内产品目录，仅 M3.1-Flash、M4 |
 | Loomy（讯飞） | 自管账号 | 官网登录（浏览器完成扫码 / 短信后收割会话 Cookie）；也可粘贴 Cookie | 每日积分与永久积分（读官网 summary） | 每日积分领取（主动签到，默认自动） | 2.0 模型会话换票后读 `GET /desktop/models`，按 `protocol` 分流 OpenAI / Anthropic |
 | 商汤 Token Plan | API Key | 渠道页填 API Key；控制台额度用浏览器授权 | 配置控制台令牌后显示积分池、5 小时 / 7 天窗口与赠送额度 | 无 | 上游 `GET /v1/models`（`token.sensenova.cn`） |
 | Agnes | API Key | 渠道页填 API Key | New API 账单接口（`hard_limit_usd` / `total_usage`），实测返回无限额度 | 无 | 上游 `GET /v1/models` |

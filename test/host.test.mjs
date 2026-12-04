@@ -572,17 +572,23 @@ test('宿主手动查询只触发渠道核实，已确认的签到不再提交',
   } finally { host.dispose(); await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }) }
 })
 
-test('MiniMax Code 签到 RPC：查询不领取，手动连点共用一次提交，宿主重启后保留回执', async t => {
+test('MiniMax Code 签到 RPC：查询只读面板不领取，手动连点共用一次提交，宿主重启后保留回执', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'minimax-code-host-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }))
   const requests = [], target = { provider: 'minimax-code', accountId: 'fixture-account' }
+  let claimed = false
   const start = () => fixture({ snapshotFile: join(dir, 'settings.json'), testDeps: {
     managedProviderIds: [target.provider], createManagedManager(_ctx, spec) {
       assert.equal(typeof spec.checkin, 'function', '正式渠道必须装配签到能力')
-      assert.equal(spec.checkinStatus, undefined, '官方 /checkin 不可用作只读查询')
+      assert.equal(typeof spec.checkinStatus, 'function', '签到面板可只读核实')
       return {
         listAccounts: async () => [{ id: target.accountId, name: '测试账号' }],
-        async call(method) { requests.push(method); return { outcome: 'claimed', credit: 12, private: 'NEVER_DISPLAY' } },
+        async call(method) {
+          requests.push(method)
+          if (method === 'managed.checkinStatus') return { outcome: claimed ? 'done' : 'not-claimed', ...(claimed ? { credit: 12 } : {}) }
+          claimed = true
+          return { outcome: 'claimed', credit: 12, private: 'NEVER_DISPLAY' }
+        },
         dispose() {},
       }
     },
@@ -590,8 +596,8 @@ test('MiniMax Code 签到 RPC：查询不领取，手动连点共用一次提交
   let host = start()
   try {
     const query = () => host.call('automation.query', { ...target, mode: 'checkin' })
-    assert.equal((await query()).result.value.results[0].outcome.kind, 'pending')
-    assert.deepEqual(requests, [])
+    assert.notEqual((await query()).result.value.results[0].outcome.kind, 'claimed')
+    assert.ok(requests.every(method => method === 'managed.checkinStatus'), '查询不发领取')
     const rows = await Promise.all([host.call('managed.checkin', target), host.call('managed.checkin', target)])
     assert.deepEqual(rows.map(body => body.result.value.outcome).sort(), ['claimed', 'done'])
     host.dispose(); host = start()
@@ -600,11 +606,11 @@ test('MiniMax Code 签到 RPC：查询不领取，手动连点共用一次提交
     assert.equal(record.outcome.credit, 12)
     assert.doesNotMatch(JSON.stringify(record), /NEVER_DISPLAY/)
     assert.equal((await host.call('managed.checkin', target)).result.value.outcome, 'done')
-    assert.deepEqual(requests, ['managed.checkin'])
+    assert.equal(requests.filter(method => method === 'managed.checkin').length, 1)
   } finally { host.dispose() }
 })
 
-test('MiniMax Code 登录只透出准确的安装提示，宿主通过公开快照分开恢复账号与模型', async t => {
+test('MiniMax Code 登录错误不透出上游细节，宿主通过公开快照分开恢复账号与模型', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'minimax-setup-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
   const provider = 'minimax-code', snapshotFile = join(dir, 'settings.json')
@@ -618,7 +624,7 @@ test('MiniMax Code 登录只透出准确的安装提示，宿主通过公开快�
     return { call() { throw new Error(expected + suffix) }, dispose() {} }
   } } })
   try {
-    assert.match((await host.call('managed.login', { provider })).result.error.message, /请先安装官方 @minimax-ai\/code@/)
+    assert.equal(expected, undefined, '原生登录不再需要本机安装提示')
     suffix = '：stderr=NEVER_DISPLAY'
     assert.equal((await host.call('managed.login', { provider })).result.error.message, '操作失败。')
     suffix = ''

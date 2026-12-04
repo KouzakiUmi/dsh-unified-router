@@ -1018,7 +1018,7 @@ test('MiniMax Code：从模型卡登录、签到、启用提供方；模型与�
     assert.match(JSON.stringify(workspace(tree)), /免费账号的签到赠分可用于 M3\.1-Flash，不适用于 M4。套餐额度：Go、Explore、Build.*5 小时.*每周.*M4 只用周额度.*Scale 两款都只用周额度。1M 上下文可能消耗更多额度/)
     byText(workspace(tree), 'button', '添加账号').props.onClick(); tree = await settle()
     assert.equal(byId(tree, 'eac-tab-accounts').props['aria-selected'], true)
-    assert.match(JSON.stringify(workspace(tree)), /还没有账号.*官方 mcode.*0\.8\.2.*注册或登录国内账号/)
+    assert.match(JSON.stringify(workspace(tree)), /还没有账号.*浏览器登录.*注册或登录国内账号/)
     assert.match(JSON.stringify(workspace(tree)), /DSH 会话中选择.*模型/)
     assert.ok(byLabel(workspace(tree), '刷新渠道信息'))
     assert.doesNotMatch(JSON.stringify(workspace(tree)), /粘贴凭据|API Key|本机导入|刷新额度|刷新账号与额度|old-auth|OLD-AUTH/)
@@ -1124,7 +1124,7 @@ test('MiniMax Code：从模型卡登录、签到、启用提供方；模型与�
     assert.match(JSON.stringify(workspace(tree)), /请求已取消/)
     login = Promise.withResolvers(); byText(workspace(tree), 'button', '浏览器登录').props.onClick()
     login.resolve({ ok: false, error: { message: 'private fixture upstream stderr' } }); tree = await settle()
-    assert.match(JSON.stringify(workspace(tree)), /登录未完成。请确认.*mcode 0\.8\.2.*重新授权/)
+    assert.match(JSON.stringify(workspace(tree)), /登录未完成。请点「浏览器登录」.*重新授权/)
     assert.doesNotMatch(JSON.stringify(workspace(tree)), /private fixture|PUBLIC-FIXTURE|OLD-AUTH/)
     assert.doesNotMatch(cacheWrites.join(' '), /account\.minimax\.cn|PUBLIC-FIXTURE|OLD-AUTH/)
   } finally { react.dispose() }

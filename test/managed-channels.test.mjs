@@ -587,21 +587,23 @@ test('AStudio：目录和推理鉴权错误按证据区分，不重试或泄露�
   }
 })
 
-test('MiniMax 的完整 PiAI 历史与工具声明送入同一次调用，DSH 与 HTTP SDK 均不重试', async () => {
+test('MiniMax 走 Anthropic Messages 直连托管网关，完整历史与工具声明送入同一次调用，DSH 与 HTTP SDK 均不重试', async () => {
   const spec = managedProvider('minimax-code'), seen = []
-  const model = { id: 'MiniMax-M4', api: 'openai-completions' }
-  const row = { ...model, name: 'M4', enabled: true, contextWindow: 400_000, maxOutputLength: 128_000 }
+  const model = { id: 'MiniMax-M4', api: 'anthropic-messages' }
+  const row = { ...model, name: 'M4', enabled: true, contextWindow: 400_000, maxOutputLength: 128_000, protocol: 'anthropic-messages' }
   const context = { messages: [{ role: 'user', content: 'fixture' }], tools: [{ name: 'fixture_read', parameters: { type: 'object' } }] }
   const { adapter } = await createManagedAdapter({ spec, rows: [row], selectTransport: async () => ({ accountId: 'fixture',
     fetch: async (_url, _init, extra) => { seen.push(extra); return new Response(null, { status: 429 }) },
   }) }, {
-    assemblePiAiAdapter: parts => ({ adapter: parts }), anthropicMessagesApi: () => ({}),
-    openAICompletionsApi: () => ({ streamSimple: (_model, _context, options) => {
-      assert.equal(options.maxRetries, 0); return options.fetch('https://mcode.invalid/v1/chat/completions', {})
+    assemblePiAiAdapter: parts => ({ adapter: parts }), openAICompletionsApi: () => ({}),
+    anthropicMessagesApi: () => ({ streamSimple: (target, _context, options) => {
+      assert.equal(target.baseUrl, 'https://agent.minimax.cn/mavis/api/v1/llm')
+      assert.equal(options.maxRetries, 0); return options.fetch('https://agent.minimax.cn/mavis/api/v1/llm/v1/messages', {})
     } }),
   })
   assert.equal(adapter.retryPolicy?.maxRetries, 0)
-  assert.equal((await adapter.api.streamSimple(model, context, {})).status, 429)
+  assert.equal(adapter.models[0].api, 'anthropic-messages')
+  assert.equal((await adapter.api.streamSimple(adapter.models[0], context, {})).status, 429)
   assert.equal(seen.length, 1); assert.equal(seen[0].context, context); assert.equal(seen[0].row, row)
 })
 

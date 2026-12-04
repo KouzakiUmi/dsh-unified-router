@@ -21,7 +21,7 @@
 |---|---|---|---|---|
 | **CodeArts** (`codearts`) | 本机导入（Windows 同用户 DPAPI + AES-256-GCM 解密 `%APPDATA%\codearts\secretStorage`，兼容 JSON 字符串形态的 DPoP JWK；导入与推理按账号单飞自动刷新）、浏览器 OAuth（PKCE 128-hex + ES256 DPoP，`127.0.0.1:>=10000/oauth/callback`，同时兼容 `code` 与 `secret` ticket 回调）、粘贴 JSON 凭据 | `GET /v1/model/builtin` + 免费权益 `opengw.../gateway/config`（`SDK-HMAC-SHA256` 签名）；推理走 `/api/v2/chat/completions`（输出上限按 v2 `RANGE_VALIDATOR` 夹取 `65536`、合并相邻同角色消息、免费模型带 `maas_type:benefit`，遇 `APIG.0602` 令牌过期自动刷新重签重试一次） | `snap-manager/v1/statistics/plugin` + 免费日池 `user/tokens/balance`；每日签到（`events/trigger user.login` + `ops/delivery?channel=DESKTOP` + `claim` + `confirm`）；`claimRewards` 领取可领活动福利 | `refresh_token` 为一次性轮换，与本机桌面端共用同一会话刷新会导致对端需要重新登录；本机导入账号在刷新失败或缺失 DPoP 密钥时回退重读本机 `secretStorage` 自愈 |
 | **千问办公** (`qwenwork`) | 浏览器设备码或用户提供的凭据 | 个人版 `qwork` 模型目录及原有流式传输，见[协议要点](#5-千问办公协议要点) | 确认为个人账号后才读取日 / 月 / 长期钱包。没有签到功能；日钱包不等于每日都有登录赠分。 | 无离线兜底目录；企业、商务或身份不明时，不调用个人钱包，也不把一次钱包失败当作整组账号都要重登。 |
-| **MiniMax Code 国内版** (`minimax-code`) | 官方 `mcode` 0.8.2 浏览器授权；每账号独立目录 | 国内公开目录只选 M3.1-Flash、M4；模型提供方默认关闭 | 不查余额；手动和自动签到均需宿主 PTY 执行官方 `/checkin` | 两个型号的签到赠分与套餐适用范围不同，见[第 6 节](#6-minimax-code国内版) |
+| **MiniMax Code 国内版** (`minimax-code`) | 官方 OAuth 设备码（对齐 `mcode` 0.8.2）；令牌存宿主凭据 | 国内公开目录只选 M3.1-Flash、M4；Anthropic Messages 直连托管网关；模型提供方默认关闭 | 不查余额；签到走官方签到面板与领取接口 | 两个型号的签到赠分与套餐适用范围不同，见[第 6 节](#6-minimax-code国内版) |
 
 ### AStudio 账号级失效（归档）
 
@@ -108,9 +108,11 @@
 
 `minimax-code` 使用国内 MiniMax Code 账号，不要求开放平台按量 API Key。[登录、启用与选模步骤](credentials.md#minimax-code国内版)。登录和签到都不会启用推理；已有签到账号升级后也需显式打开「模型提供方」。
 
-**传输**：宿主调用本机[官方 `mcode` 0.8.2 包](https://unpkg.com/@minimax-ai/code@0.8.2/package.json)的模型运行时。每次用绑定的账号解析指定型号和上下文，再由同一包的提供方发起流式调用。不启动 `mcode exec` 代理循环；模型提出的工具调用交回 DSH，`mcode` 不代为执行本机工具。该接口不是面向第三方的公开 API：版本不符或运行时不接受所选档位就停止，不改用其他型号或按量 Key，也不仿造客户端身份访问私有网关。
+**鉴权**（对齐官方 `mcode` 0.8.2 的 OAuth 核心）：`POST https://account.minimax.cn/oauth2/device/code`（`client_id=mcode-public`、`scope=agent.default`、`audience=agent-backend`、PKCE S256）→ 轮询 `POST /oauth2/token`（`grant_type=urn:ietf:params:oauth:grant-type:device_code`）。续期 `grant_type=refresh_token`，响应缺 `refresh_token` 时沿用旧值；同一账号并发续期只发一次。账号标识取 JWT 的 `sub` / `account_id` 哈希（缺席时用该次登录的 `loginEpoch` 哈希）。业务接口要的 `realUserID` 读 `agent.minimaxi.com/v1/api/user/info`（官方 `yy` / `x-signature` 签名）。
 
-**账号绑定**：插件只使用在卡片内显式登录的专用目录，不自动提取桌面令牌。绑定使用官方登录记录中账号标识的哈希；若 `subject`、`accountId` 均缺席，则使用该次登录的 `loginEpoch` 哈希。后者随续期保留，重新登录会变，不能当作永久账号 ID。
+**传输**（对齐官方托管路由 `managed_token_plan`）：宿主 pi-ai 的 Anthropic Messages 直接请求 `https://agent.minimax.cn/mavis/api/v1/llm/v1/messages`。头部按官方：`x-api-key: sk-xxx` 占位 + `Authorization: Bearer <access token>`、`User-Agent: MiniMaxAgent`、`X-Mavis-Session-Id` / `X-Mavis-Agent-Id: main` / `X-Mavis-Timezone-Offset` / `X-Mavis-Turn-Id` / `X-Mavis-Turn-Phase`（首调 `initial`、工具续调 `iteration`、压缩 `compaction`，同一用户轮次共用轮次 ID）。目录里 `thinking_config.mode = forced_on` 的模型按官方 `FOc` 删掉 `thinking` 与 `output_config`；其它思考模式未核对出站形态，不发布。401 时强制续期重放一次，仍 401 判登录失效。不改用其他型号或按量 Key。上下文档位只影响 DSH 侧的上下文预算；官方请求体里未见档位字段。
+
+**签到**（官方 `/checkin` 的 HTTP 等价）：`GET https://agent.minimaxi.com/minimax-cloud/api/v1/signin/status` 读七日面板，今日已领返回「已签到」，有可领日才 `POST /minimax-cloud/api/v1/signin/claim`。请求带官方 `sYe` 的查询参数与签名。只认 `claim_result` 回执；提交后结果不明记「签到待确认」，不重放。「查询状态」只读面板。
 
 | DSH 模型 ID | 默认上下文 | 可选长上下文 | 免费账号的签到赠分 | M Plan：Go / Explore / Build | M Plan：Scale |
 |---|---:|---:|---|---|---|
@@ -120,8 +122,5 @@
 - **上下文是运行选项**：[国内正式目录](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)用 `limit.context` 给出默认值，`context_window_options` 列出可选值。两个型号的 1M 档均标 `higher_usage`（用量较高），未给出精确倍率。只采用可以实际传给运行时的档位，不补任意长度，也不把 1M 另列为模型。目录里还有 `MiniMax-M3`，不在本插件发布范围。
 - **签到赠分**：[国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)写明自到账日起 **30 天**有效，正文列出 H3、H3 Image 不适用；[国内网页版](https://agent.minimax.cn/)的 `free_credit_excluded_models_signin` 还列出 **M4**。在本插件的两个型号中，仅 **M3.1-Flash** 适用签到赠分；这不是「免费模型」标记。
 - **M Plan 订阅额度**：[国内套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md)按档位和模型规定上表的时间窗口；双窗口分别刷新。该页的「先用套餐、超出再扣」针对**已购积分包**，不说明签到赠分与套餐之间的扣除顺序。插件不查余额，也不判断某次调用实际扣了哪项；请在同一账号的官方「用量」页查看。
-- **签到回执**：宿主 PTY 在账号专用的 `mcode` 目录执行 `/checkin`。手动、自动签到都不需要打开模型提供方。缺少 PTY 不提交；只有官方「领取成功／今日已签到」回执才确认。已提交而回执不明时保留「签到待确认」，不重放。「查询状态」只读本地账本，不启动 CLI。
 
-**实测范围（2026-12-04）**：使用真实 DSH SDK，由插件的渠道管理器设置上下文、注册模型，再经适配器和实际子进程调用官方 `mcode` 0.8.2。上表四种组合均在发出前复核账号与路由，请求和首帧的模型 ID 与所选一致，均返回预期短答、`stop` 和非零输出 token 数。M3.1-Flash 默认档发起工具调用，下一轮正确读回宿主提供的随机标记；M4 默认档在首段内容后取消，返回 `aborted`，子进程退出且未留临时目录。
-
-测试单独绑定已获授权的本机国内桌面账号，未复制 OAuth 凭据、未使用 API Key。未在用户正在运行的 Profile 中安装或重载插件，也未验证从设置页登录、满窗输入或逐笔扣款。
+**实测范围（2026-12-04）**：请求形态逐项对照官方 `@minimax-ai/code@0.8.2` 发布包源码（`chunk-KFDJUZHD` OAuth 核心、`chunk-NKM4MNXZ` 模型解析与签到、`chunk-ZD3UUY6A` 账号身份）并由离线测试锁定（`test/minimax-code-native.test.mjs`）。本次改动未用真实账号重新联调登录、推理与签到。
