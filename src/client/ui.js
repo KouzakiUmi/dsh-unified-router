@@ -356,7 +356,7 @@ export function SmsLoginForm({ disabled, onSave, onCancel }) {
       setChallenge(result)
       setCode('')
       setNow(Date.now())
-    } else if (result === false) setError('验证码发送失败，请重试。')
+    } else if (result === false) setError('验证码发送失败，请稍后重试。')
   }
   const verify = async event => {
     event.preventDefault()

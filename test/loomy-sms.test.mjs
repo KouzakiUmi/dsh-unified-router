@@ -297,3 +297,49 @@ test('短信登录公开投影不泄露 claimToken、pageToken、手机号或 Co
   })
   assert.doesNotMatch(JSON.stringify(value), /CLAIM-SECRET|PAGE-SECRET|13800000000|COOKIE-SECRET/)
 })
+
+test('验证终态先于 expiresAt：failed + CAPTCHA_RESTART_REQUIRED 保留具体安全错误', async () => {
+  await assert.rejects(() => beginLoomySms({
+    baseUrl: WORKSPACE, phone, pollMs: 1,
+    request: async path => {
+      if (path.endsWith('/sms-challenges')) return challenge
+      if (path.endsWith('/status')) return { status: 'failed', code: 'CAPTCHA_RESTART_REQUIRED' }
+      if (path.endsWith('/cancel')) return {}
+      throw new Error('不应发码')
+    },
+  }), { code: 'CAPTCHA_RESTART_REQUIRED', message: '人机验证未通过，请重新获取验证码' })
+})
+
+test('发送网络中断：结果不确定，不自动重放也不断言未发送', async () => {
+  await assert.rejects(() => beginLoomySms({
+    baseUrl: WORKSPACE, phone, pollMs: 1,
+    request: async path => {
+      if (path.endsWith('/sms-challenges')) return challenge
+      if (path.endsWith('/status')) return { status: 'verified', expiresAt: Date.now() + 180_000 }
+      if (path.endsWith('/sms-code')) throw new TypeError('network failed')
+      if (path.endsWith('/cancel')) return {}
+      throw new Error('unexpected')
+    },
+  }), { code: 'SMS_SEND_UNCERTAIN', message: '短信发送结果未确认，请稍后查看短信，不要立即重发' })
+})
+
+test('发送明确 409：保留业务错误，不误判为结果不确定', async () => {
+  await assert.rejects(() => beginLoomySms({
+    baseUrl: WORKSPACE, phone, pollMs: 1,
+    request: async path => {
+      if (path.endsWith('/sms-challenges')) return challenge
+      if (path.endsWith('/status')) return { status: 'verified', expiresAt: Date.now() + 180_000 }
+      if (path.endsWith('/sms-code')) throw Object.assign(new Error('captcha'), { code: 'CAPTCHA_RESTART_REQUIRED', status: 409 })
+      if (path.endsWith('/cancel')) return {}
+      throw new Error('unexpected')
+    },
+  }), { code: 'CAPTCHA_RESTART_REQUIRED', status: 409 })
+})
+
+test('短信安全错误公开投影：具体提示不退化成操作失败', async () => {
+  const { safePublicErrorMessage } = await import('../lib/channel-contract.js')
+  for (const message of ['人机验证失败，请重新获取验证码', '人机验证未通过，请重新获取验证码',
+    '短信发送结果未确认，请稍后查看短信，不要立即重发', 'Loomy 官网登录会话无效或已过期']) {
+    assert.equal(safePublicErrorMessage(message), message)
+  }
+})
