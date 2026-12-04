@@ -208,7 +208,9 @@ export function parseRaccoonLoopbackCallback(requestUrl: string, authority: stri
   } catch {
     return { isCallback: true, invalidReason: '回调 URL 无法解析' }
   }
-  if (url.origin !== `http://${authority}` || url.pathname !== RACCOON_LOOPBACK_CALLBACK_PATH || url.hash.length > 0) {
+  const port = authority.slice(authority.indexOf(':') + 1)
+  const loopbackOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`])
+  if (!loopbackOrigins.has(url.origin) || url.pathname !== RACCOON_LOOPBACK_CALLBACK_PATH || url.hash.length > 0) {
     return { isCallback: true, invalidReason: '回调 URL 形态非法' }
   }
   const params = url.searchParams
@@ -331,7 +333,10 @@ export async function startRaccoonLoopbackLogin(
   const port = await listenOnRandomPort(server)
   authority = `127.0.0.1:${port}`
 
-  const redirect = `http://${authority}${RACCOON_LOOPBACK_CALLBACK_PATH}`
+  // RFC 8252：原生应用回环回调优先用 `localhost`（部分手机系统浏览器只对 localhost
+  // 放行回环导航，且 kiro 等已验证可用）；监听仍只绑 127.0.0.1，localhost 解析到它。
+  // 接收器同时接受 `127.0.0.1:<port>` 与 `localhost:<port>` 两个 Host（见下）。
+  const redirect = `http://localhost:${port}${RACCOON_LOOPBACK_CALLBACK_PATH}`
   const loginUrl = buildRaccoonAuthorizationUrl(product, { redirect, state })
 
   /**
@@ -355,10 +360,10 @@ export async function startRaccoonLoopbackLogin(
     }
 
     if (request.method !== 'GET') return forbidden()
-    // ⚠️ Host 精确比对：浏览器回环跳转的 Host 必然是 `127.0.0.1:<port>`，
-    // 任何其他值（`localhost`、其他端口、`*.nip.io` 这类重绑定域）都不是
-    // 合法的授权回调 —— 这是官方 receiver 防 DNS rebinding 的核心一环。
-    if (request.headers.host !== expectedAuthority) return forbidden()
+    // 防 DNS 重绑定：只接受两个回环 Host —— redirect 用的 `localhost:<port>`
+    // 与监听地址 `127.0.0.1:<port>`。其它任何 host（其它端口、`*.nip.io` 等）一律拒绝。
+    const loopbackHosts = new Set([expectedAuthority, `localhost:${expectedAuthority.slice(expectedAuthority.indexOf(':') + 1)}`])
+    if (typeof request.headers.host !== 'string' || !loopbackHosts.has(request.headers.host)) return forbidden()
     if (request.socket.remoteAddress !== '127.0.0.1') return forbidden()
     const origin = request.headers.origin
     if (origin !== undefined && origin !== AUTHORIZATION_ORIGIN) return forbidden()

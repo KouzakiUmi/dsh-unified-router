@@ -4,6 +4,10 @@
 
 ## 未发布
 
+## 0.9.9（2026-12-04）
+
+- **修复小浣熊手机回环登录「操作失败」**：回环 redirect 按 RFC 8252 改用 `http://localhost:<port>`（与已在同机验证可用的 kiro 登录同构，手机系统浏览器对 localhost 回环导航兼容性最好），接收器同时接受 `127.0.0.1:<port>` 与 `localhost:<port>` 两个 Host，仍拒绝任何非回环 host（保留 DNS 重绑定防护）；监听仍只绑 `127.0.0.1`。
+
 ## 0.9.8（2026-12-04）
 
 - **小浣熊（Raccoon）手机登录**：无图形桌面（手机 proot / 无头容器）时，`RaccoonAuth.startLogin` 自动改走官方回环授权码链路（`desktop_callback=loopback`，外部 https 授权页 → 服务端把 code 重定向回本机 `127.0.0.1`），不再依赖内嵌登录页与本机 Chromium；桌面环境保持原扫码 / 短信本地页。

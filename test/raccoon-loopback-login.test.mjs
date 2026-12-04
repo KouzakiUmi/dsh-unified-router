@@ -128,6 +128,17 @@ test('授权 URL 含全部 5 个查询参数且取值正确', () => {
     ['appname', 'desktop_callback', 'login_source', 'redirect', 'state'])
 })
 
+test('localhost 回环回调（手机形态）完整兑换成功', async () => {
+  const { fetcher } = exchangeOkFetcher()
+  const flow = await startRaccoonLoopbackLogin({ product: RACCOON, fetcher, timeoutMs: 10_000 })
+  const { state } = partsOf(flow.loginUrl)
+  // 浏览器按 redirect 用 localhost 访问，Host 头为 localhost:<port>，必须被接受。
+  const res = await fetch(`http://localhost:${flow.port}${RACCOON_LOOPBACK_CALLBACK_PATH}?code=via-localhost&state=${state}`)
+  assert.equal(res.status, 200)
+  assert.equal((await flow.result).access_token, 'access-ok')
+  await flow.close()
+})
+
 test('base 合法性闸：仅 https + 无端口 + xiaohuanxiong.com 域', () => {
   assert.equal(isRaccoonAuthorizationBaseAllowed('https://xiaohuanxiong.com'), true)
   assert.equal(isRaccoonAuthorizationBaseAllowed('https://api.xiaohuanxiong.com'), true)
@@ -143,7 +154,7 @@ test('合法回调成功兑换：200、凭据结清、请求体带 authorization
   const flow = await startRaccoonLoopbackLogin({ product: RACCOON, fetcher, timeoutMs: 10_000 })
   const { state, redirect } = partsOf(flow.loginUrl)
   assert.match(state, /^[a-f0-9]{64}$/)
-  assert.equal(redirect, `http://127.0.0.1:${flow.port}${RACCOON_LOOPBACK_CALLBACK_PATH}`)
+  assert.equal(redirect, `http://localhost:${flow.port}${RACCOON_LOOPBACK_CALLBACK_PATH}`, 'RFC 8252：回环 redirect 用 localhost')
 
   const hit = await hitCallback(redirect, `code=auth-code-1&state=${state}`)
   assert.equal(hit.status, 200)
@@ -201,10 +212,10 @@ test('非回调路径 / Host 不符 / 非 GET / sec-fetch-dest 非 document → 
   })).status, 403)
   // 非 GET
   assert.equal((await fetch(redirect, { method: 'POST' })).status, 403)
-  // Host 不符：node fetch 会按 URL 自动生成 Host，手动覆盖为 localhost 形态
-  assert.equal((await fetch(redirect, {
-    headers: { host: `localhost:${flow.port}` },
-  })).status, 403)
+  // localhost 回环 Host 合法：用 localhost 地址打一个非法回调（缺 state），应到解析层返回 400，
+  // 证明请求没有在 Host 闸被 403 挡掉（RFC 8252 手机浏览器形态）。
+  const localhostBase = `http://localhost:${flow.port}`
+  assert.equal((await fetch(`${localhostBase}/auth/callback?code=x`)).status, 400)
   assert.equal(calls.length, 0)
   await flow.close()
   await assert.rejects(flow.result, /登录流程已关闭/)
