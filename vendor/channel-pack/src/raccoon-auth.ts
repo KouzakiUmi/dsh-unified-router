@@ -86,6 +86,14 @@ export const RACCOON_CREDENTIAL_REF = 'RACCOON_ACCESS_TOKEN'
  * 单独一个类而不是 `Error`：调用方据此区分「需要重新登录」（终态）
  * 与「暂时性失败」（可重试），分别决定 UI 文案与是否继续重试。
  */
+  /**
+   * 当前进程是否有图形桌面可承载本地登录页（Windows/macOS 恒为真；Linux 类需
+   * DISPLAY 或 WAYLAND_DISPLAY）。vendor 不反向依赖 lib，与 browser-login 同口径独立实现。
+   */
+export function hasGraphicalDesktop(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform === 'win32' || platform === 'darwin') return true
+  return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY)
+}
 export class RefreshTokenExpiredError extends Error {
   constructor(message: string) {
     super(message)
@@ -355,6 +363,12 @@ export class RaccoonAuth extends Service {
    * 不能等流程跑完再返回）。
    */
   async startLogin(): Promise<StartedRaccoonLoginFlow> {
+    // 无图形桌面（手机 proot / 无头容器 / SSH）：本地登录页依赖内嵌表单与 127.0.0.1 导航，
+    // 改用官方回环授权码链路——外部 https 授权页由宿主系统浏览器打开，完成后服务端把 code
+    // 重定向回本机回环，不依赖图形桌面或本机 Chromium。桌面环境保持原本地页（扫码/短信）。
+    if (!hasGraphicalDesktop()) {
+      return this.startLoopbackLogin()
+    }
     return startRaccoonLoginFlow({
       product: this.product,
       ...this.options.fetcher === undefined ? {} : { fetcher: this.options.fetcher },

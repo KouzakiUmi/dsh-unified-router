@@ -4,6 +4,11 @@
 
 ## 未发布
 
+## 0.9.8（2026-12-04）
+
+- **小浣熊（Raccoon）手机登录**：无图形桌面（手机 proot / 无头容器）时，`RaccoonAuth.startLogin` 自动改走官方回环授权码链路（`desktop_callback=loopback`，外部 https 授权页 → 服务端把 code 重定向回本机 `127.0.0.1`），不再依赖内嵌登录页与本机 Chromium；桌面环境保持原扫码 / 短信本地页。
+- **Loomy 手机登录评估结论**：官网短信登录是 Next.js Server Action（按构建变化的 `Next-Action` 哈希 + RSC 流式编码），非稳定 REST 端点，第三方硬编码会随官网发版失效，暂不实现；现有浏览器收割登录在有本机 Chromium 或 `UNIFIED_ROUTER_CDP_URL` 远程浏览器时仍可用。
+
 ## 0.9.7（2026-12-04）
 
 - **手机登录兼容性**：MiniMax Code、千问办公、CodeArts 不再在 Node 侧硬拉起 `xdg-open`（手机 proot 无此命令）。登录地址统一经 `onUrl` 回传，由设置页的登录链接交给宿主打开系统浏览器；自动拉起只在可用时尽力而为，失败不影响设备码轮询 / 回环回调。
