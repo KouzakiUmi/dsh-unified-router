@@ -260,6 +260,11 @@ export interface TraeAdapterOptions {
   readImage?: (attachment: unknown) => Promise<{ data: Uint8Array; mediaType: string } | undefined>
   /** 产品配置；默认 {@link TRAE}。 */
   product?: TraeProduct
+  /**
+   * 「上下文扩展」（Max 模式）的实时开关，来自设置页；缺省时沿用产品级
+   * `maxMode`（`DSH_TRAE_MAX_MODE`）。两者都为开时才对远端标了 `max_mode` 的模型生效。
+   */
+  isMaxModeEnabled?: () => boolean
 }
 
 /** 安全读取 Error.message。 */
@@ -773,7 +778,7 @@ export class TraeAdapter extends LlmAdapter {
    * 3. 若配置了白名单，模型须在其中。
    */
   private maxModeCapabilityFor(model: string): number | undefined {
-    if (this.product.maxMode !== true) return undefined
+    if (this.product.maxMode !== true || this.options.isMaxModeEnabled?.() === false) return undefined
     const meta = this.remoteMeta.get(model)
     const max = meta?.maxContextWindow
     const regular = meta?.contextWindow ?? this.fallbackIndex.get(model)?.contextWindow

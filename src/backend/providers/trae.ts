@@ -5,7 +5,7 @@ import { type TraeCredential } from '../../../vendor/channel-pack/src/trae.js'
 import type { ProviderContext } from './context.js'
 import { pooledCredentials } from './pool-credentials.js'
 
-export function mountTrae(context: ProviderContext) {
+export function mountTrae(context: ProviderContext, isMaxModeEnabled?: () => boolean) {
   const { ctx, pool, readImage } = context
   const trae = new TraeAuth(ctx)
   const traeAdapter = registerTraeLlm(ctx, {
@@ -16,6 +16,7 @@ export function mountTrae(context: ProviderContext) {
     readImage,
     accountPool: pool,
     product: TRAE,
+    ...(isMaxModeEnabled ? { isMaxModeEnabled } : {}),
   })
 
   return { auth: trae, adapters: { [TRAE.id]: traeAdapter }, maintain: () => trae.refreshAll(pool) }

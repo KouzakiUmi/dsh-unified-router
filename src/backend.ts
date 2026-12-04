@@ -84,6 +84,8 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   /** 智能选号模式（live getter）：manual / free / expiring / sticky。 */
   routingMode?: () => string
   isRaccoonUnifiedModels?: () => boolean
+  /** TRAE「上下文扩展」（Max 模式）实时开关。 */
+  isTraeMaxMode?: () => boolean
   noteQuotaAccount?: (provider: string, accountId: string, model?: string) => void
 } = {}) {
   const pool = new AccountPool(ctx, options.quotaAccountOrder, (provider, accountId, model) => {
@@ -218,6 +220,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
     result: entry.mount(providerContext, {
       qoderCatalogFile: options.qoderCatalogFile,
       isRaccoonUnifiedModels: options.isRaccoonUnifiedModels,
+      isTraeMaxMode: options.isTraeMaxMode,
     }),
   }))
   const providers = mounted.map(item => item.result)

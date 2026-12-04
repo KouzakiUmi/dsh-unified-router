@@ -4,6 +4,9 @@
 
 ## 未发布
 
+- **Qoder 中国版上下文与输出默认值**：默认上下文改为该模型声明的最大档（目录通常是 200K / 400K / 1M，默认取 1M），不再取目录 `is_default` 的 200K，用户不必逐个调大；仍可在模型参数里改回 200K / 400K。输出上限按「目录声明 → 官方模型规格 → 64K 兜底」给出，设置页始终有输出档位可选；默认输出预算从 32K 提到 64K（不超过模型上限）。
+- **TRAE 上下文扩展开关**：渠道分区新增「上下文扩展」（官方 Max 模式，默认开启）。开启后，目录标了 `max_mode` 的模型路由到 Max 档（`strategy=max`），上下文切到 1M，输出上限取 Max 明细；关闭后全部回到常规档。切换即时生效并刷新目录。仍支持用 `DSH_TRAE_MAX_MODE=0` 在进程级关闭。
+- **MiniMax Code 鉴权与模型调用改为原生实现**：登录、推理与签到按官方 `mcode` 0.8.2 的协议形态由插件直接完成，不再需要本机安装 CLI 或交互终端。旧版账号需重新登录。
 - **Loomy 只保留官方 2.0 链路（旧版 1.x 功能整体移除）**：登录只走官网页（`loomy.xunfei.cn/login`）收割 `loomy_web_session` Cookie，经 `POST /api/workspace/auth/model-session` 换短期模型会话并自动续期；Core 请求带 `X-Loomy-Client: loomy-desktop/2.0.0`，执行类 POST 另带 `X-Loomy-Kernel: pi/1.4.0`、`traceparent` 与 `ChatId`/`MsgId`/`TurnId`；目录改读 `GET /desktop/models`，按 `protocol` 分流 OpenAI `/chat/completions` 与 Anthropic `/messages`。移除 1.x 会话/出站形态、微信扫码兜底、旧登录桥与路由检测（含 vendor `loomy-*` 源码与构建步骤）。设备取证头不伪造、账号级降级不保证解除。见[自管渠道契约](MANAGED-CHANNELS.md#4-loomy只保留官方-20-链路)。
 - **修复 Loomy 登录后读不到额度**：官网 summary 的真实字段是 `permanent` / `daily` / `dailyCheckIn`（官方 `points-service.js` 同形），旧实现按 Core 流水字段（`availableBalance` / `dailyRemainingPoints`）读取导致全部落空。现在两种形状都认，实测 2.0 账号返回 43,712 积分（每日 4,975 + 永久 38,737）。
 - **修复 `check:residue` 的两处误报**（工具缺陷，不是代码缺陷）：① 注释剥离用 `replace(/\/\*[\s\S]*?\*\//g)`，源码里只要出现字符串内的 `/*` 就会从假起点吞到下一个 `*/`，把中间的真实声明一并抹掉 —— `qwenwork.js` 因此让 `let openLoginBrowser` 被误报成「已删除却仍被引用」；现在改用状态机剥离（`scripts/strip-comments.mjs`），跳过字符串、模板串与正则字面量。② 模块说明符参与标识符匹配，`from './sse-frames.js'` 让已删除的 `frames` 看起来仍被引用；现在检索前先抹掉 `from '…'` / `import '…'`。回归 `test/strip-comments.test.mjs` + `test/vendor-residue.test.mjs`。

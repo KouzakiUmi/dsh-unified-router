@@ -575,8 +575,15 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         await pool.setModelParams('trae', 'trae-confirmed', { contextWindow: 500_000 })
         assert.equal(await context('trae-confirmed'), 1_000_000, 'ignore stale undeclared tiers')
         assert.equal((await request('trae-confirmed')).model_auto_selection.strategy, 'max')
+        // 设置页「上下文扩展」关闭：所有模型回到常规档，不发 strategy=max。
+        adapter.options.isMaxModeEnabled = () => false
+        assert.equal(await context('trae-confirmed'), 256_000)
+        assert.equal((await request('trae-confirmed', 64_000)).model_auto_selection?.strategy, undefined)
+        adapter.options.isMaxModeEnabled = () => true
+        assert.equal(await context('trae-confirmed'), 1_000_000)
       } finally {
         await pool.setModelParams('trae', 'trae-confirmed', undefined)
+        delete adapter.options.isMaxModeEnabled
         adapter.remoteMeta = old
         adapter.options.resolveCredential = originalCredential
         adapter.send = originalSend
@@ -612,35 +619,38 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       try {
         const result = await rpc('model.list', { provider })
         const exposed = publicResult('model.list', result.value).models.find(model => model.id === modelId)
-        assert.equal(exposed.contextWindow, 200_000)
+        assert.equal(exposed.contextWindow, 1_000_000, '默认取声明的最大档，不再是目录 is_default 的 200K')
         assert.deepEqual(exposed.contextOptions, [200_000, 400_000, 1_000_000])
+        assert.equal(exposed.maxTokens, 65_536, '没有输出规格时也给出可调的输出上限')
         const options = (contextWindow, quick = true) => rpc('model.setParams', {
           provider, modelId, ...(quick ? { contextOnly: true } : { field: 'contextWindow' }), params: { contextWindow },
         })
-        assert.equal(await resolve(), 200_000)
+        assert.equal(await resolve(), 1_000_000)
+        assert.equal(await budget(), 65_536)
         assert.equal((await options(400_000, false)).ok, true)
         assert.equal(await resolve(), 400_000)
         await request(400_000)
         assert.equal((await options(500_000)).ok, false)
-        assert.equal((await options(1_000_000)).ok, true)
-        assert.equal(await resolve(), 1_000_000)
-        await request(1_000_000)
-        assert.equal((await rpc('model.setParams', { provider, modelId, field: 'maxTokens', params: { maxTokens: 800_000 } })).ok, true)
-        assert.equal((await options(null)).ok, false, 'default cannot fit the output reserve')
-        assert.equal((await rpc('model.setParams', { provider, modelId, field: 'maxTokens', params: { maxTokens: 8192 } })).ok, true)
-        assert.equal((await options(null)).ok, true)
+        assert.equal((await options(200_000)).ok, true)
         assert.equal(await resolve(), 200_000)
         await request(200_000)
+        assert.equal((await options(null)).ok, true)
+        assert.equal(await resolve(), 1_000_000)
+        await request(1_000_000)
+        assert.equal(captured.parameters.max_tokens, 65_536)
+        assert.equal((await rpc('model.setParams', { provider, modelId, field: 'maxTokens', params: { maxTokens: 8192 } })).ok, true)
+        assert.equal(await budget(), 8192)
+        assert.equal((await rpc('model.setParams', { provider, modelId, field: 'maxTokens', params: { maxTokens: null } })).ok, true)
         assert.equal((await rpc('model.setParams', { provider, modelId: 'single', contextOnly: true, params: { contextWindow: 400_000 } })).ok, false)
         await pool.setModelParams(provider, modelId, { contextWindow: 500_000 })
-        assert.equal(await resolve(), 200_000, 'old unadvertised override does not become the host budget')
-        await request(200_000)
+        assert.equal(await resolve(), 1_000_000, 'old unadvertised override does not become the host budget')
+        await request(1_000_000)
         await pool.setModelParams(provider, modelId, { contextWindow: 1_000_000, maxTokens: 800_000 })
         assert.equal(await budget(), 800_000)
         adapter.cliCatalog[0] = { ...adapter.cliCatalog[0], maxTokens: 393_216, contextOptions: [200_000, 400_000] }
-        assert.equal(await resolve(), 200_000)
+        assert.equal(await resolve(), 400_000)
         assert.equal(await budget(), 32_768, 'stale output override and raw catalog max must fit the new default')
-        await request(200_000)
+        await request(400_000)
         assert.equal(captured.parameters.max_tokens, 32_768)
         assert.equal(pool.modelParamsFor(provider, modelId).maxTokens, 800_000, 'runtime fallback does not rewrite preferences')
       } finally {

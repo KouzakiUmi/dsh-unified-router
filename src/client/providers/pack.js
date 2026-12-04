@@ -152,6 +152,14 @@ export function packSettings(provider) {
           toggle: ['setAutomationConfig', { raccoonUnifiedModels: !(state.automation?.config?.raccoonUnifiedModels === true) }],
           toggleLabel: '统一体验与订阅模型',
         }] : []),
+        ...(caps.maxMode && state.automation?.maxModeProviders?.includes(id) ? [{
+          id: 'max-mode', name: '上下文扩展',
+          // 官方 Max 模式：只对目录标了 max_mode 的模型生效，按 max 档计价。
+          meta: '支持的模型路由到 Max 档，上下文切到 1M · 按 Max 档计费',
+          enabled: state.automation?.config?.traeMaxMode !== false,
+          toggle: ['setAutomationConfig', { traeMaxMode: !(state.automation?.config?.traeMaxMode !== false) }],
+          toggleLabel: '上下文扩展',
+        }] : []),
       ]
     },
   }

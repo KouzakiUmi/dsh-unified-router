@@ -488,6 +488,7 @@ export function automationFrom(value) {
       cotLoopGuardOptions: normalizeCotLoopGuardOptions(cfg.cotLoopGuardOptions),
       preferExpiringQuota: cfg.preferExpiringQuota === true,
       raccoonUnifiedModels: cfg.raccoonUnifiedModels === true,
+      traeMaxMode: cfg.traeMaxMode !== false,
       quotaIngest: cfg.quotaIngest === true,
       routingMode: ['manual', 'free', 'expiring', 'sticky'].includes(cfg.routingMode) ? cfg.routingMode
         : cfg.preferExpiringQuota === true ? 'expiring' : 'manual',
@@ -496,6 +497,7 @@ export function automationFrom(value) {
     tasks,
     quotaProviders: (Array.isArray(value.quotaProviders) ? value.quotaProviders : []).filter(id => typeof id === 'string' && providerById(id)),
     unifiedModelProviders: (Array.isArray(value.unifiedModelProviders) ? value.unifiedModelProviders : []).filter(id => typeof id === 'string' && providerById(id)),
+    maxModeProviders: (Array.isArray(value.maxModeProviders) ? value.maxModeProviders : []).filter(id => typeof id === 'string' && providerById(id)),
   }
 }
 export function automationEffective(state, providerId, field) {

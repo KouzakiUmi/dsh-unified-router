@@ -29,6 +29,7 @@ export interface PackMount {
 export interface PackMountOptions {
   qoderCatalogFile?: string
   isRaccoonUnifiedModels?: () => boolean
+  isTraeMaxMode?: () => boolean
 }
 
 export interface PackMountEntry {
@@ -46,7 +47,7 @@ export interface PackMountEntry {
  */
 const MOUNTS: Record<string, PackMountEntry['mount']> = {
   qodercn: (context, options) => mountQoderCN(context, options.qoderCatalogFile),
-  trae: context => mountTrae(context),
+  trae: (context, options) => mountTrae(context, options.isTraeMaxMode),
   raccoon: (context, options) => mountRaccoon(context, options.isRaccoonUnifiedModels),
 }
 

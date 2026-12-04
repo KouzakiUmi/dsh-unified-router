@@ -36,7 +36,7 @@ import { QODER, type QoderFallbackModel, type QoderModelPromotion, type QoderPro
 import { defaultRunQoderCli, readQoderCatalog, refreshQoderCatalog, saveQoderCatalog, qoderCachedCapabilities, type QoderCliResult, type QoderCatalogIssue } from './qoder-cli.js'
 import { QODER_MODEL_LIST_PATH, parseQoderModelList } from './qoder-model-list.js'
 import { cosyHeaders, newCosySession } from './qoder-cosy.js'
-import { defaultModelEffort, defaultModelOutputTokens, readableModelName, modelRecommendationExclusions } from '../../../lib/model-catalog.js'
+import { defaultModelEffort, defaultModelOutputTokens, officialModelSpec, readableModelName, modelRecommendationExclusions } from '../../../lib/model-catalog.js'
 import { reasoningRankOf, canonicalEffortId, privateEffortFor, uniqueCanonicalEfforts } from './reasoning-ladder.js'
 import { projectRequestImage, type ImageRequestTarget } from './image-budget.js'
 import {
@@ -549,6 +549,12 @@ export interface QoderAdapterOptions {
 }
 
 /** Qoder 模型适配器。使用 Bearer access_token 鉴权，仅支持 SSE。 */
+
+/** 没有任何输出规格证据时的单次输出上限（设置页可在此范围内调节）。 */
+const QODER_FALLBACK_OUTPUT_TOKENS = 65_536
+/** 默认输出预算：不超过上限，也不超过 64K（输出预留会挤占上下文）。 */
+const QODER_DEFAULT_OUTPUT_TOKENS = 65_536
+
 export class QoderAdapter extends LlmAdapter {
   private readonly product: QoderProduct
   private readonly fetchImpl: typeof fetch
@@ -627,16 +633,41 @@ export class QoderAdapter extends LlmAdapter {
     return (override ?? this.modelEntry(model)?.supportsImage) === true ? ['text', 'image'] : ['text']
   }
 
+  /**
+   * 单次输出上限：目录/策展表声明 → 官方模型规格 → 渠道兜底 64K。
+   *
+   * Qoder 目录不下发输出上限。旧实现在没有声明时恒用 32K 且设置页没有档位可调
+   * （用户报障「输出长度恒定 32K，模型配置没有调节选项」）。
+   */
+  private outputCeiling(entry: QoderFallbackModel | undefined): number {
+    const declared = entry?.maxTokens
+    if (typeof declared === 'number' && Number.isSafeInteger(declared) && declared > 0) return declared
+    const official = entry ? officialModelSpec(entry.id, this.product.id)?.maxOutput : undefined
+    return typeof official === 'number' && official > 0 ? official : QODER_FALLBACK_OUTPUT_TOKENS
+  }
+
   private outputBudget(entry: QoderFallbackModel | undefined, contextWindow: number | undefined, requested?: number) {
-    const budget = requested ?? defaultModelOutputTokens(entry?.maxTokens, contextWindow)
+    const budget = requested ?? defaultModelOutputTokens(Math.min(this.outputCeiling(entry), QODER_DEFAULT_OUTPUT_TOKENS), contextWindow)
     if (contextWindow === undefined || budget < contextWindow) return budget
     return Math.max(1, Math.min(32_768, contextWindow - 1))
+  }
+
+  /**
+   * 默认上下文取该模型**声明的最大档**（通常 1M）。目录 `is_default` 那档是 200K，
+   * 用它当默认会让每个模型都要手动调大（用户报障「默认 200K 太短」）。
+   * 用户显式选的档位仍优先，且必须在声明档位内。
+   */
+  private defaultContextFor(entry: QoderFallbackModel | undefined): number | undefined {
+    if (!entry) return undefined
+    const options = (entry.contextOptions ?? []).filter(n => Number.isSafeInteger(n) && n > 0)
+    if (options.length) return Math.max(...options)
+    return entry.contextWindow > 0 ? entry.contextWindow : undefined
   }
 
   private contextFor(model: string, entry = this.modelEntry(model)): number | undefined {
     const override = this.options.accountPool?.modelParamsFor?.(this.product.id, model)?.contextWindow
     if (override !== undefined && entry?.contextOptions?.includes(override)) return override
-    return entry && entry.contextWindow > 0 ? entry.contextWindow : undefined
+    return this.defaultContextFor(entry)
   }
 
   private modelEntry(id: string) {
@@ -679,12 +710,14 @@ export class QoderAdapter extends LlmAdapter {
       return {
         id: model.id,
         name: readableModelName(model.id, qoderDisplayName(model)),
-        defaultMaxTokens: this.outputBudget(model, model.contextWindow || undefined),
+        defaultMaxTokens: this.outputBudget(model, this.defaultContextFor(model)),
         rateBadge: qoderRateBadge(model),
         ...((model as any).subscriptionOnly === true || fallback?.subscriptionOnly === true ? { subscriptionOnly: true } : {}),
-        contextWindow: model.contextWindow,
+        // 展示的上下文 = 默认生效档（声明的最大档），与 resolveModel 一致。
+        contextWindow: this.defaultContextFor(model) ?? model.contextWindow,
         contextOptions: model.contextOptions ?? (model.contextWindow > 0 ? [model.contextWindow] : []),
-        ...(typeof (model as any).maxTokens === 'number' ? { maxTokens: (model as any).maxTokens } : {}),
+        // 输出上限恒给出（声明 / 官方规格 / 渠道兜底），设置页据此提供输出档位。
+        maxTokens: this.outputCeiling(model),
         efforts: qoderEffortsFor(model),
         defaultEffort: qoderDefaultEffort(model),
         ...(typeof (model as any).supportsImage === 'boolean' ? { supportsImage: (model as any).supportsImage } : {}),
