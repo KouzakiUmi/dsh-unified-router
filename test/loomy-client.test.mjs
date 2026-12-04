@@ -135,6 +135,9 @@ test('Loomy 人机验证链接只走 localOnly 即时轮询，不写 managed 缓
     await timers.get(250)()
     await tick()
     assert.equal(store.getSnapshot().login.url, verificationUrl)
+    // 人机验证等待期间不能锁整页：否则「打开登录页」「取消」和所有设置都点不了。
+    assert.equal(store.getSnapshot().busy, false)
+    assert.equal(store.getSnapshot().pending?.['login:loomy'], undefined)
     assert.equal(store.getSnapshot().managed.loomy.loginUrl, '')
     assert.ok(calls.some(call => call.method === 'managed.snapshot' && call.payload.localOnly === true))
     assert.doesNotMatch(cacheWrites.join(' '), /pageToken|sms-verification/)

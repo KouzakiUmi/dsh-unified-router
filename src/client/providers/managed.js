@@ -461,6 +461,9 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       return runLogin(payload, {
         returnResult: true,
         pollUrl: !complete,
+        // 获取验证码需要等待用户在浏览器完成人机验证，后台轮询即可；不能锁死整页，
+        // 否则「打开登录页」和「取消」都点不了。提交验证码是短请求，仍按普通阻塞处理。
+        ...(!complete ? { blocking: false } : {}),
         progress: complete ? `正在验证 ${title} 短信验证码…` : `正在获取 ${title} 短信验证码…`,
         message: value => value?.signedIn === true ? `已添加 ${title} 账号。`
           : value?.challengeId ? '验证码已发送，请查收短信。'

@@ -713,7 +713,9 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     writeRevision++
     const controller = options.controller ?? new AbortController()
     writes.add(controller)
-    const release = pending.enter(scope)
+    // 长轮询登录（如 Loomy 短信人机验证）不能在等待用户操作时锁住整页：
+    // 请求仍在后台进行，但不进入全局 busy；验证页、取消与其它设置保持可点。
+    const release = options.blocking === false ? () => {} : pending.enter(scope)
     publish({ notice: options.progress || '正在应用，请稍候…' })
     try {
       const result = await request(method, { provider: targetProvider, ...payload }, controller.signal)
