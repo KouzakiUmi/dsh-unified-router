@@ -282,8 +282,11 @@ test('托管档位模型只发顶层 raccoon_thinking_level，旧模型只发 ex
     assert.equal(managedRaw.raccoon_thinking_level, 'level_3')
     assert.equal('extra_body' in managedLevel3, false, '托管路径不得再发 extra_body.thinking（两套方言互斥）')
 
+    // off → **省略字段**（官方 `unified_thinking_params` 关闭时返回空参数集；
+    // 上游实测不认字面量 "off"，发了也关不掉默认思考的模型）。
     const managedOff = await bodyFor('sn-managed', 'off')
-    assert.equal(managedOff.raccoon_thinking_level, 'off')
+    assert.equal('raccoon_thinking_level' in managedOff, false)
+    assert.equal('extra_body' in managedOff, false, 'off 也不得回退旧方言（两套方言互斥）')
 
     // 没传档位时也要发：托管模型的上游默认可能是 off（关思考 → 正文出现规划）。
     const managedDefault = await bodyFor('sn-managed', undefined)

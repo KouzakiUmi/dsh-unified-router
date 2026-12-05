@@ -130,7 +130,7 @@ params.raccoon_thinking = { managed:true, supported:true, can_disable:bool,
 | 顶层 `raccoon_thinking_level:"level_3"` | ✅ `reasoning_content` 独立成通道，`reasoning_tokens=6` |
 | `extra_body:{"raccoon_thinking_level":"level_3"}` | ❌ `HTTP 400 param raccoon_thinking_level invalid` |
 
-官方客户端同口径（静态勘察）：box-agent 给 OpenAI SDK 传 `extra_body={'raccoon_thinking_level': level}`，SDK 把它**平铺进顶层 body**；托管路径上**跳过**旧的 `thinking.type` / `reasoning_effort`（两者互斥）。取值原样透传 `level_1`…`level_5` / `off`，客户端不做 token 映射。
+官方客户端同口径（静态勘察）：box-agent 给 OpenAI SDK 传 `extra_body={'raccoon_thinking_level': level}`，SDK 把它**平铺进顶层 body**；托管路径上**跳过**旧的 `thinking.type` / `reasoning_effort`（两者互斥）。取值原样透传 `level_1`…`level_5`，客户端不做 token 映射。**`off` 不发字段**（2026-12-05 复核官方公开源码 `llm/reasoning.py` 的 `unified_thinking_params`：关闭思考返回空参数集、交服务端默认；magpie 实测字面量 `"off"` 上游不认——`sn-deepseek-v4-1-flash-1017` 发 `"off"` 452 思考 token、不发字段 409，发了也关不掉）。目录默认 off 的模型因此不思考；默认思考的模型保持自身默认。`can_disable=false` 的手改残留 off 仍退默认档（官方钳 `level_1`，本仓库口径宁可多思考）。
 
 ### B. 「CoT 泄漏到 assistant」的根因 = 思考实际处于关闭态
 

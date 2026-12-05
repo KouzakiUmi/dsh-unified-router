@@ -16,12 +16,12 @@ const bundled = await build({
   stdin: {
     contents: `
       export { RaccoonAuth } from './vendor/channel-pack/src/raccoon-auth.ts'
-      export { RaccoonAdapter } from './vendor/channel-pack/src/raccoon-adapter.ts'
+      export { RaccoonAdapter, resolveClientOsVersion } from './vendor/channel-pack/src/raccoon-adapter.ts'
       export { RACCOON, RACCOON_PRO } from './vendor/channel-pack/src/raccoon-product.ts'
       export {
         classifyRaccoonErrorData, classifyRaccoonUpstreamError,
         applyRaccoonBillingDiscounts, raccoonDiscountIsLive,
-        RACCOON_MAX_RETRY_AFTER_MS,
+        RACCOON_MAX_RETRY_AFTER_MS, RACCOON_RISK_COOLDOWN_MS,
       } from './vendor/channel-pack/src/raccoon.ts'
       export { consumeOpenAiSse } from './vendor/channel-pack/src/openai-compat.ts'
       export { AccountPool, allAccountsRateLimitedForModel, withAccountCredentialContext } from './vendor/channel-pack/src/account-pool.ts'
@@ -45,6 +45,7 @@ const bundled = await build({
 const {
   RaccoonAuth,
   RaccoonAdapter,
+  resolveClientOsVersion,
   RACCOON,
   RACCOON_PRO,
   classifyRaccoonErrorData,
@@ -52,6 +53,7 @@ const {
   applyRaccoonBillingDiscounts,
   raccoonDiscountIsLive,
   RACCOON_MAX_RETRY_AFTER_MS,
+  RACCOON_RISK_COOLDOWN_MS,
   consumeOpenAiSse,
   AccountPool,
   allAccountsRateLimitedForModel,
@@ -289,6 +291,62 @@ test('HTTP 429 使用 Retry-After 并封顶 24 小时；账号风控不续期不
   )
 })
 
+test('账号风控明确码落 3 小时全号冷却；仅文案命中不标记，无租约不标记', async () => {
+  const request = { model: 'sn-glm-5-3', messages: [{ role: 'user', content: 'hi' }] }
+  // ① HTTP 拒单带明确码 200109 → 恰好一次账号级冷却标记（约 3 小时后）。
+  const httpMarks = []
+  const httpAdapter = new RaccoonAdapter({
+    credentialRef: lease.credentialRef,
+    resolveCredential: async () => withAccountCredentialContext(credential(), lease),
+    refresh: async () => assert.fail('账号风控不应触发续期'),
+    nextAccount: async () => assert.fail('账号风控不应换号'),
+    accountPool: { updateAccountRateLimit: async (...args) => { httpMarks.push(args) } },
+    fetchImpl: async () => json({ error: { code: 200109, message: '检测到异常调用或非官方客户端访问' } }, 429),
+  })
+  await assert.rejects(collect(httpAdapter.stream(request)), { code: 'PERMISSION_DENIED' })
+  assert.equal(httpMarks.length, 1, '风控只落一次账号级冷却')
+  assert.deepEqual(httpMarks[0][0], lease)
+  const cooldown = httpMarks[0][1] - Date.now()
+  assert.ok(cooldown > RACCOON_RISK_COOLDOWN_MS - 60_000 && cooldown <= RACCOON_RISK_COOLDOWN_MS, '冷却约 3 小时')
+
+  // ② SSE 错误帧同一判据（异步标记，等一拍再断言）。
+  const sseMarks = []
+  const sseAdapter = new RaccoonAdapter({
+    credentialRef: lease.credentialRef,
+    resolveCredential: async () => withAccountCredentialContext(credential(), lease),
+    refresh: async () => assert.fail('账号风控不应触发续期'),
+    accountPool: { updateAccountRateLimit: async (...args) => { sseMarks.push(args) } },
+    fetchImpl: async () => sse({ error: { code: '200109' } }),
+  })
+  await assert.rejects(collect(sseAdapter.stream(request)), { code: 'PERMISSION_DENIED' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(sseMarks.length, 1)
+  assert.deepEqual(sseMarks[0][0], lease)
+
+  // ③ 只有文案命中（无明确码）→ 分类仍是 account-risk，但不落冷却（防误伤）。
+  const textMarks = []
+  const textAdapter = new RaccoonAdapter({
+    credentialRef: lease.credentialRef,
+    resolveCredential: async () => withAccountCredentialContext(credential(), lease),
+    refresh: async () => assert.fail('不应续期'),
+    accountPool: { updateAccountRateLimit: async (...args) => { textMarks.push(args) } },
+    fetchImpl: async () => json({ error: { message: '账号存在异常调用' } }, 429),
+  })
+  await assert.rejects(collect(textAdapter.stream(request)), { code: 'PERMISSION_DENIED' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(textMarks.length, 0, '文案兜底命中不得落全号冷却')
+
+  // ④ 无租约（单凭据回退）→ 不标记也不炸。
+  const bareAdapter = new RaccoonAdapter({
+    credentialRef: 'RACCOON_ACCESS_TOKEN',
+    resolveCredential: async () => credential(),
+    refresh: async () => assert.fail('不应续期'),
+    accountPool: { updateAccountRateLimit: async () => assert.fail('无租约不得标记') },
+    fetchImpl: async () => json({ error: { code: 200109 } }, 429),
+  })
+  await assert.rejects(collect(bareAdapter.stream(request)), { code: 'PERMISSION_DENIED' })
+})
+
 test('SSE 嵌套 user_model_rate_limited 只标记模型；全号限流只标记租约账号', async () => {
   const marked = []
   const bound = withAccountCredentialContext(credential(), lease)
@@ -354,25 +412,28 @@ test('明确的账号限流才轮到已授权的备用租约，401 只续原账�
 test('三种载体同一错误具有相同的脱敏结果，未知和共享范围不标记/换号', async () => {
   const request = { model: 'sn-glm-5-3', messages: [] }
   for (const [payload, status, code] of [
-    [{ error: { code: 200108, isQueued: true } }, 429, 'PERMISSION_DENIED'],
-    [{ choices: [], error: { code: '200109' } }, 403, 'PERMISSION_DENIED'],
-    [{ error: { code: '402' } }, 402, 'QUOTA_EXCEEDED'],
-    [{ error: { code: 402 } }, 402, 'QUOTA_EXCEEDED'],
-    [{ error: { code: 402, details: '积分不足' } }, 402, 'QUOTA_EXCEEDED'],
-    [{ error: { code: '402', scope: 'team', details: '当前账号积分不足' } }, 402, 'QUOTA_EXCEEDED'],
-    [{ error: { code: 429 } }, 429, 'RATE_LIMIT'],
-    [{ error: { code: 'ip_rate_limited' } }, 429, 'RATE_LIMIT'],
-    [{ error: { code: 'account_rate_limited', details: 'global rate limit' } }, 429, 'RATE_LIMIT'],
-    [{ error: { code: 'user_model_rate_limited', scope: 'global' } }, 429, 'RATE_LIMIT'],
-    [{ error: { code: 'user_model_rate_limited', scope: 'unknown' } }, 429, 'RATE_LIMIT'],
-    [{ error: { code: 'user_model_rate_limited', isQueued: true } }, 429, 'RATE_LIMIT'],
-    [{ error: { code: 'account_rate_limited', scope: 'IP' } }, 429, 'RATE_LIMIT'],
-    [{ error: { code: 'account_rate_limited', isQueued: true } }, 429, 'RATE_LIMIT'],
-    [{ usage: { completion_tokens: 1 }, error: { code: 'user_model_rate_limited' } }, 429, 'RATE_LIMIT'],
-    [{ choices: [{ delta: { content: 'fixture' } }], error: { code: 'user_model_rate_limited' } }, 429, 'RATE_LIMIT'],
-    [{ output: [{ text: 'fixture' }], error: { code: 'user_model_rate_limited' } }, 429, 'RATE_LIMIT'],
-    [{ error: { code: 'unknown' } }, 503, 'SERVER'],
+    // 明确风控码（200108/200109）例外：不换号不重试，但**落一次账号级
+    // 冷却**（RACCOON_RISK_COOLDOWN_MS，专项用例在上方），marked 期望 1。
+    [{ error: { code: 200108, isQueued: true } }, 429, 'PERMISSION_DENIED', 1],
+    [{ choices: [], error: { code: '200109' } }, 403, 'PERMISSION_DENIED', 1],
+    [{ error: { code: '402' } }, 402, 'QUOTA_EXCEEDED', 0],
+    [{ error: { code: 402 } }, 402, 'QUOTA_EXCEEDED', 0],
+    [{ error: { code: 402, details: '积分不足' } }, 402, 'QUOTA_EXCEEDED', 0],
+    [{ error: { code: '402', scope: 'team', details: '当前账号积分不足' } }, 402, 'QUOTA_EXCEEDED', 0],
+    [{ error: { code: 429 } }, 429, 'RATE_LIMIT', 0],
+    [{ error: { code: 'ip_rate_limited' } }, 429, 'RATE_LIMIT', 0],
+    [{ error: { code: 'account_rate_limited', details: 'global rate limit' } }, 429, 'RATE_LIMIT', 0],
+    [{ error: { code: 'user_model_rate_limited', scope: 'global' } }, 429, 'RATE_LIMIT', 0],
+    [{ error: { code: 'user_model_rate_limited', scope: 'unknown' } }, 429, 'RATE_LIMIT', 0],
+    [{ error: { code: 'user_model_rate_limited', isQueued: true } }, 429, 'RATE_LIMIT', 0],
+    [{ error: { code: 'account_rate_limited', scope: 'IP' } }, 429, 'RATE_LIMIT', 0],
+    [{ error: { code: 'account_rate_limited', isQueued: true } }, 429, 'RATE_LIMIT', 0],
+    [{ usage: { completion_tokens: 1 }, error: { code: 'user_model_rate_limited' } }, 429, 'RATE_LIMIT', 0],
+    [{ choices: [{ delta: { content: 'fixture' } }], error: { code: 'user_model_rate_limited' } }, 429, 'RATE_LIMIT', 0],
+    [{ output: [{ text: 'fixture' }], error: { code: 'user_model_rate_limited' } }, 429, 'RATE_LIMIT', 0],
+    [{ error: { code: 'unknown' } }, 503, 'SERVER', 0],
   ]) {
+    const expectedMarks = payload.error.code === 200108 || payload.error.code === '200109' ? 1 : 0
     payload.error.message = 'echo-private-marker'
     for (const reply of [() => json(payload, status), () => json(payload), () => sse(payload)]) {
       let sends = 0, switched = 0, marked = 0
@@ -380,10 +441,26 @@ test('三种载体同一错误具有相同的脱敏结果，未知和共享范�
         refresh: async () => assert.fail(), nextAccount: async () => { switched++ }, accountPool: { updateAccountRateLimit: async () => { marked++ }, updateModelRateLimit: async () => { marked++ } },
         fetchImpl: async () => { sends++; return reply() } })
       await assert.rejects(collect(adapter.stream(request)), e => e.code === code && !e.cause && !e.message.includes('echo-private-marker'))
+      // SSE 载体的冷却标记是异步触发的，等一拍再断言。
+      await new Promise(resolve => setTimeout(resolve, 20))
       assert.equal(sends, 1)
-      assert.equal(switched, 0); assert.equal(marked, 0)
+      assert.equal(switched, 0); assert.equal(marked, expectedMarks)
     }
   }
+})
+
+test('resolveClientOsVersion：显式值优先；宿主 OS 与声明平台不一致时省略', async () => {
+  const os = await import('node:os')
+  // 显式值（测试 / 固定形态）永远优先，不受门控影响。
+  assert.equal(resolveClientOsVersion('10.0.22631', 'desktop-windows-x64'), '10.0.22631')
+  // 平台不一致 → undefined（调用方省略该头，不发真实内核串冒充另一 OS）。
+  const hostOs = os.platform() === 'win32' ? 'windows' : os.platform() === 'darwin' ? 'mac' : 'linux'
+  const foreign = hostOs === 'windows' ? 'desktop-linux-x64' : 'desktop-windows-x64'
+  assert.equal(resolveClientOsVersion(undefined, foreign), undefined)
+  // 平台一致 → 现算 os.release()（与官方 getSystemVersion() 同源）。
+  assert.equal(resolveClientOsVersion(undefined, `desktop-${hostOs}-x64`), os.release())
+  // 没有声明平台信息 → 维持旧行为（现算）。
+  assert.equal(resolveClientOsVersion(undefined, undefined), os.release())
 })
 
 test('HTTP 403 优先于可重试/排队；畸形帧之后的账号限流不再执行', async () => {

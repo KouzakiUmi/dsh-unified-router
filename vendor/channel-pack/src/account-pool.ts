@@ -1273,7 +1273,7 @@ export class AccountPool {
    * 避免"写 A 的限流 → 读旧快照 → 写 B 的限流"把 A 的记录抹掉。
    *
    * ⚠️ **只接受比现值更大的解禁时刻**（与
-   * {@link updateTraeCheckinDeviceGeneration} 同一约定）：
+   * {@link updateAccountRateLimit} 同一约定）：
    *
    * 各 provider 的限流解析都有「解析不出时长 → 退回一个兜底值」的末端，而那个兜底
    * 通常是**短**的（cline 是 1 小时，而真实等待可能是 19 小时 39 分）。于是同一个
@@ -1368,42 +1368,6 @@ export class AccountPool {
       })
       return changed ? { accounts: next, result: undefined } : { accounts, result: undefined }
     })
-  }
-
-  /**
-   * 记录 TRAE 签到设备轮换代次（命中 9074 后由积分领取流程调用）。
-   *
-   * 与 {@link updateModelRateLimit} 同款：在**最新快照**上做局部合并后整体
-   * 写回，避免与并发的账号操作互相覆盖。
-   *
-   * 只接受比现值**更大**的代次，防止乱序/重复回调把代次写回小值而让同一个
-   * 被限流的设备号复活。
-   */
-  async updateTraeCheckinDeviceGeneration(accountId: string, generation: number): Promise<void> {
-    if (!Number.isFinite(generation) || generation <= 0) return
-    this.ensureLoaded()
-    const changed = await this.updateAccounts(accounts => {
-      const idx = accounts.findIndex(a => a.id === accountId)
-      if (idx === -1) {
-        this.ctx.logger?.warn?.(
-          `[channel-pack] updateTraeCheckinDeviceGeneration: 账号 ${accountId} 不在账号列表中`,
-        )
-        return { accounts, result: false }
-      }
-      const current = accounts[idx]!.traeCheckinDeviceGeneration ?? 0
-      if (generation <= current) return { accounts, result: false }
-      const next = [...accounts]
-      next[idx] = { ...next[idx]!, traeCheckinDeviceGeneration: generation }
-      return { accounts: next, result: true }
-    })
-    if (changed) this.ctx.logger?.info?.(`[channel-pack] 账号 ${accountId} 签到设备代次 → ${generation}`)
-  }
-
-  /** 读取 TRAE 签到设备轮换代次（未设置时为 0）。 */
-  traeCheckinDeviceGenerationFor(accountId: string): number {
-    const entry = this.readAccounts().find(a => a.id === accountId)
-    const value = entry?.traeCheckinDeviceGeneration
-    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
   }
 
   /**

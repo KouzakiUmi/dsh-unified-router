@@ -42,14 +42,17 @@
 |---|---|---|
 | 五个小写 `x-client-*` 头 | `client_info.py` 的 `ClientInfo.headers_for_url` | 已对齐 |
 | `x-client-platform` 三段 `desktop-windows-x64` | 同上 + 主进程 `normalizeDesktopPlatform` | 已对齐 |
+| `x-client-os-version` 平台一致性门控 | `headers_for_url` 对空值跳过（`_clean_header_value`） | 已对齐：宿主真实 OS 与声明平台不一致（Android proot / Linux 容器 × Windows 形态）时**省略**该头，不发 Linux 内核串冒充 Windows；同 OS 时 `os.release()` 现算（与官方 `getSystemVersion()` 同源），显式配置值优先 |
 | **不发** `x-client-device-id` | `buildBoxAgentClientInfo` 只填 5 字段 | 已对齐 |
 | `stream_options.include_usage` | `openai_client.py` 的 `_request_body_params` | 已对齐 |
 | `X-RACCOON-Session-ID` | `llm/base.py` 的 `_agent_headers` | 已对齐（来源 `GenerateOptions.sessionId`） |
-| `X-RACCOON-Call-Kind` | 同上 + `acp/__init__.py` 的 `_run_llm_prompt` 词表 | 已对齐（**不是**原样透传：`session-title`→`title_generate`、`compaction`→`context_summary`、其余→`utility`；空 purpose 不发） |
+| `X-RACCOON-Call-Kind` | 同上 + `acp/__init__.py` 的 `_run_llm_prompt` 词表 | 已对齐（**不是**原样透传：`session-title`→`title_generate`、`compaction`→`context_summary`、其余→`utility`；空 purpose 不发）。**2026-12-05 复核官方公开源码**（`Raccoon-Office/Box-Agent` main：`llm/base.py` `_agent_headers` 只发非空项；`kernel/loop.py` 主对话循环 `call_kind` 默认空串；全仓库不存在 `session_turn` 这个头值——`turn_usage` 是 ACP 事件 type，不是 Call-Kind）。magpie 插件恒发 `X-RACCOON-Call-Kind: session_turn` 与官方 ACP 形态不符，不采纳 |
 | `X-RACCOON-Turn-ID` / `-Title` | 同上 + `acp/__init__.py` 的 `f"{session_id}-turn-{turn_counter+1}"` | 已对齐：`GenerateOptions` 不携带这两个值，故由挂载层从宿主会话域注入 —— turn 号来自 `turn/start` 事件（`@deepseek-ai/dsh-session` 的 `SessionEventMap`），标题来自 `ctx.sessionTitle.get(session)` 快照；宿主服务缺席或无快照时**保持缺席**（官方同样只发非空项），绝不编造 |
 | `X-Org-Code` 仅非空才发 | `auth.py` 的 `org_code`（空 / `personal` / 非 ASCII / 含控制字符 → 空串）+ `llm/base.py` 非空才发 | 已对齐（`raccoonOrgCode` 统一归一；推理、模型目录、积分 v1/v2、桌面端 v1 全部适用） |
 | 非 ASCII 头值按 UTF-8 字节 | `_agent_headers` 的 `cleaned.encode('utf-8')` | 已对齐（latin1 视图，线上同一串字节，已按 hex 实测比对） |
 | 含控制字符的头值 | —（官方 strip 后若仍有控制字符，httpx 会拒） | **跳过该头**：`fetch` 会抛 `ERR_INVALID_CHAR`，关联头不值得让整轮推理失败 |
+| 托管思考 `off` 省略字段 | `llm/reasoning.py` 的 `unified_thinking_params`：关闭思考返回空参数集（交服务端默认） | 已对齐：`off` **不发** `raccoon_thinking_level`（上游实测不认字面量 `"off"`，magpie 实测发了也关不掉默认思考的模型）；`can_disable=false` 的手改残留仍退默认档（官方钳 `level_1`，本仓库口径宁可多思考） |
+| 账号风控冷却 | 200109 文案「限制将在几小时后自动解除，期间不支持提前恢复」 | 明确码 200108/200109（HTTP 拒单或 SSE 错误帧）→ 该租约落 **3 小时**全号冷却（`RACCOON_RISK_COOLDOWN_MS`，同 magpie plugins#1839），后续选号跳过；仅文案兜底命中不标记（防误伤）；不重试、不换号，错误仍原样 `PERMISSION_DENIED` |
 
 ⚠️ **两套头不可合并**：积分端点走 `X-Client-Platform: desktop-windows`（两段，`desktopDeviceIdentity.js`），推理走 `x-client-platform: desktop-windows-x64`（三段）。前者大写两段、后者小写三段，合并会让某一侧取值变错。
 

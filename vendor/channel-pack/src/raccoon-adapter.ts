@@ -22,7 +22,7 @@ import { ModelQueuedError, throwIfModelQueued } from './model-queue.js'
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { release as osRelease } from 'node:os'
+import { platform as osPlatform, release as osRelease } from 'node:os'
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
@@ -46,7 +46,10 @@ import {
   isRaccoonExpired,
   raccoonOrgCode,
   raccoonMayHaveOutput,
+  raccoonErrorSignals,
+  RACCOON_ACCOUNT_RISK_CODES,
   RACCOON_MAX_RETRY_AFTER_MS,
+  RACCOON_RISK_COOLDOWN_MS,
   type RaccoonBillingDiscount,
   type RaccoonCredential,
   type RaccoonUpstreamErrorInfo,
@@ -96,6 +99,22 @@ function raccoonRateLimitResetAtMs(
   return nowMs + RATE_LIMIT_FALLBACK_MS
 }
 
+/**
+ * 拒单正文是否**明确点名**账号风控码（200108/200109）。
+ *
+ * 只认结构化 code 信号，不认文案正则——`classifyRaccoonErrorData` 的
+ * 文案兜底（「风控」「异常调用」等）可能命中其它场景，给它落 3 小时
+ * 全号冷却会误伤；冷却只对上游明确宣判的这两个码生效。
+ */
+function raccoonSaysAccountRisk(body: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(body)
+    return raccoonErrorSignals(parsed).codes.some(code => RACCOON_ACCOUNT_RISK_CODES.has(code))
+  } catch {
+    return false
+  }
+}
+
 /** HTTP 拒绝、HTTP 200 普通 JSON 与 SSE 共用公开投影：从不把上游文案、报文或 cause 带出。 */
 function raccoonFailure(info: RaccoonUpstreamErrorInfo, response: Response, detail: string): LlmError {
   const messages = {
@@ -140,25 +159,36 @@ export function raccoonThinkingExtraBody(
 /**
  * 把 DSH 的档位 id 映射成**顶层** `raccoon_thinking_level` 的取值。
  *
- * 取值原样透传上游（`level_1`…`level_5` / `off`），不换算成 token 预算 ——
+ * 取值原样透传上游（`level_1`…`level_5`），不换算成 token 预算 ——
  * 档位语义由上游解释（客户端同样不映射）。
+ *
+ * **`off` 不发字段**（返回 `undefined`）：官方 `llm/reasoning.py` 的
+ * `unified_thinking_params` 在关闭思考时返回空参数集（交服务端默认），
+ * 且上游实测不认字面量 `"off"`（magpie 实测 `sn-deepseek-v4-1-flash-1017`：
+ * `"off"` 452 思考 token，不发字段 409——发了也关不掉）。目录默认 off 的
+ * 模型因此不思考；默认思考的模型保持自身默认，不编造一个上游会忽略的值。
+ * 模型**不允许关闭**（`can_disable=false`，仅手改配置可达）时维持既有
+ * 口径退回默认档（官方钳到 `level_1`，本仓库取默认档——宁可多思考）。
  *
  * 容错两条（都是「宁可多思考」的方向）：
  * - 档位不在该模型的档位表里（例如换了模型）：退回该模型的默认档；
- * - 得到 `off` 但该模型 `can_disable=false`（本插件不会暴露该选项，仅防手改配置）：
- *   退回默认档，避免发出上游会钳掉的值。
+ * - 未传档位：用该模型的默认档（上游默认可能是 off → 正文出现规划）。
  */
 export function raccoonThinkingLevel(
   effort: string | undefined,
   thinking: RaccoonThinkingInfo,
-): string {
+): string | undefined {
   // 界面给的是 DSH 规范档位名，先翻译回上游 level_N（含 off）。
   const wireEffort = privateEffortFor(effort, thinking.levels)
   const candidate = wireEffort !== undefined
     ? wireEffort
     : thinking.defaultLevel
   const level = thinking.levels.includes(candidate) ? candidate : thinking.levels[0] ?? candidate
-  if (level === RACCOON_EFFORT_OFF && !thinking.levels.includes(RACCOON_EFFORT_OFF)) {
+  if (level === RACCOON_EFFORT_OFF) {
+    // 模型允许关闭（can_disable）→ 省略字段，交服务端默认（官方行为）。
+    if (thinking.levels.includes(RACCOON_EFFORT_OFF)) return undefined
+    // 不允许关闭（手改配置残留 off）→ 官方 `unified_thinking_params` 钳到
+    // level_1；这里维持本仓库既有口径：退回该模型默认档（宁可多思考）。
     return thinking.defaultLevel
   }
   return level
@@ -689,9 +719,10 @@ export class RaccoonAdapter extends LlmAdapter {
     const acpHeaders = (): Record<string, string> => {
       const { name, platform, version, channel } = this.product.acpClient
       // 系统版本运行期现算：官方读 Electron 的 `getSystemVersion()`，
-      // 宿主侧对应 `os.release()`。取不到就**省略**（官方的
+      // 宿主侧对应 `os.release()`。取不到、或宿主真实 OS 与声明平台
+      // 不一致（Linux/Android 宿主 × Windows 形态）就**省略**（官方的
       // `_clean_header_value` 同样把空值过滤掉），不编造。
-      const osVersion = resolveClientOsVersion(this.product.acpClient.osVersion)
+      const osVersion = resolveClientOsVersion(this.product.acpClient.osVersion, platform)
       return {
         'x-client-name': name,
         'x-client-platform': platform,
@@ -796,6 +827,18 @@ export class RaccoonAdapter extends LlmAdapter {
     }
 
     const tried = new Set<string>()
+    /**
+     * 账号风控（200108/200109 明确码）→ 给**这份租约**落 3 小时全号冷却，
+     * 让后续选号跳过已知被限制的账号（见 `RACCOON_RISK_COOLDOWN_MS`）。
+     * 只标记、不重试、不换号；无账号池 / 无租约（单凭据回退）时静默跳过。
+     * 标记失败不改变本次错误——风控拒单仍原样抛给宿主。
+     */
+    const markRiskCooldown = async (): Promise<void> => {
+      if (lease === undefined || lease.accountId !== accountId) return
+      try {
+        await this.options.accountPool?.updateAccountRateLimit(lease, Date.now() + RACCOON_RISK_COOLDOWN_MS)
+      } catch { /* 冷却是防护性标记，失败不掩盖风控错误 */ }
+    }
     for (let attempt = 0; attempt < 3; attempt++) {
       if (accountId) tried.add(accountId)
       let outputPossible = false
@@ -808,6 +851,7 @@ export class RaccoonAdapter extends LlmAdapter {
               const text = await response.text().catch(() => { throw new LlmError('raccoon: 无法确认上游拒单', 'SERVER') })
               const info = classifyRaccoonUpstreamError(response.status, text)
               outputPossible ||= info.outputPossible === true
+              if (info.kind === 'account-risk' && raccoonSaysAccountRisk(text)) await markRiskCooldown()
               if (!outputPossible && response.status !== 403 && (info.kind === 'client' || info.kind === 'server')) throwIfModelQueued(text, response.headers)
               throw raccoonFailure(info, response, text)
             }
@@ -818,6 +862,12 @@ export class RaccoonAdapter extends LlmAdapter {
                 // 即使消费器还在缓冲未命名工具或空白思考，也不能假定模型尚未产出。
                 outputPossible ||= raccoonMayHaveOutput(data)
                 const info = classifyRaccoonErrorData(data)
+                // SSE 错误帧与 HTTP 拒单同一判据：明确风控码才落冷却（同步
+                // 触发即可——租约与账号 id 在回调时已就绪，标记内部自吞异常）。
+                if (info?.kind === 'account-risk'
+                  && raccoonErrorSignals(data).codes.some(code => RACCOON_ACCOUNT_RISK_CODES.has(code))) {
+                  void markRiskCooldown()
+                }
                 if (!outputPossible && data.choices == null && (info === undefined || info.kind === 'server' || info.kind === 'client')) {
                   throwIfModelQueued(data, response.headers)
                 }
@@ -915,9 +965,23 @@ function resolveFirstTokenTimeoutMs(): number {
  * 对应的现算来源是 `os.release()`。产品配置里给了显式值时以它为准
  * （测试与固定形态用），否则现算；现算失败一律 `undefined` ⇒
  * 调用方**省略该头**（官方的 `_clean_header_value` 同样过滤空值），不编造。
+ *
+ * ⚠️ **平台一致性门控**：`x-client-platform` 声明的是发行版形态
+ * （`desktop-windows-x64` 等），而 `os.release()` 给的是**真实内核**——
+ * 在 Android proot / Linux 容器里会发出 `4.19.x-…-android…` 这类内核串，
+ * 与声明的 Windows 形态自相矛盾，是最容易被风控规则命中的组合指纹。
+ * 宿主真实平台与声明平台不属于同一 OS 时**省略该头**（官方对空值同样
+ * 跳过，省略是官方形态；不硬编码假版本号）。同 OS 时照实现算
+ * （Windows 宿主的 `os.release()` 正是官方 `getSystemVersion()` 的取值）。
  */
-function resolveClientOsVersion(explicit: string | undefined): string | undefined {
+export function resolveClientOsVersion(explicit: string | undefined, declaredPlatform?: string): string | undefined {
   if (typeof explicit === 'string' && explicit.trim().length > 0) return explicit.trim()
+  // 声明平台形如 `desktop-<os>-<arch>`；取 `<os>` 段与宿主真实平台比对。
+  const declaredOs = declaredPlatform?.split('-')[1]
+  if (declaredOs !== undefined && declaredOs.length > 0) {
+    const hostOs = osPlatform() === 'win32' ? 'windows' : osPlatform() === 'darwin' ? 'mac' : 'linux'
+    if (declaredOs !== hostOs) return undefined
+  }
   try {
     const release = osRelease()
     return typeof release === 'string' && release.trim().length > 0 ? release.trim() : undefined

@@ -545,4 +545,24 @@ test('TRAE 缺完整旋转票、不一致的结果或畸形 token 均未确认�
   }
 })
 
+test('TRAE 设备指纹每账号固定：SOLO 头原样携带 machine_id/device_id，不存在轮换路径', async () => {
+  const mod = await load('trae.ts')
+  const { traeSOLOHeaders } = mod
+  const cred = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: 'b'.repeat(32), uid: 'uid-fixture' })
+  // 多次构造（模拟多次请求）取值恒等 —— 官方设备身份稳定，不随请求数漂移。
+  for (let i = 0; i < 8; i++) {
+    const headers = traeSOLOHeaders(cred, TRAE, true)
+    assert.equal(headers['X-Machine-Id'], cred.machine_id)
+    assert.equal(headers['X-Device-Id'], cred.device_id)
+  }
+  // 轮换派生函数与签到设备代次机制已整体移除（含环境变量后门）。
+  assert.equal('deriveRotatingMachineId' in mod, false)
+  assert.equal('deriveCheckinDeviceId' in mod, false)
+  assert.equal('traeUgHeaders' in mod, false)
+  // 空指纹不编造：缺席就不发该头。
+  const bare = traeSOLOHeaders(fixtureCredential({ machine_id: '', device_id: '' }), TRAE, true)
+  assert.equal('X-Machine-Id' in bare, false)
+  assert.equal('X-Device-Id' in bare, false)
+})
+
 test.after(() => hooks.deregister())

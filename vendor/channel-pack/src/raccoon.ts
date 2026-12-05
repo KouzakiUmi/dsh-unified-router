@@ -395,7 +395,18 @@ export function raccoonMayHaveOutput(value: unknown, depth = 0): boolean {
 /** Retry-After 的最大冷却时间：24 小时，避免异常头把账号永久锁死。 */
 export const RACCOON_MAX_RETRY_AFTER_MS = 24 * 3_600_000
 
-const RACCOON_ACCOUNT_RISK_CODES = new Set(['200108', '200109'])
+/**
+ * 账号风控（200108/200109）后的账号级冷却时长。
+ *
+ * 上游 200109 文案明说「限制将在几小时后自动解除，期间不支持提前恢复」，
+ * magpie 社区插件按 3 小时休息该账号（plugins#1839）。命中风控后若不做
+ * 标记，下一条消息 / 后台用途仍会选中该账号继续请求一个已知被限制的号
+ * ——这正是「异常调用」画像。冷却只让**选号**跳过该账号，不重试、不换号
+ * 掩盖本次失败（错误仍以 PERMISSION_DENIED 原样抛给宿主）。
+ */
+export const RACCOON_RISK_COOLDOWN_MS = 3 * 3_600_000
+
+export const RACCOON_ACCOUNT_RISK_CODES = new Set(['200108', '200109'])
 const RACCOON_AUTH_CODES = new Set(['401', '200003', '200822'])
 const RACCOON_QUOTA_CODES = new Set(['402', '200402', '200429', '100402'])
 // 只把明确点名「账号」的限流码视为全号；account_model_rate_limited 这类
@@ -403,7 +414,7 @@ const RACCOON_QUOTA_CODES = new Set(['402', '200402', '200429', '100402'])
 const RACCOON_ACCOUNT_RATE_CODES = new Set(['user_rate_limited', 'account_rate_limited'])
 
 /** 收集错误对象里的 code/message/type 信号；跳过正常 choices，避免正文误判。 */
-function raccoonErrorSignals(root: unknown): { codes: string[]; texts: string[]; scopes: string[] } {
+export function raccoonErrorSignals(root: unknown): { codes: string[]; texts: string[]; scopes: string[] } {
   const codes: string[] = []
   const texts: string[] = []
   const scopes: string[] = []

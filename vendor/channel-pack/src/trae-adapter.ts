@@ -209,14 +209,6 @@ class TraeEmptyStream extends LlmError {
 }
 
 /**
- * 机器指纹轮换间隔（每 N 次请求换一代，仅在显式启用时生效）。
- *
- * 对齐 `Trae2api-cn/src/trae_client.py:220` 的 `max_uses = 3 + rand(0,2)`：
- * 即每 3~5 次请求换一次。这里取固定 4 次，避免引入随机性导致测试不可复现。
- */
-const TRAE_MACHINE_ID_ROTATE_EVERY = 4
-
-/**
  * TRAE 适配器选项。
  */
 export interface TraeAdapterOptions {
@@ -594,11 +586,6 @@ export class TraeAdapter extends LlmAdapter {
   private remoteMeta: ReadonlyMap<string, TraeRemoteModel> = new Map()
   /** 产品级兜底模型索引。 */
   private readonly fallbackIndex: ReadonlyMap<string, TraeFallbackModel>
-  /**
-   * 已发起的 chat 请求计数（仅在启用机器指纹轮换时使用，见
-   * {@link TraeAdapter.machineIdGeneration}）。
-   */
-  private sendCount = 0
 
   constructor(private readonly options: TraeAdapterOptions) {
     super()
@@ -1297,9 +1284,10 @@ export class TraeAdapter extends LlmAdapter {
     body: string,
     options: GenerateOptions,
   ): Promise<Response> {
-    this.sendCount += 1
+    // 设备指纹每账号固定：machine_id / device_id 原样携带，绝不轮换
+    //（官方设备身份稳定；周期性换值制造设备漂移，更容易触发风控）。
     const headers = new Headers(
-      traeSOLOHeaders(credential, this.product, true, this.machineIdGeneration()),
+      traeSOLOHeaders(credential, this.product, true),
     )
     try {
       return await this.fetchImpl(`${this.product.agentHost}/api/agent/v3/llm_utils_chat`, {
@@ -1319,21 +1307,6 @@ export class TraeAdapter extends LlmAdapter {
       if (error instanceof ModelQueuedError) throw safeQueuedFailure(error)
       throw transportFailure()
     }
-  }
-
-  /**
-   * 当前应使用的机器指纹代次。
-   *
-   * **默认恒为 0（不轮换）** —— 只有显式设置
-   * `DSH_TRAE_ROTATE_MACHINE_ID=1` 时才按每 4 次请求递增一代。
-   *
-   * 默认关闭的原因见 {@link deriveRotatingMachineId}：轮换能降低端点风控，
-   * 但会让设备身份漂移，与「machine_id 登录后绝不变」的既定约束冲突。
-   * 该开关是出现集中 401/风控时的第一个可尝试手段。
-   */
-  private machineIdGeneration(): number {
-    if (process.env.DSH_TRAE_ROTATE_MACHINE_ID !== '1') return 0
-    return Math.floor(this.sendCount / TRAE_MACHINE_ID_ROTATE_EVERY)
   }
 
   /**

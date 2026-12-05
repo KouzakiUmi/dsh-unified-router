@@ -236,9 +236,16 @@ test('推理请求带全五个小写 x-client-* 头，且不发设备号', async
     assert.equal(headers['x-client-platform'], 'desktop-windows-x64')
     assert.equal(headers['x-client-version'], 'v1.2.7')
     assert.equal(headers['x-client-channel'], 'official')
-    // 系统版本现算（`os.release()`），非空即可 —— 不写死某个具体版本号。
-    assert.equal(typeof headers['x-client-os-version'], 'string')
-    assert.ok(headers['x-client-os-version'].length > 0)
+    // 系统版本现算（`os.release()`），但**宿主真实 OS 必须与声明平台一致**：
+    // Linux/Android 宿主 × `desktop-windows-x64` 形态会发出 Linux 内核串，
+    // 与 Windows 声明自相矛盾（组合指纹）→ 省略该头（官方对空值同样跳过）。
+    const hostOs = os.platform() === 'win32' ? 'windows' : os.platform() === 'darwin' ? 'mac' : 'linux'
+    if (RACCOON.acpClient.platform.split('-')[1] === hostOs) {
+      assert.equal(typeof headers['x-client-os-version'], 'string')
+      assert.ok(headers['x-client-os-version'].length > 0)
+    } else {
+      assert.equal('x-client-os-version' in headers, false, '平台不一致时不得发真实内核串')
+    }
 
     // ⚠️ 官方 ACP **不填设备号**（`buildBoxAgentClientInfo` 只有 5 个字段），
     // 故插件也不发 —— 大小写两种写法都不许出现。
@@ -395,4 +402,21 @@ test('会话关联头含控制字符时跳过该头，而不是让 fetch 抛 ERR
     // Title 被跳过，但请求本身没有失败。
     assert.equal('X-RACCOON-Title' in headers, false)
   }, { sessionDomain: true })
+})
+
+test('x-client-os-version：显式值优先；宿主 OS 与声明平台不一致时省略（端到端）', async () => {
+  // 不直接 import 适配器源码（同 Call-Kind 用例的说明：构建产物已在
+  // lib/backend.js 里，纯函数断言走 raccoon-confirmation 的 esbuild 束）。
+  // 这里验证实际请求头：门控生效时该头必须缺席，且其余四头不受影响。
+  await withRaccoonAdapter(async ({ capture }) => {
+    const { headers } = await capture()
+    const hostOs = os.platform() === 'win32' ? 'windows' : os.platform() === 'darwin' ? 'mac' : 'linux'
+    if (RACCOON.acpClient.platform.split('-')[1] !== hostOs) {
+      assert.equal('x-client-os-version' in headers, false)
+    } else {
+      assert.equal(headers['x-client-os-version'], os.release())
+    }
+    assert.equal(headers['x-client-name'], '@raccoon/office-desktop')
+    assert.equal(headers['x-client-channel'], 'official')
+  })
 })

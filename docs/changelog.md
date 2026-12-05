@@ -2,6 +2,14 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.16（2026-12-05）
+
+- **Raccoon 出站形态对齐官方（社区对照核查）**：`x-client-os-version` 增加平台一致性门控——宿主真实 OS 与声明平台（`desktop-windows-x64`）不一致时省略该头（Android proot / Linux 容器不再发 Linux 内核串冒充 Windows；省略是官方 `_clean_header_value` 的既有形态，不伪造版本号）。对照官方公开源码（Raccoon-Office/Box-Agent）复核 `X-RACCOON-Call-Kind` 词表：主对话循环不发该头、辅助调用按 `title_generate` / `context_summary` / `utility` 映射，现有实现正确，证据落档 [AGENT-PROVIDER-PROTOCOL-AUDIT.md](AGENT-PROVIDER-PROTOCOL-AUDIT.md)。
+- **Raccoon 账号风控冷却**：上游明确宣判 200108/200109（HTTP 拒单或 SSE 错误帧）时，该账号落 3 小时全号冷却（上游文案「几小时后自动解除」），后续选号跳过已知被限制的账号；仅文案兜底命中不标记（防误伤）。不重试、不换号，错误仍原样 `PERMISSION_DENIED`。
+- **Raccoon 思考 `off` 省略字段**：托管档位模型选「关闭」时不再发字面量 `raccoon_thinking_level: "off"`（官方 `unified_thinking_params` 关闭时返回空参数集；上游实测不认 `"off"`，发了也关不掉默认思考的模型），改为省略字段交服务端默认。`can_disable=false` 的手改残留仍退默认档。
+- **TRAE 设备指纹每账号固定**：`machine_id` / `device_id` 登录时生成后原样携带、绝不轮换（官方设备身份稳定，周期性换值制造设备漂移、更容易触发风控）。移除 `DSH_TRAE_ROTATE_MACHINE_ID` 推理轮换开关、签到 9074 设备代次机制（`deriveRotatingMachineId` / `deriveCheckinDeviceId` / `traeUgHeaders` / 账号池代次读写）；`traeCheckinDeviceGeneration` 仅作为废弃字段兼容旧落盘数据。回归 `test/trae-auth-protocol.test.mjs`。
+- **其余渠道核查结论（不改动）**：Qoder/Qoder CN（cosy 签名 + 本机真实 machine token）、千问办公（真实平台/架构头 + 官方 WASM）、MiniMax Code（逐项对照 mcode 0.8.2）、CodeArts（官方 AK/SK 签名）出站形态干净；WorkBuddy 的提示词剥离/隐藏链属「对齐官方的必要删减」，保持现状。
+
 ## 0.9.15（2026-12-05）
 
 - **Loomy**：HTTP 429 和 HTTP 200 的限流拒单均保留有效 `Retry-After`。只有明确的账号级拒单才换用本池下一个获授权账号；一次请求最多尝试 8 个不同账号。全局或范围不明的限流不换号，候选全在冷却时不再请求上游。

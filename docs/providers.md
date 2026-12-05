@@ -25,9 +25,10 @@
 
 - **模型目录来源**：上游 `GET https://xiaohuanxiong.com/api/web/llm/v2/model_catalog`，**免费面与订阅面各用本侧账号的凭据**拉取；离线兜底两侧各 7 条（订阅面 id 一律带 `-p`）。
 - **思考档位（两套方言，按模型分流）**：
-  - 上游目录带托管档位的模型（`params.raccoon_thinking` 的 `managed`）：档位原样发在**请求体顶层** `raccoon_thinking_level`，取值 `level_1`…`level_5` / `off`，**不再发** `extra_body.thinking`，两套方言互斥。
+  - 上游目录带托管档位的模型（`params.raccoon_thinking` 的 `managed`）：档位原样发在**请求体顶层** `raccoon_thinking_level`，取值 `level_1`…`level_5`，**不再发** `extra_body.thinking`，两套方言互斥。选「关闭」时**省略该字段**（官方 `unified_thinking_params` 关闭时交服务端默认；上游实测不认字面量 `"off"`）。
   - 没有托管档位的老模型：走旧方言 `extra_body.thinking:{type:'enabled'|'disabled'}`（开 / 关两态）。
-  - 上游 `default_level` 为 `off` 的模型，插件默认档取**最低思考档**；`off` 仍保留为可选项。
+  - 上游 `default_level` 为 `off` / 缺失 / 低档的模型，插件默认档按 `defaultModelEffort` 取该模型支持的**中档或更强档**（默认关思考会让规划写进正文）；`off` 仍保留为可选项。
+- **请求形态与风控边界**：推理带官方 ACP 的五个小写 `x-client-*` 头与会话关联头（`X-RACCOON-Session-ID` / `-Turn-ID` / `-Title` / `-Call-Kind`，只发非空项）；`x-client-os-version` 在宿主真实 OS 与声明平台不一致时省略（不发 Linux 内核串冒充 Windows）。上游明确宣判账号风控（200108/200109）时该账号冷却 3 小时（上游文案「几小时后自动解除」），期间选号跳过；不重试、不换号掩盖。
 - **模型参数**：上下文、输出量、思考档位与图片设置；免费与订阅两个目录分别提供刷新、启停与参数设置。
 - **额度 / 用量**：账号积分；倍率徽标取自上游的 `billing_effective_multiplier` / `billing_status`（免费、计费、促销、未知各按实际状态挂标）。
 - **签到与奖励**：支持登录奖励与每日签到，没有永久积分锁定。签到只按上游的当日发放账单确认，不用账号总余额的变化判断是否领到。签到是账号级事项，由 `raccoon` 侧调度；`raccoon-pro` 是同一账号的订阅面，不重复签到。
@@ -52,6 +53,7 @@
 - **额度 / 用量**：积分与余额；倍率徽标取自上游的 credits 倍率。
 - **账号订阅类型**：`account.list` 时读取只读付费状态接口 `ide_user_pay_status` 的 `user_pay_identity_str`，账号行与额度药丸显示 `Free` / `Pro` / `Pro+` / `Ultra` / `Express`（60 秒缓存，读取失败不显示、不影响账号列表）。
 - **签到与奖励**：支持每日签到（一键「全部领取」）。
+- **设备指纹每账号固定**：`machine_id` / `device_id` 登录时生成后原样携带、绝不轮换（官方设备身份稳定，周期性换值制造设备漂移、更容易触发风控）；历史上的推理指纹轮换开关与签到 9074 设备代次机制已整体移除。
 - **限制**：只接旧国内 SOLO 路由，不自动迁移到融合版或企业 CLI。错误 `4001` 只说明本次请求未被接受，不能据此要求配置外部供应商。见[发行与迁移依据](AGENT-PROVIDER-PROTOCOL-AUDIT.md#国内客户端发行与接入版本)。
 
 ## WorkBuddy（腾讯 CodeBuddy 中国版）

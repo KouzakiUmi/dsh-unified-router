@@ -212,15 +212,15 @@ export function isTraeRefreshable(credential: TraeCredential): boolean {
  * 注意有多处设置相同的 token 值（Authorization / X-Cloudide-Token / X-Ide-Token），
  * 实测缺任一个都可能被上游拒绝。
  *
- * @param machineIdGeneration 机器指纹轮换代次（**默认 0 = 不轮换**）。
- *   仅当显式启用 `DSH_TRAE_ROTATE_MACHINE_ID=1` 时应为非 0，见
- *   {@link deriveRotatingMachineId} 对取舍的说明。
+ * ⚠️ **设备指纹每账号固定**：`machine_id` / `device_id` 登录时生成后原样
+ * 携带、绝不轮换（官方设备身份是稳定的；周期性换值反而制造设备漂移，
+ * 更容易触发风控）。历史上的 `DSH_TRAE_ROTATE_MACHINE_ID` 轮换开关已按
+ * 此约束整体移除。
  */
 export function traeSOLOHeaders(
   credential: TraeCredential,
   product: TraeProduct,
   stream: boolean,
-  machineIdGeneration = 0,
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -242,7 +242,7 @@ export function traeSOLOHeaders(
     'Request-Traffic-Type': 'prod',
   }
   if (credential.machine_id.length > 0) {
-    headers['X-Machine-Id'] = deriveRotatingMachineId(credential.machine_id, machineIdGeneration)
+    headers['X-Machine-Id'] = credential.machine_id
   }
   if (credential.device_id.length > 0) {
     headers['X-Device-Id'] = credential.device_id
@@ -251,36 +251,9 @@ export function traeSOLOHeaders(
 }
 
 /**
- * 构造 Ug（签到/积分）请求头。
- *
- * 对齐 Go 端 `UgHeaders`（`headers.go:48-57`）。
- *
- * @param checkinDeviceGeneration 签到设备轮换代次（默认 0 = 用凭据原始
- *   `device_id`）。命中 9074 后传 `>0` 即可换到一个全新派生设备号绕开
- *   **设备级**限流（见 {@link deriveCheckinDeviceId}）。
- */
-export function traeUgHeaders(
-  credential: TraeCredential,
-  product: TraeProduct,
-  checkinDeviceGeneration = 0,
-): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-    'User-Agent': product.userAgent,
-    Authorization: `Cloud-IDE-JWT ${credential.access_token}`,
-    'X-User-Region': 'CN',
-  }
-  if (credential.device_id.length > 0) {
-    headers['X-Device-Id'] = deriveCheckinDeviceId(credential.device_id, checkinDeviceGeneration)
-  }
-  return headers
-}
-
-/**
  * 构造签到专用完整请求头（对齐 trae-mate 的 `build_headers`）。
  *
- * ## 与 `traeUgHeaders` 的关键区别
+ * ## 与简化 Ug 头（`headers.go:48-57`）的关键区别
  *
  * trae-mate 实际签到成功使用的是一套**非常完整的客户端请求头**（约 20 个），
  * 而不仅仅是简化的 Ug 头。具体差异：
@@ -1364,67 +1337,6 @@ export function generateDeviceId(): string {
   return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-/**
- * 由「基础 device_id + 代次」派生**签到专用**的设备号（hex32）。
- *
- * ## 为什么需要轮换（对齐 `Trae2api-cn/src/trae_client.py:443-466`）
- *
- * 业务码 **9074**（"too many users, retry later"）的限流范围是
- * **device_id 而非账号**：实测同一个账号在某个 id 上签到返回 9074 后，
- * 换一个**全新派生**的 id 立刻就能签到成功。
- *
- * 因此命中 9074 时不应该是死局 —— 把代次 +1 派生一个新设备号即可绕开。
- *
- * ## 为什么是「派生」而不是「重新随机」
- *
- * 派生的结果由 `(device_id, generation)` **唯一决定**，因此：
- * - 同一代次在任意进程/重启后都得到同一个值，无需持久化新 id 本身；
- * - 只需持久化一个整数代次（`traeCheckinDeviceGeneration`），凭据本体不动
- *   —— 避免为了签到去改写 `ctx.credentials` 里的登录凭据。
- *
- * ⚠️ **必须截断到 32 位 hex**：TRAE 的 `device_id` 是 `openssl rand -hex 16`
- * 的产物（16 字节 → **32** 个 hex 字符）。`sha256().digest('hex')` 直接给的是
- * **64** 字符，原样发出会与协议格式不符；取前 32 字符即等价于「16 字节哈希」。
- *
- * `generation <= 0` 时**原样返回**基础 id：既有账号（无该字段）行为完全不变。
- *
- * @param baseDeviceId 登录时生成并持久化的 device_id
- * @param generation 轮换代次（0 = 用原始 id）
- */
-export function deriveCheckinDeviceId(baseDeviceId: string, generation: number): string {
-  if (!Number.isFinite(generation) || generation <= 0) return baseDeviceId
-  return createHash('sha256')
-    .update(`${baseDeviceId}#gen${Math.floor(generation)}`, 'utf8')
-    .digest('hex')
-    .slice(0, 32)
-}
-
-/**
- * 由「基础 machine_id + 代次」派生一个轮换用的机器指纹（hex32）。
- *
- * ## ⚠️ 默认关闭，这是**降风控**与**身份稳定**之间的权衡开关
- *
- * `Trae2api-cn/src/trae_client.py:211-224` 每 3~5 次请求主动换一次
- * `machine_id`，理由是「降低 IDE 端点风控」。但它换来抗风控的**代价**是
- * 设备身份漂移：上游按 `machine_id` 标识设备，换值可能触发重新登录或
- * 被判定为异常设备。
- *
- * 本项目的既定约束是「`machine_id` 登录时生成后**绝不重新生成**」
- * （见 `AGENTS.md` 与 `TraeCredential.machine_id` 注释），因此该能力
- * **默认关闭**，仅在显式设 `DSH_TRAE_ROTATE_MACHINE_ID=1` 时启用 ——
- * 若出现集中的 401/风控，这就是第一个可以尝试的开关。
- *
- * 同样截断到 32 位 hex（与 `machine_id` 的 hex32 格式一致）。
- *
- * `generation <= 0` 时原样返回基础 id。
- */
-export function deriveRotatingMachineId(baseMachineId: string, generation: number): string {
-  if (!Number.isFinite(generation) || generation <= 0) return baseMachineId
-  return createHash('sha256')
-    .update(`${baseMachineId}#machine${Math.floor(generation)}`, 'utf8')
-    .digest('hex')
-    .slice(0, 32)
-}
 
 /**
  * 单次请求输出额度的**安全上限**（对齐 `Trae2api-cn/src/model_limits.py:9-23`）。

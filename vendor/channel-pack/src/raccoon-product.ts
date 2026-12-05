@@ -30,7 +30,8 @@ import { defaultModelEffort } from '../../../lib/model-catalog.js'
  * ```
  *
  * **请求字段是顶层 `raccoon_thinking_level`**，取值原样透传
- * （`level_1`…`level_5`，关闭时为 `off`）。2026-11-18 实测三层对照
+ * （`level_1`…`level_5`；关闭时**省略字段**，见 `RACCOON_EFFORT_OFF`）。
+ * 2026-11-18 实测三层对照
  * （模型 `sn-qwen4-max-p`，pro 目录生效倍率 0，不产生扣费）：
  *
  * | 请求 | 结果 |
@@ -93,9 +94,10 @@ export const RACCOON_EFFORT_ON = 'on'
  * 「关闭」档位 id。
  *
  * 两套方言共用这一个字面量：旧方言映射成
- * `extra_body.thinking:{type:'disabled'}`，托管档位直接发
- * `raccoon_thinking_level:"off"`（`can_disable` 为 false 的模型不发该值，
- * 上游客户端会钳到 `level_1`，本插件干脆不暴露 `off`）。
+ * `extra_body.thinking:{type:'disabled'}`；托管档位**省略**
+ * `raccoon_thinking_level` 字段（官方 `unified_thinking_params` 关闭时
+ * 返回空参数集；上游实测不认字面量 `"off"`，发了也关不掉默认思考的
+ * 模型）。`can_disable` 为 false 的模型不暴露 `off`，手改残留退默认档。
  */
 export const RACCOON_EFFORT_OFF = 'off'
 
