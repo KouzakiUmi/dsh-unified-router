@@ -201,6 +201,34 @@ test('推理出站对齐官方托管路由：Bearer + sk-xxx、Mavis 会话/轮�
   assert.equal((await transport.fetch(transportTesting.ENDPOINT, { method: 'POST', body: JSON.stringify({ ...body, model: 'MiniMax-M3' }) })).status, 400, '不得改用其他型号')
 })
 
+test('推理地址校验容忍 pi-ai 的 ?beta=true，出站仍是裸官方端点；其它 query/path 拒绝', async () => {
+  const sent = []
+  const h = handle(async (url, init) => {
+    if (String(url) === auth.TOKEN_ENDPOINT) return Response.json({ access_token: jwt({ scope: 'agent.default', n: 2 }), token_type: 'Bearer', expires_in: 3600 })
+    sent.push(String(url))
+    return new Response('data: {}\n\n', { headers: { 'content-type': 'text/event-stream' } })
+  })
+  const transport = createMiniMaxTransport(h, { modelId: 'MiniMax-M4' })
+  const body = JSON.stringify({ model: 'MiniMax-M4', messages: [{ role: 'user', content: 'hi' }] })
+  // pi-ai 实际发出的形状（Anthropic SDK beta 端点恒带 ?beta=true，即使无 beta 特性）。
+  const ok = await transport.fetch(`${transportTesting.ENDPOINT}?beta=true`, { method: 'POST', body }, {})
+  assert.equal(ok.status, 200)
+  assert.deepEqual(sent, ['https://agent.minimax.cn/mavis/api/v1/llm/v1/messages'], 'SDK 的附加 query 不转发上游')
+  // Request 对象形态同样容忍。
+  const okReq = await transport.fetch(new Request(`${transportTesting.ENDPOINT}?beta=true`, { method: 'POST', body }), {}, {})
+  assert.equal(okReq.status, 200)
+  // 其它 query、path、host 仍然拒绝（不放宽成任意地址）。
+  for (const bad of [
+    `${transportTesting.ENDPOINT}?beta=false`,
+    `${transportTesting.ENDPOINT}?foo=1`,
+    'https://agent.minimax.cn/mavis/api/v1/llm/v1/messages/count_tokens',
+    'https://evil.example.com/mavis/api/v1/llm/v1/messages',
+    'not-a-url',
+  ]) {
+    assert.equal((await transport.fetch(bad, { method: 'POST', body }, {})).status, 400, bad)
+  }
+})
+
 test('推理 403/5xx 不透传上游正文', async () => {
   const transport = createMiniMaxTransport(handle(async () => new Response('secret-upstream-detail', { status: 503 })), { modelId: 'MiniMax-M4' })
   const response = await transport.fetch(transportTesting.ENDPOINT, { method: 'POST', body: JSON.stringify({ model: 'MiniMax-M4', messages: [] }) })

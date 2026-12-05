@@ -2,6 +2,10 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.17（2026-12-06）
+
+- **修复 MiniMax Code「请求地址无效」**：pi-ai 恒走 Anthropic SDK 的 `client.beta.messages.create`，即使没有 beta 特性，SDK 也会给请求附加 `?beta=true`（2026-12-06 实测，带不带工具同样）；传输层此前按完整 URL 严格相等校验，把宿主正常请求整轮拒掉。现按 origin + pathname 校验、只容忍这一个已知 query；**出站仍用裸官方端点**（官方 mcode 不带该参数，不把 SDK 附加 query 转发上游），其它 path / query / host 一律拒绝。回归 `test/minimax-code-native.test.mjs`。
+
 ## 0.9.16（2026-12-05）
 
 - **Raccoon 出站形态对齐官方（社区对照核查）**：`x-client-os-version` 增加平台一致性门控——宿主真实 OS 与声明平台（`desktop-windows-x64`）不一致时省略该头（Android proot / Linux 容器不再发 Linux 内核串冒充 Windows；省略是官方 `_clean_header_value` 的既有形态，不伪造版本号）。对照官方公开源码（Raccoon-Office/Box-Agent）复核 `X-RACCOON-Call-Kind` 词表：主对话循环不发该头、辅助调用按 `title_generate` / `context_summary` / `utility` 映射，现有实现正确，证据落档 [AGENT-PROVIDER-PROTOCOL-AUDIT.md](AGENT-PROVIDER-PROTOCOL-AUDIT.md)。
