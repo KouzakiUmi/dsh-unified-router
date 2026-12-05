@@ -415,7 +415,20 @@ test('千问办公推理传输：鉴权失效与额度受限分别返回 401 / 4
     body: JSON.stringify({ model: 'flash', messages: [{ role: 'user', content: 'hi' }] }),
   })
   assert.equal(quotaResponse.status, 429)
-  assert.equal((await quotaResponse.json()).error.message, '千问办公积分不足或额度受限。')
+  assert.match((await quotaResponse.json()).error.message, /积分不足或额度受限/)
+  // 额度码拒单必须账号级（冷却换号），且带每日重置的 retry-after。
+  assert.equal(qwenworkSpec.rateLimitScope(quotaResponse), 'account')
+  const retry = Number(quotaResponse.headers.get('retry-after'))
+  assert.ok(retry > 0 && retry <= 86_400, '冷却到每日重置，不超过一天')
+  // 无额度信号的 429 是频控：provider 级，不换号。
+  const rateHandle = makeHandle(() => jsonResponse('', { code: '999', message: 'slow down' }, 429))
+  const rateTransport = await qwenworkSpec.createTransport(rateHandle)
+  const rateResponse = await rateTransport.fetch('https://gateway.qwenwork.cn/v1/chat/completions', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'flash', messages: [{ role: 'user', content: 'hi' }] }),
+  })
+  assert.equal(rateResponse.status, 429)
+  assert.equal(qwenworkSpec.rateLimitScope(rateResponse), 'provider')
 })
 
 test('千问办公错误信封解析', () => {

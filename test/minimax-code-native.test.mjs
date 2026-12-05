@@ -5,7 +5,7 @@ import { minimaxCodeSpec as spec } from '../lib/managed-providers/minimax-code.j
 import {
   __testing as auth, freshMiniMaxCredential, miniMaxBusinessRequest, miniMaxUid, sanitizeMiniMaxCredential, signedRequest,
 } from '../lib/managed-providers/minimax-code-auth.js'
-import { __testing as transportTesting, createMiniMaxTransport, turnHeaders } from '../lib/managed-providers/minimax-code-transport.js'
+import { __testing as transportTesting, createMiniMaxTransport, miniMaxQuotaRefusals, turnHeaders } from '../lib/managed-providers/minimax-code-transport.js'
 import { minimaxCodeCheckin, minimaxCodeCheckinStatus } from '../lib/managed-providers/minimax-code-checkin.js'
 
 // 不触达真实网络：所有请求由夹具 fetch 应答。
@@ -236,6 +236,47 @@ test('推理 403/5xx 不透传上游正文', async () => {
   assert.doesNotMatch(await response.text(), /secret-upstream-detail/)
 })
 
+test('额度耗尽拒单转账号级 429 换号；频率限制 429 原样透传（对齐 magpie minimax）', async () => {
+  const body = JSON.stringify({ model: 'MiniMax-M4', messages: [] })
+  const mk = upstream => createMiniMaxTransport(handle(async (url) => {
+    if (String(url) === auth.TOKEN_ENDPOINT) return Response.json({ access_token: jwt({ scope: 'agent.default', n: 2 }), token_type: 'Bearer', expires_in: 3600 })
+    return upstream()
+  }), { modelId: 'MiniMax-M4' })
+  const ask = t => t.fetch(transportTesting.ENDPOINT, { method: 'POST', body }, {})
+
+  // ① 402 + 额度文案 → 429 + retry-after（无上游时长时到 UTC+8 次日 0 点），账号级。
+  const quota = await ask(mk(() => new Response(JSON.stringify({ base_resp: { status_code: 1004, status_msg: 'insufficient balance' } }), { status: 402 })))
+  assert.equal(quota.status, 429)
+  assert.equal(spec.rateLimitScope(quota), 'account')
+  assert.ok(miniMaxQuotaRefusals.has(quota))
+  const retry = Number(quota.headers.get('retry-after'))
+  const dayEnd = (Date.now() + 8 * 3_600_000) % 86_400_000
+  assert.ok(retry > 0 && retry <= 86_400, '冷却不超过一天')
+  assert.doesNotMatch(await quota.text(), /insufficient balance/, '不透传上游原文')
+
+  // ② 403 + 中文额度文案同样转账号级；上游给了 Retry-After 就用它。
+  const quota403 = await ask(mk(() => new Response('{"error":{"message":"当前账号积分不足"}}', { status: 403, headers: { 'retry-after': '120' } })))
+  assert.equal(quota403.status, 429)
+  assert.equal(spec.rateLimitScope(quota403), 'account')
+  assert.equal(Number(quota403.headers.get('retry-after')), 120)
+
+  // ③ 429 + 额度文案 → 账号级（magpie 同口径）。
+  const quota429 = await ask(mk(() => new Response('{"error":{"message":"credits exhausted"}}', { status: 429 })))
+  assert.equal(quota429.status, 429)
+  assert.equal(spec.rateLimitScope(quota429), 'account')
+
+  // ④ 无额度信号的 429 是频率限制：原样透传（body 可读）、provider 级、不换号。
+  const rate = await ask(mk(() => new Response('{"error":{"message":"rate limit, slow down"}}', { status: 429, headers: { 'retry-after': '30' } })))
+  assert.equal(rate.status, 429)
+  assert.equal(spec.rateLimitScope(rate), 'provider')
+  assert.match(await rate.text(), /slow down/, '频控响应原样透传')
+
+  // ⑤ 403 无额度文案仍是权限错误（不转账号级）。
+  const denied = await ask(mk(() => new Response('{"error":{"message":"model not allowed"}}', { status: 403 })))
+  assert.equal(denied.status, 403)
+  assert.equal(spec.rateLimitScope(denied), 'provider')
+})
+
 const panel = (todayStatus, extra = {}) => ({ scene: 2, days: Array.from({ length: 7 }, (_, i) => ({
   day_no: i + 1, points: 10 * (i + 1), is_today: i === 2, status: i < 2 ? 3 : i === 2 ? todayStatus : 1,
 })), ...extra })
@@ -280,7 +321,9 @@ test('规格：原生 OAuth 与 Anthropic 网关，不再依赖本机 CLI', () =
   assert.equal(spec.baseUrl, 'https://agent.minimax.cn/mavis/api/v1/llm')
   assert.equal(spec.setupNotice, undefined); assert.equal(spec.releaseCredential, undefined)
   assert.equal(typeof spec.checkinStatus, 'function')
-  assert.equal(spec.retryRateLimited, false); assert.equal(spec.retryModelCall, false); assert.equal(typeof spec.fetchUsage, 'function')
+  assert.equal(spec.retryRateLimited, true); assert.equal(spec.retryModelCall, false); assert.equal(typeof spec.fetchUsage, 'function')
+  // 额度耗尽拒单（传输层内部标记）→ 账号级；频率限制 429 → provider 级。
+  assert.equal(spec.rateLimitScope({ status: 429, headers: new Headers({ 'retry-after': '60' }) }), 'provider', '上游自带 Retry-After 的频控不是账号耗尽')
 })
 
 import { fetchMiniMaxUsage, membershipOf, planWindows } from '../lib/managed-providers/minimax-code-usage.js'

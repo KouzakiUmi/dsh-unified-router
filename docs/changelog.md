@@ -2,6 +2,16 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.18（2026-12-06）
+
+- **账号积分用尽统一换号（对齐 magpie 策略）**：额度耗尽拒单统一转「账号级 429 + retry-after」，管理器冷却该账号并切下一个启用账号；此前 402/400 形态的额度拒单不换号，坏号一直挡在队首。
+  - **MiniMax Code**：402/403/429 + 明确额度文案 → 账号级 429（内部弱引用标记判 scope）；冷却取上游 `Retry-After`，缺失则到 UTC+8 次日 0 点。无额度信号的 429 是频率限制，原样透传、不换号（不照搬 magpie「所有 429 都换号」的粗口径）。
+  - **Loomy**：积分不足（402 或 200 信封明确文案）→ 账号级 429，冷却到每日积分重置；路由检测分类不受影响。
+  - **千问办公**：额度码（110–119/122）→ 账号级 429 + 每日重置冷却；其余 429 频控不换号。
+  - **WorkBuddy**：14018 / credits exhausted / 额度已用尽（整码匹配）纳入既有 429 换号循环；其它 400 不换号。
+  - 账号池渠道（Raccoon/Qoder/TRAE）本就把额度耗尽记到 UTC+8 日界并换号，无需改动；CodeArts 暂无已核实的额度拒单码，不凭猜测添加。
+- 契约与回归见 [自管渠道契约](MANAGED-CHANNELS.md#推理响应兼容)；`test/minimax-code-native.test.mjs`、`test/loomy-route.test.mjs`、`test/qwenwork-channel.test.mjs`、`test/workbuddy.test.mjs`。
+
 ## 0.9.17（2026-12-06）
 
 - **修复 MiniMax Code「请求地址无效」**：pi-ai 恒走 Anthropic SDK 的 `client.beta.messages.create`，即使没有 beta 特性，SDK 也会给请求附加 `?beta=true`（2026-12-06 实测，带不带工具同样）；传输层此前按完整 URL 严格相等校验，把宿主正常请求整轮拒掉。现按 origin + pathname 校验、只容忍这一个已知 query；**出站仍用裸官方端点**（官方 mcode 不带该参数，不把 SDK 附加 query 转发上游），其它 path / query / host 一律拒绝。回归 `test/minimax-code-native.test.mjs`。

@@ -36,6 +36,12 @@
 ### 推理响应兼容
 
 - 自管适配器遇到 429 时按上游 `Retry-After` 的秒数或 HTTP 日期记冷却；只有缺失或无效才估算 60 秒。零或过去日期不是缺失，同一账号和模型仍保留 5 秒的本地最短冷却。
+- **额度耗尽拒单统一转「账号级 429 + retry-after」换号**（2026-12-06，对齐 magpie 各渠道「A refusal that says the credits or quota ran out goes on as a 429」的口径；此前 402/400 形态的额度拒单不换号，坏号一直挡在队首）：
+  - **MiniMax Code**：402/403/429 且正文明确说积分/额度用尽（`insufficient|balance|credit|quota|exhaust|余额|积分|额度|不足|用完|上限`）→ 429 + 内部弱引用标记（`miniMaxQuotaRefusals`），`rateLimitScope` 据此判账号级；冷却取上游 `Retry-After`，缺失则到 UTC+8 次日 0 点。**与 magpie 的差异**：无额度信号的 429 是频率限制，原样透传、provider 级、不换号（magpie 把所有 429 都当换号信号，会把短暂频控误记成账号耗尽）。回归 `test/minimax-code-native.test.mjs`。
+  - **Loomy**：`exhausted`（HTTP 402 或 200 信封明确积分不足文案）→ 429 + `retry-after` 到 UTC+8 次日 0 点、`scopedLimits` 标账号级；路由检测仍按 402 分类不受影响。回归 `test/loomy-route.test.mjs`。
+  - **千问办公**：额度码（110–119/122）→ 429 + `retry-after` 到 UTC+8 次日 0 点、内部弱引用标记判账号级；其余 429 是频控，provider 级。回归 `test/qwenwork-channel.test.mjs`。
+  - **WorkBuddy**：14018 / `credits exhausted` / `额度已用尽`（整码匹配，140185 不算；vendor 只加提示、状态码多为 400）纳入既有 429 换号循环；无重置文案不猜冷却时刻。回归 `test/workbuddy.test.mjs`。
+  - 账号池渠道（Raccoon/Qoder/TRAE）本就把 `QUOTA_EXCEEDED` 记到 UTC+8 日界并换号，不在此列。CodeArts 暂无已核实的额度拒单码，不凭猜测添加。
 - Loomy 将 HTTP 429 及 HTTP 200 拒单信封的 `RATE_LIMITED` / `RATE_LIMIT` / `429` 识别为限流。仅在**明确为当前账号配额**、未开始流式回复且请求可安全重发时，从同一池中对本模型有权限的启用账号里换号，一次请求最多尝试 8 个不同账号。全局限流、风控、换票受限或范围不明均不换号；遵守有效的 `Retry-After`。真实上游能否提供可识别的账号级字段仍待确认。
 - CodeArts 末帧可能同时带 `delta` 与完整 `message`。正文和思考按 choice 分别对照已输出的前缀，只补能确认的后缀；相同、落后或冲突的快照不覆盖已有输出。[离线回归](../test/codearts-native-stream.test.mjs)。
 - CodeArts 推理使用 `/api/v2/chat/completions`。`openpangu-2.0-flash` 在旧 v1 路径出现无正文的结束帧；同账号的 v2 请求返回标准 OpenAI 正文和用量帧。旧版累计 `text`、顶层 `delta.content` 和完整 `choices[].message` 仍转为增量，去除重复快照；已返回工具调用时将 `stop`、`other` 或仅有 `[DONE]` 的收尾归一为 `tool_calls`。裸断流不补成功终止，业务错误返回固定摘要。

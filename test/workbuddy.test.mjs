@@ -1777,6 +1777,77 @@ test('推理 429：自动切到下一个启用账号，跳过已停用账号', a
   }
 })
 
+test('推理 14018 额度耗尽（非 429）：同样切到下一个启用账号', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-exhausted-'))
+  const creds = credentialsFixture()
+  const [a, b] = [['aaaaaaaa', 'AAAAAA'], ['bbbbbbbb', 'BBBBBB']].map(([hex, ref6]) => ({
+    id: `workbuddy-${hex}`, credentialRef: `${WORKBUDDY_ACCOUNT_REF_PREFIX}${ref6}`, uid: `u-${hex}`,
+  }))
+  creds.values.set(WORKBUDDY_ACCOUNTS_REF, JSON.stringify([
+    { ...a, name: '主号', createdAt: 1 }, { ...b, name: '备号', createdAt: 2 },
+  ]))
+  for (const row of [a, b]) {
+    creds.values.set(row.credentialRef, JSON.stringify({ type: 'oauth', access: `token-${row.uid}`, accountId: row.uid }))
+  }
+  const hits = []
+  let lastBuild
+  const provider = 'workbuddy'
+  const catalog = [
+    { id: 'glm-5.3', name: 'GLM 5.3', enabled: true, api: { npm: '@ai-sdk/openai-compatible' }, limit: { context: 128_000, output: 64_000 } },
+  ]
+  const ctx = context(creds, { llm: { registerAdapter() { return () => {} } } })
+  const deps = {
+    plugin: {
+      provider: { models: async () => catalog },
+      auth: {
+        async usage(getAuth) { const auth = await getAuth(); return { accountId: auth.accountId, windows: [], signIn: 'kept' } },
+        async loader(getAuth) {
+          const auth = await getAuth()
+          return {
+            fetch: async (input) => {
+              const url = new URL(input instanceof Request ? input.url : String(input))
+              if (url.pathname !== '/v2/chat/completions') return new Response('{"data":[]}', { status: 200 })
+              hits.push(auth.accountId)
+              // 主号积分耗尽：上游回 400 + code 14018（不是 429）；备号正常。
+              return auth.accountId === a.uid
+                ? new Response('{"code":14018,"msg":"Credits exhausted, please purchase a package"}', { status: 400 })
+                : new Response('{"ok":true}', { status: 200 })
+            },
+          }
+        },
+      },
+    },
+    loadLlmAdapter: async () => ({
+      createWorkBuddyAdapter(options) {
+        lastBuild = options
+        return { adapter: { listModels: () => options.catalog }, providerIds: [provider] }
+      },
+    }),
+  }
+  const config = { stateFile: join(dir, 'state.json'), modelSettingsFile: join(dir, 'preferences.json'), catalogFile: join(dir, 'catalog.json') }
+  const manager = createWorkBuddyManager(ctx, config, deps)
+  try {
+    await manager.call('workbuddy.setEnabled', { provider, enabled: true })
+    await manager.call('workbuddy.models', { provider })
+    const fetch = await lastBuild.getFetch()
+    const response = await fetch('https://copilot.tencent.com/v2/chat/completions', { method: 'POST', body: '{"messages":[]}' })
+    assert.equal(response.status, 200, '主号 14018 后应拿到备号的正常响应')
+    assert.deepEqual(hits, [a.uid, b.uid])
+    // 其它 400（如 140185，整码匹配不命中）不得换号：原样返回。
+    hits.length = 0
+    deps.plugin.auth.loader = async getAuth => {
+      const auth = await getAuth()
+      return { fetch: async () => { hits.push(auth.accountId); return new Response('{"code":140185,"msg":"other"}', { status: 400 }) } }
+    }
+    const other = await fetch('https://copilot.tencent.com/v2/chat/completions', { method: 'POST', body: '{"messages":[]}' })
+    assert.equal(other.status, 400)
+    assert.deepEqual(hits, [a.uid], '非额度错误不换号')
+  } finally {
+    manager.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('WorkBuddy 重登快照乐观补丁按 id upsert，不追加双行或覆盖停用/备注', async () => {
   const { updateSettingsSnapshots } = await import('../lib/settings-providers.js')
   let current = { accounts: [{ id: 'workbuddy-aaaaaaaa', name: '自定义备注', uid: 'u-1', enabled: false, signedIn: false, windows: [{ name: '旧窗口' }] }] }

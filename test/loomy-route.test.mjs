@@ -320,9 +320,9 @@ test('推理错误映射：403 不换票，401 换票，额度与限流分开', 
     { name: 'restricted', reply: () => Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 }), status: 403, message: /限制/, exchanges: 0 },
     { name: 'expired', reply: () => Response.json({ error: { code: 'UNAUTHENTICATED' } }, { status: 401 }), status: 401, message: /重试/, exchanges: 1 },
     { name: 'expired-refresh-failed', reply: () => Response.json({ error: { code: 'UNAUTHENTICATED' } }, { status: 401 }), status: 401, message: /重新登录/, exchanges: 1, exchangeStatus: 401 },
-    { name: 'exhausted', reply: () => Response.json({ error: { code: 'PAYMENT_REQUIRED' } }, { status: 402 }), status: 402, message: /积分不足/, exchanges: 0 },
+    { name: 'exhausted', reply: () => Response.json({ error: { code: 'PAYMENT_REQUIRED' } }, { status: 402 }), status: 429, message: /积分不足/, exchanges: 0, scope: 'account' },
     { name: 'rate-limited', reply: () => Response.json({ error: { code: 'RATE_LIMITED' } }, { status: 429 }), status: 429, message: /频繁/, exchanges: 0 },
-    { name: 'quota-message', reply: () => Response.json({ error: { code: '0', message: '积分余额不足' } }), status: 402, message: /积分不足/, exchanges: 0 },
+    { name: 'quota-message', reply: () => Response.json({ error: { code: '0', message: '积分余额不足' } }), status: 429, message: /积分不足/, exchanges: 0, scope: 'account' },
   ]
   for (const item of cases) {
     let exchanges = 0
@@ -355,6 +355,11 @@ test('推理错误映射：403 不换票，401 换票，额度与限流分开', 
     if (item.name === 'expired') assert.doesNotMatch(body.error.message, /重新登录/)
     assert.equal(exchanges, item.exchanges, item.name)
     assert.equal(probes, 1, `${item.name} 不重放模型写请求`)
+    if (item.scope) {
+      assert.equal(loomySpec.rateLimitScope(response), item.scope, `${item.name} 额度耗尽必须账号级换号`)
+      const retry = Number(response.headers.get('retry-after'))
+      assert.ok(retry > 0 && retry <= 86_400, `${item.name} 冷却到每日重置，不超过一天`)
+    }
   }
 })
 
