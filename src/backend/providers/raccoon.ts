@@ -1,4 +1,5 @@
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import { reportLedgerAccount } from '../../../vendor/channel-pack/src/token-ledger.js'
 import { RaccoonAuth } from '../../../vendor/channel-pack/src/raccoon-auth.js'
 import { RACCOON, RACCOON_PRO, type RaccoonProduct } from '../../../vendor/channel-pack/src/raccoon-product.js'
@@ -96,13 +97,12 @@ export function mountRaccoon(
   // ===== Raccoon（商汤小浣熊）：免费版 `raccoon` + 订阅版 `raccoon-pro` =====
   // 第九个产品线，模型层是**两个 provider**（同一上游账号体系的两个模型面），
   // 账号层只有**一个池**（`raccoon`）。
-  // 登录走**本地页承载**的微信扫码 + 短信双路径，且**有** refresh
-  // 端点（凭据可静默续期），且客户端可能未安装。
+  // 登录默认走**官方 loopback 浏览器授权**（上游授权页 + 本机回环收码），
+  // 旧微信扫码/短信本地页仅保留为显式 fallback；凭据可静默续期。
   //
-  // ⚠️ **不依赖客户端**：官方桌面端靠 `office-raccoon://auth/callback` 自定义协议
-  // 回调，本插件（宿主侧 Node 进程）收不到；故改为「宿主本地生成 code + 自行轮询」，
-  // 完全绕开该回调。凭据存插件自有的 ctx.credentials，不读客户端任何文件。
-  // 见 tests/unit/raccoon-client-independence.spec.ts 的回归防线。
+  // ⚠️ **不依赖客户端**：宿主 Node 进程收不到 `office-raccoon://auth/callback`
+  // 自定义协议，但官方支持 `desktop_callback=loopback`，故默认完全绕开该回调。
+  // 凭据存插件自有的 ctx.credentials，不读客户端任何文件。
   //
   // 服务名由 RaccoonAuth 依 product.id 派生（免费版 → ctx.raccoonAuth）；
   // 订阅版显式给 `raccoonProAuth`（`raccoon-proAuth` 带连字符，不便按属性访问）。
@@ -200,8 +200,11 @@ export function mountRaccoon(
   }
   const raccoonPick = async (side: RaccoonSide, modelId: string, exclude: ReadonlySet<string> = new Set()) => {
     const selection = { provider: side === 'free' ? RACCOON.id : RACCOON_PRO.id, modelId }
-    const pick = (accountSide: RaccoonSide, wireModelId: string) =>
-      pool.getAvailableAccount(RACCOON.id, wireModelId, unionIds(exclude, raccoonOtherSideIds(accountSide)), selection)
+    const pick = async (accountSide: RaccoonSide, wireModelId: string) => {
+      const available = await pool.getAvailableAccount(RACCOON.id, wireModelId, unionIds(exclude, raccoonOtherSideIds(accountSide)), selection)
+      // 读凭据期间续期/套餐探测可能更新条目，不可拿对侧凭据去发当前路由。
+      return available && raccoonSideOf(available.entry) === accountSide ? available : null
+    }
     if (side === 'pro' || !unified()) return pick(side, modelId)
     const route = unifiedRoute(modelId)
     if (route.free) {
@@ -262,14 +265,22 @@ export function mountRaccoon(
         return bindRaccoonCredential(available.credential as unknown as RaccoonCredential, available.entry)
       }
       if (side === 'free' && unified()) {
-        // 两侧分别核：能证明「全是限流」的那一侧给出精确的解禁时间；
-        // 两侧都证不出（如凭据缺失）则静默走单凭据回退。
-        const route = unifiedRoute(modelId ?? '')
-        if (route.free) throwIfAllAccountsRateLimited(product, modelId, raccoonAccountsOf('free'))
-        if (route.proId !== null) throwIfAllAccountsRateLimited(product, route.proId, raccoonAccountsOf('pro'))
-        if (!route.free) return undefined // 默认单凭据没有套餐信息
+        // 合并所有允许的套餐再判断「全部」；限流取每个账号真实的出站键，消息仍用统一 ID。
+        const model = modelId ?? ''
+        const route = unifiedRoute(model)
+        const candidates = pool.listAccountsByProvider(RACCOON.id).flatMap(entry => {
+          const key = raccoonSideOf(entry) === 'pro' ? route.proId : route.free ? model : null
+          return key === null ? [] : [{ enabled: entry.enabled, accountRateLimitResetAtMs: entry.accountRateLimitResetAtMs,
+            modelRateLimits: { [model]: entry.modelRateLimits?.[key] ?? 0 } }]
+        })
+        throwIfAllAccountsRateLimited(product, model, candidates)
+        if (!route.free) throw new LlmError('raccoon: 此模型没有可用订阅账号', 'MISSING_CREDENTIAL')
       } else {
         throwIfAllAccountsRateLimited(product, modelId, raccoonAccountsOf(side))
+      }
+      // 池号存在时不得从旧默认 ref 偷跑：即使存在未登录或停用条目，也不能绕过选号策略。
+      if (pool.listAccountsByProvider(RACCOON.id).length > 0) {
+        throw new LlmError('raccoon: 没有符合当前模型与套餐的可用账号', 'MISSING_CREDENTIAL')
       }
       const resolved = await ctx.credentials.resolve(credentialRef(product.defaultCredentialRef))
       if (!resolved) return undefined
@@ -291,9 +302,13 @@ export function mountRaccoon(
         if (lease === undefined || (expectedGeneration !== undefined && lease.generation !== expectedGeneration)) {
           throw new Error(`${product.id}: account lease no longer exists`)
         }
-        await auth.refreshAccountCredential(entry.credentialRef, pool, entry.id, lease.generation)
-      } else await auth.refresh()
-      const resolved = await ctx.credentials.resolve(credentialRef(entry?.credentialRef ?? product.defaultCredentialRef))
+        const refreshed = await auth.refreshAccountCredential(entry.credentialRef, pool, entry.id, lease.generation)
+        if (!pool.isAccountCredentialLeaseCurrent(lease) || !pool.findAccount(entry.id)?.enabled) throw new Error(`${product.id}: account unavailable`)
+        return withAccountCredentialContext(refreshed, lease)
+      }
+      if (pool.listAccountsByProvider(RACCOON.id).length > 0) throw new LlmError('raccoon: 不可回退到默认凭据', 'MISSING_CREDENTIAL')
+      await auth.refresh()
+      const resolved = await ctx.credentials.resolve(credentialRef(product.defaultCredentialRef))
       if (!resolved) throw new Error(`${product.id}: credential no longer exists`)
       return JSON.parse(resolved.value) as RaccoonCredential
     },
@@ -313,7 +328,7 @@ export function mountRaccoon(
         throw new Error(`${product.id}: account lease no longer exists`)
       }
       const next = await auth.refreshAccountCredential(credentialRefName, pool, accountId, lease.generation)
-      if (!pool.isAccountCredentialLeaseCurrent(lease)) throw new Error(`${product.id}: account lease no longer exists`)
+      if (!pool.isAccountCredentialLeaseCurrent(lease) || !pool.findAccount(accountId)?.enabled) throw new Error(`${product.id}: account unavailable`)
       return withAccountCredentialContext(next, lease)
     },
     nextAccount: async (modelId, tried) => {

@@ -72,6 +72,19 @@ export class RefreshTokenExpiredError extends Error {
   }
 }
 
+type QoderLoginTarget = { refName?: string; accountId?: string; pool?: AccountPool; expectedGeneration?: number }
+
+/** 登录结果只能写给发起流程时的那一代占位账号。 */
+function bindQoderLoginTarget(target: QoderLoginTarget, defaultRef: string): QoderLoginTarget {
+  if (target.accountId === undefined && target.pool === undefined) return target
+  const lease = target.accountId === undefined ? undefined
+    : target.pool?.credentialLeaseForAccount(target.accountId, target.refName ?? defaultRef)
+  if (lease === undefined || (target.expectedGeneration !== undefined && lease.generation !== target.expectedGeneration)) {
+    throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
+  }
+  return { ...target, expectedGeneration: lease.generation }
+}
+
 /** 一次成功登录的结果。 */
 export interface QoderLoginResult {
   /** 已存储的凭据 JSON 字符串。 */
@@ -150,7 +163,7 @@ export class QoderAuth extends Service {
         this.markRefreshTokenInvalid()
         return
       }
-      this.lastRefreshError = error instanceof Error ? error.message : String(error)
+      this.lastRefreshError = '续期未完成，请稍后重试'
     },
   )
   /** refresh_token 已被后端判定失效；登录/刷新成功时重置。 */
@@ -184,15 +197,16 @@ export class QoderAuth extends Service {
    * （Channel Pack 的「+ 新建账号」路径）。
    */
   async login(
-    flowOptions: { refName?: string; accountId?: string; pool?: AccountPool } & Partial<QoderLoginFlowOptions> = {},
+    flowOptions: QoderLoginTarget & Partial<QoderLoginFlowOptions> = {},
   ): Promise<QoderLoginResult> {
+    const target = bindQoderLoginTarget(flowOptions, this.credentialRefName)
     this.active = true
     const flow = await runQoderLoginFlow({
       product: this.product,
       ...this.options.fetcher === undefined ? {} : { fetcher: this.options.fetcher },
       ...flowOptions,
     })
-    return this.persistLogin(flow, flowOptions)
+    return this.persistLogin(flow, target)
   }
 
   /**
@@ -201,15 +215,16 @@ export class QoderAuth extends Service {
    * 调用方拿到 `loginUrl` 后应当**立即** `window.open`，再 await `result`。
    */
   async startLogin(
-    flowOptions: { refName?: string; accountId?: string; pool?: AccountPool } & Partial<QoderLoginFlowOptions> = {},
+    flowOptions: QoderLoginTarget & Partial<QoderLoginFlowOptions> = {},
   ): Promise<{ loginUrl: string; result: Promise<QoderLoginResult>; close: () => Promise<void> }> {
+    const target = bindQoderLoginTarget(flowOptions, this.credentialRefName)
     this.active = true
     const started = await startQoderLoginFlow({
       product: this.product,
       ...this.options.fetcher === undefined ? {} : { fetcher: this.options.fetcher },
       ...flowOptions,
     })
-    const result = started.result.then((flow) => this.persistLogin(flow, flowOptions))
+    const result = started.result.then((flow) => this.persistLogin(flow, target))
     // 与 startQoderLoginFlow 同理：结果可能早于调用方 await 而落定，
     // 先挂空处理器避免「未处理的拒绝」告警（错误仍会传给真正的消费者）。
     result.catch(() => {})
@@ -224,14 +239,16 @@ export class QoderAuth extends Service {
    */
   private async persistLogin(
     flow: QoderLoginFlowResult,
-    flowOptions: { refName?: string; accountId?: string; pool?: AccountPool } = {},
+    flowOptions: QoderLoginTarget = {},
   ): Promise<QoderLoginResult> {
     const refName = flowOptions.refName ?? this.credentialRefName
     const ref = credentialRef(refName)
     const credential = parseCredential(flow.access)
     if (flowOptions.accountId !== undefined && flowOptions.pool !== undefined) {
       const lease = flowOptions.pool.credentialLeaseForAccount(flowOptions.accountId, refName)
-      if (lease === undefined) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
+      if (lease === undefined || (flowOptions.expectedGeneration !== undefined && lease.generation !== flowOptions.expectedGeneration)) {
+        throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
+      }
       const written = await flowOptions.pool.writeAccountCredential(lease, flow.access)
       if (!written) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
       const updated = await flowOptions.pool.updateAccountCredentialMetadata(lease, {
@@ -240,7 +257,7 @@ export class QoderAuth extends Service {
           : flowOptions.accountId,
         expiresAt: credential ? qoderCredentialExpiresAtMs(credential) : undefined,
         refreshable: credential !== undefined && isQoderRefreshable(credential),
-      })
+      }, flow.access)
       if (!updated) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝回填')
     } else {
       await this.ctx.credentials.set(ref, flow.access)
@@ -353,7 +370,7 @@ export class QoderAuth extends Service {
     }
     const refreshed = await this.refreshCredential(credential)
     if (lease !== undefined && pool !== undefined) {
-      const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed))
+      const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed), resolved.value)
       if (!written) throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
     } else {
       await this.ctx.credentials.set(ref, JSON.stringify(refreshed))
@@ -365,7 +382,7 @@ export class QoderAuth extends Service {
         await pool.updateAccountCredentialMetadata(lease, {
           ...(expiresAt === undefined ? {} : { expiresAt }),
           ...(refreshable === undefined ? {} : { refreshable }),
-        })
+        }, JSON.stringify(refreshed))
       }
     } else {
       await syncAccountExpiry({
@@ -391,7 +408,7 @@ export class QoderAuth extends Service {
     let response: Response
     try {
       response = await this.fetchImpl(`${this.product.openApiBase}${QODER_REFRESH_PATH}`, {
-        method: 'POST',
+        method: 'POST', redirect: 'error',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
@@ -400,10 +417,8 @@ export class QoderAuth extends Service {
         body: JSON.stringify(qoderRefreshBody(credential)),
         signal: AbortSignal.timeout(QODER_REQUEST_TIMEOUT_MS),
       })
-    } catch (error) {
-      // 传输层失败：**不能**判为终态 —— 网络抖动不该让用户重新登录。
-      // 用普通 Error 让 RefreshScheduler 安排重试。
-      throw new Error(`Qoder 续期网络失败：${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      throw new Error('Qoder 续期未收到有效应答')
     }
 
     if (response.status === 401 || response.status === 403) {
@@ -419,15 +434,13 @@ export class QoderAuth extends Service {
 
     if (!response.ok) {
       // 非 401/403 的失败（5xx、429…）属可重试，交给调度器。
-      const detail = JSON.stringify(parsed).slice(0, 200)
-      throw new Error(`Qoder 续期失败（HTTP ${response.status}）：${detail}`)
+      throw new Error(`Qoder 续期未完成（HTTP ${response.status}）`)
     }
 
     const payload = parseQoderTokenPayload(parsed)
     if (payload.accessToken.length === 0) {
-      // 拿到 200 却没有 token：视为无法续期（需重新登录），
-      // 而不是当成可重试的瞬时故障。
-      throw new RefreshTokenExpiredError('续期响应缺少访问令牌，请重新登录')
+      // 无有效票据不是认证失效证据；保留当前凭据和可刷新状态。
+      throw new Error('Qoder 续期结果未确认')
     }
     return applyQoderRefresh(credential, payload)
   }
@@ -446,18 +459,20 @@ export class QoderAuth extends Service {
     for (const entry of accounts) {
       if (!entry.refreshable) continue
       let lease: AccountCredentialLease | undefined
+      let observed: string | undefined
       try {
         lease = pool.credentialLeaseForAccount(entry.id, entry.credentialRef)
         if (lease === undefined) continue
         const ref = credentialRef(entry.credentialRef)
         const resolved = await this.ctx.credentials.resolve(ref)
+        observed = resolved?.value
         if (!resolved) {
-          await pool.updateAccountCredentialMetadata(lease, { refreshable: false })
+          await pool.updateAccountCredentialMetadata(lease, { refreshable: false }, null)
           continue
         }
         const credential = parseCredential(resolved.value)
         if (!credential || !isQoderRefreshable(credential)) {
-          await pool.updateAccountCredentialMetadata(lease, { refreshable: false })
+          await pool.updateAccountCredentialMetadata(lease, { refreshable: false }, resolved.value)
           continue
         }
         const expiresAt = qoderCredentialExpiresAtMs(credential)
@@ -465,28 +480,27 @@ export class QoderAuth extends Service {
           await pool.updateAccountCredentialMetadata(lease, {
             ...(expiresAt === undefined ? {} : { expiresAt }),
             refreshable: true,
-          })
+          }, resolved.value)
           continue
         }
         const refreshed = await this.refreshCredential(credential)
-        const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed))
+        const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed), resolved.value)
         if (!written) throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
         await pool.updateAccountCredentialMetadata(lease, {
           expiresAt: qoderCredentialExpiresAtMs(refreshed),
           refreshable: isQoderRefreshable(refreshed),
-        })
+        }, JSON.stringify(refreshed))
       } catch (error) {
         if (error instanceof RefreshTokenExpiredError) {
-          if (lease !== undefined) {
-            try { await pool.updateAccountCredentialMetadata(lease, { refreshable: false }) } catch { /* 静默 */ }
+          if (lease !== undefined && observed !== undefined) {
+            try { await pool.updateAccountCredentialMetadata(lease, { refreshable: false }, observed) } catch { /* 静默 */ }
           }
           this.ctx.logger?.warn?.(
-            `[${this.product.id}] 账号 ${entry.id} 的 refresh_token 已失效，已标记为不可续期（需重新登录）`,
+            `[${this.product.id}] 账号 ${entry.id} 的旧凭据续期被拒绝`,
           )
         } else {
           this.ctx.logger?.warn?.(
-            `[${this.product.id}] 账号 ${entry.id} 续期失败（将按调度器策略重试）: `
-            + `${error instanceof Error ? error.message : String(error)}`,
+            `[${this.product.id}] 账号 ${entry.id} 续期失败（将按调度器策略重试）`,
           )
         }
       }

@@ -5,8 +5,9 @@
  *
  * 官方桌面端有两条登录链路（见 `raccoon-oauth.ts` 文件头的对照表）：
  * `office-raccoon://auth/callback` 自定义协议，以及 `desktop_callback=loopback`
- * 的本机回环。**前者**本插件收不到 —— 它需要注册系统协议处理器，而宿主是普通
- * Node 进程。当前实现因此改走扫码/短信：
+ * 的本机回环。前者本插件收不到，后者已由 `raccoon-loopback-login.ts` 实现，
+ * 也是 `RaccoonAuth.startLogin()` 的默认路径。本文件只保留显式
+ * `{ method: 'legacy' }` 的扫码/短信 fallback：
  *
  * ```
  * 本地服务器（127.0.0.1:随机端口）
@@ -19,10 +20,9 @@
  * 微信扫码的 `code` 由**宿主侧本地随机生成**（实测服务端接受任意自造 code
  * 并进入 `pending`）。
  *
- * ⚠️ **回环链路是可做的、尚未接入**：`desktop_callback=loopback` 模式让服务端
- * 把授权码重定向到 `http://127.0.0.1:<port>/auth/callback`，宿主监听即可收到，
- * 再用 `exchangeRaccoonAuthorizationCode` 兑换。它比自造 code 更贴合官方形态，
- * 但属于独立改动（要新增回环服务 + `state` 校验），不与本文件的扫码流程混做。
+ * ⚠️ 本文件**不是默认登录路径**。官方回环链路使用独立 receiver 与 `state`
+ * 校验；这里保留的旧表单只在调用方明确选择 legacy 时启动，避免两种流程
+ * 在默认行为里暗中竞争。
  *
  * ## ⚠️ 职责边界（安全约束）
  *
@@ -331,7 +331,7 @@ function listenOnRandomPort(server: Server): Promise<number> {
  *
  * ## 页面职责
  *
- * - 两个 Tab：微信扫码（默认）与短信登录
+ * - 两个 Tab：微信扫码（页内默认）与短信登录
  * - 二维码由宿主侧生成的 **SVG 内联**进来（页面不需要 QR 逻辑，也不走 CDN）
  * - 每 2 秒轮询 `/raccoon/poll`（与官方客户端一致）
  * - 短信 Tab 加载阿里云滑块脚本，拿到 `captchaParam` 后提交

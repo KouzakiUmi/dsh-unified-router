@@ -8,7 +8,7 @@ const href = 'https://cnnorth4-cloudide-marketplace.obs.cn-north-4.myhuaweicloud
 const wb = 'https://download.codebuddy.cn/workbuddy/saas/win32-x64-user/WorkBuddy-win32-x64-user-'
 const update = (name, version, date = '2026年12月3日') => `<Update label="${date}" description="${name} ${version}">`
 const wbRow = (v, file = v) => `<tr><td><code>v${v}</code></td><td>2026-11-15</td><td><a href="${wb}${file}.43806934-ecace0f7.exe">Windows</a></td></tr>`
-const cliMeta = (version = '1.1.105') => ({ latest: version, files: ['', '-legacy'].map(suffix => ({
+const cliMeta = (version = '1.1.106') => ({ latest: version, files: ['', '-legacy'].map(suffix => ({
   os: 'windows', arch: 'amd64', sha256: 'a'.repeat(64),
   url: `https://static.qoder.com.cn/qoder-cli-cn/releases/${version}/qoderclicn-windows-x64${suffix}.zip`,
 })) })
@@ -18,8 +18,8 @@ const traeCard = (product, version) => `<div class="metaItem-1 version-2">v<!-- 
 function fixtures() {
   return {
     'xiaohuanxiong.com': raccoon(),
-    'www.codebuddy.cn': new Response(`<h2>5.12.2（灰度）</h2>${wbRow('5.11.3')}${wbRow('5.9.3')}`),
-    'docs.qwenwork.cn': new Response(update('千问办公', '2.4.4')),
+    'www.codebuddy.cn': new Response(`<h2>5.12.3（灰度）</h2>${wbRow('5.11.3')}${wbRow('5.9.3')}`),
+    'docs.qwenwork.cn': new Response(update('千问办公', '2.4.5', '2026年12月4日')),
     'changelog.qoder.cn': new Response(update('Qoder', '0.6.2')),
     'static.qoder.com.cn': Response.json(cliMeta()),
     'www.trae.cn': new Response(traeCard('TraeWork', '0.2.2') + traeCard('TRAE', '3.4.28')),
@@ -48,8 +48,8 @@ test('国内发行核验按实际组件取证：不把灰度、IDE、npm 或历�
   const rows = await run()
   assert.equal(Object.keys(rows).length, 7)
   assert.ok(Object.values(rows).every(r => r.status === 'unchanged' && r.version === r.baseline))
-  assert.equal(rows.workbuddy.version, '5.11.3.43806934'); assert.equal(rows.qwenwork.date, '2026-12-03')
-  assert.equal(rows.codearts.version, '0.2.9'); assert.equal(rows['qodercn-cli'].version, '1.1.105')
+  assert.equal(rows.workbuddy.version, '5.11.3.43806934'); assert.equal(rows.qwenwork.date, '2026-12-04')
+  assert.equal(rows.codearts.version, '0.2.9'); assert.equal(rows['qodercn-cli'].version, '1.1.106')
   assert.equal(rows.trae.version, '3.4.28')
   const newer = await run({ 'xiaohuanxiong.com': raccoon('1.3.0'), 'docs.qwenwork.cn': new Response(update('千问办公', '2.5.0')),
     'www.codebuddy.cn': new Response(wbRow('5.11.3').replace('43806934', '43806935')) })
@@ -63,7 +63,7 @@ test('撤回、换域、错组件、坏摘要或歧义不是可升级依据，�
   const rows = await run({
     'xiaohuanxiong.com': Response.redirect('https://third-party.invalid/office-agent/win/x.exe'),
     'www.codebuddy.cn': new Response(wbRow('5.12.2', '5.11.3') + wbRow('5.11.3')),
-    'docs.qwenwork.cn': new Response(update('千问办公', '2.4.5-preview') + '\n' + update('千问办公', '2.4.4')),
+    'docs.qwenwork.cn': new Response(update('千问办公', '2.4.6-preview') + '\n' + update('千问办公', '2.4.5')),
     'changelog.qoder.cn': new Response(update('Qoder IDE', '1.42.2')),
     'static.qoder.com.cn': Response.json(cli),
     'www.trae.cn': new Response(traeCard('TRAE CLI', '3.4.28') + traeCard('TraeWork', '0.2.2')),

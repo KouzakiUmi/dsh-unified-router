@@ -14,6 +14,6 @@ export interface ProviderContext {
   throwIfAllAccountsRateLimited(
     product: { id: string; displayName: string },
     modelId?: string,
-    entries?: readonly Pick<ProviderAccountEntry, 'enabled' | 'modelRateLimits'>[],
+    entries?: readonly Pick<ProviderAccountEntry, 'enabled' | 'modelRateLimits' | 'accountRateLimitResetAtMs'>[],
   ): void
 }

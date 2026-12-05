@@ -334,18 +334,12 @@ test('parseRaccoonLoopbackCallback 解析表（离线直测）', () => {
   assert.equal(parseRaccoonLoopbackCallback(`/auth/callback?code=a&state=${state}${'&y='.repeat(3000)}`, authority).isCallback, false)
 })
 
-test('RaccoonAuth.startLoopbackLogin：宿主可选回环模式，默认 startLogin 行为不变', async () => {
+test('RaccoonAuth.startLoopbackLogin：显式回环模式保持可用', async () => {
   const { RaccoonAuth } = await import('../vendor/channel-pack/src/raccoon-auth.ts')
-  const provided = {}
   const ctx = {
-    provide(name, value) { provided[name] = value },
+    provide() {},
     logger: { info() {}, warn() {}, error() {}, debug() {} },
-    credentials: {
-      resolve: async () => undefined,
-      set: async () => {},
-      unset: async () => {},
-      describe: async () => ({ configured: false }),
-    },
+    credentials: { resolve: async () => undefined, set: async () => {}, unset: async () => {}, describe: async () => ({ configured: false }) },
   }
   const { fetcher } = exchangeOkFetcher()
   const auth = new RaccoonAuth(ctx, { fetcher })
@@ -356,22 +350,38 @@ test('RaccoonAuth.startLoopbackLogin：宿主可选回环模式，默认 startLo
   assert.equal(hit.status, 200)
   assert.equal((await flow.result).access_token, 'access-ok')
   await flow.close()
-  // startLogin 在图形桌面下仍返回本地页流程（不触发回环）。
-  // 显式模拟有 DISPLAY 的桌面环境；无图形桌面时 startLogin 改走回环（见 hasGraphicalDesktop）。
+})
+
+test('RaccoonAuth.startLogin：图形桌面也默认官方 loopback，legacy 必须显式选择', async () => {
+  const { RaccoonAuth } = await import('../vendor/channel-pack/src/raccoon-auth.ts')
+  const ctx = {
+    provide() {},
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    credentials: { resolve: async () => undefined, set: async () => {}, unset: async () => {}, describe: async () => ({ configured: false }) },
+  }
+  const { fetcher } = exchangeOkFetcher()
+  const auth = new RaccoonAuth(ctx, { fetcher })
   const previousDisplay = process.env.DISPLAY
   process.env.DISPLAY = ':0'
   try {
-    const page = await auth.startLogin()
-    assert.match(page.loginUrl, /^http:\/\/127\.0\.0\.1:\d+\/raccoon\/login$/)
-    await page.close()
-    await assert.rejects(page.result, /登录流程已关闭/)
+    const flow = await auth.startLogin({ loopback: { timeoutMs: 10_000 } })
+    assert.match(flow.loginUrl, /^https:\/\/xiaohuanxiong\.com\/authorize\?/)
+    const { state, redirect } = partsOf(flow.loginUrl)
+    assert.equal((await hitCallback(redirect, `code=default-loopback&state=${state}`)).status, 200)
+    assert.equal((await flow.result).access_token, 'access-ok')
+    await flow.close()
+
+    const legacy = await auth.startLogin({ method: 'legacy' })
+    assert.match(legacy.loginUrl, /^http:\/\/127\.0\.0\.1:\d+\/raccoon\/login$/)
+    await legacy.close()
+    await assert.rejects(legacy.result, /登录流程已关闭/)
   } finally {
     if (previousDisplay === undefined) delete process.env.DISPLAY
     else process.env.DISPLAY = previousDisplay
   }
 })
 
-test('RaccoonAuth.startLogin：无图形桌面自动改走回环授权码', async () => {
+test('RaccoonAuth.startLogin：无图形桌面同样默认官方回环授权码', async () => {
   const { RaccoonAuth } = await import('../vendor/channel-pack/src/raccoon-auth.ts')
   const ctx = {
     provide() {},
@@ -397,7 +407,7 @@ test('RaccoonAuth.startLogin：无图形桌面自动改走回环授权码', asyn
 
 test('hasGraphicalDesktop：手机 proot（无 DISPLAY）判无图形桌面，桌面环境判有', async () => {
   const { hasGraphicalDesktop } = await import('../vendor/channel-pack/src/raccoon-auth.ts')
-  assert.equal(hasGraphicalDesktop({}, 'linux'), false, '无 DISPLAY/WAYLAND 的 Linux 走回环登录')
+  assert.equal(hasGraphicalDesktop({}, 'linux'), false, '无 DISPLAY/WAYLAND 的 Linux 无图形桌面（默认登录已不依赖此检测）')
   assert.equal(hasGraphicalDesktop({ DISPLAY: ':0' }, 'linux'), true)
   assert.equal(hasGraphicalDesktop({ WAYLAND_DISPLAY: 'wayland-0' }, 'linux'), true)
   assert.equal(hasGraphicalDesktop({}, 'win32'), true)

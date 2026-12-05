@@ -435,6 +435,122 @@ test('浏览器登录新增账号：凭据落独立引用、索引追加、返�
   }
 })
 
+test('WorkBuddy 浏览器登录 poll 保留总 5 分钟，并限制单次 ask 与连续无回答', async () => {
+  const previous = { ..._internal.SIGN_IN }
+  assert.deepEqual(previous, { poll: 1000, total: 5 * 60 * 1000, ask: 15000, unanswered: 3 })
+  Object.assign(_internal.SIGN_IN, { poll: 1, total: 5 * 60 * 1000, ask: 5, unanswered: 3 })
+  let tokenPolls = 0
+  try {
+    await withFetch((call, init) => {
+      if (call.path.startsWith('/v2/plugin/auth/state')) return env({ state: 'state-timeout', authUrl: 'https://copilot.tencent.com/login' })
+      if (call.path.startsWith('/v2/plugin/auth/token')) {
+        tokenPolls += 1
+        return new Promise((_, reject) => {
+          const fail = () => reject(init.signal.reason)
+          if (init.signal.aborted) fail()
+          else init.signal.addEventListener('abort', fail, { once: true })
+        })
+      }
+      return undefined
+    }, async () => {
+      const flow = await _internal.browserSignIn(_internal.SITES.workbuddy)
+      const result = await flow.callback()
+      assert.equal(result.type, 'failed')
+      assert.match(result.error, /didn't answer 3 times in a row/)
+      assert.equal(tokenPolls, 3, '连续三次无回答后必须停止，而不是等满总时限')
+    })
+  } finally {
+    Object.assign(_internal.SIGN_IN, previous)
+  }
+})
+
+test('WorkBuddy 浏览器登录 poll 收到上游答复会重置连续 unanswered 计数', async () => {
+  const previous = { ..._internal.SIGN_IN }
+  Object.assign(_internal.SIGN_IN, { poll: 1, total: 5 * 60 * 1000, ask: 5, unanswered: 3 })
+  let tokenPolls = 0
+  try {
+    await withFetch((call, init) => {
+      if (call.path.startsWith('/v2/plugin/auth/state')) return env({ state: 'state-reset', authUrl: 'https://copilot.tencent.com/login' })
+      if (call.path.startsWith('/v2/plugin/auth/token')) {
+        tokenPolls += 1
+        if (tokenPolls === 2) return JSON.stringify({ code: 11217, msg: 'not finished yet' })
+        if (tokenPolls === 5) return env({ accessToken: 'ACCESS', refreshToken: 'REFRESH', expiresIn: 3600 })
+        return new Promise((_, reject) => {
+          const fail = () => reject(init.signal.reason)
+          if (init.signal.aborted) fail()
+          else init.signal.addEventListener('abort', fail, { once: true })
+        })
+      }
+      if (call.path.startsWith('/v2/plugin/login/account')) return env({ uid: 'u-1', nickname: '测试用户', type: 'personal' })
+      return undefined
+    }, async () => {
+      const flow = await _internal.browserSignIn(_internal.SITES.workbuddy)
+      const result = await flow.callback()
+      assert.equal(result.type, 'success')
+      assert.equal(result.access, 'ACCESS')
+      assert.equal(tokenPolls, 5, '一次上游答复应清零之前的无回答计数')
+    })
+  } finally {
+    Object.assign(_internal.SIGN_IN, previous)
+  }
+})
+
+test('WorkBuddy 浏览器登录 poll 的 ask 超时不依赖 fetch 遵守 signal', async () => {
+  const previous = { ..._internal.SIGN_IN }
+  Object.assign(_internal.SIGN_IN, { poll: 1, total: 5000, ask: 1, unanswered: 1 })
+  let tokenPolls = 0
+  try {
+    await withFetch(call => {
+      if (call.path.startsWith('/v2/plugin/auth/state')) return env({ state: 'state-ignore-signal', authUrl: 'https://copilot.tencent.com/login' })
+      if (call.path.startsWith('/v2/plugin/auth/token')) {
+        tokenPolls += 1
+        return new Promise(() => {})
+      }
+      return undefined
+    }, async () => {
+      const flow = await _internal.browserSignIn(_internal.SITES.workbuddy)
+      const result = await flow.callback()
+      assert.equal(result.type, 'failed')
+      assert.match(result.error, /didn't answer in time/)
+      assert.equal(tokenPolls, 1)
+    })
+  } finally {
+    Object.assign(_internal.SIGN_IN, previous)
+  }
+})
+
+test('WorkBuddy 登录 state、poll 和企业补查在取消/总时限后均不再前进', async () => {
+  const limits = { ..._internal.SIGN_IN }
+  try {
+    for (const stage of ['state', 'account', 'enterprise']) {
+      Object.assign(_internal.SIGN_IN, { total: stage === 'enterprise' ? 30 : 2000, ask: 2000, poll: 1 })
+      const ctl = new AbortController(), entered = Promise.withResolvers(), release = Promise.withResolvers()
+      const manager = createWorkBuddyManager(context(credentialsFixture()))
+      let fetchSignal, finished = false
+      try {
+        await withFetch(async (call, init) => {
+          const kind = call.path.startsWith('/v2/plugin/auth/state') ? 'state' : call.path.startsWith('/v2/plugin/auth/token') ? 'token' :
+            call.path.startsWith('/v2/plugin/login/account') ? 'account' : 'enterprise'
+          if (kind === stage) { fetchSignal = init.signal; entered.resolve(); await release.promise } // 忽略 abort 的 fetch。
+          return env(({ state: { state: 'fixture', authUrl: 'https://example.invalid/login' }, token: { accessToken: 'fixture' },
+            account: { uid: 'fixture', type: 'team' }, enterprise: { accounts: [] } })[kind])
+        }, async calls => {
+          const done = manager.call('workbuddy.login', { provider: 'workbuddy' }, ctl.signal).then(() => false, () => true)
+          await entered.promise
+          if (stage !== 'enterprise') ctl.abort()
+          let guard
+          try { finished = await Promise.race([done, new Promise(r => { guard = setTimeout(() => r(false), 500) })]) }
+          finally { clearTimeout(guard); release.resolve() }
+          await done
+          await new Promise(r => setImmediate(r))
+          assert.ok(finished && fetchSignal?.aborted, stage + ' 必须及时中止请求')
+          assert.equal(calls.length, { state: 1, account: 3, enterprise: 4 }[stage], '迟到的回包不应触发后续步骤')
+        })
+      } finally { release.resolve(); manager.dispose() }
+    }
+  } finally { Object.assign(_internal.SIGN_IN, limits) }
+})
+
 test('重复登录只按可验证 uid+enterpriseId 合并，保留原账号开关与备注', async () => {
   const creds = credentialsFixture()
   seed(creds, [{ entry: { ...SEED.a, name: '自定义备注', enabled: false }, auth: { type: 'oauth', access: 'OLD', uid: 'u-1', accountId: '同名显示名' } }])
@@ -698,8 +814,10 @@ test('WorkBuddy 登录最后异步回读期间取消，补偿区内回滚新增�
 test('WorkBuddy dispose 立即中止等待中的浏览器登录', async () => {
   const creds = credentialsFixture()
   const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let callbackSignal
   const manager = createWorkBuddyManager(context(creds), {}, {
-    authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async () => {
+    authorize: async () => ({ url: 'https://copilot.tencent.com/login', method: 'auto', callback: async (_code, { signal } = {}) => {
+      callbackSignal = signal
       entered.resolve()
       await release.promise
       return { type: 'success', access: 'NEW', uid: 'u-1' }
@@ -711,6 +829,7 @@ test('WorkBuddy dispose 立即中止等待中的浏览器登录', async () => {
     await entered.promise
     manager.dispose()
     await rejected
+    assert.equal(callbackSignal?.aborted, true, '管理器应把登录取消信号传给 browser callback')
   } finally { release.resolve(); manager.dispose() }
 })
 
@@ -806,6 +925,31 @@ test('WorkBuddy legacy 残留只按确切身份清，不匹配时退出最后一
       assert.equal(creds.values.has(WORKBUDDY_LEGACY_AUTH_REF), true)
     } finally { manager.dispose() }
   })
+})
+
+test('WorkBuddy 核验身份时读取失败不退休 legacy，也不把重登当成新账号', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: authJson('fixture-old', 'fixture-r0') }])
+  const resolve = creds.resolve
+  let unavailable = true
+  creds.resolve = async ref => {
+    if (unavailable && ref === SEED.a.credentialRef) throw new Error('fixture unavailable')
+    return resolve(ref)
+  }
+  const manager = createWorkBuddyManager(context(creds), {}, {
+    plugin: { auth: { async usage() { return { windows: [] } } } },
+    authorize: async () => ({ url: 'https://example.invalid/login', callback: async () => ({ type: 'success', access: 'fixture-relogin', uid: SEED.a.uid }) }),
+  })
+  try {
+    await assert.rejects(manager.call('workbuddy.login', { provider: 'workbuddy' }), /暂不可读/)
+    assert.deepEqual(indexOf(creds).map(e => e.id), [SEED.a.id])
+    creds.values.set(WORKBUDDY_LEGACY_AUTH_REF, authJson('fixture-legacy', 'fixture-r1'))
+    await manager.call('workbuddy.snapshot')
+    assert.equal(creds.values.has(WORKBUDDY_LEGACY_ADOPTED_REF), false)
+    unavailable = false
+    await manager.call('workbuddy.snapshot')
+    assert.equal(JSON.parse(creds.values.get(WORKBUDDY_LEGACY_ADOPTED_REF)).state, 'committed')
+  } finally { manager.dispose() }
 })
 
 test('WorkBuddy 索引写共用串行队列：并发改名不丢失更新', async () => {
@@ -1051,6 +1195,199 @@ test('续期结果只回写给触发续期的那个账号', async () => {
   } finally {
     manager.dispose()
   }
+})
+
+test('WorkBuddy 续期写盘失败三次后缓存，下次使用优先补写且不重复续期', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: { type: 'oauth', access: 'OLD_A', refresh: 'REFRESH_SAVE_RETRY', uid: 'u-1', accountId: '账号甲', expires: Date.now() - 1000 } }])
+  const originalSet = creds.set
+  let writes = 0
+  creds.set = async (key, value) => {
+    if (key === SEED.a.credentialRef && ++writes <= 3) throw new Error('fixture credential write failure')
+    return originalSet(key, value)
+  }
+  const manager = createWorkBuddyManager(context(creds))
+  try {
+    await withFetch(call => {
+      if (call.path.startsWith('/v2/plugin/auth/token/refresh')) {
+        return env({ accessToken: 'NEW_A', refreshToken: 'NEWREFRESH_A', expiresIn: 3600 })
+      }
+      return usageStub()(call)
+    }, async calls => {
+      const first = await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
+      assert.equal(first.accounts[0].signedIn, true, '写盘失败不能把已续期的账号判成登出')
+      assert.equal(writes, 3, 'vendor 应对 client.auth.set 重试三次')
+      assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).access, 'OLD_A', '三次写盘均失败时保留旧凭据')
+
+      const second = await manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
+      assert.equal(second.accounts[0].signedIn, true)
+      assert.equal(writes, 4, '下次使用应优先补写未保存的续期')
+      assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).access, 'NEW_A')
+      assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).refresh, 'NEWREFRESH_A')
+      assert.equal(calls.filter(call => call.path.startsWith('/v2/plugin/auth/token/refresh')).length, 1, '补写不能再次花费已轮转的 refresh token')
+      assert.deepEqual(calls.filter(call => call.path.startsWith('/billing/meter/get-user-resource-summary')).map(call => call.authorization),
+        ['Bearer NEW_A', 'Bearer NEW_A'], '两次使用都应带上已续期的 access token')
+      assert.doesNotMatch(JSON.stringify([first, second]), /OLD_A|NEW_A|REFRESH_A|NEWREFRESH_A/)
+    })
+  } finally {
+    manager.dispose()
+  }
+})
+
+test('WorkBuddy auth.refresh 先消费未保存续期，不再次花费已轮转 token', async t => {
+  const site = _internal.SITES.workbuddy
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const old = { type: 'oauth', access: 'OLD', refresh: 'REFRESH', expires: now - 1000, refreshExpiresAt: now + 1000, uid: 'u-1' }
+  let sets = 0, refreshes = 0
+  const client = { auth: { async set() { sets += 1; throw new Error('fixture save failure') } } }
+  const plugin = await WorkBuddyAuthPlugin({ client })
+  await withFetch(call => {
+    if (call.path.startsWith('/v2/plugin/auth/token/refresh')) {
+      refreshes += 1
+      return env({ accessToken: 'NEW', refreshToken: 'NEWREFRESH', expiresIn: 3600, refreshExpiresIn: 7200 })
+    }
+    return undefined
+  }, async () => {
+    const fresh = await _internal.fresh(site, client, old)
+    assert.equal(fresh.access, 'NEW')
+    assert.equal(sets, 3)
+    // 宿主还没确认写盘，下一次回调仍会给旧值。越过一分钟去重窗口，
+    // 只验证未保存的轮换；旧 refresh 的寿命不限制已拿到的新 refresh。
+    now += 65_000
+    for (let i = 0; i < 2; i++) {
+      const patch = await plugin.auth.refresh(old)
+      assert.ok(patch.access === 'NEW' && patch.refresh === 'NEWREFRESH')
+    }
+    assert.equal(refreshes, 1, 'auth.refresh 必须复用未保存续期，不能再次刷新')
+  })
+})
+
+test('WorkBuddy 待补写跨同 Profile 管理器重建，晚到的旧保存不得覆盖更新轮换', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const creds = credentialsFixture()
+  const old = authJson('fixture-old', 'fixture-spent', { expires: 1 })
+  seed(creds, [{ entry: SEED.a, auth: old }])
+  const dir = await mkdtemp(join(tmpdir(), 'workbuddy-rebind-'))
+  const config = { stateFile: join(dir, 'state.json') }
+  const originalSet = creds.set
+  let fail = true, refreshes = 0, client
+  creds.set = async (ref, value) => {
+    if (fail && ref === SEED.a.credentialRef) throw new Error('fixture unavailable')
+    return originalSet(ref, value)
+  }
+  const build = () => createWorkBuddyManager(context({ ...creds }), config, { plugin(_id, options) {
+    client = options.client
+    return WorkBuddyAuthPlugin(options)
+  } })
+  let manager = build()
+  try {
+    await withFetch(call => {
+      if (call.refresh) return env({ accessToken: 'fixture-new', refreshToken: `fixture-next-${++refreshes}`, expiresIn: 3600 })
+      return usageStub()(call)
+    }, async () => {
+      await manager.call('workbuddy.snapshot')
+      assert.equal(creds.values.get(SEED.a.credentialRef) === old, true)
+      manager.dispose()
+      now += 65_000 // 不靠一分钟的成功续期去重缓存。
+      manager = build() // 同一 Profile，宿主注入的服务包装对象也可以变化。
+      fail = false
+      await manager.call('workbuddy.snapshot')
+      const stored = JSON.parse(creds.values.get(SEED.a.credentialRef))
+      assert.equal(stored.refresh === 'fixture-next-1', true, '新管理器必须把旧轮换写回')
+      assert.equal(refreshes, 1)
+      // 相同 client 的写也须比较本次轮换所花费的基线，不能只看可变的最后写入值。
+      await client.auth.set({ body: { ...stored, refresh: 'fixture-newest' }, previous: stored })
+      await client.auth.set({ body: stored, previous: JSON.parse(old) })
+      assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).refresh === 'fixture-newest', true)
+    })
+  } finally { manager.dispose(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('WorkBuddy 401 再轮换在首次未补写时保存最新结果，不消耗已花费的 token', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: authJson('fixture-old', 'fixture-r0', { expires: 1 }) }])
+  const originalSet = creds.set
+  let writes = 0, refreshes = 0, queries = 0
+  creds.set = async (ref, value) => {
+    if (ref === SEED.a.credentialRef && ++writes <= 3) throw new Error('fixture unavailable')
+    return originalSet(ref, value)
+  }
+  const manager = createWorkBuddyManager(context(creds))
+  try {
+    await withFetch(call => {
+      if (call.refresh) return env({ accessToken: 'fixture-a' + ++refreshes, refreshToken: 'fixture-r' + refreshes, expiresIn: 3600 })
+      if (call.path.endsWith('get-user-resource-summary') && ++queries === 1) return new Response(null, { status: 401 })
+      return usageStub()(call)
+    }, async calls => {
+      for (let i = 0; i < 2; i++) assert.ok(!(await manager.call('workbuddy.snapshot')).accounts[0].error)
+      assert.deepEqual(calls.filter(c => c.refresh).map(c => /^fixture-r(\d)$/.exec(c.refresh)?.[1]), ['0', '1'])
+      assert.ok(JSON.parse(creds.values.get(SEED.a.credentialRef)).refresh === 'fixture-r2')
+    })
+  } finally { manager.dispose() }
+})
+
+test('WorkBuddy 同一 refresh 字符串不能跨账号复用同一续期结果', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [SEED.a, SEED.b].map(entry => ({ entry, auth: authJson('fixture-' + entry.uid, 'fixture-collision', { uid: entry.uid, enterpriseId: entry.uid, expires: 1 }) })))
+  const manager = createWorkBuddyManager(context(creds))
+  try {
+    await withFetch((call, init) => {
+      if (!call.refresh) return usageStub()(call)
+      const who = headerOf(init.headers, 'X-Enterprise-Id')
+      return env({ accessToken: 'fixture-a-' + who, refreshToken: 'fixture-next-' + who, expiresIn: 3600 })
+    }, async calls => {
+      await Promise.all([manager.call('workbuddy.snapshot'), manager.call('workbuddy.snapshot')])
+      assert.equal(calls.filter(c => c.refresh).length, 2, '同账号合并，不同账号即使文本相同也隔离')
+      assert.ok([SEED.a, SEED.b].every(e => JSON.parse(creds.values.get(e.credentialRef)).refresh === 'fixture-next-' + e.uid))
+      assert.ok(calls.filter(c => c.authorization).every(c => c.authorization === 'Bearer fixture-a-' + c.uid))
+    })
+  } finally { manager.dispose() }
+})
+
+test('WorkBuddy 凭据服务瞬断不误报未登录，也不以 null 为回写基线消费旋转凭据', async () => {
+  for (const failAt of [1, 2, 3]) {
+    const creds = credentialsFixture()
+    seed(creds, [{ entry: SEED.a, auth: authJson('fixture-old', 'fixture-transient-' + failAt, { expires: 1 }) }])
+    let reads = 0
+    const resolve = creds.resolve
+    creds.resolve = async key => {
+      if (key === SEED.a.credentialRef && ++reads === failAt) throw new Error('fixture unavailable')
+      return resolve(key)
+    }
+    const manager = createWorkBuddyManager(context(creds))
+    try {
+      await withFetch(call => call.refresh ? env({ accessToken: 'fixture-fresh', refreshToken: 'fixture-restored', expiresIn: 3600 }) : usageStub()(call), async calls => {
+        const first = (await manager.call('workbuddy.snapshot')).accounts[0]
+        assert.ok(first.signedIn && ['auth_error', 'upstream_error'].includes(first.error), '仅 I/O 失败，应保留索引给出的账号状态')
+        assert.equal(calls.length, 0)
+        const second = (await manager.call('workbuddy.snapshot')).accounts[0]
+        assert.ok(second.signedIn && !second.error)
+        assert.ok(JSON.parse(creds.values.get(SEED.a.credentialRef)).refresh === 'fixture-restored')
+        assert.equal(calls.filter(c => c.refresh).length, 1)
+      })
+    } finally { manager.dispose() }
+  }
+})
+
+test('WorkBuddy 签到提交前凭据读失败不能报已提交待核实', async () => {
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: authJson('fixture', 'fixture') }])
+  const resolve = creds.resolve
+  let reads = 0
+  creds.resolve = async ref => {
+    if (ref === SEED.a.credentialRef && ++reads === 3) throw new Error('fixture unavailable')
+    return resolve(ref)
+  }
+  const manager = createWorkBuddyManager(context(creds))
+  try {
+    await withFetch(() => undefined, async calls => {
+      const result = await manager.call('workbuddy.checkin', { provider: 'workbuddy', accountId: SEED.a.id })
+      assert.equal(calls.length, 0)
+      assert.ok(result.unsubmitted && result.outcome === 'failed' && result.error === 'auth_error')
+    })
+  } finally { manager.dispose() }
 })
 
 test('已删除账号的续期不得复活凭据', async () => {

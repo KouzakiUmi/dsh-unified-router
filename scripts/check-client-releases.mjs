@@ -81,9 +81,9 @@ function raccoonDownload(response) {
 const sources = [
   ['raccoon', 'Windows x64 官方下载', '1.2.7', 'https://xiaohuanxiong.com/download/catalog?platform=windows-x64', raccoonDownload, 'HEAD'],
   ['workbuddy', '国内 Windows x64 正式版归档与构建', '5.11.3.43806934', 'https://www.codebuddy.cn/docs/workbuddy/Download-History', workBuddyArchive],
-  ['qwenwork', '国内桌面更新日志', '2.4.4', 'https://docs.qwenwork.cn/release-notes/desktop.md', text => datedUpdate(text, '千问办公')],
+  ['qwenwork', '国内桌面更新日志', '2.4.5', 'https://docs.qwenwork.cn/release-notes/desktop.md', text => datedUpdate(text, '千问办公')],
   ['qodercn', '国内桌面更新日志', '0.6.2', 'https://changelog.qoder.cn/app.md', text => datedUpdate(text, 'Qoder')],
-  ['qodercn-cli', '国内原生 Windows x64 CLI（不是 npm 或内置 worker）', '1.1.105', 'https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json', cliRelease],
+  ['qodercn-cli', '国内原生 Windows x64 CLI（不是 npm 或内置 worker）', '1.1.106', 'https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json', cliRelease],
   ['trae', '国内融合版桌面更新日志（不是旧 SOLO）', '3.4.28', 'https://www.trae.cn/changelog', traeUnified],
   ['codearts', '国内桌面 Beta / work（不是 IDE 或市场插件）', '0.2.9', 'https://codearts.huaweicloud.com/download.html', codeArtsDesktop],
 ]

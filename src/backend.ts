@@ -193,7 +193,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
      * 默认按 `product.id` 取整个池；Raccoon 家族需要传**按 plan 筛过**的
      * 子集（单池两个模型面），否则会把另一侧的账号算进「全部限流」的判断里。
      */
-    entries?: readonly { enabled: boolean; modelRateLimits?: Record<string, number> }[],
+    entries?: readonly { enabled: boolean; modelRateLimits?: Record<string, number>; accountRateLimitResetAtMs?: number }[],
   ): void => {
     const limited = allAccountsRateLimitedForModel(
       // 只统计**启用**账号：停用账号本就不参与自动选号，把它们算进来会

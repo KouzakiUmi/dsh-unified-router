@@ -375,7 +375,7 @@ export async function fetchQoderUserNickname(
 ): Promise<string | undefined> {
   try {
     const response = await fetcher(`${product.openApiBase}${QODER_USERINFO_PATH}`, {
-      method: 'GET',
+      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(QODER_REQUEST_TIMEOUT_MS),
       headers: {
         Accept: 'application/json',
         Authorization: `Bearer ${credential.security_oauth_token || credential.access_token}`,

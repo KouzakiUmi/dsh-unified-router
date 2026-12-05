@@ -12,7 +12,7 @@
  * - 请求字段：2026-11-18 实测 `POST /chat/completions` 三层对照（见下）
  */
 
-import { RACCOON_API_BASE, RACCOON_PHONE_CIPHER_SECRET, raccoonDisplayName } from './raccoon.js'
+import { RACCOON_API_BASE, RACCOON_PHONE_CIPHER_SECRET, raccoonDisplayName, type RaccoonBillingDiscount } from './raccoon.js'
 import { RACCOON_REQUEST_IMAGE_MAX_BYTES } from './image-budget.js'
 import { defaultModelEffort } from '../../../lib/model-catalog.js'
 
@@ -240,7 +240,7 @@ export const RACCOON_DEFAULT_EFFORT = RACCOON_EFFORT_ON
 export interface RaccoonFallbackModel {
   /** 模型 ID（传给 `chat/completions` 的 `model`）。 */
   id: string
-  /** **已规范化**的展示名（含倍率，` · ` 分隔；免费显示「免费」）。 */
+  /** **已规范化**的展示名；倍率/促销由适配器徽标单独呈现。 */
   name: string
   /** 上下文窗口。 */
   contextWindow: number
@@ -256,6 +256,8 @@ export interface RaccoonFallbackModel {
   status?: 'normal' | 'discount' | 'limited_free'
   /** 状态角标文案（远端 `billing_status_note`）。 */
   statusNote?: string
+  /** 促销时间窗；过期后由适配器按当前时刻撤回促销结论。 */
+  billingDiscounts?: readonly RaccoonBillingDiscount[]
   /** 托管思考档位；缺失 = 该模型走旧方言两态。 */
   thinking?: RaccoonThinkingInfo
   /** 默认禁用的备选模型；用户仍可手动启用。 */
@@ -401,6 +403,7 @@ function fallbackModel(entry: {
   baseMultiplier: number
   status: 'normal' | 'discount' | 'limited_free'
   statusNote?: string
+  billingDiscounts?: readonly RaccoonBillingDiscount[]
   thinking: RaccoonThinkingInfo
   stale?: boolean
   staleReason?: string
@@ -422,6 +425,7 @@ function fallbackModel(entry: {
     baseMultiplier: entry.baseMultiplier,
     status: entry.status,
     ...entry.statusNote === undefined ? {} : { statusNote: entry.statusNote },
+    ...entry.billingDiscounts === undefined ? {} : { billingDiscounts: entry.billingDiscounts },
     thinking: entry.thinking,
     ...entry.stale === undefined ? {} : { stale: entry.stale },
     ...entry.staleReason === undefined ? {} : { staleReason: entry.staleReason },
@@ -436,6 +440,17 @@ const THINKING_4_OFF: RaccoonThinkingInfo = { levels: ['off', 'level_1', 'level_
 const THINKING_3_OFF: RaccoonThinkingInfo = { levels: ['off', 'level_1', 'level_3', 'level_5'], defaultLevel: 'level_3' }
 /** 三档，不允许关闭。 */
 const THINKING_3_NO_OFF: RaccoonThinkingInfo = { levels: ['level_1', 'level_3', 'level_5'], defaultLevel: 'level_3' }
+
+/** 2026-11 采集到的促销窗口；当前时间已过期，展示时必须动态撤回。 */
+const SENSENOVA_LIMITED_FREE_TO_NOV30: readonly RaccoonBillingDiscount[] = [{
+  name: '限免到11月30日', multiplier: 0, endAt: '2026-11-30',
+}]
+const QWEN_DISCOUNT_TO_NOV22: readonly RaccoonBillingDiscount[] = [{
+  name: '限时折扣至11月22日', multiplier: 0.5 / 0.75, endAt: '2026-11-22',
+}]
+const QWEN_LIMITED_FREE_TO_NOV22: readonly RaccoonBillingDiscount[] = [{
+  name: '活动限免至11月22日', multiplier: 0, endAt: '2026-11-22',
+}]
 
 /**
  * 兜底模型目录（**2026-11-18** 实测 `GET /api/web/llm/v2/model_catalog`，
@@ -468,6 +483,7 @@ export const RACCOON_FREE_FALLBACK_MODELS: readonly RaccoonFallbackModel[] = [
     baseMultiplier: 0.5,
     status: 'limited_free',
     statusNote: '限免到11月30日',
+    billingDiscounts: SENSENOVA_LIMITED_FREE_TO_NOV30,
     thinking: THINKING_5_NO_OFF,
   }),
   fallbackModel({
@@ -480,6 +496,7 @@ export const RACCOON_FREE_FALLBACK_MODELS: readonly RaccoonFallbackModel[] = [
     baseMultiplier: 0.5,
     status: 'limited_free',
     statusNote: '限免到11月30日',
+    billingDiscounts: SENSENOVA_LIMITED_FREE_TO_NOV30,
     thinking: THINKING_4_OFF,
   }),
   fallbackModel({
@@ -492,6 +509,7 @@ export const RACCOON_FREE_FALLBACK_MODELS: readonly RaccoonFallbackModel[] = [
     baseMultiplier: 0.75,
     status: 'discount',
     statusNote: '限时折扣至11月22日',
+    billingDiscounts: QWEN_DISCOUNT_TO_NOV22,
     thinking: THINKING_3_OFF,
   }),
   fallbackModel({
@@ -548,7 +566,7 @@ export const RACCOON_FREE_FALLBACK_MODELS: readonly RaccoonFallbackModel[] = [
  *
  * ⚠️ 旧版这份表用的是**不带 `-p`** 的免费侧 id，已实测确认是缺陷：
  * 订阅面把免费 id 发出去会走到另一条模型线上。id 必须以订阅目录为准。
- * 与免费侧同源同时刻实测；倍率按订阅账号所见（`sn-qwen4-max-p` 活动限免中）。
+ * 与免费侧同源同时刻实测；倍率按订阅账号所见（`sn-qwen4-max-p` 采集时限免）。
  */
 export const RACCOON_PRO_FALLBACK_MODELS: readonly RaccoonFallbackModel[] = [
   fallbackModel({
@@ -561,6 +579,7 @@ export const RACCOON_PRO_FALLBACK_MODELS: readonly RaccoonFallbackModel[] = [
     baseMultiplier: 0.5,
     status: 'limited_free',
     statusNote: '限免到11月30日',
+    billingDiscounts: SENSENOVA_LIMITED_FREE_TO_NOV30,
     thinking: THINKING_5_NO_OFF,
   }),
   fallbackModel({
@@ -573,6 +592,7 @@ export const RACCOON_PRO_FALLBACK_MODELS: readonly RaccoonFallbackModel[] = [
     baseMultiplier: 0.5,
     status: 'limited_free',
     statusNote: '限免到11月30日',
+    billingDiscounts: SENSENOVA_LIMITED_FREE_TO_NOV30,
     thinking: THINKING_4_OFF,
   }),
   fallbackModel({
@@ -585,6 +605,7 @@ export const RACCOON_PRO_FALLBACK_MODELS: readonly RaccoonFallbackModel[] = [
     baseMultiplier: 0.75,
     status: 'limited_free',
     statusNote: '活动限免至11月22日',
+    billingDiscounts: QWEN_LIMITED_FREE_TO_NOV22,
     thinking: THINKING_3_OFF,
   }),
   fallbackModel({

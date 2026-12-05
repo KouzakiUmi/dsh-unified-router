@@ -352,8 +352,10 @@ export interface ConsumeOpenAiSseOptions {
   validateBareModel?: (value: string) => void
   /** 将 wire 侧规范化的工具名还原为调用方名称。 */
   restoreToolName?: (name: string) => string
-  /** Provider-specific quota errors, including HTTP 200 error envelopes. */
-  isQuotaError?: (data: Record<string, unknown>) => boolean
+  /** 只处理该渠道的业务错误；同时适用于正常 HTTP 下的 SSE 帧与意外返回的整段 JSON。 */
+  upstreamError?: (data: Record<string, unknown>) => LlmError | undefined
+  /** 使用该渠道的公开错误投影，不把非 SSE 原文或解析异常写入宿主消息。 */
+  redactUpstreamErrors?: boolean
 }
 
 /**
@@ -485,6 +487,7 @@ export async function* consumeOpenAiSse(
       } catch (error) {
         if (options.signal?.aborted) throw error
         if (error instanceof LlmError) throw error
+        if (config.redactUpstreamErrors) throw new LlmError(`${label}: 模型流连接中断`, 'TRANSPORT')
         if (isTransportError(error)) {
           throw new LlmError(`${label}: sse transport error: ${errorMessage(error)}`, 'TRANSPORT', { cause: error as Error })
         }
@@ -492,7 +495,7 @@ export async function* consumeOpenAiSse(
       }
       if (result.done) break
       const decoded = decoder.decode(result.value, { stream: true })
-      if (!sawDataFrame && config.isQuotaError !== undefined && rawJson.length < 65_536) {
+      if (!sawDataFrame && config.upstreamError !== undefined && rawJson.length < 65_536) {
         rawJson = (rawJson + decoded).slice(0, 65_536)
       }
       if (rawSnippet.length < RAW_SNIPPET_LIMIT) {
@@ -570,9 +573,15 @@ export async function* consumeOpenAiSse(
           data = JSON.parse(payload)
         } catch {
           config.validateBareModel?.(payload)
+          if (config.redactUpstreamErrors) throw new LlmError(`${label}: 上游返回的模型帧无效`, 'SERVER')
           continue
         }
-        throwIfModelQueued(data)
+        if (config.redactUpstreamErrors && (data === null || typeof data !== 'object' || Array.isArray(data))) {
+          throw new LlmError(`${label}: 上游返回的模型帧无效`, 'SERVER')
+        }
+        const upstreamError = config.upstreamError?.(data)
+        if (upstreamError !== undefined) throw upstreamError
+        if (config.upstreamError === undefined) throwIfModelQueued(data)
         // 旁路观测（如 Cline 的网关路由元数据）：失败绝不影响这次推理。
         if (config.onFrame !== undefined) {
           try {
@@ -581,17 +590,14 @@ export async function* consumeOpenAiSse(
             // 观测是尽力而为，吞掉异常（见选项注释）。
           }
         }
-        if (data.choices === undefined && config.isQuotaError?.(data)) {
-          throw new LlmError(`${label}: ${errorDetail(payload)}`, 'QUOTA_EXCEEDED')
-        }
-        if (data.error !== undefined) {
+        if (config.upstreamError === undefined && data.error !== undefined) {
           throw new LlmError(`${label}: ${data.error.message ?? 'unknown error'}`, 'SERVER')
         }
         // Qoder 风格错误：顶层 code/message/type（且无 choices）。
         // 判据要求**同时**出现 code 与 message，避免把正常帧里恰好叫
         // message 的字段误判成错误。
         if (
-          data.choices === undefined
+          config.upstreamError === undefined && data.choices === undefined
           && data.code !== undefined
           && typeof data.message === 'string'
         ) {
@@ -664,7 +670,7 @@ export async function* consumeOpenAiSse(
         // `statusCodeValue` 已被信封吃掉 —— 若只判 `statusCodeValue >= 400`，
         // **整帧会被静默丢弃**。故把 `type === 'model_error'` 也算作错误判据
         //（真实缺陷：网关形态的排队错误因此既不被识别、连报错都没有）。
-        if (data.choices === undefined && typeof data.message === 'string') {
+        if (config.upstreamError === undefined && data.choices === undefined && typeof data.message === 'string') {
           const status = typeof data.statusCodeValue === 'number' ? data.statusCodeValue : undefined
           const looksLikeError = (status !== undefined && status >= 400)
             || data.stackTrace !== undefined
@@ -1061,15 +1067,15 @@ export async function* consumeOpenAiSse(
   if (!sawDataFrame) {
     let data: unknown
     try { data = JSON.parse(rawJson) } catch {}
-    throwIfModelQueued(data)
-    if (typeof data === 'object' && data !== null && !Array.isArray(data)
-      && config.isQuotaError?.(data as Record<string, unknown>)) {
-      throw new LlmError(`${label}: ${errorDetail(rawJson)}`, 'QUOTA_EXCEEDED')
+    if (typeof data === 'object' && data !== null && !Array.isArray(data)) {
+      const upstreamError = config.upstreamError?.(data as Record<string, unknown>)
+      if (upstreamError !== undefined) throw upstreamError
     }
+    if (config.upstreamError === undefined) throwIfModelQueued(data)
     const snippet = rawSnippet.trim()
     if (snippet.length > 0) {
       throw new LlmError(
-        `${label}: 响应不是 SSE（没有任何 data: 帧），原文片段：${snippet}`,
+        config.redactUpstreamErrors ? `${label}: 上游未返回有效模型流` : `${label}: 响应不是 SSE（没有任何 data: 帧），原文片段：${snippet}`,
         'SERVER',
       )
     }

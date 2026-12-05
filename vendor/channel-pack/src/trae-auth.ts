@@ -3,8 +3,8 @@
  *
  * 1. **续期是用 ExchangeToken（轮换 refreshToken）**，不是直接换新的 access_token。
  *    ExchangeToken 返回新 token + 新 refreshToken，旧 refreshToken 即刻失效。
- * 2. **凭据必须保留 machine_id / device_id**：续期时只改 token/expiresAt，
- *    这两个设备指纹字段**完全不动**。
+ * 2. **凭据必须保留 machine_id / device_id**：刷新票、有效期、签发端点一起写回，
+ *    设备指纹不动。
  * 3. **GetUserInfo 用于登录后的默认凭据回填**，与续期无关。
  */
 
@@ -12,14 +12,12 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import {
   TRAE_BATCH_MODELS_PATH,
-  TRAE_EXCHANGE_PATH,
   TRAE_REQUEST_TIMEOUT_MS,
   TRAE_USER_INFO_PATH,
   applyTraeRefresh,
   isTraeExpired,
   isTraeRefreshable,
   parseTraeBatchModelList,
-  parseTraeExchangeResponse,
   parseTraeUserInfoResponse,
   traeCredentialExpiresAtMs,
   traeDisplayNickname,
@@ -29,16 +27,9 @@ import {
   type TraeCredential,
   type TraeRemoteModel,
 } from './trae.js'
-import { jwtExpiresAtMs } from './credential-expiry.js'
 import { TRAE, type TraeProduct } from './trae-product.js'
-import {
-  buildTraeLoginURL,
-  exchangeTraeCallback,
-  runTraeLoginFlow,
-  startTraeLoginFlow,
-  type TraeLoginFlowOptions,
-} from './trae-oauth.js'
-import { classifyTraeError, isTraeTerminalError } from './trae-errors.js'
+import { runTraeLoginFlow, startTraeLoginFlow, type TraeLoginFlowOptions } from './trae-oauth.js'
+import { exchangeTraeRefreshToken, traeCredentialAuthHost, TraeExchangeError, TraeExchangeTransportError } from './trae-exchange.js'
 import { RefreshScheduler } from './refresh.js'
 import { AccountPool, type AccountCredentialLease } from './account-pool.js'
 import {
@@ -112,6 +103,13 @@ function parseCredential(value: string): TraeCredential | undefined {
   } catch {
     return undefined
   }
+}
+
+interface LoginTarget {
+  refName?: string
+  accountId?: string
+  pool?: AccountPool
+  expectedGeneration?: number
 }
 
 /** `TraeAuth` 的构造选项。 */
@@ -188,34 +186,44 @@ export class TraeAuth extends Service {
     this.lastRefreshError = 'refresh_token 已失效，请重新登录'
   }
 
+  /** 在第一次异步操作之前绑定占位账号代次。不能等回调到达时才认同名的新账号。 */
+  private captureLoginTarget(target: LoginTarget): LoginTarget {
+    const { accountId, pool, expectedGeneration } = target
+    const refName = target.refName ?? this.credentialRefName
+    if (accountId === undefined && pool === undefined && expectedGeneration === undefined) return { refName }
+    const lease = accountId === undefined ? undefined : pool?.credentialLeaseForAccount(accountId, refName)
+    if (!lease || (expectedGeneration !== undefined && expectedGeneration !== lease.generation)) {
+      throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
+    }
+    return { refName, accountId, pool, expectedGeneration: lease.generation }
+  }
+
   /**
    * 运行完整登录流程并持久化凭据。
    */
   async login(
-    flowOptions: { refName?: string; accountId?: string; pool?: AccountPool } & Partial<TraeLoginFlowOptions> = {},
+    flowOptions: LoginTarget & TraeLoginFlowOptions = {},
   ): Promise<TraeLoginResult> {
+    const target = this.captureLoginTarget(flowOptions)
     this.active = true
     const flow = await runTraeLoginFlow({
-      product: this.product,
-      ...this.options.fetcher === undefined ? {} : { fetcher: this.options.fetcher },
-      ...flowOptions,
+      ...flowOptions, product: this.product, fetcher: flowOptions.fetcher ?? this.options.fetcher,
     })
-    return this.persistLogin(flow, flowOptions)
+    return this.persistLogin(flow, target)
   }
 
   /**
    * 两步式登录：起回调服务器并立即返回 loginUrl。
    */
   async startLogin(
-    flowOptions: { refName?: string; accountId?: string; pool?: AccountPool } & Partial<TraeLoginFlowOptions> = {},
+    flowOptions: LoginTarget & TraeLoginFlowOptions = {},
   ): Promise<{ loginUrl: string; result: Promise<TraeLoginResult>; close: () => Promise<void> }> {
+    const target = this.captureLoginTarget(flowOptions)
     this.active = true
     const started = await startTraeLoginFlow({
-      product: this.product,
-      ...this.options.fetcher === undefined ? {} : { fetcher: this.options.fetcher },
-      ...flowOptions,
+      ...flowOptions, product: this.product, fetcher: flowOptions.fetcher ?? this.options.fetcher,
     })
-    const result = started.result.then((flow) => this.persistLogin(flow, flowOptions))
+    const result = started.result.then((flow) => this.persistLogin(flow, target))
     result.catch(() => {})
     return { loginUrl: started.loginUrl, result, close: started.close }
   }
@@ -225,14 +233,16 @@ export class TraeAuth extends Service {
    */
   private async persistLogin(
     flow: { access: string; expires: number; loginUrl: string; refreshable: boolean },
-    flowOptions: { refName?: string; accountId?: string; pool?: AccountPool } = {},
+    flowOptions: LoginTarget,
   ): Promise<TraeLoginResult> {
     const refName = flowOptions.refName ?? this.credentialRefName
     const ref = credentialRef(refName)
     const credential = parseCredential(flow.access)
     if (flowOptions.accountId !== undefined && flowOptions.pool !== undefined) {
       const lease = flowOptions.pool.credentialLeaseForAccount(flowOptions.accountId, refName)
-      if (lease === undefined) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
+      if (lease === undefined || lease.generation !== flowOptions.expectedGeneration) {
+        throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
+      }
       const written = await flowOptions.pool.writeAccountCredential(lease, flow.access)
       if (!written) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
       const updated = await flowOptions.pool.updateAccountCredentialMetadata(lease, {
@@ -241,7 +251,7 @@ export class TraeAuth extends Service {
         nickname: traeDisplayNickname(credential, flowOptions.accountId),
         expiresAt: credential ? traeCredentialExpiresAtMs(credential) : undefined,
         refreshable: credential !== undefined && isTraeRefreshable(credential),
-      })
+      }, flow.access)
       if (!updated) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝回填')
     } else {
       await this.ctx.credentials.set(ref, flow.access)
@@ -289,8 +299,8 @@ export class TraeAuth extends Service {
    * 静默续期：ExchangeToken 换新。
    *
    * 终态判定：
-   * - HTTP 401/403、或响应体命中 session-dead 标记 → 抛 RefreshTokenExpiredError
-   * - 其余错误（网络抖动、5xx、429）→ 抛普通 Error，走可重试路径
+   * - 明确的认证/设备拒绝 → 抛 RefreshTokenExpiredError；
+   * - 其它失败不视为票失效。网络、瞬时状态与响应不明均不在此轮跨端点重放。
    */
   async refresh(): Promise<void> {
     const ref = credentialRef(this.credentialRefName)
@@ -355,7 +365,7 @@ export class TraeAuth extends Service {
     }
     const refreshed = await this.refreshCredential(credential)
     if (lease !== undefined && pool !== undefined) {
-      const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed))
+      const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed), resolved.value)
       if (!written) throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
     } else {
       await this.ctx.credentials.set(ref, JSON.stringify(refreshed))
@@ -367,7 +377,7 @@ export class TraeAuth extends Service {
         await pool.updateAccountCredentialMetadata(lease, {
           ...(expiresAt === undefined ? {} : { expiresAt }),
           ...(refreshable === undefined ? {} : { refreshable }),
-        })
+        }, JSON.stringify(refreshed))
       }
     } else {
       await syncAccountExpiry({
@@ -387,59 +397,18 @@ export class TraeAuth extends Service {
    * 对一份凭据执行一次续期并返回新凭据（不触碰存储）。
    */
   private async refreshCredential(credential: TraeCredential): Promise<TraeCredential> {
-    const host = credential.api_host ?? this.product.oauthHost
-    const exchangeBody = {
-      ClientID: this.product.clientId,
-      RefreshToken: credential.refresh_token,
-      ClientSecret: '-',
-      UserID: '',
-    }
-    let response: Response
     try {
-      response = await this.fetchImpl(`${host}${TRAE_EXCHANGE_PATH}`, {
-        method: 'POST',
-        headers: traeOAuthHeaders(this.product),
-        body: JSON.stringify(exchangeBody),
-        signal: AbortSignal.timeout(TRAE_REQUEST_TIMEOUT_MS),
+      const { exchange, host, endpoint } = await exchangeTraeRefreshToken({
+        credential, product: this.product, fetcher: this.fetchImpl,
       })
+      return { ...applyTraeRefresh(credential, exchange), exchange_mode: endpoint, api_host: host }
     } catch (error) {
-      // 传输层失败：不能判为终态 —— 网络抖动不该让用户重新登录。
-      throw new Error(`TRAE 续期网络失败：${error instanceof Error ? error.message : String(error)}`)
-    }
-
-    // 取文本再尝试解析（**不要**直接用 response.json()）：
-    // 凭据失效时网关会返回 **HTML 错误页**而不是 JSON，`json()` 抛出的
-    // `Unexpected token '<'` 对用户毫无意义，也看不出真正原因是凭据过期。
-    const text = await response.text().catch(() => '')
-    let parsed: Record<string, unknown> | undefined
-    try {
-      const candidate = JSON.parse(text) as unknown
-      if (typeof candidate === 'object' && candidate !== null) {
-        parsed = candidate as Record<string, unknown>
+      if (error instanceof TraeExchangeTransportError) throw new Error('TRAE 续期网络失败，未确认交换结果')
+      if (error instanceof TraeExchangeError && error.kind === 'auth') {
+        throw new RefreshTokenExpiredError('TRAE 刷新令牌或设备认证已失效，请重新登录')
       }
-    } catch {
-      // 非 JSON：多半是网关 HTML 错误页（凭据失效的典型表现）。
-      parsed = undefined
+      throw error
     }
-
-    const exchange = parsed === undefined ? undefined : parseTraeExchangeResponse(parsed)
-    if (exchange === undefined || exchange.accessToken.length === 0) {
-      const kind = classifyTraeError(response.status, text)
-      // 终态判定（三条独立依据，任一成立即需重新登录）：
-      // - HTTP 401/403（状态码最权威）；
-      // - 分类为 session-dead；
-      // - 拿到了 2xx、响应体也是 JSON，却**没有** accessToken ——
-      //   对齐 Go 的 `refresh_failed: no token in response — re-login required`
-      //   与 `LobsteraiAuth.refreshCredential` 的同款处理：这不是瞬时故障，
-      //   重试一万次也不会有 token，必须让调度器停下来并提示重新登录。
-      const noTokenInSuccessResponse = response.ok && parsed !== undefined
-      if (response.status === 401 || response.status === 403
-        || isTraeTerminalError(kind) || noTokenInSuccessResponse) {
-        throw new RefreshTokenExpiredError('TRAE refresh_token 已失效，请重新登录')
-      }
-      throw new Error(`TRAE 续期失败（HTTP ${response.status}）：${text.slice(0, 200)}`)
-    }
-    return applyTraeRefresh(credential, exchange)
   }
 
   /**
@@ -458,19 +427,21 @@ export class TraeAuth extends Service {
     for (const entry of accounts) {
       if (!entry.refreshable) continue
       let lease: AccountCredentialLease | undefined
+      let observed: string | undefined
       try {
         // 必须先捕获租约再异步读凭据，否则同 id/ref 重建后会把旧值贴到新代次。
         lease = pool.credentialLeaseForAccount(entry.id, entry.credentialRef)
         if (lease === undefined) continue
         const ref = credentialRef(entry.credentialRef)
         const resolved = await this.ctx.credentials.resolve(ref)
+        observed = resolved?.value
         if (!resolved) {
-          await pool.updateAccountCredentialMetadata(lease, { refreshable: false })
+          await pool.updateAccountCredentialMetadata(lease, { refreshable: false }, null)
           continue
         }
         const credential = parseCredential(resolved.value)
         if (!credential || !isTraeRefreshable(credential)) {
-          await pool.updateAccountCredentialMetadata(lease, { refreshable: false })
+          await pool.updateAccountCredentialMetadata(lease, { refreshable: false }, resolved.value)
           continue
         }
         const expiresAt = traeCredentialExpiresAtMs(credential)
@@ -478,25 +449,25 @@ export class TraeAuth extends Service {
           await pool.updateAccountCredentialMetadata(lease, {
             ...(expiresAt === undefined ? {} : { expiresAt }),
             refreshable: true,
-          })
+          }, resolved.value)
           continue
         }
         const refreshed = await this.refreshCredential(credential)
-        const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed))
+        const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed), resolved.value)
         if (!written) throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
         await pool.updateAccountCredentialMetadata(lease, {
           expiresAt: traeCredentialExpiresAtMs(refreshed),
           refreshable: isTraeRefreshable(refreshed),
-        })
+        }, JSON.stringify(refreshed))
       } catch (error) {
         if (error instanceof RefreshTokenExpiredError) {
-          if (lease !== undefined) {
-            try { await pool.updateAccountCredentialMetadata(lease, { refreshable: false }) } catch { /* 静默 */ }
+          if (lease !== undefined && observed !== undefined) {
+            try { await pool.updateAccountCredentialMetadata(lease, { refreshable: false }, observed) } catch { /* 静默 */ }
           }
-          this.ctx.logger?.warn?.(`[trae] 账号 ${entry.id} 的 refresh_token 已失效，已标记为不可续期`)
+          this.ctx.logger?.warn?.(`[trae] 账号 ${entry.id} 的旧凭据续期被拒绝`)
         } else {
           this.ctx.logger?.warn?.(
-            `[trae] 账号 ${entry.id} 续期失败: ${error instanceof Error ? error.message : String(error)}`,
+            `[trae] 账号 ${entry.id} 续期未完成`,
           )
         }
       }
@@ -546,6 +517,7 @@ export class TraeAuth extends Service {
         if (!resolved) continue
         let credential = parseCredential(resolved.value)
         if (credential === undefined) continue
+        let expected = resolved.value
 
         // 缺 phone（且无 email）时补一次 GetUserInfo（只读）。
         if (
@@ -558,22 +530,20 @@ export class TraeAuth extends Service {
           // 昵称（`account.update` 是允许改昵称的），属于无谓且有害的写入。
           if (info === undefined) continue
           credential = withTraePhone(credential, info.phone, info.email)
-          const written = await pool.writeAccountCredential(lease, JSON.stringify(credential))
+          const enriched = JSON.stringify(credential)
+          const written = await pool.writeAccountCredential(lease, enriched, expected)
           if (!written) continue
+          expected = enriched
         }
 
         const target = traeDisplayNickname(credential, entry.id)
         // ⚠️ 只在**确实变化**时写账号池：`updateAccount` 是整体 replace，
         // 每次启动都写会平白落盘一次（同 Raccoon 的处理）。
-        if (target !== entry.nickname) {
-          await pool.updateAccount(entry.id, { nickname: target })
+        if (target !== entry.nickname && await pool.updateAccountCredentialMetadata(lease, { nickname: target }, expected)) {
           repaired.push(entry.id)
         }
-      } catch (error) {
-        this.ctx.logger?.warn?.(
-          `[trae] 修复账号 ${entry.id} 的显示名失败（不影响使用）：`
-          + `${error instanceof Error ? error.message : String(error)}`,
-        )
+      } catch {
+        this.ctx.logger?.warn?.(`[trae] 修复账号 ${entry.id} 的显示名失败（不影响使用）`)
       }
     }
     return repaired
@@ -583,7 +553,7 @@ export class TraeAuth extends Service {
    * 调 `GetUserInfo` 只取脱敏手机号 / 邮箱。
    *
    * ⚠️ 两者都没有时返回 `undefined` 而**不抛错**：它们只是展示信息，拿不到
-   * 不应让启动流程失败（与 `exchangeTraeCallback` 对 GetUserInfo 的容错同原则）。
+   * 不应让旧账号的资料修复阻塞启动。登录首次确认身份与此不同，不能略过。
    * 返回 `undefined` 也让调用方能区分「确实没有」与「拿到了空值」，
    * 从而避免用服务端默认名覆盖用户手动改过的昵称。
    */
@@ -591,11 +561,11 @@ export class TraeAuth extends Service {
     credential: TraeCredential,
   ): Promise<{ phone?: string; email?: string } | undefined> {
     try {
-      const host = credential.api_host ?? this.product.oauthHost
+      const host = traeCredentialAuthHost(credential, this.product)
       const headers = traeOAuthHeaders(this.product)
       headers['X-Cloudide-Token'] = credential.access_token
       const response = await this.fetchImpl(`${host}${TRAE_USER_INFO_PATH}`, {
-        method: 'POST',
+        method: 'POST', redirect: 'error',
         headers,
         body: JSON.stringify({ ReqSource: 'IDE', IDEVersion: this.product.ideVersion }),
         signal: AbortSignal.timeout(TRAE_REQUEST_TIMEOUT_MS),
@@ -714,19 +684,19 @@ export class TraeAuth extends Service {
       }
       const url = `${this.product.agentHost}${TRAE_BATCH_MODELS_PATH}`
       const response = await this.fetchImpl(url, {
-        method: 'POST',
+        method: 'POST', redirect: 'error',
         headers: traeSOLOHeaders(credential, this.product, false),
         body: JSON.stringify(bodyObj),
         signal: AbortSignal.timeout(TRAE_REQUEST_TIMEOUT_MS),
       })
       if (!response.ok) {
         // 非 2xx 是真实故障（凭据失效 / 上游异常），如实记录一次。
-        this.warn(`fetchModels: HTTP ${response.status} ${response.statusText}`)
+        this.warn(`fetchModels: HTTP ${response.status}`)
         return []
       }
       return parseTraeBatchModelList(await response.json() as unknown)
-    } catch (e) {
-      this.warn(`fetchModels: ${e instanceof Error ? e.message : String(e)}`)
+    } catch {
+      this.warn('fetchModels: 网络失败或响应无法解析')
       return []
     }
   }

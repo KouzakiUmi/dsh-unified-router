@@ -5,7 +5,7 @@
  *
  * 上游**没有专门的签到端点**：当日积分由服务端在收到**带桌面端头**的
  * `GET /api/web/office/v3/setting_info` 时发放（`biz_type: 'daily_grant'`）。
- * 因此签到 = 发一次该 GET，再由 `/points/v1/bills` 的前后差值确认新增金额。
+ * 因此签到 = 发一次该 GET，再由 `/points/v2/bills?type=income` 的前后差值确认新增金额。
  *
  * 1. **新增即以账单为准**：只统计「当天 + 正积分 + 发放类 biz_type」的新增行，
  *    金额取 `points` 之和 —— 不按余额推断（余额是多个来源的合计）。
@@ -43,7 +43,7 @@ function installSourceHooks() {
 }
 
 installSourceHooks()
-const { checkInRaccoon, fetchRaccoonCreditBalance } = await import('../vendor/channel-pack/src/raccoon-credits.ts')
+const { checkInRaccoon, claimRaccoonLoginReward, fetchRaccoonCreditBalance, fetchRaccoonOnboardingStatus } = await import('../vendor/channel-pack/src/raccoon-credits.ts')
 const { RACCOON } = await import('../vendor/channel-pack/src/raccoon-product.ts')
 
 /** 北京时间（UTC+8）的「今天」——与被测函数的口径一致。 */
@@ -122,10 +122,10 @@ test('签到：账单新增即按差值回报 claimed 与金额，且请求带�
   assert.match(calls[0].url, /\/points\/v2\/bills/)
   assert.match(calls[1].url, /\/office\/v3\/setting_info/)
   assert.match(calls[2].url, /\/points\/v2\/bills/)
-  // cursor 分页：带 `paging.limit` 与 `type=all`，且**不带** `paging.offset`
+  // cursor 分页：带 `paging.limit` 与 `type=income`，且**不带** `paging.offset`
   // （v2 不认 offset，那是旧 v1 的写法）。
   assert.match(calls[0].url, /paging\.limit=20/)
-  assert.match(calls[0].url, /type=all/)
+  assert.match(calls[0].url, /type=income/)
   assert.equal(calls[0].url.includes('paging.offset'), false)
 
   // 桌面端头是发放的前提。
@@ -171,7 +171,7 @@ test('签到：setting_info 非 0 码 ⇒ failed 并带上游 code', async () =>
 
   assert.equal(outcome.kind, 'failed')
   assert.equal(outcome.code, 40003)
-  assert.equal(outcome.message, 'token invalid')
+  assert.equal(outcome.message, '签到请求失败')
 })
 
 test('签到：账单读不到时报回包未确认，而不是已领', async () => {
@@ -241,7 +241,7 @@ test('账单端点：走 v2 + cursor 分页，个人账号在 v1/v2 都不发 X-
   assert.equal(byIdentity.size, 3, '三种身份都应读到 v2 账单')
   for (const [identity, call] of byIdentity) {
     assert.match(call.url, /\/points\/v2\/bills\?/)
-    assert.match(call.url, /type=all/)
+    assert.match(call.url, /type=income/)
     if (identity === undefined || identity === 'personal') {
       // 个人账号（含无身份）一律不发组织头 —— v1 与 v2 同规则。
       assert.equal(call.headers['X-Org-Code'], undefined, `identity=${identity} 不应发 X-Org-Code`)
@@ -249,4 +249,114 @@ test('账单端点：走 v2 + cursor 分页，个人账号在 v1/v2 都不发 X-
       assert.equal(call.headers['X-Org-Code'], 'org-code-fixture')
     }
   }
+})
+
+test('签到账单跟随 next_cursor：每日发放不在第一页也能确认', async () => {
+  const daily = grant(300)
+  const oldIncome = { bill_id: 'old-income', points: 100, created_at: `${yesterdayKey()}T10:00:00`, biz_type: 'reward_grant', event_name: '其它收入' }
+  const calls = []
+  let billReads = 0
+  const outcome = await checkInRaccoon(RACCOON, credential, async (url, init) => {
+    const text = String(url)
+    calls.push(text)
+    if (text.includes('/setting_info')) return json({ code: 0, data: {} })
+    assert.match(text, /type=income/)
+    assert.equal(text.includes('paging.offset'), false)
+    billReads++
+    if (billReads <= 2) {
+      // 前快照两页都没有今日发放。
+      const first = !text.includes('cursor=')
+      return json({ code: 0, data: {
+        items: first ? [oldIncome] : [],
+        ...(first ? { next_cursor: 'page-2' } : {}),
+      } })
+    }
+    // 后快照：第二页才是今日每日发放。
+    const first = !text.includes('cursor=')
+    return json({ code: 0, data: {
+      items: first ? [oldIncome] : [daily],
+      ...(first ? { next_cursor: 'page-2' } : {}),
+    } })
+  })
+  assert.equal(outcome.kind, 'claimed')
+  assert.equal(outcome.credit, 300)
+  assert.equal(calls.filter(url => url.includes('cursor=page-2')).length, 2)
+})
+
+test('带时区的账单按北京时间业务日确定归属', async () => {
+  const midnight = Date.parse(`${todayKey()}T00:00:00+08:00`)
+  const after = [grant(17, { created_at: new Date(midnight + 1_000).toISOString() }), grant(99, { created_at: new Date(midnight - 1_000).toISOString() })]
+  const result = await checkInRaccoon(RACCOON, credential, stubFetcher({ after }).fetcher)
+  assert.equal(result.kind, 'claimed'); assert.equal(result.credit, 17)
+})
+
+test('账单后页断开、游标循环或超限：已有回执保留，但不虚报新增金额', async () => {
+  for (const failure of ['offline', 'loop', 'cap']) for (const visible of ['before', 'after', 'neither']) {
+    let stage = 'before', triggers = 0, pages = 0
+    const outcome = await checkInRaccoon(RACCOON, credential, async (url, init) => {
+      assert.equal(init.redirect, 'error')
+      if (String(url).includes('/setting_info')) {
+        stage = 'after'; triggers++
+        return json({ code: 0, data: {} })
+      }
+      pages++
+      const cursor = new URL(url).searchParams.get('cursor')
+      if (cursor && failure === 'offline') throw new Error('offline')
+      return json({ code: 0, data: { items: cursor === null && stage === visible ? [grant(300)] : [],
+        has_more: true, next_cursor: failure === 'cap' ? `page-${pages}` : 'page-2' } })
+    })
+    assert.equal(outcome.kind, visible === 'neither' ? 'pending' : 'already-claimed')
+    assert.equal('credit' in outcome, false)
+    assert.equal(triggers, 1)
+    assert.ok(pages <= 20)
+  }
+})
+
+test('一次性奖励不完整读数为未知；服务端/网络/畸形提交只报告待确认', async () => {
+  await assert.rejects(fetchRaccoonOnboardingStatus(RACCOON, credential, async () => json({ code: 0, data: { items: [], has_more: true } })), /暂未核实/)
+  const complete = await fetchRaccoonOnboardingStatus(RACCOON, credential, async () => json({ code: 0, data: { items: [] } }))
+  assert.equal(complete.claimed, false)
+  for (const result of [() => { throw new Error('offline-marker') }, () => json({}), () => json({ data: { granted: true } }), () => json({ code: 0, data: {} }), () => new Response(null, { status: 503 }), () => new Response(JSON.stringify({ code: 50003 }), { status: 503 })]) {
+    let submitted = 0
+    const outcome = await claimRaccoonLoginReward(RACCOON, credential, (...args) => { submitted++; return result(...args) })
+    assert.equal(submitted, 1)
+    assert.equal(outcome.kind, 'pending'); assert.equal('credit' in outcome, false)
+    assert.doesNotMatch(outcome.message, /offline-marker/)
+  }
+})
+
+test('登录发放或账单有回执但无金额时，不编造历史活动额度', async () => {
+  for (const value of [undefined, 'unknown', -1]) {
+    const outcome = await claimRaccoonLoginReward(RACCOON, credential, async () => json({ code: 0, data: { granted: true, popup: { points: value } } }))
+    assert.equal(outcome.kind, 'claimed'); assert.equal('credit' in outcome, false)
+    const bill = grant(value, { biz_type: 'reward_grant', event_name: '桌面端登录奖励' })
+    const status = await fetchRaccoonOnboardingStatus(RACCOON, credential, async () => json({ code: 0, data: { items: [bill] } }))
+    assert.deepEqual(status, { claimed: true })
+  }
+})
+
+test('已看到登录奖励即确认，后面页面不可读不影响', async () => {
+  let calls = 0
+  const status = await fetchRaccoonOnboardingStatus(RACCOON, credential, async () => {
+    assert.equal(++calls, 1)
+    return json({ code: 0, data: { next_cursor: 'unavailable', items: [grant(3111, { biz_type: 'reward_grant', event_name: '桌面端登录奖励' })] } })
+  })
+  assert.deepEqual(status, { claimed: true, points: 3111 })
+})
+
+test('登录奖励查询同样读完 income 多页，不被其它流水挤出', async () => {
+  const login = grant(3000, { biz_type: 'reward_grant', event_name: '桌面端登录奖励' })
+  const calls = []
+  const status = await fetchRaccoonOnboardingStatus(RACCOON, credential, async url => {
+    const text = String(url)
+    calls.push(text)
+    assert.match(text, /type=income/)
+    if (!text.includes('cursor=')) {
+      return json({ code: 0, data: { items: [{ bill_id: 'other', points: 10, created_at: `${todayKey()}T09:00:00`, biz_type: 'reward_grant', event_name: '其它奖励' }], next_cursor: 'reward-page' } })
+    }
+    assert.match(text, /cursor=reward-page/)
+    return json({ code: 0, data: { items: [login] } })
+  })
+  assert.deepEqual(status, { claimed: true, points: 3000 })
+  assert.equal(calls.length, 2)
 })

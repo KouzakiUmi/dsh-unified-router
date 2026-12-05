@@ -133,7 +133,7 @@ dsh plugin --profile <profile> remove dsh-unified-router
 
 **状态与凭据的存放**：
 
-- 凭据经宿主 `credentials` 服务按 `UNIFIED_ROUTER_*` 引用存取。MiniMax Code 是例外：令牌留在官方 CLI 专用账号目录，宿主只保存绑定引用。Key 和令牌不进入设置快照、日志与错误文案。
+- 凭据由宿主 `credentials` 服务按渠道、账号隔离存取。MiniMax Code 使用插件原生的官方设备码流程，不再从 CLI 目录读取令牌。Key 和令牌不进入设置快照、日志与错误文案。
 - 最近一次的账号、额度与状态投影以公开字段原子写入 profile 状态目录的 `dsh-unified-router/settings.json`，部分失败时保留对应账号上一次成功的额度与更新时间。
 - 商汤渠道的状态目录与凭据命名空间为 `dsh-unified-router-sensenova`。
 - 浏览器 `localStorage` 用于跨次渲染与记忆上次查看的渠道。

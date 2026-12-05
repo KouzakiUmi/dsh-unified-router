@@ -100,6 +100,15 @@ function sanitizeModelParamOverride(patch: ModelParamOverride | undefined): Mode
   return Object.keys(clean).length > 0 ? clean : undefined
 }
 
+/** 目标模型可用必须同时满足全号与该模型两道冷却。空模型名仍然允许读目录。 */
+type RateLimitState = Pick<ProviderAccountEntry, 'accountRateLimitResetAtMs' | 'modelRateLimits'>
+function inferenceResetAt(account: RateLimitState, modelId: string): number {
+  if (!modelId) return 0
+  const whole = account.accountRateLimitResetAtMs
+  const model = account.modelRateLimits?.[modelId]
+  return Math.max(Number.isFinite(whole) ? whole! : 0, Number.isFinite(model) ? model! : 0)
+}
+
 /**
  * 判定「某 provider 的启用账号是否**全部**因目标模型处于限流期」。
  *
@@ -132,16 +141,16 @@ function sanitizeModelParamOverride(patch: ModelParamOverride | undefined): Mode
  * @returns 最早的解禁时刻与账号数；不满足条件时为 `undefined`。
  */
 export function allAccountsRateLimitedForModel(
-  accounts: readonly ProviderAccountEntry[],
+  accounts: readonly RateLimitState[],
   modelId: string,
   now: number = Date.now(),
 ): { resetAtMs: number; accountCount: number } | undefined {
   if (modelId.length === 0) return undefined
   let earliest: number | undefined
   for (const account of accounts) {
-    const resetAt = account.modelRateLimits?.[modelId]
+    const resetAt = inferenceResetAt(account, modelId)
     // 与选号侧同一判据：缺标记 / 0 / 已过期都算「不受限」→ 整体不成立。
-    if (resetAt === undefined || resetAt === 0 || now >= resetAt) return undefined
+    if (!(resetAt > now)) return undefined
     earliest = earliest === undefined ? resetAt : Math.min(earliest, resetAt)
   }
   return earliest === undefined ? undefined : { resetAtMs: earliest, accountCount: accounts.length }
@@ -338,13 +347,14 @@ export class AccountPool {
    * 返回 `undefined` 表示无需写入。
    */
   private changeState<T>(
-    change: (state: ChannelPackState) => { state: ChannelPackState; result: T } | undefined,
+    change: (state: ChannelPackState) => { state: ChannelPackState; result: T } | undefined
+      | Promise<{ state: ChannelPackState; result: T } | undefined>,
     afterCommit?: (state: ChannelPackState) => void,
   ): Promise<T> {
     return this.enqueueExclusive(async () => {
       this.ensureLoaded()
       const previous = this.snapshotState()
-      const outcome = change(previous)
+      const outcome = await change(previous)
       if (outcome === undefined) return undefined as T
       if (outcome.state === previous) return outcome.result
       if (this.store.kind !== 'memory') await this.store.save(outcome.state)
@@ -381,14 +391,16 @@ export class AccountPool {
    * 仅在账号仍存在、ref 未变、代次未变且不在墓碑中时写回凭据。
    * 与删除账号共用串行队列，旧续期响应不能重建已删除 secret。
    */
-  async writeAccountCredential(lease: AccountCredentialLease, value: string): Promise<boolean> {
+  async writeAccountCredential(lease: AccountCredentialLease, value: string, expectedValue?: string | null): Promise<boolean> {
     return this.enqueueExclusive(async () => {
       this.ensureLoaded()
       if (this.accountTombstones.has(lease.accountId)) return false
       const entry = this.cache.find(account => account.id === lease.accountId)
       if (entry === undefined || entry.credentialRef !== lease.credentialRef) return false
       if ((this.accountGenerations.get(lease.accountId) ?? 0) !== lease.generation) return false
-      await this.ctx.credentials.set(credentialRef(lease.credentialRef), value)
+      const ref = credentialRef(lease.credentialRef)
+      if (expectedValue !== undefined && ((await this.ctx.credentials.resolve(ref))?.value ?? null) !== expectedValue) return false
+      await this.ctx.credentials.set(ref, value)
       return true
     })
   }
@@ -398,14 +410,19 @@ export class AccountPool {
     lease: AccountCredentialLease,
     patch: Partial<Pick<ProviderAccountEntry,
       'nickname' | 'enabled' | 'expiresAt' | 'refreshable' | 'plan' | 'planLabel'>>,
+    expectedValue?: string | null,
   ): Promise<boolean> {
-    return this.changeState(state => {
+    return this.changeState(async state => {
       if (this.accountTombstones.has(lease.accountId)) return { state, result: false }
       const index = state.accounts.findIndex(account => account.id === lease.accountId)
       const entry = index < 0 ? undefined : state.accounts[index]
       if (entry === undefined || entry.credentialRef !== lease.credentialRef
         || (this.accountGenerations.get(lease.accountId) ?? 0) !== lease.generation) {
         return { state, result: false }
+      }
+      if (expectedValue !== undefined) {
+        const resolved = await this.ctx.credentials.resolve(credentialRef(lease.credentialRef))
+        if ((resolved?.value ?? null) !== expectedValue) return { state, result: false }
       }
       const clean: Partial<ProviderAccountEntry> = {}
       for (const [key, value] of Object.entries(patch)) {
@@ -873,9 +890,10 @@ export class AccountPool {
   }
 
   /** 删除账号（同时清理凭据）；索引落盘失败时补偿已删除的凭据。 */
-  async removeAccount(id: string): Promise<void> {
+  async removeAccount(id: string, expectedLease?: AccountCredentialLease): Promise<void> {
     this.ensureLoaded()
     await this.enqueueExclusive(async () => {
+      if (expectedLease !== undefined && (expectedLease.accountId !== id || !this.isAccountCredentialLeaseCurrent(expectedLease))) return
       const previous = this.snapshotState()
       const entry = previous.accounts.find(account => account.id === id)
       if (entry === undefined) return
@@ -888,6 +906,9 @@ export class AccountPool {
         // 无法确认原凭据状态时不能静默留下 secret；删除会失败并由调用方观测。
         resolveFailed = true
       }
+
+      // 自动清理只移除仍为空的旧登录占位；若已成功写入 secret（或读取失败），保留账号。
+      if (expectedLease !== undefined && (resolveFailed || previousValue !== undefined)) return
 
       // 墓碑必须在 unset 前建立：与凭据写回共用队列，旧续期响应即使排在后
       // 面也会在这里被拒绝，不能把 secret 重新写回来。
@@ -911,9 +932,9 @@ export class AccountPool {
         if (previousValue !== undefined) {
           try {
             await this.ctx.credentials.set(ref, previousValue)
-          } catch (restoreError) {
+          } catch {
             this.ctx.logger?.warn?.(
-              `[channel-pack] 删除账号 ${id} 的索引失败，且凭据补偿失败: ${String(restoreError)}`,
+              `[channel-pack] 删除账号 ${id} 的索引失败，未能恢复原凭据`,
             )
           }
         }
@@ -1123,11 +1144,10 @@ export class AccountPool {
       const idx = accounts.findIndex(a => a.id === accountId)
       if (idx === -1) return { accounts, result: { removed: 0, targets: [] as string[] } }
       const entry = accounts[idx]
-      const current = entry.modelRateLimits
-      if (!current || Object.keys(current).length === 0) return { accounts, result: { removed: 0, targets: [] as string[] } }
-
+      const current = entry.modelRateLimits ?? {}
+      const clearAccount = modelIds === undefined && entry.accountRateLimitResetAtMs !== undefined
       const limits = { ...current }
-      let removed = 0
+      let removed = clearAccount ? 1 : 0
       const targets = modelIds ?? Object.keys(limits)
       for (const modelId of targets) {
         if (Object.prototype.hasOwnProperty.call(limits, modelId)) {
@@ -1139,6 +1159,7 @@ export class AccountPool {
 
       const next = [...accounts]
       const updated = { ...entry }
+      if (clearAccount) delete updated.accountRateLimitResetAtMs
       // 清空后删除字段本身，避免 settings 里留下空对象噪音。
       if (Object.keys(limits).length === 0) delete updated.modelRateLimits
       else updated.modelRateLimits = limits
@@ -1184,13 +1205,7 @@ export class AccountPool {
     const candidates = this.readAccounts()
       .filter(a => a.provider === provider && a.enabled)
       .filter(a => excludeAccountIds === undefined || !excludeAccountIds.has(a.id))
-      .filter(a => {
-        // 空 modelId（未知目标模型）：无可比对的键，保持候选不变。
-        if (modelId.length === 0) return true
-        if (!a.modelRateLimits) return true
-        const resetAt = a.modelRateLimits[modelId]
-        return resetAt === undefined || resetAt === 0 || Date.now() >= resetAt
-      })
+      .filter(a => inferenceResetAt(a, modelId) <= Date.now())
     if (candidates.length === 0) return null
     // 手动顺序是基线。只有独立宿主明确开启额度优先时，才重排已过滤的候选。
     if (modelId && this.quotaAccountOrder && candidates.length > 1) {
@@ -1212,8 +1227,8 @@ export class AccountPool {
       let resolved
       try {
         resolved = await this.ctx.credentials.resolve(credentialRef(entry.credentialRef))
-      } catch (error) {
-        failures.push(`${entry.id}: 读取凭据失败 (${String(error)})`)
+      } catch {
+        failures.push(`${entry.id}: 读取凭据失败`)
         continue
       }
       if (!resolved) {
@@ -1223,9 +1238,7 @@ export class AccountPool {
       try {
         const credential = JSON.parse(resolved.value) as StoredTokenCredential
         const current = this.findAccount(entry.id)
-        const limited = modelId.length > 0
-          && current !== undefined
-          && (current.modelRateLimits?.[modelId] ?? 0) > Date.now()
+        const limited = current !== undefined && inferenceResetAt(current, modelId) > Date.now()
         if (current === undefined || !current.enabled || limited || !this.isAccountCredentialLeaseCurrent(lease)) {
           failures.push(`${entry.id}: 读取凭据期间账号状态已变化`)
           continue
@@ -1238,8 +1251,8 @@ export class AccountPool {
         }
         if (modelId) this.noteQuotaAccount?.(provider, current.id, modelId)
         return { entry: current, credential }
-      } catch (error) {
-        failures.push(`${entry.id}: 凭据 JSON 损坏 (${String(error)})`)
+      } catch {
+        failures.push(`${entry.id}: 凭据 JSON 损坏`)
         continue
       }
     }
@@ -1318,21 +1331,40 @@ export class AccountPool {
     }
   }
 
+  /** 全号冷却属于这份确切租约，而非目录快照；更新一次即对所有模型生效。 */
+  async updateAccountRateLimit(lease: AccountCredentialLease, resetAtMs: number): Promise<void> {
+    if (!Number.isSafeInteger(resetAtMs) || resetAtMs <= 0) return
+    await this.updateAccounts(accounts => {
+      if (!this.isAccountCredentialLeaseCurrent(lease)) return undefined
+      const idx = accounts.findIndex(entry => entry.id === lease.accountId)
+      const entry = accounts[idx]
+      if (entry === undefined || (entry.accountRateLimitResetAtMs ?? 0) >= resetAtMs) return undefined
+      const next = [...accounts]
+      next[idx] = { ...entry, accountRateLimitResetAtMs: resetAtMs }
+      return { accounts: next, result: undefined }
+    })
+  }
+
   /** 清理已过期的重置时间记录 */
   async sweepExpiredRateLimits(): Promise<void> {
     this.ensureLoaded()
     await this.updateAccounts(accounts => {
       let changed = false
-      const next = accounts.map((entry) => {
-        if (!entry.modelRateLimits) return entry
-        const limits = { ...entry.modelRateLimits }
-        for (const [modelId, resetAtMs] of Object.entries(limits)) {
-          if (resetAtMs > 0 && Date.now() >= resetAtMs) {
-            delete limits[modelId]
-            changed = true
-          }
+      const now = Date.now()
+      const next = accounts.map(entry => {
+        const copy = { ...entry }
+        if (copy.accountRateLimitResetAtMs !== undefined && now >= copy.accountRateLimitResetAtMs) {
+          delete copy.accountRateLimitResetAtMs
+          changed = true
         }
-        return { ...entry, modelRateLimits: limits }
+        if (entry.modelRateLimits) {
+          const limits = { ...entry.modelRateLimits }
+          for (const [modelId, reset] of Object.entries(limits)) {
+            if (reset > 0 && now >= reset) { delete limits[modelId]; changed = true }
+          }
+          copy.modelRateLimits = limits
+        }
+        return copy
       })
       return changed ? { accounts: next, result: undefined } : { accounts, result: undefined }
     })

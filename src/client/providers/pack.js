@@ -72,7 +72,7 @@ export function packSettings(provider) {
                 && (plan === 'pro' ? ['订阅', 'info'] : plan === 'free' ? ['体验版', 'success'] : ['套餐未知', 'warn']),
               !enabled && ['已停用'],
               account.expiresAt > 0 && account.expiresAt <= Date.now() && ['凭据过期', 'warn'],
-              limited > 0 && [`受限 ${limited}`, 'warn'],
+              account.accountRateLimitResetAtMs > Date.now() ? ['账号限流', 'warn'] : limited > 0 && [`受限 ${limited}`, 'warn'],
               balance?.stale && [balance.total === null ? '读取失败' : '上次余额', 'warn'],
               checkinEntry(state, id, accountId)?.tag,
               onboarding?.tag,

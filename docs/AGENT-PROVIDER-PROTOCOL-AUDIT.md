@@ -17,14 +17,14 @@
 
 ## 国内客户端发行与接入版本
 
-**2026-12-04（UTC+8）**，以下比较同产品、地区和发行渠道。版本的含义要看它的消费者：操作系统安装的程序、随包组件和适配器中的旧协议常量不是同一件事。重复核实公开发行可在项目或安装包目录运行 `npm run check:client-releases`；这个命令不读取账号、安装程序或写入适配器。
+**2026-12-05（UTC+8）** 复核公开发行元数据；下文 Windows 安装包和 CLI 实测仍是 12 月 4 日的对应版本。以下比较同产品、地区和发行渠道。版本的含义要看它的消费者：操作系统安装的程序、随包组件和适配器中的旧协议常量不是同一件事。重复核实公开发行可在项目或安装包目录运行 `npm run check:client-releases`；这个命令不读取账号、安装程序或写入适配器。
 
 | 渠道 | 正式发行或迁移证据 | 路由如何使用 |
 | --- | --- | --- |
 | 商汤小浣熊 | [Windows x64 下载](https://xiaohuanxiong.com/download/catalog?platform=windows-x64)与[桌面更新清单](https://sta-volc.xiaohuanxiong.com/office-agent/win/latest.yml)均为 **1.2.7**；本机签名有效的桌面端亦为 1.2.7。随包 Box Agent 的运行时清单另标 1.0.0。 | 免费和订阅共用版本配置。移除未使用的旧 UA；积分用的 `v1.0.35` 没有同组件的替换依据，不冒充 1.2.7。[Box Agent 的 ACP](https://github.com/Raccoon-Office/Box-Agent/blob/main/docs/INTEGRATION.md)面向本机 Agent；[非流式文本辅助](https://github.com/Raccoon-Office/Box-Agent/blob/64ba9fee40dbaa9558b4fe5f00ae813a062ce42a/docs/ACP_PROTOCOL_CATALOG_MAIN_CN.md#L183-L191)也不能替代保留 DSH 账号选择、流式消息和工具权限的模型传输。 |
-| WorkBuddy | [国内 Windows 正式归档](https://www.codebuddy.cn/docs/workbuddy/Download-History)：**5.11.3**（构建 43806934），本机同版内置 `@genie/agent-cli` **2.176.0**。[更新日志](https://www.codebuddy.cn/docs/workbuddy/Changelog)的 **5.12.2** 标注为灰度。 | 社区适配器内的 5.9.3 / 2.165.0 是旧协议取样，不是本次升级的客户端。桌面内置 CLI、公开 CodeBuddy Code CLI 和 Agent SDK 不同包；不把桌面账号切到 SDK 密钥或企业计费。 |
-| 千问办公 | [国内桌面日志](https://docs.qwenwork.cn/release-notes/desktop.md)：**2.4.4**。来自[官方下载](https://qwenwork.cn/download)的 Windows x64 安装程序文件版本 **2.4.4.26120201**、DingTalk 签名有效。本机原启动器为 2.3.4.26113001。 | 隔离运行新包的办公 CLI：与 2.3.4 随包 CLI 报告相同的 `0.1.0-2f629b8-client`，帮助列出 `tools` 和 `user`，未列出独立聊天或模型目录入口。未原位安装；[标准版开放平台](https://help.aliyun.com/zh/qwenwork/cn-developer-standard-open-api)的应用会话也不能替代个人钱包的模型接口。 |
-| Qoder 中国版 | [桌面](https://changelog.qoder.cn/app) **0.6.2**（本机 0.5.21，未原位升级）、[IDE](https://changelog.qoder.cn/ide) **1.42.2**、[原生 Windows CLI](https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json) **1.1.105**。CLI 日志的条目可能晚于实际发布。 | 结构化目录不可用才走 CLI。本机独立程序由 1.1.92 更新到 1.1.105，现有授权实测列出 **15 个纯显示名**，不是 15 个可直接用于推理的 ID。桌面随包 worker 的旧采样和 npm 兼容包不是对原生程序的锁定。见[官方 CLI 接入](QODER-CLI.md)。 |
+| WorkBuddy | [国内 Windows 正式归档](https://www.codebuddy.cn/docs/workbuddy/Download-History)：**5.11.3**（构建 43806934），本机同版内置 `@genie/agent-cli` **2.176.0**。[更新日志](https://www.codebuddy.cn/docs/workbuddy/Changelog)的 **5.12.3** 标注为灰度。 | 社区适配器内的 5.9.3 / 2.165.0 是旧协议取样，不是本次升级的客户端。桌面内置 CLI、公开 CodeBuddy Code CLI 和 Agent SDK 不同包；不把桌面账号切到 SDK 密钥或企业计费。 |
+| 千问办公 | [国内桌面日志](https://docs.qwenwork.cn/release-notes/desktop.md)：**2.4.5**。Windows x64 安装程序构建号未在本轮复核；本机原启动器为 2.3.4.26113001。 | 上次隔离运行 2.4.4 安装包中的办公 CLI：它与 2.3.4 随包 CLI 报告相同的 `0.1.0-2f629b8-client`，帮助列出 `tools` 和 `user`，未列出独立聊天或模型目录入口。未原位安装；[标准版开放平台](https://help.aliyun.com/zh/qwenwork/cn-developer-standard-open-api)的应用会话也不能替代个人钱包的模型接口。 |
+| Qoder 中国版 | [桌面](https://changelog.qoder.cn/app) **0.6.2**（本机 0.5.21，未原位升级）、[IDE](https://changelog.qoder.cn/ide) **1.42.2**、[原生 Windows CLI](https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json) **1.1.106**。CLI 日志的条目可能晚于实际发布。 | 结构化目录不可用才走 CLI。本机独立程序由 1.1.92 更新到 1.1.105，现有授权实测列出 **15 个纯显示名**，不是 15 个可直接用于推理的 ID。桌面随包 worker 的旧采样和 npm 兼容包不是对原生程序的锁定。见[官方 CLI 接入](QODER-CLI.md)。 |
 | TRAE | 旧 TraeWork / SOLO 的[官方迁移公告](https://forum.trae.cn/t/topic/184023)指定 **0.2.2**；[融合后的 TRAE 桌面](https://www.trae.cn/changelog)已到 **3.4.28**；本机统一版为 3.4.25。 | 老路由对应 SOLO 基线 0.1.69，不把融合桌面号用作旧协议号。[企业 CLI](https://docs.trae.cn/cli_about-trae-code-cli-2)的 [ACP](https://docs.trae.cn/cli_agent-client-protocol)是 Agent 接口，不代表个人模型订阅已开放给第三方。 |
 | CodeArts 码道 | [华为官方下载](https://codearts.huaweicloud.com/download.html)仍列 Windows 桌面 Beta **0.2.9**；本机同版 `work` 产品清单的插件版本为 **5.1.0**。 | 两者与现用组件一致。IDE `26.11.302` 和独立扩展 `26.11.300` 不替换桌面内的插件。 |
 
@@ -53,14 +53,11 @@
 
 ⚠️ **两套头不可合并**：积分端点走 `X-Client-Platform: desktop-windows`（两段，`desktopDeviceIdentity.js`），推理走 `x-client-platform: desktop-windows-x64`（三段）。前者大写两段、后者小写三段，合并会让某一侧取值变错。
 
-**账单端点**：`GET /api/web/points/v2/bills`（cursor 分页 `paging.limit` + `type=all`，**不带** `paging.offset`；余额仍是 `points/v1/balance`）。两个前缀不同版，故 `X-Org-Code` 剥离判据须同时覆盖 `points/v1`、`points/v2`、`desktop/v1` —— 旧实现只认 `points/v1`，换 v2 后个人账号会把 `X-Org-Code: personal` 漏发到账单端点。
+**账单端点**：`GET /api/web/points/v2/bills`。签到和登录奖励只读收入流水（`type=income`），按 `paging.limit` 和返回的游标分页，不传 `paging.offset`，最多读取 10 页。不把不完整的账单当作未到账的证据。余额仍用 `points/v1/balance`；个人账号在 `points/v1`、`points/v2` 与 `desktop/v1` 都不发送 `X-Org-Code: personal`。
 
-**登录链路**：回环（`desktop_callback=loopback`）已实现在 `vendor/channel-pack/src/raccoon-loopback-login.ts`：`state` 为 32 字节随机 → 64 hex，比对用 `timingSafeEqual`（长度不等安全返回 false）；只接受 GET、只绑 `127.0.0.1`、校验 Host / remoteAddress / Origin / `sec-fetch-dest`（存在才校验）；查询参数白名单（只允许 `code`/`state`，各恰好一次）；`code` 非空、≤4096、无控制字符；`consumed` 在**兑换前**置位（无重放窗口）；兑换失败不泄漏 code；成功/失败/超时/abort/close 全路径关服。授权页 `appname` 取 `defaults.js` 的 `brand.name.zh`（`商汤小浣熊`）+「客户端」= **`商汤小浣熊客户端`**，**不是** `desktopLogin.js` 的旧常量 `办公小浣熊客户端`。⚠️ 该能力目前是 `RaccoonAuth.startLoopbackLogin` 的可选方法，**RPC 与客户端尚未接线**，默认登录仍是扫码/短信。
+**登录链路**：从 0.9.15 起，独立模式的「添加账号」默认打开官方浏览器授权页（`desktop_callback=loopback`），不注册自定义系统协议。浏览器须能访问运行宿主设备的回环地址。接收端仅监听回环，核验来源、路径与本次登录的随机 `state`，在兑换前标记授权码已消费。旧扫码/短信本地页仅在调用方显式选择 `method: 'legacy'` 时使用，不因授权失败而自动切换。
 
-**两条未对齐、且不打算对齐的部分**：
-
-1. **每日签到**：官方是 `POST /points/v2/daily-claim/prepare` → **阿里云滑块验证**（`SceneId: 18ft7tr8`，popup 模式，需浏览器 DOM 与按钮点击）→ `POST /points/v2/daily-claim`。纯 HTTP 无法过滑块。官方 1.2.7 **同时仍在调用** `GET /office/v3/setting_info`（`fetchUserSettingInfo`），插件现有的「带桌面端头请求该 GET 触发服务端当日发放」在协议上有效，故保持现状。
-2. **登录**：官方有两条。`office-raccoon://auth/callback` 需要注册自定义协议；**`desktop_callback=loopback` 模式**（`webLogin.js`：`redirect=http://127.0.0.1:<port>/auth/callback` + 64 hex `state`）服务端会把授权码重定向到本机回环。插件已实现 `exchangeRaccoonAuthorizationCode`，但当前登录仍走「本地页自造 `qrcode_code` 扫码 + 短信」——旧注释「回调地址写死、改不成 localhost」**只对自定义协议成立**，这条结论需要改。
+**每日签到的边界**：官方 1.2.7 有需要用户在浏览器中完成验证的显式领取流程，也会读取 `GET /office/v3/setting_info`。插件保留后者，并以当日发放账单核实是否到账；没有正面回执时显示未核实，不模拟人机验证。
 
 **本次 Windows 验证可复核的部分：**
 

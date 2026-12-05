@@ -1,4 +1,5 @@
 import { throwIfModelQueued } from './model-queue.js'
+import { traeQueueReceipt } from './trae-errors.js'
 /**
  * TRAE（字节跳动 TRAE IDE）协议常量、凭据结构与请求转换。
  *
@@ -8,7 +9,8 @@ import { throwIfModelQueued } from './model-queue.js'
  * |------|------|------|------|------|
  * | 对话 | POST | `/api/agent/v3/llm_utils_chat` | trae-api-cn.mchost.guru | Cloud-IDE-JWT |
  * | 模型列表 | POST | `/api/ide/v1/get_detail_param` | (同上) | Cloud-IDE-JWT |
- * | 换 token | POST | `/cloudide/api/v3/trae/oauth/ExchangeToken` | api.trae.com.cn | 无（用 refreshToken） |
+ * | 换 token（新） | POST | `/trae/api/v3/oauth/ExchangeToken` | api.trae.cn | DeviceInfo + ECDSA P-256 DeviceProof |
+ * | 换 token（旧） | POST | `/cloudide/api/v3/trae/oauth/ExchangeToken` | api.trae.com.cn | 无（用 refreshToken） |
  * | 用户信息 | POST | `/cloudide/api/v3/trae/GetUserInfo` | (同上) | Cloud-IDE-JWT |
  * | 签到状态 | POST | `/trae/api/v2/ug/checkin_credits/status` | api.trae.cn | Cloud-IDE-JWT |
  * | 签到领取 | POST | `/trae/api/v2/ug/checkin_credits/claim` | (同上) | Cloud-IDE-JWT |
@@ -31,6 +33,8 @@ import { throwIfModelQueued } from './model-queue.js'
 
 import { createHash } from 'node:crypto'
 import { jwtExpiresAtMs } from './credential-expiry.js'
+import { normalizeTraeToolSchema } from './trae-schema.js'
+import type { TraeDeviceInfo } from './trae-device.js'
 import { TRAE_CHANNELS, type TraeProduct } from './trae-product.js'
 
 // ── 端点路径 ──
@@ -48,6 +52,8 @@ export const TRAE_MODELS_PATH = '/api/ide/v1/get_detail_param'
 export const TRAE_BATCH_MODELS_PATH = '/api/ide/v1/batch_get_detail_param'
 /** ExchangeToken（refreshToken 换 accessToken）。 */
 export const TRAE_EXCHANGE_PATH = '/cloudide/api/v3/trae/oauth/ExchangeToken'
+/** 新 ExchangeToken（DeviceInfo + ECDSA P-256 DeviceProof）。 */
+export const TRAE_DEVICE_EXCHANGE_PATH = '/trae/api/v3/oauth/ExchangeToken'
 /** 用户信息。 */
 export const TRAE_USER_INFO_PATH = '/cloudide/api/v3/trae/GetUserInfo'
 /** 签到状态。 */
@@ -148,6 +154,16 @@ export interface TraeCredential {
    * 登录时生成并持久化，签到接口需要它（空值会报 9004）。
    */
   device_id: string
+  /**
+   * 新 OAuth 设备契约的私钥/公钥（PEM）。私钥只进宿主凭据存储，不进公开投影；
+   * 续期用同一把私钥生成 DeviceProof，缺失时只能回退旧端点。
+   */
+  device_private_key?: string
+  device_public_key?: string
+  /** 登录时注册的 DeviceInfo 指纹；续期原样复用，避免系统升级后漂移。 */
+  device_info?: TraeDeviceInfo
+  /** 该 refresh_token 属于新设备契约还是旧网页授权契约；缺省按密钥推断。 */
+  exchange_mode?: 'device' | 'legacy'
   /** 域名（如 `trae.cn`）。 */
   domain?: string
   /** API Host（ExchangeToken 的基址，默认 `https://api.trae.com.cn`）。 */
@@ -444,9 +460,12 @@ export function parseTraeExchangeResponse(data: Record<string, unknown>): TraeEx
   const result = data.Result ?? data.result
   if (typeof result !== 'object' || result === null) return undefined
   const r = result as Record<string, unknown>
-  const accessToken = readStringField(r, 'Token') || readStringField(r, 'token') || readStringField(r, 'accessToken')
-  const refreshToken = readStringField(r, 'RefreshToken') || readStringField(r, 'refreshToken')
-  if (accessToken.length === 0) return undefined
+  // Token 是不透明字符串；与 uid 不同，不能把数字、空白或头部控制字符转成票据。
+  const token = (keys: string[]) => keys.map(key => r[key]).find((value): value is string =>
+    typeof value === 'string' && value.length > 0 && !/[\s\x00-\x1f\x7f]/.test(value)) ?? ''
+  const accessToken = token(['Token', 'token', 'accessToken'])
+  const refreshToken = token(['RefreshToken', 'refreshToken'])
+  if (!accessToken) return undefined
   return {
     accessToken,
     refreshToken,
@@ -512,7 +531,14 @@ export function parseTraeUserInfoResponse(data: Record<string, unknown>): TraeUs
 export function buildTraeCredential(
   exchange: TraeExchangeResult,
   userInfo: TraeUserInfoResult,
-  session: { machineId: string; deviceId: string },
+  session: {
+    machineId: string
+    deviceId: string
+    devicePrivateKey?: string
+    devicePublicKey?: string
+    deviceInfo?: TraeDeviceInfo
+    exchangeMode?: 'device' | 'legacy'
+  },
   nowMs: number = Date.now(),
 ): TraeCredential {
   // Go 端 normalizeExpiresAt：毫秒→秒；我们存毫秒，所以要 *1000。
@@ -540,6 +566,10 @@ export function buildTraeCredential(
     ...userInfo.email.length > 0 ? { email: userInfo.email } : {},
     machine_id: session.machineId,
     device_id: session.deviceId,
+    ...session.devicePrivateKey ? { device_private_key: session.devicePrivateKey } : {},
+    ...session.devicePublicKey ? { device_public_key: session.devicePublicKey } : {},
+    ...session.deviceInfo ? { device_info: session.deviceInfo } : {},
+    ...session.exchangeMode ? { exchange_mode: session.exchangeMode } : {},
     enterprise_id: userInfo.enterpriseId,
   }
 }
@@ -1708,13 +1738,15 @@ function normalizeTools(body: Record<string, unknown>): void {
   for (const item of raw) {
     if (typeof item !== 'object' || item === null) continue
     const t = item as Record<string, unknown>
-    const fn = t.function as Record<string, unknown> | undefined
-    if (fn === undefined) continue
+    const rawFn = t.function
+    if (typeof rawFn !== 'object' || rawFn === null || Array.isArray(rawFn)) continue
+    const fn: Record<string, unknown> = { ...(rawFn as Record<string, unknown>) }
     const params = fn.parameters
     if (typeof params === 'object' && params !== null) {
-      fn.parameters = JSON.stringify(params)
+      // 先递归归一，再序列化；不能把 draft-3 / 裸 map / type:json 原样发给 SOLO。
+      fn.parameters = JSON.stringify(normalizeTraeToolSchema(params))
     }
-    out.push(t)
+    out.push({ ...t, function: fn })
   }
   if (out.length > 0) {
     body.tools = out
@@ -1767,14 +1799,18 @@ export function parseTraeSSELine(eventName: string, dataLine: string): TraeSSEEv
   const event = eventName.trim()
   if (dataLine.length === 0) return { event }
 
-  let raw: Record<string, unknown>
+  let raw: Record<string, unknown> | null
   try {
-    raw = JSON.parse(dataLine) as Record<string, unknown>
+    raw = JSON.parse(dataLine) as Record<string, unknown> | null
   } catch {
     return { event }
   }
 
-  throwIfModelQueued(raw)
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { event }
+
+  // 模型正文、工具参数或任意 message 不能当作排队拒单。模型事件存在时以输出优先。
+  if (event !== 'done' && event !== 'token_usage' && raw.response === undefined
+    && raw.reasoning_content === undefined && raw.tool_calls === undefined) throwIfModelQueued(traeQueueReceipt(raw))
   const ev: TraeSSEEvent = { event }
   switch (event) {
     case 'output':
@@ -1807,10 +1843,14 @@ export function parseTraeSSELine(eventName: string, dataLine: string): TraeSSEEv
  * 归一化 SOLO tool_calls 的字段（function_call → function，清理 SOLO 专属字段）。
  *
  * 对齐 Go 端 `mergeToolCallDelta` 的 field normalization 逻辑（`solosse.go:277-279`）。
+ *
+ * 上游偶发在数组里塞 null / 原始值；这些项没有 `index` / `function`，
+ * 必须在进入逐调用累积器前丢弃，同帧的有效工具调用保持不变。
  */
 function normalizeTraeToolCalls(calls: unknown[]): unknown[] {
-  return calls.map((call) => {
-    if (typeof call !== 'object' || call === null) return call
+  const normalized: unknown[] = []
+  for (const call of calls) {
+    if (typeof call !== 'object' || call === null || Array.isArray(call)) continue
     const c = { ...(call as Record<string, unknown>) }
     // function_call → function
     if (typeof c.function_call === 'object' && c.function_call !== null) {
@@ -1823,8 +1863,9 @@ function normalizeTraeToolCalls(calls: unknown[]): unknown[] {
       delete fn.namespace
       c.function = fn
     }
-    return c
-  })
+    normalized.push(c)
+  }
+  return normalized
 }
 
 /**

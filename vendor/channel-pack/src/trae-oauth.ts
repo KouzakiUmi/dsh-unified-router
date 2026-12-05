@@ -17,24 +17,30 @@
  * - `exchangeTraeCallback`：纯函数，用回调解出的凭证直接换凭据（供两步式回调服务器使用）。
  */
 
-import { createServer, type Server } from 'node:http'
-import { credentialExpiresAtMs, jwtExpiresAtMs } from './credential-expiry.js'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { credentialExpiresAtMs } from './credential-expiry.js'
 import {
-  TRAE_EXCHANGE_PATH,
   TRAE_LOGIN_TIMEOUT_MS,
   TRAE_REQUEST_TIMEOUT_MS,
   TRAE_USER_INFO_PATH,
   buildTraeCredential,
   generateDeviceId,
   generateMachineId,
-  parseTraeExchangeResponse,
   parseTraeUserInfoResponse,
   traeOAuthHeaders,
   type TraeCredential,
   type TraeExchangeResult,
   type TraeUserInfoResult,
 } from './trae.js'
-import type { TraeProduct } from './trae-product.js'
+import {
+  buildTraeDeviceInfo,
+  generateTraeDeviceKeyPair,
+  generateTraePkce,
+  type TraeDeviceInfo,
+  type TraeDeviceKeyPair,
+} from './trae-device.js'
+import { exchangeTraeAuthorizationCode, exchangeTraeRefreshToken } from './trae-exchange.js'
+import { TRAE, type TraeProduct } from './trae-product.js'
 
 /** 回调端口：TRAE 默认 18080（被占用时自动回退随机端口，见 `listenWithFallback`）。 */
 const TRAE_CALLBACK_PORT = 18080
@@ -47,6 +53,8 @@ export interface TraeLoginFlowOptions {
   fetcher?: typeof fetch
   /** 自定义回调端口（默认 18080）。 */
   callbackPort?: number
+  /** 阻塞式入口监听成功后将登录页交给宿主打开；两步式入口直接返回 loginUrl。 */
+  onLoginUrl?: (url: string) => void | Promise<void>
 }
 
 /** 登录流程的结果。 */
@@ -101,6 +109,7 @@ export function buildTraeLoginURL(
   machineId: string,
   deviceId: string,
   callbackUrl: string,
+  codeChallenge?: string,
 ): string {
   const params = new URLSearchParams({
     login_version: '1',
@@ -123,6 +132,10 @@ export function buildTraeLoginURL(
     x_app_version: product.ideVersion,
     x_app_type: 'stable',
   })
+  if (codeChallenge !== undefined && codeChallenge.length > 0) {
+    params.set('code_challenge', codeChallenge)
+    params.set('code_challenge_method', 'S256')
+  }
   return `${product.consoleHost}/authorization?${params.toString()}`
 }
 
@@ -141,24 +154,25 @@ export interface TraeCallbackInfo {
   /** ⚠️ 回调里字段名是 **TenantID**（不是 EnterpriseID）。 */
   enterpriseId: string
   /**
-   * **PKCE 新流程**携带的授权码（`code` / `authCodeInfo.code`）。
+   * **PKCE 新流程**携带的授权码（`code` / `authCode` / `authCodeInfo.AuthCode`）。
    *
    * ## 为什么需要它（对齐 `Trae2api-cn/src/main.py:478-484`）
    *
    * TRAE 授权页实际会走**两套并列的流程**：
    *
    * 1. **新流程**（`code_challenge` / PKCE）：回调带 `authCodeInfo` / `code`；
-   * 2. **老流程**（`refreshToken`）：回调**直接回传 token**（当前 `auth_type=local`
-   *    走的即是这条，见 `buildTraeLoginURL`）。
+   * 2. **老流程**（`refreshToken`）：回调**直接回传 token**（部分授权页仍走这条）。
    *
    * 早期实现只认第 2 条，并把「没有 refreshToken」一律判为**无效回调** ——
    * 一旦上游切到 PKCE 流程，合法回调会被误判为失败，症状与「一直认证中」
    * 一模一样（因为失败路径当时不会落定结果 Promise）。
    *
-   * 本字段用于**识别**该形态并给出精确报错，而不是把它错报成
-   * 「缺少 refreshToken」。
+   * 本字段用于识别 PKCE 形态；调用方用登录时保存的 code_verifier 调新
+   * ExchangeToken。没有 verifier 时会明确报错，而不是误报“缺少 refreshToken”。
    */
   authCode?: string
+  /** 已有授权协议的回传关联值；旧直传票没有 PKCE，必须与发起登录的值一致。 */
+  loginTraceId?: string
 }
 
 /**
@@ -255,8 +269,7 @@ export function fixNicknameMojibake(raw: string, uid: string): string {
  * 因此本函数对两种形态**都返回结果**：
  * - 有 token（refreshToken / userJwt.Token）→ 正常解出；
  * - 只有 `code` / `authCodeInfo` → 也解出，把 code 放进 `authCode`，
- *   由调用方**明确报出「上游走了 PKCE 流程，本实现暂不支持」**，
- *   而不是含糊地说「缺少 refreshToken」。
+ *   由调用方用 PKCE verifier 走新 ExchangeToken。
  *
  * 需要区分失败原因时用 {@link parseTraeCallbackDetailed}。
  */
@@ -273,8 +286,14 @@ export function parseTraeCallback(rawUrl: string): TraeCallbackInfo | undefined 
 export function parseTraeCallbackDetailed(rawUrl: string): TraeCallbackParseResult {
   let query: URLSearchParams
   try {
-    // 允许传入相对形式（`/authorize?...`），补全成完整 URL 再解析。
-    query = new URL(rawUrl.startsWith('http') ? rawUrl : `http://127.0.0.1${rawUrl}`).searchParams
+    const url = new URL(rawUrl, 'http://127.0.0.1')
+    if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/authorize'
+      || url.username || url.password || rawUrl.includes('#') || rawUrl.includes('\\')) {
+      return { ok: false, reason: '回调地址不匹配', authCodeFlow: false }
+    }
+    query = url.searchParams
+    if (['login_trace_id', 'code', 'authCode', 'authCodeInfo', 'refreshToken', 'userInfo', 'userJwt']
+      .some(key => query.getAll(key).length > 1)) return { ok: false, reason: '回调字段重复', authCodeFlow: false }
   } catch {
     return { ok: false, reason: '回调 URL 无法解析', authCodeFlow: false }
   }
@@ -297,21 +316,20 @@ export function parseTraeCallbackDetailed(rawUrl: string): TraeCallbackParseResu
   // ── PKCE 形态探测：code / authCodeInfo.code ──
   //
   // `authCodeInfo` 可能是 JSON 字符串，也可能是纯 code 字符串。
-  const authCodeInfo = parseJsonParam(query.get('authCodeInfo'))
-  //
-  // ⚠️ 这里逐个来源取第一个**非空**值，不能用 `??` 串起来：`jsonString`
-  // 取不到时返回**空串**而非 undefined，空串不是 nullish，会让后续来源
-  // 永远短路掉（`a ?? b ?? c` 里 a='' 就直接返回 ''）。
+  const rawInfo = query.get('authCodeInfo')?.trim() ?? ''
+  const authCodeInfo = parseJsonParam(rawInfo)
+  // 某些旧回调只附空的 authCodeInfo 对象；不得把整个 JSON 当作授权码。
   const authCodeCandidates: string[] = [
     query.get('code') ?? '',
     query.get('authCode') ?? '',
+    jsonString(authCodeInfo, 'AuthCode'),
     jsonString(authCodeInfo, 'code'),
     jsonString(authCodeInfo, 'authCode'),
-    // authCodeInfo 为**纯 code 字符串**（非 JSON）时 parseJsonParam 解不出，
-    // 故把原始值也作为兜底候选放在最后 —— 前面能解出 JSON 字段时不会走到这里。
-    query.get('authCodeInfo') ?? '',
+    !authCodeInfo && !['{', '[', '"', '%'].some(prefix => rawInfo.startsWith(prefix)) ? rawInfo : '',
   ]
-  const authCode = authCodeCandidates.find((candidate) => candidate.trim().length > 0)?.trim() ?? ''
+  const codes = new Set(authCodeCandidates.map(candidate => candidate.trim()).filter(Boolean))
+  if (codes.size > 1) return { ok: false, reason: '回调授权码不一致', authCodeFlow: true }
+  const [authCode] = codes
 
   const info: TraeCallbackInfo = {
     refreshToken,
@@ -321,26 +339,19 @@ export function parseTraeCallbackDetailed(rawUrl: string): TraeCallbackParseResu
     nickname: fixNicknameMojibake(nicknameRaw, uid),
     enterpriseId,
   }
-  if (authCode.length > 0) info.authCode = authCode
+  if (authCode !== undefined) info.authCode = authCode
+  if (query.has('login_trace_id')) info.loginTraceId = query.get('login_trace_id')!
 
   // ── 判定 ──
-  if (info.refreshToken.length === 0 && info.accessToken.length === 0) {
-    if (authCode.length > 0) {
-      // ⚠️ 关键：这是**合法回调**，只是走了我们尚未支持的 PKCE 分支。
-      // 不能判为「无效」，否则用户看到的错误会指向完全错误的方向。
-      return {
-        ok: false,
-        authCodeFlow: true,
-        reason: '上游返回了 PKCE 授权码（code/authCodeInfo），本实现暂不支持该流程；'
-          + '请确认 TRAE 授权页是否已切换到新流程',
-      }
-    }
+  if (info.refreshToken.length === 0 && info.accessToken.length === 0 && authCode === undefined) {
     return {
       ok: false,
       authCodeFlow: false,
       reason: '回调未携带 refreshToken / userJwt.Token / code',
     }
   }
+  // PKCE 回调只有授权码也是合法结果；由 exchangeTraeCallback 用登录时保存的
+  // code_verifier 走新 ExchangeToken，不能再把它误报成“缺少 refreshToken”。
   return { ok: true, info }
 }
 
@@ -351,8 +362,8 @@ export function parseTraeCallbackDetailed(rawUrl: string): TraeCallbackParseResu
  * 1. 有 `refreshToken` → `ExchangeToken` 换新 access（并**轮换** refreshToken）；
  * 2. 无 `refreshToken` → 直接用 `userJwt.Token` 兜底，不走 ExchangeToken。
  *
- * 随后调 `GetUserInfo` 补齐 uid / nickname / enterpriseId；**失败不阻塞**
- * （回退用回调 `userInfo` 的值）—— 对齐 `login.sh:197-209` 的容错。
+ * 三条登录分支（还包括 PKCE）都由签发地 `GetUserInfo` 确认身份，
+ * 失败时不得用浏览器可控的 `userInfo` 代替。
  *
  * 不涉及本地服务器，纯 HTTP 请求。
  *
@@ -364,35 +375,58 @@ export function parseTraeCallbackDetailed(rawUrl: string): TraeCallbackParseResu
  */
 export async function exchangeTraeCallback(
   callback: TraeCallbackInfo,
-  session: { machineId: string; deviceId: string },
+  session: {
+    machineId: string
+    deviceId: string
+    device?: TraeDeviceKeyPair
+    deviceInfo?: TraeDeviceInfo
+  },
   product: TraeProduct,
   fetcher: typeof fetch = fetch,
   nowMs: number = Date.now(),
+  pkce?: { codeVerifier: string },
 ): Promise<TraeCredential> {
+  const hasCode = typeof callback.authCode === 'string' && callback.authCode.length > 0
+  const expectedTrace = machineTraceId(session.machineId, session.deviceId)
+  if (callback.loginTraceId !== expectedTrace && (!hasCode || callback.loginTraceId !== undefined)) {
+    throw new Error('TRAE 回调未关联本次登录，请重新授权')
+  }
   let exchange: TraeExchangeResult
-  if (callback.refreshToken.length > 0) {
-    // ── 分支 1：ExchangeToken（access + refreshToken 轮换）──
-    const exchangeBody = {
-      ClientID: product.clientId,
-      RefreshToken: callback.refreshToken,
-      ClientSecret: '-',
-      UserID: '',
+  let exchangeHost = product.oauthHost
+  let exchangeMode: 'device' | 'legacy' = 'legacy'
+  if (hasCode) {
+    // ── 新 PKCE 分支：AuthCode + CodeVerifier + DeviceInfo ──
+    if (pkce === undefined || pkce.codeVerifier.length === 0) {
+      throw new Error('TRAE 返回了 PKCE 授权码，但登录会话缺少 code_verifier')
     }
-    const exchangeResp = await fetcher(`${product.oauthHost}${TRAE_EXCHANGE_PATH}`, {
-      method: 'POST',
-      headers: traeOAuthHeaders(product),
-      body: JSON.stringify(exchangeBody),
-      signal: AbortSignal.timeout(TRAE_REQUEST_TIMEOUT_MS),
+    if (session.device === undefined || session.deviceInfo === undefined) {
+      throw new Error('TRAE PKCE 登录缺少设备密钥或 DeviceInfo')
+    }
+    const result = await exchangeTraeAuthorizationCode({
+      authCode: callback.authCode!,
+      codeVerifier: pkce.codeVerifier,
+      deviceInfo: session.deviceInfo,
+      product,
+      fetcher,
     })
-    if (!exchangeResp.ok) {
-      const text = await exchangeResp.text().catch(() => '')
-      throw new Error(`TRAE ExchangeToken 失败（HTTP ${exchangeResp.status}）：${text.length > 200 ? text.slice(0, 200) : text}`)
-    }
-    const parsed = parseTraeExchangeResponse(await exchangeResp.json() as Record<string, unknown>)
-    if (parsed === undefined) throw new Error('TRAE ExchangeToken 响应缺少 Token')
-    exchange = parsed
+    exchange = result.exchange
+    exchangeHost = result.host
+    exchangeMode = 'device'
+  } else if (callback.refreshToken.length > 0) {
+    // ── 旧网页授权分支：refreshToken 直接换 token ──
+    const result = await exchangeTraeRefreshToken({
+      credential: {
+        refresh_token: callback.refreshToken,
+        exchange_mode: 'legacy',
+      },
+      product,
+      fetcher,
+      preferDevice: false,
+    })
+    exchange = result.exchange
+    exchangeHost = result.host
   } else {
-    // ── 分支 2：无 refreshToken，直接用 userJwt.Token 兜底 ──
+    // ── 无 refreshToken，直接用 userJwt.Token 兜底 ──
     exchange = {
       accessToken: callback.accessToken,
       refreshToken: '',
@@ -402,49 +436,31 @@ export async function exchangeTraeCallback(
     }
   }
 
-  // GetUserInfo 补齐信息；失败不阻塞（回退回调 userInfo）。
-  let userInfo: TraeUserInfoResult = {
-    uid: callback.uid,
-    screenName: callback.nickname,
-    enterpriseId: callback.enterpriseId,
-    // ⚠️ 回调的 `userInfo` 参数**不含**脱敏手机号 / 邮箱（实测只有 UserID /
-    // ScreenName / TenantID），它们只在 `GetUserInfo` 响应里 —— 故这里回退空串，
-    // 由下面的 GetUserInfo 分支补上。
-    phone: '',
-    email: '',
-  }
+  if (!exchange.accessToken) throw new Error('TRAE 登录缺少访问令牌')
+  // query 中的 userInfo 是浏览器输入，不是确认身份的证据；access-only 尤其不能自报 uid。
+  let userInfo: TraeUserInfoResult | undefined
   try {
-    const uHeaders = traeOAuthHeaders(product)
-    uHeaders['X-Cloudide-Token'] = exchange.accessToken
-    const userInfoResp = await fetcher(`${product.oauthHost}${TRAE_USER_INFO_PATH}`, {
-      method: 'POST',
-      headers: uHeaders,
+    const response = await fetcher(`${exchangeHost}${TRAE_USER_INFO_PATH}`, {
+      method: 'POST', redirect: 'error',
+      headers: { ...traeOAuthHeaders(product), 'X-Cloudide-Token': exchange.accessToken },
       body: JSON.stringify({ ReqSource: 'IDE', IDEVersion: product.ideVersion }),
       signal: AbortSignal.timeout(TRAE_REQUEST_TIMEOUT_MS),
     })
-    if (userInfoResp.ok) {
-      const fetched = parseTraeUserInfoResponse(await userInfoResp.json() as Record<string, unknown>)
-      if (fetched !== undefined) {
-        userInfo = {
-          uid: fetched.uid,
-          screenName: fetched.screenName.length > 0 ? fetched.screenName : userInfo.screenName,
-          enterpriseId: fetched.enterpriseId.length > 0 ? fetched.enterpriseId : userInfo.enterpriseId,
-          // 手机号 / 邮箱只在 GetUserInfo 里有，拿到即用（空串表示确实没有）。
-          phone: fetched.phone,
-          email: fetched.email,
-        }
-      }
-    }
-  } catch { /* 容错：沿用回调 userInfo（对齐 login.sh:208-209） */ }
-
-  if (userInfo.uid.length === 0) {
-    throw new Error('TRAE 未能确定 uid（回调 userInfo 与 GetUserInfo 均为空）')
-  }
-  if (exchange.accessToken.length === 0) {
-    throw new Error('TRAE 换 token 后没有 accessToken')
-  }
-
-  return buildTraeCredential(exchange, userInfo, session, nowMs)
+    if (response.ok) userInfo = parseTraeUserInfoResponse(await response.json() as Record<string, unknown>)
+  } catch { /* 传输错误或响应原文不离开此边界。 */ }
+  if (!userInfo?.uid.trim()) throw new Error('TRAE 未能从官方服务确认账号身份，请重新授权')
+  const credential = buildTraeCredential(exchange, userInfo, {
+    machineId: session.machineId,
+    deviceId: session.deviceId,
+    // 只有在授权码交换中登记过的公钥才是该票的设备材料。
+    ...(exchangeMode === 'device' && session.device ? {
+      devicePrivateKey: session.device.privateKeyPem,
+      devicePublicKey: session.device.publicKeyPem,
+      deviceInfo: session.deviceInfo,
+    } : {}),
+    exchangeMode,
+  }, nowMs)
+  return { ...credential, api_host: exchangeHost }
 }
 
 /**
@@ -539,240 +555,129 @@ async function listenWithFallback(
   }
 }
 
-/**
- * 阻塞式完整登录流程。
- *
- * 起本地回调服务器 → 打开登录 URL → 等待回调 → ExchangeToken + GetUserInfo → 返回凭据。
- */
-export async function runTraeLoginFlow(
-  options: TraeLoginFlowOptions & {
-    product: TraeProduct
-  },
-): Promise<TraeLoginFlowResult> {
-  // 首先生成 machineId / deviceId
-  const machineId = generateMachineId()
-  const deviceId = generateDeviceId()
-  const preferredPort = options.callbackPort ?? TRAE_CALLBACK_PORT
-
-  // 先监听拿到实际端口（首选被占用时会回退到随机端口），
-  // 再用实际端口构造 loginUrl —— redirect_uri 必须与实际监听一致。
-  // 先监听拿到实际端口（首选被占用时会回退到随机端口），
-  // 再用实际端口构造 loginUrl —— auth_callback_url 必须与实际监听一致。
-  const { callback, port } = await startCallbackServer(preferredPort, options.product.consoleHost)
-  const callbackUrl = `http://127.0.0.1:${port}/authorize`
-  const loginUrl = buildTraeLoginURL(options.product, machineId, deviceId, callbackUrl)
-
-  const credential = await exchangeTraeCallback(
-    callback, { machineId, deviceId }, options.product, options.fetcher,
-  )
-
-  const access = JSON.stringify(credential)
-  const expires = credentialExpiresAtMs(credential) ?? 0
-  return {
-    access,
-    expires,
-    loginUrl,
-    refreshable: credential.refresh_token.length > 0,
+/** 信任检查与凭据交换共用一个 receiver；在第一次异步交换之前消费回调。 */
+async function openCallbackReceiver<T>(options: {
+  port: number
+  consoleHost: string
+  trace?: string
+  timeoutMs: number
+  exchange: (callback: TraeCallbackInfo, port: number) => Promise<T>
+}) {
+  const server = createServer()
+  let resolve!: (result: T) => void
+  let reject!: (error: Error) => void
+  const result = new Promise<T>((ok, fail) => { resolve = ok; reject = fail })
+  result.catch(() => {}) // 监听结束到宿主取得句柄之间也可能被取消。
+  let port = 0
+  let consumed = false
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let closing: Promise<void> | undefined
+  const shutdown = () => closing ??= new Promise<void>(done => server.close(() => done()))
+  const stop = (error?: Error) => {
+    settled = true
+    if (timer) clearTimeout(timer)
+    if (error) reject(error)
+    return shutdown()
   }
+  const reply = (res: ServerResponse, status: number, text: string) => {
+    res.writeHead(status, {
+      'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', Connection: 'close',
+    })
+    res.end(text)
+  }
+  server.on('request', (req: IncomingMessage, res: ServerResponse) => {
+    const raw = req.url ?? ''
+    if (port === 0 || req.method !== 'GET' || req.socket.remoteAddress !== '127.0.0.1'
+      || req.headers.host !== `127.0.0.1:${port}`
+      || (req.headers.origin !== undefined && req.headers.origin !== options.consoleHost)) {
+      return reply(res, 403, 'TRAE 回调来源不匹配')
+    }
+    if (!(raw === '/authorize' || raw.startsWith('/authorize?'))) return reply(res, 404, '不是 TRAE 回调路径')
+    if (consumed || settled) return reply(res, 409, '本次授权已处理，请返回面板')
+    const parsed = parseTraeCallbackDetailed(raw)
+    if (!parsed.ok) {
+      reply(res, 400, `TRAE 登录回调无效：${parsed.reason}`)
+      // 外来探测不能提前结算；明确关联本次会话的坏回调要及时通知面板。
+      const traces = new URLSearchParams(raw.split('?').slice(1).join('?')).getAll('login_trace_id')
+      if (options.trace && traces.length === 1 && traces[0] === options.trace) void stop(new Error('TRAE 登录回调无效，请重新授权'))
+      return
+    }
+    const { loginTraceId, authCode } = parsed.info
+    // 代码仅由本次 verifier 换票，不要求上游回传它从未承诺的 state。
+    // 裸票没有这层保障，Origin/Referer 也不能替代会话绑定。
+    if ((loginTraceId !== undefined && loginTraceId !== options.trace)
+      || (!authCode && (!options.trace || loginTraceId !== options.trace))) {
+      return reply(res, 403, 'TRAE 回调未关联本次登录，请重新授权')
+    }
+    consumed = true
+    void options.exchange(parsed.info, port).then(value => {
+      if (settled) return reply(res, 410, 'TRAE 登录已关闭')
+      reply(res, 200, '已收到 TRAE 授权，可以关闭此页面并返回面板。')
+      resolve(value)
+      void stop()
+    }, error => {
+      reply(res, 502, 'TRAE 登录未完成，请返回面板重新授权。')
+      void stop(error instanceof Error ? error : new Error('TRAE 登录失败'))
+    })
+  })
+  try {
+    port = await listenWithFallback(server, options.port)
+  } catch {
+    const error = new Error('TRAE 回调端口无法监听，请检查端口后重试')
+    reject(error)
+    throw error
+  }
+  timer = setTimeout(() => { void stop(new Error('TRAE 登录超时')) }, options.timeoutMs)
+  timer.unref?.()
+  return { port, result, close: () => stop(new Error('TRAE 登录已关闭')) }
 }
 
-/**
- * 两步式登录：起回调服务器并立即返回 loginUrl。
- *
- * 调用方拿到 loginUrl 后应 **立即** `window.open`，再 await `result`。
- *
- * 顺序说明：**先监听拿到端口，再构造登录 URL**。因为首选端口被占用时会
- * 回退到系统分配的随机端口，而 `redirect_uri` 必须写实际端口，否则回调
- * 会打到没人监听的地址上（详见 `listenWithFallback` 的注释）。
- */
-export async function startTraeLoginFlow(
-  options: TraeLoginFlowOptions & {
-    product: TraeProduct
-  },
-): Promise<{
+/** 阻塞式入口同样使用自己的 PKCE 会话；需要显示登录地址的调用方可传 onLoginUrl。 */
+export async function runTraeLoginFlow(options: TraeLoginFlowOptions & { product: TraeProduct }): Promise<TraeLoginFlowResult> {
+  const started = await startTraeLoginFlow(options)
+  try {
+    await options.onLoginUrl?.(started.loginUrl)
+    return await started.result
+  } finally { await started.close() }
+}
+
+/** 优先用固定端口、被占用时回退随机端口；只有监听成功才发布匹配的 auth_callback_url。 */
+export async function startTraeLoginFlow(options: TraeLoginFlowOptions & { product: TraeProduct }): Promise<{
   loginUrl: string
   result: Promise<TraeLoginFlowResult>
   close: () => Promise<void>
 }> {
   const machineId = generateMachineId()
   const deviceId = generateDeviceId()
-  const preferredPort = options.callbackPort ?? TRAE_CALLBACK_PORT
-
-  const server = createServer()
-  let resultTimer: ReturnType<typeof setTimeout> | undefined
-
-  // ── 1. 先把结果 Promise 的拒绝通道与请求处理器挂好 ──
-  let rejectResult: ((error: Error) => void) | undefined
-  let loginUrl = ''
-  const resultPromise = new Promise<TraeLoginFlowResult>((resolve, reject) => {
-    rejectResult = reject
-    resultTimer = setTimeout(() => {
-      server.close()
-      reject(new Error('TRAE 登录超时'))
-    }, TRAE_LOGIN_TIMEOUT_MS)
-    // 不让登录超时定时器**独占事件循环**：它只是一个兜底窗口（默认 10 分钟），
-    // 不该阻止进程正常退出（与 src/refresh.ts 的 `timer.unref?.()` 同款处理）。
-    resultTimer.unref?.()
-
-    server.on('request', (req, res) => {
-      const url = req.url ?? ''
-      if (!url.startsWith('/authorize')) {
-        res.writeHead(404)
-        res.end()
-        return
-      }
-
-      // ⚠️ TRAE 回调**直接回传 token**（refreshToken/userInfo/userJwt），
-      // 不是 OAuth 的 `?code=` 授权码 —— 早期按 OAuth 惯例找 code，
-      // 恒判失败 → 回 400 → 前端永远「认证中」（详见 parseTraeCallback）。
-      const parsed = parseTraeCallbackDetailed(url)
-      if (!parsed.ok) {
-        // ⚠️ **必须落定结果 Promise**：这里的早期实现在 `res.end()` 之后
-        // 直接 return，`result` Promise 既没 resolve 也没 reject ——
-        // 前端 `login.poll` 永远拿不到 `done:true`，界面永久停在「认证中」，
-        // 与「回调解析错了」的症状完全一样，但根因是**这里漏了落定**。
-        if (resultTimer) clearTimeout(resultTimer)
-        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
-        res.end(`TRAE 登录回调无效：${parsed.reason}`)
-        server.close()
-        reject(new Error(`TRAE 登录回调无效：${parsed.reason}`))
-        return
-      }
-      const callback = parsed.info
-
-      // 异步完成剩余流程
-      exchangeTraeCallback(callback, { machineId, deviceId }, options.product, options.fetcher)
-        .then((credential) => {
-          if (resultTimer) clearTimeout(resultTimer)
-          const access = JSON.stringify(credential)
-          const expires = credentialExpiresAtMs(credential) ?? 0
-          // 给浏览器返回成功页面
-          res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
-          res.end(`TRAE 登录成功：${credential.nickname ?? credential.uid}。可以关闭此页面返回面板。`)
-          // 关服务器
-          server.close()
-          resolve({
-            access,
-            expires,
-            loginUrl,
-            refreshable: credential.refresh_token.length > 0,
-          })
-        })
-        .catch((error) => {
-          if (resultTimer) clearTimeout(resultTimer)
-          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
-          res.end(`TRAE 登录失败：${error instanceof Error ? error.message : String(error)}`)
-          server.close()
-          reject(error)
-        })
-    })
+  const device = generateTraeDeviceKeyPair()
+  const pkce = generateTraePkce()
+  const deviceInfo = buildTraeDeviceInfo({ machineId, deviceId, publicKeyPem: device.publicKeyPem, clientVersion: options.product.ideVersion })
+  const receiver = await openCallbackReceiver({
+    port: options.callbackPort ?? TRAE_CALLBACK_PORT, consoleHost: options.product.consoleHost,
+    trace: machineTraceId(machineId, deviceId), timeoutMs: TRAE_LOGIN_TIMEOUT_MS,
+    exchange: callback => exchangeTraeCallback(callback, { machineId, deviceId, device, deviceInfo }, options.product, options.fetcher, undefined, pkce),
   })
-
-  // 挂空处理器避免「未处理的拒绝」告警（错误仍会传给真正的消费者）。
-  resultPromise.catch(() => {})
-
-  // ⚠️ 必须 await：`listen` 失败（EADDRINUSE 等）通过 'error' **事件**抛出，
-  // 不属于 Promise 链，不 await 会变成进程级 unhandled error 而崩掉宿主。
-  // `listenWithFallback` 会先试首选端口，被占用则退到系统分配的随机端口。
-  let actualPort: number
-  try {
-    actualPort = await listenWithFallback(server, preferredPort)
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    const message = `TRAE 回调端口无法监听（${reason}）；端口可能已被其它程序占用，请释放后重试。`
-    // 启动失败：把结果 Promise 也一并落定为拒绝，避免调用方 await 它时永远挂起。
-    rejectResult?.(new Error(message))
-    throw new Error(message)
-  }
-
-  // ── 2. 监听成功后才构造登录 URL：redirect_uri 必须写**实际**端口 ──
-  const callbackUrl = `http://127.0.0.1:${actualPort}/authorize`
-  loginUrl = buildTraeLoginURL(options.product, machineId, deviceId, callbackUrl)
-
-  return {
-    loginUrl,
-    result: resultPromise,
-    // 关闭时**必须**同时清掉兜底超时定时器：否则用户在浏览器里点了取消、
-    // 前端调 close() 之后，那个 10 分钟的定时器仍会挂着并最终 reject 一个
-    // 无人消费的 Promise（未处理拒绝告警）。
-    close: () => new Promise<void>((resolve) => {
-      if (resultTimer) clearTimeout(resultTimer)
-      server.close(() => resolve())
-    }),
-  }
+  const loginUrl = buildTraeLoginURL(options.product, machineId, deviceId, `http://127.0.0.1:${receiver.port}/authorize`, pkce.codeChallenge)
+  const result = receiver.result.then(credential => ({
+    access: JSON.stringify(credential), expires: credentialExpiresAtMs(credential) ?? 0,
+    loginUrl, refreshable: credential.refresh_token.length > 0,
+  }))
+  result.catch(() => {})
+  return { loginUrl, result, close: receiver.close }
 }
 
-/**
- * 启本地回调服务器，等待 TRAE 的回调，返回**解析出的凭证**与实际监听端口。
- *
- * `port` 为**首选**端口：被占用时会自动回退到系统分配的随机端口，
- * 因此调用方**必须**使用返回的 `port`（而非传入值）来构造 `auth_callback_url`。
- *
- * @param port 首选监听端口（默认 18080）
- * @param _consoleHost TRAE 登录门户域名（保留参数，当前未使用）
- * @param timeoutMs 超时毫秒
- */
+/** 兼容只取回调的调用方。要接收 token 直传，须提供其登录 URL 对应的 login_trace_id。 */
 export async function startCallbackServer(
-  port: number = TRAE_CALLBACK_PORT,
-  _consoleHost?: string,
-  timeoutMs: number = TRAE_LOGIN_TIMEOUT_MS,
+  port = TRAE_CALLBACK_PORT,
+  consoleHost = TRAE.consoleHost,
+  timeoutMs = TRAE_LOGIN_TIMEOUT_MS,
+  expectedLoginTraceId?: string,
 ): Promise<{ callback: TraeCallbackInfo; port: number }> {
-  const server = createServer()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  /** 实际监听的端口；在 listen 成功后才赋值（见下方）。 */
-  let actualPort = port
-
-  const result = new Promise<{ callback: TraeCallbackInfo; port: number }>((resolve, reject) => {
-    server.on('request', (req, res) => {
-      const url = req.url ?? ''
-      if (!url.startsWith('/authorize')) {
-        res.writeHead(404)
-        res.end()
-        return
-      }
-      // ⚠️ TRAE 回调直接回传 token（refreshToken/userInfo/userJwt），不是 ?code=。
-      const parsed = parseTraeCallbackDetailed(url)
-      if (!parsed.ok) {
-        // ⚠️ **必须落定结果 Promise**（与 startTraeLoginFlow 同款的真实缺陷）：
-        // 早期实现只 res.end() 后 return，既不 resolve 也不 reject ——
-        // 调用方 await 的 Promise 永远挂起直到超时，前端 login.poll 也就
-        // 永远拿不到 done:true，界面永久停在「认证中」。
-        if (timer) clearTimeout(timer)
-        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
-        res.end(`TRAE 登录回调无效：${parsed.reason}`)
-        server.close()
-        reject(new Error(`TRAE 登录回调无效：${parsed.reason}`))
-        return
-      }
-      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
-      res.end('已收到 TRAE 授权，正在换取凭据…可以关闭此页面。')
-      server.close()
-      resolve({ callback: parsed.info, port: actualPort })
-    })
-
-    timer = setTimeout(() => {
-      server.close()
-      reject(new Error('TRAE 登录回调超时'))
-    }, timeoutMs)
-    // 兜底超时同样 unref：不该独占事件循环。
-    timer.unref?.()
+  const receiver = await openCallbackReceiver({
+    port, consoleHost, trace: expectedLoginTraceId, timeoutMs,
+    exchange: async (callback, actualPort) => ({ callback, port: actualPort }),
   })
-
-  // 挂空处理器：listen 失败时由下面的 await 负责抛出，这里避免未处理拒绝告警。
-  result.catch(() => {})
-
-  let resolvedPort: number
-  try {
-    // 与 startTraeLoginFlow 共用同一安全启动路径（见 listenOrReject 的说明）。
-    resolvedPort = await listenWithFallback(server, port)
-  } catch (error) {
-    if (timer) clearTimeout(timer)
-    const reason = error instanceof Error ? error.message : String(error)
-    throw new Error(`TRAE 回调端口 ${port} 无法监听（${reason}）；端口可能已被占用。`)
-  }
-  actualPort = resolvedPort
-
-  // 实际端口必须让调用方知道：它要和 auth_callback_url 一致。
-  server.once('close', () => { if (timer) clearTimeout(timer) })
-  return result
+  return receiver.result
 }

@@ -270,10 +270,10 @@ export function throwIfModelQueued(body: unknown, headers?: { get(name: string):
 }
 
 /** 保留原响应体供渠道原有鉴权、额度错误处理消费。 */
-export async function checkQueuedResponse(response: Response): Promise<Response> {
+export async function checkQueuedResponse(response: Response, detect: typeof throwIfModelQueued = throwIfModelQueued): Promise<Response> {
   if (!response.ok) {
     const body = await response.clone().text().catch(() => undefined)
-    if (body !== undefined) throwIfModelQueued(body, response.headers)
+    if (body !== undefined) detect(body, response.headers)
   } else if (response.body !== null && response.headers.get('content-type')?.includes('application/json')) {
     const decoder = new TextDecoder()
     let prefix: string | undefined = ''
@@ -304,7 +304,7 @@ export async function checkQueuedResponse(response: Response): Promise<Response>
               try { parsed = JSON.parse(prefix) } catch { /* JSON 可能跨块，继续读取。 */ }
               if (parsed !== undefined) {
                 prefix = undefined
-                throwIfModelQueued(parsed, response.headers)
+                detect(parsed, response.headers)
               }
             }
           }

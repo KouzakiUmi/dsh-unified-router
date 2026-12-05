@@ -39,17 +39,20 @@ import {
 import { RACCOON, type RaccoonProduct } from './raccoon-product.js'
 import type { ClaimOutcome, CreditBalance, CreditPackage } from './credits.js'
 
-/** 登录奖励的默认额度（服务端未在 popup 里给出时兜底）。 */
-export const RACCOON_LOGIN_REWARD_POINTS = 3000
+/** 登录奖励的回执可能只确认已发放，而不含本次实际金额。 */
+export type RaccoonRewardOutcome = Exclude<ClaimOutcome, { kind: 'claimed' }> |
+  (Omit<Extract<ClaimOutcome, { kind: 'claimed' }>, 'credit'> & { credit?: number })
 
 /** 登录奖励在账单里的 `event_name`（用于判定是否已领）。 */
 export const RACCOON_LOGIN_REWARD_EVENT_NAME = '桌面端登录奖励'
+
+/** 账单读取页数上限；部分结果只用于正面佐证。 */
+export const RACCOON_BILLS_MAX_PAGES = 10
 
 /** 业务响应信封。 */
 interface Envelope {
   ok: boolean
   code: number
-  message: string
   data: Record<string, unknown> | undefined
   receivedResponse?: boolean
 }
@@ -59,14 +62,13 @@ function parseEnvelope(payload: unknown, status: number): Envelope {
   const record = typeof payload === 'object' && payload !== null && !Array.isArray(payload)
     ? payload as Record<string, unknown>
     : {}
-  const code = typeof record.code === 'number' ? record.code : (status >= 400 ? status : 0)
-  const message = typeof record.message === 'string' && record.message.length > 0
-    ? record.message
-    : (typeof record.details === 'string' ? record.details : '')
+  const raw = typeof record.code === 'string' && /^\d{1,9}$/u.test(record.code) ? Number(record.code) : record.code
+  const code = typeof raw === 'number' && Number.isSafeInteger(raw) && raw !== 0 ? raw
+    : (status < 200 || status >= 300 ? status : (record.error == null && record.success !== false && raw === 0 ? 0 : -1))
   const data = typeof record.data === 'object' && record.data !== null && !Array.isArray(record.data)
     ? record.data as Record<string, unknown>
     : undefined
-  return { ok: code === 0, code, message, data }
+  return { ok: code === 0, code, data, receivedResponse: true }
 }
 
 /** 读成有限数字；非法返回 undefined（**不编造 0**）。 */
@@ -112,18 +114,20 @@ async function requestJson(
     }
     const response = await fetcher(url, {
       method: init.method,
+      redirect: 'error',
       headers,
       ...init.body === undefined ? {} : { body: init.body },
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     receivedResponse = true
     const parsed: unknown = await response.json()
-    return parseEnvelope(parsed, response.status)
-  } catch (error) {
+    const parsedEnvelope = parseEnvelope(parsed, response.status)
+    // 代理或服务端失败不能证明有副作用的请求未执行，不能安全重提。
+    return response.status >= 500 || response.status === 408 ? { ...parsedEnvelope, ok: false, code: -1 } : parsedEnvelope
+  } catch {
     return {
       ok: false,
       code: -1,
-      message: error instanceof Error ? error.message : String(error),
       data: undefined, receivedResponse,
     }
   }
@@ -202,13 +206,13 @@ export async function fetchRaccoonCreditBalance(
  * ⚠️ 需要 `X-Client-Platform` 头（值见 `product.clientPlatform`）——
  * 它标识「来自桌面端」，缺了会被拒。见 `raccoonHeaders`。
  *
- * 本函数**不抛错**（失败也返回 `failed`），保证批量领取不会因单个账号中断。
+ * 明确拒单返回 `failed`；应答不明返回 `pending`，不得据此自动重提。
  */
 export async function claimRaccoonLoginReward(
   product: RaccoonProduct,
   credential: RaccoonCredential,
   fetcher: typeof fetch = fetch,
-): Promise<ClaimOutcome> {
+): Promise<RaccoonRewardOutcome> {
   const envelope = await requestJson(
     `${product.apiBase}${RACCOON_DESKTOP_PREFIX}/login/points/grant`,
     credential,
@@ -218,17 +222,21 @@ export async function claimRaccoonLoginReward(
   )
 
   if (!envelope.ok) {
+    if (envelope.code === -1) {
+      return { kind: 'pending', pendingReason: envelope.receivedResponse ? 'response-unconfirmed' : 'no-response', message: '登录奖励暂未核实' }
+    }
     return {
       kind: 'failed',
       code: envelope.code,
-      message: envelope.message.length > 0 ? envelope.message : '领取登录奖励失败',
+      message: '领取登录奖励失败',
     }
   }
 
   // ⚠️ 幂等判据是 `granted`（重复领取同样返回 HTTP 200 + `granted:false`），
   // 故映射成 `already-claimed` 而**不是** `claimed` ——
   // 后者会让用户以为每天都真的加了额度。
-  if (envelope.data?.granted !== true) {
+  if (typeof envelope.data?.granted !== 'boolean') return { kind: 'pending', pendingReason: 'response-unconfirmed', message: '登录奖励暂未核实' }
+  if (!envelope.data.granted) {
     return {
       kind: 'already-claimed',
       message: '该账号已领取过桌面端登录奖励（每号一次）',
@@ -238,8 +246,8 @@ export async function claimRaccoonLoginReward(
   const popup = typeof envelope.data.popup === 'object' && envelope.data.popup !== null
     ? envelope.data.popup as Record<string, unknown>
     : undefined
-  const points = readNumber(popup?.points) ?? RACCOON_LOGIN_REWARD_POINTS
-  return { kind: 'claimed', credit: points, streakDays: 0, isStreakDay: false }
+  const credit = readNumber(popup?.points)
+  return { kind: 'claimed', ...(credit !== undefined && credit >= 0 ? { credit } : {}), streakDays: 0, isStreakDay: false }
 }
 
 /** 北京时间（UTC+8）的「今天」日键；与账单 `created_at` 的日历口径一致。 */
@@ -249,9 +257,10 @@ function beijingDayKey(now: number = Date.now()): string {
 
 /** 账单行的稳定键（服务端可能只给其中一部分字段）。 */
 function billKey(item: Record<string, unknown>): string {
-  const id = item.bill_id ?? item.biz_id
-  if (id !== undefined && id !== null) return String(id)
-  return `${String(item.created_at ?? '')}:${String(item.points ?? '')}:${String(item.event_name ?? '')}`
+  const id = item.bill_id
+  if ((typeof id === 'string' && id.trim()) || (typeof id === 'number' && Number.isSafeInteger(id))) return `bill:${id}`
+  // biz_id 是业务关联而非流水行主键；同一业务可有每日与连续签到等多条入账。
+  return JSON.stringify([item.biz_id ?? '', item.biz_type ?? '', item.created_at ?? '', item.points ?? '', item.event_name ?? ''])
 }
 
 /**
@@ -260,7 +269,12 @@ function billKey(item: Record<string, unknown>): string {
 function isDailyGrantBill(item: Record<string, unknown>, today: string): boolean {
   const points = readNumber(item.points)
   if (points === undefined || points <= 0) return false
-  if (String(item.created_at ?? '').slice(0, 10) !== today) return false
+  const created = item.created_at
+  if (typeof created !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:$|[T ])/u.test(created)) return false
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/iu.test(created)) {
+    const ms = Date.parse(created)
+    if (!Number.isFinite(ms) || beijingDayKey(ms) !== today) return false
+  } else if (created.slice(0, 10) !== today) return false
   const biz = String(item.biz_type ?? '')
   const name = typeof item.event_name === 'string' ? item.event_name.trim() : ''
   if (name === RACCOON_LOGIN_REWARD_EVENT_NAME) return false
@@ -268,49 +282,86 @@ function isDailyGrantBill(item: Record<string, unknown>, today: string): boolean
     && ['每日积分发放', '每日签到奖励', '连续签到奖励'].includes(name))
 }
 
+/** 从 v2 账单响应里取下一页 cursor；兼容官方与网关的两种包裹位置。 */
+function nextBillsCursor(data: Record<string, unknown>): string | undefined {
+  const paging = typeof data.paging === 'object' && data.paging !== null && !Array.isArray(data.paging)
+    ? data.paging as Record<string, unknown>
+    : undefined
+  for (const value of [data.next_cursor, data.cursor, paging?.next_cursor, paging?.cursor]) {
+    if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+  }
+  return undefined
+}
+
+/** 读取 `has_more`；非布尔值视为未声明。 */
+function billsHasMore(data: Record<string, unknown>): boolean | undefined {
+  if (typeof data.has_more === 'boolean') return data.has_more
+  const paging = typeof data.paging === 'object' && data.paging !== null && !Array.isArray(data.paging)
+    ? data.paging as Record<string, unknown>
+    : undefined
+  return typeof paging?.has_more === 'boolean' ? paging.has_more : undefined
+}
+
 /**
- * 读账单明细；失败返回 `null`（调用方据此放弃金额判定，绝不编造）。
+ * 读账单明细；失败或分页不完整保留已见条目并标记不完整（不能推算新增金额）。
  *
  * ## 端点与分页（2026-12-04 对齐官方 1.2.7）
  *
  * 官方 `getBills` 用 **`GET /api/web/points/v2/bills`** + **cursor 分页**：
  *
  * ```js
- * new URLSearchParams({ 'paging.limit': String(limit), type: 'all' })
+ * new URLSearchParams({ 'paging.limit': String(limit), type: 'income' })
  * cursor && params.set('cursor', cursor)
  * // 响应：items / next_cursor ?? cursor ?? paging.next_cursor ?? paging.cursor
- * //       has_more ?? paging.has_more ?? !!cursor
+ * //       has_more ?? paging.has_more
  * ```
  *
- * ⚠️ 旧实现用的是 `v1/bills?paging.limit=20&paging.offset=0`（offset 分页）。
- * v2 不认 `paging.offset`，且多了 `type` 参数；两者不是同一接口。
- * 这里只取**第一页**（签到判定只看当天新增，20 条足够），
- * 因此不实现续页 —— 真需要续页时再按 `next_cursor` 补。
+ * ⚠️ 只取 `type=income`：消费流水会把当天的每日发放挤出第一页，导致签到
+ * 被误报为「未核实」或「已领取」。仍须跟随 `next_cursor` 读完有限页数，
+ * 不能假设 20 条一定够。旧实现的 `v1/bills?paging.offset=0` 与 `type=all`
+ * 均已废弃。
  */
 async function readBills(
   product: RaccoonProduct,
   credential: RaccoonCredential,
   fetcher: typeof fetch,
   limit = 20,
-): Promise<Array<Record<string, unknown>> | null> {
-  const params = new URLSearchParams({
-    'paging.limit': String(limit),
-    // 官方取全部类型；签到判定在本地按 biz_type / event_name 过滤。
-    type: 'all',
-  })
-  const envelope = await requestJson(
-    `${product.apiBase}${RACCOON_POINTS_V2_PREFIX}/bills?${params.toString()}`,
-    credential,
-    product,
-    { method: 'GET' },
-    fetcher,
-  )
-  if (!envelope.ok || envelope.data === undefined) return null
-  if (!Array.isArray(envelope.data.items)) return null
-  const items = envelope.data.items
-  return items.filter(
-    (raw): raw is Record<string, unknown> => typeof raw === 'object' && raw !== null && !Array.isArray(raw),
-  )
+  found?: (item: Record<string, unknown>) => boolean,
+): Promise<{ items: Record<string, unknown>[]; complete: boolean }> {
+  const pageLimit = Math.max(1, Math.min(100, Math.trunc(limit)))
+  const items = new Map<string, Record<string, unknown>>()
+  const seenCursors = new Set<string>()
+  let cursor: string | undefined
+  for (let page = 0; page < RACCOON_BILLS_MAX_PAGES; page++) {
+    const params = new URLSearchParams({
+      'paging.limit': String(pageLimit),
+      // 只读收入流水；每日发放/登录奖励不会被消费记录挤掉。
+      type: 'income',
+    })
+    if (cursor !== undefined) params.set('cursor', cursor)
+    const envelope = await requestJson(
+      `${product.apiBase}${RACCOON_POINTS_V2_PREFIX}/bills?${params.toString()}`,
+      credential,
+      product,
+      { method: 'GET' },
+      fetcher,
+    )
+    if (!envelope.ok || envelope.data === undefined || !Array.isArray(envelope.data.items)) break
+    for (const raw of envelope.data.items) {
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
+      const item = raw as Record<string, unknown>
+      items.set(billKey(item), item)
+      if (found?.(item)) return { items: [...items.values()], complete: false }
+    }
+    const hasMore = billsHasMore(envelope.data)
+    const next = nextBillsCursor(envelope.data)
+    if (hasMore === false || (next === undefined && hasMore !== true)) return { items: [...items.values()], complete: true }
+    if (next === undefined || next === cursor || seenCursors.has(next)) break
+    seenCursors.add(next)
+    cursor = next
+  }
+  // 读取失败、游标不推进或达到上限：保留已经看到的正面证据，绝不用部分结果推断不存在。
+  return { items: [...items.values()], complete: false }
 }
 
 /**
@@ -327,14 +378,14 @@ async function readBills(
  * **阿里云滑块验证**（SceneId `18ft7tr8`，popup 模式，需要浏览器 DOM 与
  * 真实按钮点击）→ `POST /points/v2/daily-claim`，成功判据是
  * `status === 'claimed'` + `granted_points` + `available_points` 三个字段齐全。
- * 纯 HTTP 无法完成滑块，故**保持**下面这条 `setting_info` 触发链路；
- * 官方 1.2.7 同时仍在调用 `fetchUserSettingInfo`，该触发方式在协议上有效。
+ * 插件不代做滑块。沿用既有的 `setting_info` 请求，但不能由端点仍存在
+ * 推断当前服务端一定会发积分，须以当天收入账单确认。
  * 证据见 `docs/AGENT-PROVIDER-PROTOCOL-AUDIT.md` 的小浣熊一节。
  *
  * ## 幂等性
  *
- * 服务端**按日判定**：同一天再请求不会重复发放，账单也不新增，本函数据差值
- * 返回 `already-claimed`（不是错误）。因此重复调用安全，无需本地防重。
+ * 有当日发放账单才返回 `already-claimed`；无证据则保留待确认。宿主按账号和业务日防重，
+ * 不因一次调用没有新增账单而再次触发。
  *
  * ## 读不到账单时
  *
@@ -349,9 +400,7 @@ export async function checkInRaccoon(
 
   // 前置快照：今天已发放的账单键。读不到就记为「无法比对」。
   const before = await readBills(product, credential, fetcher)
-  const beforeKeys = before === null
-    ? null
-    : new Set(before.filter((item) => isDailyGrantBill(item, today)).map(billKey))
+  const beforeKeys = new Set(before.items.filter(item => isDailyGrantBill(item, today)).map(billKey))
 
   // 触发器：只读 GET，副作用是服务端发放当日积分。
   const trigger = await requestJson(
@@ -362,29 +411,32 @@ export async function checkInRaccoon(
     fetcher,
   )
   if (!trigger.ok) {
-    if (beforeKeys?.size) return { kind: 'already-claimed', message: '今日已签到' }
+    if (beforeKeys.size) return { kind: 'already-claimed', message: '今日已签到' }
     if (trigger.code === -1) return { kind: 'pending', pendingReason: trigger.receivedResponse ? 'response-unconfirmed' : 'no-response', message: '此次签到未能核实' }
     return {
       kind: 'failed',
       code: trigger.code,
-      message: trigger.message.length > 0 ? trigger.message : '签到请求失败',
+      message: '签到请求失败',
     }
   }
 
   const unsettled = { kind: 'pending', pendingReason: 'response-unconfirmed', message: '已收到回包，积分未确认' } as const
-  if (beforeKeys === null) return unsettled
   const after = await readBills(product, credential, fetcher)
-  if (after === null) return beforeKeys.size ? { kind: 'already-claimed', message: '今日已签到' } : unsettled
+  if (!before.complete || !after.complete) {
+    // 即使不知道旧页是否完整，只要看到今日发放就能确认已签；不能宣称是这次新赚了多少。
+    return beforeKeys.size > 0 || after.items.some(item => isDailyGrantBill(item, today))
+      ? { kind: 'already-claimed', message: '今日已签到' } : unsettled
+  }
 
   let credit = 0
   const names: string[] = []
-  for (const item of after) {
+  for (const item of after.items) {
     if (!isDailyGrantBill(item, today)) continue
     if (beforeKeys.has(billKey(item))) continue
     beforeKeys.add(billKey(item))
     credit += readNumber(item.points) ?? 0
-    const event = String(item.event_name ?? '')
-    if (event.length > 0 && !names.includes(event)) names.push(event)
+    const event = item.event_name
+    if (typeof event === 'string' && ['每日积分发放', '每日签到奖励', '连续签到奖励'].includes(event) && !names.includes(event)) names.push(event)
   }
 
   if (credit > 0) {
@@ -411,35 +463,25 @@ export async function checkInRaccoon(
  * ⚠️ **不能只按 `biz_type === 'reward_grant'` 判定** —— 「新人注册礼包」
  * 也是 `reward_grant`，把它算作登录奖励会让新用户一开始就显示「已领取」。
  * ⚠️ **服务端没有单独的奖励状态端点**（实测），故只能查账单明细。
- * ⚠️ 查询失败时保守返回 `claimed: false` —— 宁可让用户多点一次
- * （服务端幂等，无害），也不要误报「已领」而让他真的错过。
+ * ⚠️ 有明确账单即可证明已领；读不全且没看到时向调用方报告未核实，不能据此重提。
  */
 export async function fetchRaccoonOnboardingStatus(
   product: RaccoonProduct,
   credential: RaccoonCredential,
   fetcher: typeof fetch = fetch,
-): Promise<{ claimed: boolean; points: number }> {
-  // 与 `readBills` 同源（v2 + cursor 分页 + `type=all`）：登录奖励在
-  // 账单里可能不在最前 20 条，这里取 50 条。旧实现直连 `v1/bills?paging.offset=0`，
-  // 端点与分页方式都已过期。
-  const items = await readBills(product, credential, fetcher, 50)
-  if (items === null) {
-    return { claimed: false, points: RACCOON_LOGIN_REWARD_POINTS }
-  }
+): Promise<{ claimed: boolean; points?: number }> {
+  // 与 `readBills` 同源（v2 + cursor 分页 + `type=income`）：登录奖励可能
+  // 不在第一页，且消费流水不能把它挤掉；旧实现的 v1/offset 已废弃。
+  const { items, complete } = await readBills(product, credential, fetcher, 50,
+    row => row.biz_type === 'reward_grant' && row.event_name === RACCOON_LOGIN_REWARD_EVENT_NAME)
 
-  let claimed = false
-  let points = RACCOON_LOGIN_REWARD_POINTS
-  for (const raw of items) {
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
-    const item = raw as Record<string, unknown>
-    if (item.biz_type !== 'reward_grant') continue
-    if (item.event_name !== RACCOON_LOGIN_REWARD_EVENT_NAME) continue
-    claimed = true
-    const billPoints = readNumber(item.points)
-    if (billPoints !== undefined && billPoints > 0) points = billPoints
-    break
+  for (const item of items) {
+    if (item.biz_type !== 'reward_grant' || item.event_name !== RACCOON_LOGIN_REWARD_EVENT_NAME) continue
+    const points = readNumber(item.points)
+    return { claimed: true, ...(points !== undefined && points >= 0 ? { points } : {}) }
   }
-  return { claimed, points }
+  if (!complete) throw new Error('登录奖励账单未能完整读取，领取状态暂未核实')
+  return { claimed: false }
 }
 
 /** 默认产品配置下的便捷包装（供 `RaccoonAuth` 调用）。 */

@@ -363,12 +363,50 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       assert.match(proOnboarding.error.message, /账号不存在/)
       const otherOnboarding = await rpc('onboarding.status', { provider: 'qodercn', accountId: 'missing' })
       assert.match(otherOnboarding.error.message, /unsupported provider/)
-      // 两个变体都没有每日签到端点，返回同一条可读错误（不发上游请求）。
+      // 两个变体都通过专门入口核实账单，不能经通用领取入口重复触发。
       for (const provider of ['raccoon', 'raccoon-pro']) {
         const claim = await rpc('credits.claimAll', { provider })
         assert.equal(claim.ok, false)
-        assert.match(claim.error.message, /不支持每日签到/)
+        assert.match(claim.error.message, /账号页的每日签到入口/)
       }
+    })
+
+    await t.test('小浣熊奖励 RPC 不接受异渠道/停用账号，不把待确认投影为已领', async () => {
+      const auth = ctx.raccoonAuth, claim = auth.claimLoginReward, query = auth.fetchOnboardingStatus
+      const resolve = ctx.credentials.resolve
+      let reads = 0, claims = 0, queries = 0
+      ctx.credentials.resolve = async ref => { reads++; return resolve(ref) }
+      auth.claimLoginReward = async () => { claims++; return { kind: 'pending' } }
+      auth.fetchOnboardingStatus = async () => { queries++; throw new Error('offline') }
+      try {
+        for (const method of ['onboarding.status', 'onboarding.claim', 'raccoon.checkin']) {
+          const result = await rpc(method, { provider: 'raccoon-pro', accountId: 'trae-fixture' })
+          assert.equal(result.ok, false)
+        }
+        await pool.updateAccount('raccoon-fixture', { enabled: false })
+        try {
+          for (const method of ['onboarding.claim', 'raccoon.checkin']) {
+            const result = await rpc(method, { provider: 'raccoon', accountId: 'raccoon-fixture' })
+            assert.equal(result.ok, false)
+          }
+        } finally { await pool.updateAccount('raccoon-fixture', { enabled: true }) }
+        assert.deepEqual([reads, claims, queries], [0, 0, 0])
+        const pending = await rpc('onboarding.claim', { provider: 'raccoon', accountId: 'raccoon-fixture' })
+        assert.deepEqual(pending.value, { outcome: 'pending', claimed: [], skipped: [] })
+        const wire = publicResult('onboarding.claim', pending.value)
+        assert.equal(wire.outcome, 'pending'); assert.equal(wire.earned, null)
+        assert.deepEqual([claims, queries], [1, 0])
+        auth.fetchOnboardingStatus = async () => ({ claimed: true })
+        for (const kind of ['claimed', 'already-claimed']) {
+          auth.claimLoginReward = async () => ({ kind })
+          const result = await rpc('onboarding.claim', { provider: 'raccoon', accountId: 'raccoon-fixture' })
+          assert.equal(result.ok, true)
+          assert.equal(Object.hasOwn(result.value, 'earned'), false)
+          assert.equal(Object.hasOwn(result.value, 'total'), false)
+          if (kind === 'claimed') assert.deepEqual(result.value.claimed, [{ key: 'desktop_login_reward', title: '桌面端登录奖励' }])
+          else assert.deepEqual(result.value.skipped, ['desktop_login_reward'])
+        }
+      } finally { auth.claimLoginReward = claim; auth.fetchOnboardingStatus = query; ctx.credentials.resolve = resolve }
     })
 
     await t.test('小浣熊已登录账号随权益更新归组，短时合并且查失败不降级', async () => {
@@ -422,16 +460,13 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
     })
 
     await t.test('登录一律进 raccoon 池，并按套餐探测结果自动打 plan 标', async () => {
-      // 桩掉「登录流程 + 凭据落盘」两个外部边界，只验证本插件负责的那段：
-      // 占位账号入池 → persistLogin → fetchPlan → updateAccount({ plan })。
+      // 只替换浏览器和上游 HTTP；用真实 persistLogin 把凭据写入内存服务。
       // ⚠️ 家族有**两个** auth 实例（免费 / 订阅各一个服务名），两条分支的
       // 登录后台任务共用同一段打标逻辑，故两个实例都要桩。
       const raccoon = ctx.raccoonAuth
       const raccoonPro = ctx.raccoonProAuth
       const originalStart = raccoon.startLogin
-      const originalPersist = raccoon.persistLogin
       const originalStartPro = raccoonPro.startLogin
-      const originalPersistPro = raccoonPro.persistLogin
       const originalFetch = globalThis.fetch
       const entitlement = { office: { pro_enable: true, active_plan: { type: 'subscription' } } }
       const sawUrls = []
@@ -440,11 +475,8 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
           loginUrl: 'http://127.0.0.1:9/login',
           result: Promise.resolve({ access_token: 'login-token', refresh_token: 'refresh', office_identity: 'org' }),
         })
-        const fakePersist = async credential => ({ access: JSON.stringify(credential), expires: 0, ref: 'REF', refreshable: true })
         raccoon.startLogin = fakeStart
-        raccoon.persistLogin = fakePersist
         raccoonPro.startLogin = fakeStart
-        raccoonPro.persistLogin = fakePersist
         globalThis.fetch = async url => {
           sawUrls.push(String(url))
           return new Response(JSON.stringify(entitlement), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -468,7 +500,10 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         assert.ok((await rpc('account.list', { provider: 'raccoon' })).value.accounts.some(a => a.id === id))
         assert.deepEqual((await rpc('account.list', { provider: 'raccoon-pro' })).value.accounts, [])
         assert.equal(await waitForPlan(id), 'pro')
+        assert.deepEqual((await rpc('login.poll', { provider: 'raccoon-pro', accountId: id })).value, { done: true, success: true })
+        assert.deepEqual((await rpc('login.poll', { provider: 'trae', accountId: id })).value, { done: false })
         assert.ok(sawUrls.some(url => url.endsWith('/api/web/auth/v1/entitlement_info')), '套餐探测打的是权益端点')
+        assert.ok(!sawUrls.some(url => url.includes('grant')), '账号池登录不替用户提交奖励')
 
         // 探测**失败**（403）时标 unknown（按免费侧处理），且登录本身照常成功。
         globalThis.fetch = async () => new Response('forbidden', { status: 403 })
@@ -479,11 +514,52 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         assert.ok((await rpc('account.list', { provider: 'raccoon' })).value.accounts.some(a => a.id === failed.value.accountId))
       } finally {
         raccoon.startLogin = originalStart
-        raccoon.persistLogin = originalPersist
         raccoonPro.startLogin = originalStartPro
-        raccoonPro.persistLogin = originalPersistPro
         globalThis.fetch = originalFetch
       }
+    })
+
+    await t.test('后台登录只清本代空占位，失败可轮询且不回显原始异常', async () => {
+      const auth = ctx.raccoonAuth, start = auth.startLogin, warn = ctx.logger.warn
+      const warnings = [], marker = 'offline-private-diagnostic'
+      ctx.logger.warn = (...args) => warnings.push(args)
+      try {
+        auth.startLogin = async () => { throw new Error(marker) }
+        const before = (await pool.listAllAccounts()).length
+        await assert.rejects(rpc('account.create', { provider: 'raccoon' }), error => error.message.includes('无法启动账号授权') && !String(error).includes(marker))
+        assert.equal((await pool.listAllAccounts()).length, before)
+        const create = async () => {
+          let reject
+          auth.startLogin = async () => ({ loginUrl: 'https://xiaohuanxiong.com/authorize', result: new Promise((_, no) => { reject = no }) })
+          const { value: { accountId } } = await rpc('account.create', { provider: 'raccoon' })
+          return { id: accountId, reject: () => reject(new Error(marker)) }
+        }
+        const failed = await create()
+        failed.reject()
+        let status
+        for (let i = 0; i < 100; i++) {
+          status = (await rpc('login.poll', { provider: 'raccoon', accountId: failed.id })).value
+          if (status.done) break
+          await new Promise(resolve => setTimeout(resolve, 5))
+        }
+        assert.deepEqual(status, { done: true, success: false })
+        assert.equal(pool.findAccount(failed.id), undefined)
+        assert.deepEqual((await rpc('login.poll', { provider: 'trae', accountId: failed.id })).value, { done: false })
+        assert.deepEqual((await rpc('login.poll', { provider: 'raccoon', accountId: failed.id })).value, status)
+
+        const old = await create(), entry = pool.findAccount(old.id)
+        await pool.removeAccount(old.id)
+        await pool.addAccount({ ...entry, nickname: 'new-generation' })
+        await ctx.credentials.set(entry.credentialRef, '{}')
+        old.reject()
+        await new Promise(resolve => setImmediate(resolve))
+        assert.equal(pool.findAccount(old.id)?.nickname, 'new-generation')
+        assert.equal((await ctx.credentials.resolve(entry.credentialRef))?.value, '{}')
+        assert.deepEqual((await rpc('login.poll', { provider: 'raccoon', accountId: old.id })).value, { done: true, success: true })
+        assert.ok(warnings.length > 0)
+        assert.ok(!JSON.stringify(warnings).includes(marker))
+        await pool.removeAccount(old.id)
+      } finally { auth.startLogin = start; ctx.logger.warn = warn }
     })
 
     await t.test('目录默认值与实际解析一致，输出上限不冒充默认，关图不改默认能力', async () => {

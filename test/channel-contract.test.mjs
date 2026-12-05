@@ -42,6 +42,16 @@ test('accountWire：字段缺席就不写属性，脏值不冒充合法值', () 
   assertNoUndefinedKeys(dirty)
 })
 
+test('账号级冷却是独立字段，不生成模型标记，过期或畸形不展示', () => {
+  const until = Date.now() + 120_000
+  const raw = accountWire({ id: 'a', accountRateLimitResetAtMs: until })
+  assert.equal(raw.accountRateLimitResetAtMs, until)
+  assert.deepEqual(raw.modelRateLimits, {})
+  assert.equal(accountView(raw).accountRateLimitResetAtMs, until)
+  assert.equal(Object.hasOwn(accountView({ ...raw, accountRateLimitResetAtMs: 1 }), 'accountRateLimitResetAtMs'), false)
+  for (const bad of [null, -1, Infinity, '120']) assert.equal(Object.hasOwn(accountWire({ accountRateLimitResetAtMs: bad }), 'accountRateLimitResetAtMs'), false)
+})
+
 test('modelWire：能力字段缺席即未知；倍率形状不合法时整条 rate 不出现', () => {
   const bare = modelWire({ id: 'm', name: '模型' })
   for (const key of ['contextWindow', 'maxTokens', 'defaultMaxTokens', 'efforts', 'defaultEffort', 'supportsImage', 'stale', 'rate', 'subscriptionOnly']) {

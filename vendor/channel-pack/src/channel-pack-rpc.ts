@@ -19,7 +19,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { isSupportedProvider, type ModelParamOverride } from './channel-pack-store.js'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
-import { AccountPool } from './account-pool.js'
+import { AccountPool, type AccountCredentialLease } from './account-pool.js'
 import { isModelDisabled } from './model-selection.js'
 import { modelRecommendationExclusions, readableModelName } from '../../../lib/model-catalog.js'
 import type { ModelRateBadge } from './model-rate-badge.js'
@@ -38,18 +38,14 @@ import { creditExpiringWindowDays } from './credit-expiry-window.js'
 import { RACCOON, RACCOON_PRO, type RaccoonProduct } from './raccoon-product.js'
 import type { RaccoonAuth } from './raccoon-auth.js'
 import type { RaccoonCredential } from './raccoon.js'
-import type { StartedRaccoonLoginFlow } from './raccoon-login-page.js'
 import { QODER, QODER_CN, type QoderProduct } from './qoder-product.js'
 import { TRAE } from './trae-product.js'
 import {
   fetchQoderUserNickname,
-  isQoderRefreshable,
-  qoderCredentialExpiresAtMs,
   withQoderNickname,
 } from './qoder.js'
 import type { QoderCredential } from './qoder.js'
 import { claimQoderDailyCheckin, fetchQoderCheckinStatus, fetchQoderCreditBalance, fetchQoderCnPlanLabel } from './qoder-credits.js'
-import { isTraeRefreshable, traeCredentialExpiresAtMs, traeDisplayNickname } from './trae.js'
 import type { TraeCredential } from './trae.js'
 import { readTokenLedger, readTokenLedgerDayMap, readTokenLedgerHistory, TOKEN_LEDGER_HISTORY_MAX_DAYS } from './token-ledger.js'
 import {
@@ -184,18 +180,6 @@ function shortId(): string {
 function parseQoderCredential(raw: string): QoderCredential | undefined {
   try {
     const parsed = JSON.parse(raw) as QoderCredential
-    return typeof parsed === 'object' && parsed !== null && typeof parsed.access_token === 'string'
-      ? parsed
-      : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/** 解析 TRAE 凭据 JSON；解析失败返回 undefined。 */
-function parseTraeCredential(raw: string): TraeCredential | undefined {
-  try {
-    const parsed = JSON.parse(raw) as TraeCredential
     return typeof parsed === 'object' && parsed !== null && typeof parsed.access_token === 'string'
       ? parsed
       : undefined
@@ -377,9 +361,9 @@ export async function collectCreditsStatus<TCredential = unknown, TProduct = unk
         const credential = JSON.parse(resolved.value) as TCredential
         status = await fetchStatus(credential, product)
       }
-    } catch (error) {
-      // 单个账号的凭据缺失 / JSON 损坏 / 名称非法 / 网络失败都不影响其余账号
-      deps.warn?.(`[channel-pack] credits.status 账号 ${entry.id} 失败: ${String(error)}`)
+    } catch {
+      // 单个账号的读取失败不影响其余账号，也不记录可能携带秘密的异常。
+      deps.warn?.(`[channel-pack] 账号 ${entry.id} 签到状态读取失败`)
       status = null
     }
     results.push({ accountId: entry.id, nickname: entry.nickname, status })
@@ -409,14 +393,17 @@ export async function collectClaimResults<TCredential = unknown, TProduct = unkn
   for (const entry of accounts) {
     deps.signal?.throwIfAborted()
     let outcome: ClaimOutcome
+    let submitted = false
     try {
       const resolved = await deps.resolve(credentialRef(entry.credentialRef))
       if (resolved === undefined) {
-        outcome = { kind: 'failed', code: -1, message: '凭据未配置' }
+        outcome = { kind: 'failed', code: -1, message: '凭据未配置', unsubmitted: true }
       } else {
         const credential = JSON.parse(resolved.value) as TCredential
         if (!precheck) {
           // 领取流程自带状态判断（LobsterAI 的 slot/context 检查在 claim 内部）。
+          deps.signal?.throwIfAborted()
+          submitted = true
           outcome = await claim(credential, product, entry)
         } else {
           // 先查状态：活动未开启或今日已领则跳过领取请求，减少无效调用
@@ -430,16 +417,18 @@ export async function collectClaimResults<TCredential = unknown, TProduct = unkn
           } else {
             // 状态查询失败（status 为 null）时仍然尝试领取：
             // 无法确认不代表不能领，交给领取接口以响应体 code 定夺。
+            deps.signal?.throwIfAborted()
+            submitted = true
             outcome = await claim(credential, product, entry)
           }
         }
       }
-    } catch (error) {
-      deps.warn?.(`[channel-pack] credits.claimAll 账号 ${entry.id} 失败: ${String(error)}`)
-      outcome = {
-        kind: 'failed', code: -1,
-        message: error instanceof Error ? error.message : String(error),
-      }
+    } catch {
+      deps.signal?.throwIfAborted()
+      deps.warn?.(`[channel-pack] 账号 ${entry.id} 签到未完成`)
+      outcome = submitted
+        ? { kind: 'pending', pendingReason: 'response-unconfirmed', message: '签到结果未确认' }
+        : { kind: 'failed', code: -1, message: '签到准备未完成', unsubmitted: true }
     }
     outcomes.push(outcome)
     results.push({ accountId: entry.id, nickname: entry.nickname, outcome })
@@ -492,9 +481,9 @@ export async function collectCreditBalances<TCredential = unknown, TProduct = un
           if (balance === null) error = '余额查询失败'
         }
       }
-    } catch (caught) {
-      deps.warn?.(`[channel-pack] credits.balances 账号 ${entry.id} 失败: ${String(caught)}`)
-      error = caught instanceof Error ? caught.message : String(caught)
+    } catch {
+      deps.warn?.(`[channel-pack] 账号 ${entry.id} 余额查询失败`)
+      error = '余额查询失败'
       balance = null
     }
     results.push({
@@ -841,12 +830,20 @@ function registerChannelPackEndpoints(
     return member
   }
 
-  /**
-   * 登录后台失败的终态（账号占位条目会被清掉，所以不能再靠 account.list
-   * 判断失败）。短暂保留失败原因，让前端下一次 login.poll 能收到可读反馈，
-   * 而不是继续等待十分钟直到超时。
-   */
-  const pendingLoginFailures = new Map<string, string>()
+  // 失败占位会被清理。保留有界、短期的本地终态，不保留异常或授权地址。
+  const pendingLoginFailures = new Map<string, { lease: AccountCredentialLease; provider: string; until: number }>()
+  async function failedLogin(lease: AccountCredentialLease, provider: string) {
+    const id = lease.accountId
+    ctx.logger.warn(`[channel-pack] 账号 ${id} 的授权或保存未完成`)
+    // 队列内复核：只能清空本次创建、尚未写入凭据的占位。
+    await pool.removeAccount(id, lease).catch(() => {})
+    if (pool.findAccount(id) && !pool.isAccountCredentialLeaseCurrent(lease)) return
+    const now = Date.now()
+    for (const [key, record] of pendingLoginFailures) if (record.until <= now) pendingLoginFailures.delete(key)
+    const oldest = pendingLoginFailures.keys().next()
+    if (pendingLoginFailures.size >= 128 && !oldest.done) pendingLoginFailures.delete(oldest.value)
+    pendingLoginFailures.set(id, { lease, provider, until: now + 600_000 })
+  }
   const raccoonPlanCheckedAt = new Map<string, number>()
   let raccoonPlanJob: { force: boolean; result: Promise<boolean> } | undefined
 
@@ -867,16 +864,16 @@ function registerChannelPackEndpoints(
       if (account.enabled === false || (account.expiresAt != null && account.expiresAt <= Date.now())) return false
       if (!force && Date.now() - (raccoonPlanCheckedAt.get(account.id) ?? 0) < 45_000) return false
       try {
+        const lease = pool.credentialLeaseForAccount(account.id, account.credentialRef)
+        if (!lease) return false
         const credential = await pool.resolveCredentialForAccount(account.id) as RaccoonCredential | undefined
-        if (!credential || signal?.aborted) return false
+        if (!credential || signal?.aborted || !pool.isAccountCredentialLeaseCurrent(lease)) return false
         const plan = await requireRaccoonFamily(RACCOON.id).auth.fetchPlan(credential, signal)
-        if (signal?.aborted) return false
+        if (signal?.aborted || !pool.isAccountCredentialLeaseCurrent(lease)) return false
         raccoonPlanCheckedAt.set(account.id, Date.now())
-        // An unavailable or unrecognized response is not a downgrade.
-        const current = pool.findAccount(account.id)
-        if (plan === 'unknown' || current?.credentialRef !== account.credentialRef || current.plan === plan) return false
-        await pool.updateAccount(account.id, { plan })
-        return true
+        // 不能用未知结果降级，也不能把旧请求的套餐写给重建的账号。
+        if (plan === 'unknown' || pool.findAccount(account.id)?.plan === plan) return false
+        return pool.updateAccountCredentialMetadata(lease, { plan })
       } catch { return false }
     }))
     if (changes.some(Boolean)) {
@@ -983,14 +980,12 @@ function registerChannelPackEndpoints(
       try {
         const result = await handleMethod(call.method as string, call.payload, request.signal)
         return reply(rpcId, result)
-      } catch (error) {
-        // 必须返回规范的 RPC 错误响应（而不是裸 500 文本），
-        // 否则客户端 unwrapRpcResult 无法识别错误，表现为"点击无反应"。
-        const message = error instanceof Error ? error.message : String(error)
-        ctx.logger.warn(`[channel-pack] ${String(call.method)} failed: ${message}`)
+      } catch {
+        // 未分类异常可能含上游原文或授权地址，不传给客户端或日志。
+        ctx.logger.warn('[channel-pack] 管理请求未完成')
         return reply(rpcId, {
           ok: false,
-          error: { code: 'channel-pack/handler-failed', message },
+          error: { code: 'channel-pack/handler-failed', message: '操作未完成，请刷新后重试。' },
         })
       }
     },
@@ -1072,177 +1067,62 @@ function registerChannelPackEndpoints(
         const req = payload as RpcCreateAccountRequest
         const { provider } = req
         const id = `${provider}-${shortId()}`
-        const suffix = shortId().toUpperCase()
-        // ⚠️ 凭据 ref 前缀只允许 `A-Z0-9`（既有全部 ref 都是这个字符集），而
-        // provider id 可能带连字符（如 `raccoon-pro`）—— 直接 `toUpperCase()`
-        // 会得到 `RACCOON-PRO_ACCOUNT_XXX`。故去掉非字母数字字符：
-        // `raccoon-pro` → `RACCOONPRO_ACCOUNT_XXX`。
-        // ⚠️ 必须与 `channel-pack-store.ts` 的 REF_PREFIX_TO_PROVIDER 表一致，
-        // 否则 `state.json` 丢失时该 provider 的账号无法从凭据文件恢复。
-        const refName = `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, '')}_ACCOUNT_${suffix}`
-        if (isQoderFamily(provider)) {
-
-          // 但登录机制不同：它是**设备码轮询**（不开本地回调服务器，见 src/qoder-oauth.ts），
-
-          //
-          // ⚠️ 分支内一律用 `product` / `auth`，**不要**出现 `QODER` 字面量 ——
-          // 否则中国版会拿国际版的域名与 client_id 发请求。
-          const { product, auth } = requireQoderFamily(provider)
-          const started = await auth.startLogin({ refName, accountId: id, pool })
-          // 先登记启用的占位条目（无凭据），使前端 login.poll 能立即看到该账号；
-          // 登录成功后再回填昵称/有效期等真实字段。
-          await pool.addAccount({
-            id,
-            provider: product.id,
-            nickname: id,
-            enabled: true,
-            credentialRef: refName,
-            refreshable: false,
-            createdAt: Date.now(),
-          })
-          started.result.then(async (loginResult) => {
-            const credential = parseQoderCredential(loginResult.access)
-            const lease = pool.credentialLeaseForAccount(id, refName)
-            if (lease === undefined) throw new Error('登录占位账号已删除或凭据引用已变化')
-            // ⚠️ 设备码轮询响应**不带 `user_name`**，故 `credential.nickname` 恒为空
-            // —— 必须补一次 userinfo 才能拿到真实名字，否则账号卡片只能显示
-            // `qodercn-xxxx`（多账号无法区分）。见 `fetchQoderUserNickname` 的说明。
-            //
-            // ⚠️ **失败不阻塞登录**：昵称只是展示信息，拿不到就退回账号 id
-            //（与 `toLoginFlowResult` 对过期时间的处理同原则）。
-            let nickname = credential?.nickname
-            if ((nickname === undefined || nickname.length === 0) && credential !== undefined) {
-              nickname = await fetchQoderUserNickname(credential, product)
-              // 写回**凭据**（不只账号条目）：账号条目会随 Channel Pack 的账号操作
-              // 整体重写，而凭据里存一份才能在续期后与其它面板都稳定拿到。
-              if (nickname !== undefined && loginResult.access.length > 0) {
-                const updated = withQoderNickname(credential, nickname)
-                const written = await pool.writeAccountCredential(lease, JSON.stringify(updated))
-                if (!written) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝昵称写回')
-              }
-            }
-            const updated = await pool.updateAccountCredentialMetadata(lease, {
-              nickname: nickname !== undefined && nickname.length > 0 ? nickname : id,
-              expiresAt: credential !== undefined ? qoderCredentialExpiresAtMs(credential) : undefined,
-              refreshable: credential !== undefined && isQoderRefreshable(credential),
-            })
-            if (!updated) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝回填')
-          }).catch((error: unknown) => {
-            ctx.logger.warn(`[channel-pack] background ${product.id} login failed for ${id}: ${String(error)}`)
-            // 登录失败：移除占位条目，避免留下无凭据的幽灵账号
-            void pool.removeAccount(id).catch(() => {})
-          })
-          return { ok: true, value: { accountId: id, loginUrl: started.loginUrl } }
-        } else if (provider === TRAE.id) {
-
-          const started = await trae.startLogin({ refName, accountId: id, pool })
-          // 先登记启用的占位条目（无凭据），使前端 login.poll 能立即看到该账号；
-          // 登录成功后再回填昵称/有效期等真实字段。
-          await pool.addAccount({
-            id,
-            provider: TRAE.id,
-            nickname: id,
-            enabled: true,
-            credentialRef: refName,
-            refreshable: false,
-            createdAt: Date.now(),
-          })
-          started.result.then(async (loginResult) => {
-            const credential = parseTraeCredential(loginResult.access)
-            const lease = pool.credentialLeaseForAccount(id, refName)
-            if (lease === undefined) throw new Error('登录占位账号已删除或凭据引用已变化')
-            const updated = await pool.updateAccountCredentialMetadata(lease, {
-              // ⚠️ 用 `traeDisplayNickname`（手机号优先）而非直接取 `nickname`：
-              // 服务端 ScreenName 是**按 uid 自动生成的默认名**，多账号无法区分
-              // （用户报障 2026-09-27）。见该函数的说明。
-              nickname: traeDisplayNickname(credential, id),
-              expiresAt: credential !== undefined ? traeCredentialExpiresAtMs(credential) : undefined,
-              refreshable: credential !== undefined && isTraeRefreshable(credential),
-            })
-            if (!updated) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝回填')
-          }).catch((error: unknown) => {
-            ctx.logger.warn(`[channel-pack] background ${TRAE.id} login failed for ${id}: ${String(error)}`)
-            // 登录失败：移除占位条目，避免留下无凭据的幽灵账号
-            void pool.removeAccount(id).catch(() => {})
-          })
-          return { ok: true, value: { accountId: id, loginUrl: started.loginUrl } }
-        } else if (isRaccoonFamily(provider)) {
-          // raccoon（免费版 / 订阅版同族）走**本地页承载**的微信扫码 / 短信双路径登录：
-          // `startLogin` 立即返回指向 127.0.0.1 的 `loginUrl`，后台 await 结果。
-          //
-          // ⚠️ 绝不能在用户授权完成后才返回 loginUrl —— `window.open` 只在
-          //    用户手势窗口内有效，那时手势早已过期、弹窗必被拦截。
-          //
-          // ⚠️ 先登记**占位条目**（无凭据），使前端 `login.poll` 能立即看到该账号；
-          //    登录成功后再回填昵称与 refreshable。失败则删除占位条目。
-          //
-          // ⚠️ **单池**（2026-11 架构二次修订）：无论请求来自免费版还是订阅版，
-          //    账号一律进 `raccoon` 池，凭据 ref 也用 `RACCOON_ACCOUNT_*` 前缀。
-          //    哪个账号服务哪个模型面由**登录后的套餐探测**写进 `plan` 字段决定
-          //    （见下面的后台任务与 `src/backend.ts` 的 `mountRaccoon`）——
-          //    把账号分池会让「用户选错卡片」永久错配，而套餐是会变的。
-          //    登录页/短信等中间态由 `startLogin` 内部的本地页承载、按流程实例
-          //    持有，不经 RPC 或 provider 键控的状态表，故两变体不会串。
-          const raccoonMember = requireRaccoonFamily(provider)
-          const raccoonRefName = `${RACCOON.id.toUpperCase().replace(/[^A-Z0-9]+/g, '')}_ACCOUNT_${suffix}`
-          await pool.addAccount({
-            id,
-            provider: RACCOON.id,
-            nickname: id,
-            enabled: true,
-            credentialRef: raccoonRefName,
-            refreshable: false,
-            createdAt: Date.now(),
-          })
-
-          let raccoonStarted: StartedRaccoonLoginFlow
-          try {
-            raccoonStarted = await raccoonMember.auth.startLogin()
-          } catch (error) {
-            // 起本地服务器失败：删掉占位条目，不留幽灵账号。
-            void pool.removeAccount(id).catch(() => {})
-            const reason = error instanceof Error ? error.message : String(error)
-            throw new Error(`无法启动 Raccoon 登录（本地登录页启动失败）：${reason}`)
+        if (!isQoderFamily(provider) && provider !== TRAE.id && !isRaccoonFamily(provider)) {
+          return { ok: false, error: { code: 'bad-request', message: '不支持此登录渠道' } }
+        }
+        // 免费/订阅共用 raccoon 池；其余产品保留自己的凭据前缀。
+        const poolProvider = isRaccoonFamily(provider) ? RACCOON.id : provider
+        const refName = `${poolProvider.toUpperCase().replace(/[^A-Z0-9]+/g, '')}_ACCOUNT_${shortId().toUpperCase()}`
+        await pool.addAccount({ id, provider: poolProvider, nickname: id, enabled: true,
+          credentialRef: refName, refreshable: false, createdAt: Date.now() })
+        const lease = pool.credentialLeaseForAccount(id, refName)
+        if (!lease) throw new Error('登录占位账号已失效，请重新添加账号。')
+        const target = { refName, accountId: id, pool, expectedGeneration: lease.generation }
+        try {
+          if (isQoderFamily(provider)) {
+            const { product, auth } = requireQoderFamily(provider)
+            const started = await auth.startLogin(target)
+            void started.result.then(async result => {
+              // 登录本身已落盘。设备码不回昵称时补查；若续期恰好换票，旧值不再写回。
+              const credential = parseQoderCredential(result.access)
+              if (!credential || credential.nickname || !pool.isAccountCredentialLeaseCurrent(lease)) return
+              const nickname = await fetchQoderUserNickname(credential, product)
+              if (!nickname) return
+              const enriched = JSON.stringify(withQoderNickname(credential, nickname))
+              const written = await pool.writeAccountCredential(lease, enriched, result.access)
+              if (written) await pool.updateAccountCredentialMetadata(lease, { nickname }, enriched)
+            }, () => failedLogin(lease, poolProvider)).catch(() => {}) // 可选的昵称补查失败不撤销登录。
+            return { ok: true, value: { accountId: id, loginUrl: started.loginUrl } }
           }
-
-          raccoonStarted.result.then(async (credential) => {
-            const result = await raccoonMember.auth.persistLogin(credential, { refName: raccoonRefName, accountId: id, pool })
-            const lease = pool.credentialLeaseForAccount(id, raccoonRefName)
-            if (lease === undefined) throw new Error('登录占位账号已删除或凭据引用已变化')
+          if (provider === TRAE.id) {
+            const started = await trae.startLogin(target)
+            // TraeAuth.persistLogin 已按同一租约写凭据与元数据，不二次回填。
+            void started.result.catch(() => failedLogin(lease, poolProvider))
+            return { ok: true, value: { accountId: id, loginUrl: started.loginUrl } }
+          }
+          // 官网授权地址立即交给界面；回环收码由本次流程独占。
+          const { auth } = requireRaccoonFamily(provider)
+          const started = await auth.startLogin()
+          void started.result.then(async credential => {
+            if (!pool.isAccountCredentialLeaseCurrent(lease)) return
+            const result = await auth.persistLogin(credential, target)
+            if (!pool.isAccountCredentialLeaseCurrent(lease)) return
             const saved = JSON.parse(result.access) as RaccoonCredential
-            // 套餐探测：登录**已成功**，探测只决定这个账号服务哪一侧的模型
-            //（免费 / 订阅）。⚠️ 失败一律 `'unknown'`（按免费侧处理）且
-            // **不阻塞登录** —— 拿不到套餐不该让用户反复重登。
-            const plan = await raccoonMember.auth.fetchPlan(saved)
             const updated = await pool.updateAccountCredentialMetadata(lease, {
-              // ⚠️ 服务端的 `name` 是**自动生成的默认名**（本机账号是
-              // `RaccoonAva`，即「Raccoon」+ 随机串），微信扫码**不回传微信昵称**
-              //（`wechat_bindings` 只有绑定 id 与时间，无昵称/头像）。
-              // 它是账号的**正式名字**（JWT payload 里也有 `name`，官方客户端
-              // 就显示它），故**保留**；但若注册第二个账号，服务端很可能又给一个
-              // 相近的默认名 → 多账号重名、无法区分。
-              //
-              // 故追加**手机号尾号**消歧：`RaccoonAva (1100)`。
-              // 保留服务端原名，再挂手机号尾号消歧。
               nickname: buildRaccoonNickname(saved, id),
               expiresAt: result.expires > 0 ? result.expires : undefined,
-              // ⚠️ raccoon **有** refresh 端点，这里是真续期。
               refreshable: result.refreshable,
-              // 与昵称/有效期**同一次落盘**：分两次写会多一次整文档重写，
-              // 且中途失败会留下「有昵称无套餐」的半态。
-              plan,
-            })
-            if (!updated) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝回填')
-            ctx.logger.info(`[channel-pack] raccoon 账号 ${id} 套餐探测结果：${plan}`)
-          }).catch((error: unknown) => {
-            ctx.logger.warn(`[channel-pack] background ${provider} login failed for ${id}: ${String(error)}`)
-            // 登录失败：移除占位条目，避免留下无凭据的幽灵账号
-            void pool.removeAccount(id).catch(() => {})
-          })
-
-          return { ok: true, value: { accountId: id, loginUrl: raccoonStarted.loginUrl } }
-        } else {
-          return { ok: false, error: { code: 'bad-request', message: `unknown provider: ${provider}` } }
+            }, result.access)
+            if (!updated) return
+            // 慢套餐探测只写 plan，不把旧票的到期时间覆盖回来。
+            const plan = await auth.fetchPlan(saved)
+            await pool.updateAccountCredentialMetadata(lease, { plan })
+          }).catch(() => failedLogin(lease, poolProvider))
+          return { ok: true, value: { accountId: id, loginUrl: started.loginUrl } }
+        } catch {
+          // 启动异常可能含 URL 或一次性票据，不能进入 RPC 或日志。
+          await pool.removeAccount(id, lease).catch(() => {})
+          throw new Error('无法启动账号授权，请检查登录环境后重新添加账号。')
         }
       }
 
@@ -1302,24 +1182,9 @@ function registerChannelPackEndpoints(
         try {
           const accounts = await pool.listAllAccounts()
           const entry = accounts.find((a) => a.id === req.accountId)
-          if (!entry) throw new Error(`Account ${req.accountId} not found`)
+          if (!entry) return { ok: false, error: { code: 'bad-request', message: '账号不存在' } }
 
-          // 按 **entry.provider** 分派到对应服务，并调用**按凭据 ref 的**
-          // 续期入口 —— 三处都是修复既有缺陷的关键：
-          //
-
-          // 2. 原实现调的是 `service.refresh()`，它读写的是该 provider 的
-
-          //    结果要么报错要么静默改了错的对象。
-          // 3. ⚠️ **每个分支都必须传 `pool` + `entry.id`**（issue !IKIRTT）：
-          //    续期成功后要把新的 `expiresAt` 写回账号池，UI 才不再显示
-          //    「已过期」。早先只有 raccoon 分支传了，其余七个分支漏传，
-          //    凭据续好了、界面纹丝不动，用户没有任何自救手段。
-          //
-          // ⚠⚠ **本端点没有面板入口**（issue IKJOZA 取证）：账号卡片上并没有
-          // 「刷新」按钮（按钮是 测试/重测/重置/停用/代理/指纹/删除），
-          // 调用方是仓库外的脚本/手工 RPC。下面三处历史注释曾把它写成
-          // 「账号卡片的刷新按钮」——那是失实的，会把排障的人引到不存在的 UI。
+          // 设置页的「刷新凭据」按本账号的产品、引用与租约续期；不回退到默认账号。
           switch (entry.provider) {
             case QODER.id:
             case QODER_CN.id:
@@ -1350,70 +1215,35 @@ function registerChannelPackEndpoints(
               throw new Error(`Unknown provider: ${entry.provider}`)
           }
           return { ok: true, value: { success: true } }
-        } catch (error) {
-          /**
-           * ⚠⚠ **失败必须回 `ok: false`**，不得包成 `ok:true + value.success:false`
-           * （Gitee issue IKJOZA，真实缺陷）。
-           *
-           * ## 为什么这里不能学那四处「catch 仍回 ok:true」
-           * 本文件确有四处 catch 后仍 `ok:true`，它们**都有额外的判别字段**，
-           * 调用方不判它就会误读，本端点没有 —— 逐条对照：
-           *
-           * | 位置 | 形态 | 为何安全 |
-           * |---|---|---|
-           * | `login.poll` | `{done:false}` | 「用户尚未授权完」是正常中间态 |
-           * | `login.submitSms` | `{done:false, error}` | 验证码输错可重试，前端必判 `done` |
-           * | `credits.permanentLock` | 广播失败仍 `ok:true` | 广播失败不影响已落盘 |
-           * | `credits.claimAll` | 单号失败进 `results[]` | 「单个失败不中断整体」是设计语义 |
-           *
-           * 本分支只有 `success` 一个布尔：**失败是业务终态，不是可自愈的中间态**，
-           * 与上述四者不同类。
-           *
-           * ## 为什么 `ok:false` 不会打破仓库内任何调用方
-           * `account.refresh` **全仓库零调用方**：面板 `plugin-src/client/channel-pack.js`
-           * 的 42 处 `rpcCall(` 里没有它（账号卡片的按钮是 测试/重测/重置/停用/代理/
-           * 指纹/删除，**没有「刷新」**）；另两处 `rpcCall(变量)` 的实参经追溯只有
-           * 仓库外脚本/手工 RPC 用的端点。
-           * ⇒ 这是**对外部调用方的破坏性契约变更**：原先误判的调用方会从「静默错」
-           * 变成 `unwrapRpcResult` 抛错，属预期的「提前炸」。成功路径仍是
-           * `ok:true + value.success:true`，未变。
-           *
-           * ⚠⚠ **复现这条取证不要用 `git log -S "rpcCall('account.refresh'"`**：
-           * 本注释自身引用了该字面量，`-S` 会**自匹配修复提交本身**（返回 `68fb567`），
-           * 那正是 `AGENTS.md` 明令禁止的「注释与实测脱节」。在 `origin/master`
-           * （修复前）上该命令零命中，这本身是它曾有效的证据。稳定写法是只搜
-           * **不含注释**的客户端源码：
-           * `Select-String -Path plugin-src\client\*.js -Pattern "rpcCall\('account\."`
-           * （应零命中；`account.refreshable` 是另一个字段名，不是端点）。
-           *
-           * 回归用例在行为级用例的
-           * 「issue IKJOZA」段（锁死「失败不得是 ok:true」+「失败必须带原因」）。
-           */
-          return {
-            ok: false,
-            error: {
-              code: 'bad-request',
-              message: error instanceof Error ? error.message : String(error),
-            },
-          }
+        } catch {
+          return { ok: false, error: { code: 'bad-request', message: '账号续期未完成，请检查账号状态后重试。' } }
         }
       }
 
       case 'login.poll': {
         const req = payload as RpcPollLoginRequest
-        const failure = pendingLoginFailures.get(req.accountId)
-        if (failure !== undefined) {
-          pendingLoginFailures.delete(req.accountId)
-          return { ok: true, value: { done: true, success: false, error: failure } }
+        const entry = pool.findAccount(req.accountId)
+        const provider = isRaccoonFamily(req.provider) ? RACCOON.id : req.provider
+        if (entry && entry.provider !== provider) return { ok: true, value: { done: false } }
+        // 已写凭据优先；不能因一次凭据服务读取失败而宣布失败。
+        if (entry) {
+          try {
+            const lease = pool.credentialLeaseForAccount(entry.id, entry.credentialRef)
+            const saved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
+            if (lease && saved?.value && pool.isAccountCredentialLeaseCurrent(lease)) {
+              pendingLoginFailures.delete(req.accountId)
+              return { ok: true, value: { done: true, success: true } }
+            }
+          } catch { return { ok: true, value: { done: false } } }
         }
-        const accounts = await pool.listAllAccounts()
-        const entry = accounts.find((a) => a.id === req.accountId)
-        if (!entry) return { ok: true, value: { done: false } }
-        // 检查凭据是否已实际写入（占位条目没有凭据）。
-        const ref = credentialRef(entry.credentialRef)
-        const resolved = await ctx.credentials.resolve(ref)
-        if (!resolved) return { ok: true, value: { done: false } }
-        return { ok: true, value: { done: true, success: true } }
+        const failure = pendingLoginFailures.get(req.accountId)
+        if (failure?.provider === provider) {
+          if (failure.until > Date.now() && (!entry || pool.isAccountCredentialLeaseCurrent(failure.lease))) {
+            return { ok: true, value: { done: true, success: false } }
+          }
+          pendingLoginFailures.delete(req.accountId)
+        }
+        return { ok: true, value: { done: false } }
       }
 
       /**
@@ -1427,7 +1257,7 @@ function registerChannelPackEndpoints(
           return { ok: false, error: { code: 'bad-request', message: `unsupported provider: ${req.provider}` } }
         }
         const account = pool.findAccount(req.accountId)
-        if (account === undefined) {
+        if (account === undefined || !isRaccoonFamily(account.provider)) {
           return { ok: false, error: { code: 'bad-request', message: '账号不存在' } }
         }
         const resolved = await ctx.credentials.resolve(credentialRef(account.credentialRef))
@@ -1438,8 +1268,7 @@ function registerChannelPackEndpoints(
           // raccoon 只有**一项**一次性奖励（桌面端登录奖励 3000 分），
           // 把它映射成统一的「任务」形状的一项，复用同一个 RPC 与 UI。
           // ⚠️ 已领状态靠**账单反查**（服务端没有单独的状态端点）。
-          // ⚠️ 用**该 provider 自己的** auth 实例：两个产品账号池独立，
-          // 借免费版实例会读另一个池的默认凭据。
+          // 两个模型面共池，显式传当前账号凭据，不读默认引用。
           const credential = JSON.parse(resolved.value) as RaccoonCredential
           const status = await requireRaccoonFamily(req.provider).auth.fetchOnboardingStatus(credential)
           return {
@@ -1447,10 +1276,10 @@ function registerChannelPackEndpoints(
             value: {
               // ⚠️ `tasks` 是 `Record<key, boolean>`（完成状态），不是数组。
               tasks: { desktop_login_reward: status.claimed },
-              earned: status.claimed ? status.points : 0,
-              total: status.points,
+              ...(!status.claimed ? { earned: 0 } : status.points === undefined ? {} : { earned: status.points }),
+              ...(status.points === undefined ? {} : { total: status.points }),
               titles: { desktop_login_reward: '桌面端登录奖励（每号一次）' },
-              points: { desktop_login_reward: status.points },
+              points: status.points === undefined ? {} : { desktop_login_reward: status.points },
             } satisfies RpcOnboardingStatusResponse,
           }
         }
@@ -1468,9 +1297,10 @@ function registerChannelPackEndpoints(
           return { ok: false, error: { code: 'bad-request', message: `unsupported provider: ${req.provider}` } }
         }
         const account = pool.findAccount(req.accountId)
-        if (account === undefined) {
+        if (account === undefined || !isRaccoonFamily(account.provider)) {
           return { ok: false, error: { code: 'bad-request', message: '账号不存在' } }
         }
+        if (account.enabled === false) return { ok: false, error: { code: 'bad-request', message: '账号已停用' } }
         const resolved = await ctx.credentials.resolve(credentialRef(account.credentialRef))
         if (!resolved) {
           return { ok: false, error: { code: 'bad-request', message: '凭据未配置' } }
@@ -1479,37 +1309,38 @@ function registerChannelPackEndpoints(
           // raccoon 的领取端点是**幂等**的：已领过返回 `granted:false`，
           // 此时 claimed 为空数组、skipped 含该项。
           //
-          // ⚠️ **已领时 `earned` 必须报满分，不是 0**（真实缺陷，用户报障）。
-          // `earned` 回答的是「该项目**累计**领到多少」，与「本次请求是否新增」
-          // 无关。早期在 `already-claimed` 分支写 `earned: 0`，于是 UI 显示
-          // 「✅ 1 个此前已完成 / 累计已领 0 / 3000」—— **自相矛盾**：
-          // 既然「此前已完成」，那 3000 分显然已经拿到手了。
+          // earned 表示累计已领而非本次增量；账单金额未核实时省略。
           // ⚠️ 与 `onboarding.status` 同理：用该 provider 自己的 auth 实例，
-          // 两个产品的领取互不影响（账号池独立，但默认凭据 ref 不同）。
+          // 两个模型面共池，奖励属于账号，不属于模型面。
           const raccoonAuth = requireRaccoonFamily(req.provider).auth
           const credential = JSON.parse(resolved.value) as RaccoonCredential
           const outcome = await raccoonAuth.claimLoginReward(credential)
           if (outcome.kind === 'failed') {
             return { ok: false, error: { code: 'bad-request', message: outcome.message } }
           }
+          if (outcome.kind !== 'claimed' && outcome.kind !== 'already-claimed') {
+            return { ok: true, value: { outcome: 'pending', claimed: [], skipped: [] } }
+          }
           const claimed = outcome.kind === 'claimed'
-            ? [{ key: 'desktop_login_reward', title: '桌面端登录奖励', points: outcome.credit }]
+            ? [{ key: 'desktop_login_reward', title: '桌面端登录奖励', ...(outcome.credit === undefined ? {} : { points: outcome.credit }) }]
             : []
           // 已领时的金额从**账单反查**取得（领取响应体里没有它），
           // 与 `onboarding.status` 同一数据源 —— 否则两处会显示不同的数字
           //（例如活动金额变化后，一处 3000、一处 3500）。
           // 只读 GET，且仅在「点按钮时已领」这一低频路径上发生。
-          const points = outcome.kind === 'claimed'
-            ? outcome.credit
-            : (await raccoonAuth.fetchOnboardingStatus(credential)).points
+          const receipt = outcome.kind === 'already-claimed'
+            ? await raccoonAuth.fetchOnboardingStatus(credential).catch(() => undefined) : undefined
+          if (outcome.kind === 'already-claimed' && !receipt?.claimed) {
+            // 官方明确说明已领，但账单还没核实数额。不能谎报满额或零。
+            return { ok: true, value: { claimed: [], skipped: ['desktop_login_reward'] } }
+          }
+          const points = outcome.kind === 'claimed' ? outcome.credit : receipt!.points
           return {
             ok: true,
             value: {
               claimed,
               skipped: outcome.kind === 'already-claimed' ? ['desktop_login_reward'] : [],
-              // 该项目累计已领 = 满分（无论本次是否新增）。
-              earned: points,
-              total: points,
+              ...(points === undefined ? {} : { earned: points, total: points }),
             } satisfies RpcOnboardingClaimResponse,
           }
         }
@@ -1525,7 +1356,7 @@ function registerChannelPackEndpoints(
           return { ok: false, error: { code: 'bad-request', message: '缺少账号' } }
         }
         const account = pool.findAccount(req.accountId)
-        if (account === undefined) {
+        if (account === undefined || !isRaccoonFamily(account.provider)) {
           return { ok: false, error: { code: 'bad-request', message: '账号不存在' } }
         }
         if (account.enabled === false) {
@@ -1698,33 +1529,18 @@ function registerChannelPackEndpoints(
             // 判据只能是 status 端点的 `checked_in`。
             fetchStatus: (credential) =>
               fetchTraeCheckinStatus(credential as TraeCredential, TRAE, fetch),
-            claim: (credential, _product, entry) =>
-              claimTraeDailyCheckin(
-                credential as TraeCredential,
-                TRAE,
-                fetch,
-                pool.traeCheckinDeviceGenerationFor(entry.id),
-                (next) => pool.updateTraeCheckinDeviceGeneration(entry.id, next),
-                undefined,
-                targeted ? 0 : undefined,
-              ),
+            claim: credential => claimTraeDailyCheckin(credential as TraeCredential, TRAE, fetch),
             warn: (msg) => ctx.logger?.warn?.(msg),
           })
           return { ok: true, value: value satisfies RpcCreditsClaimAllResponse }
         }
         if (isRaccoonFamily(req.provider)) {
-          // raccoon（免费版 / 订阅版同族）**没有签到端点**：每日 300 积分由服务端按日自动发放
-          //（账单里的 `daily_grant`，实测注册后 1 分钟即到账），
-          // 客户端按能力矩阵（`raccoon: { balance: true, onboardingTasks: true }`，
-          // **无** `dailyCheckin`）根本不会渲染「一键领取积分」按钮、也不会发起本调用。
-          // 这里显式返回可读错误，而不是落到下面 `productById` 的
-          // `unsupported provider` 泛化文案 —— 后者会让排查者以为是
-          //「provider 没注册」，而真相是「该产品无此能力」。
+          // 这个端点不重复调度共池账号：小浣熊已有独立的 raccoon.checkin 入口。
           return {
             ok: false,
             error: {
               code: 'bad-request',
-              message: 'Raccoon Work 不支持每日签到（每日积分由服务端自动发放；登录奖励请在「新手任务」中领取）',
+              message: '请通过账号页的每日签到入口领取小浣熊积分。',
             },
           }
         }

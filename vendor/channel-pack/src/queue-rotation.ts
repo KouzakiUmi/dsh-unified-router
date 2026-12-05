@@ -7,6 +7,8 @@ import { accountCredentialContextOf, isDefaultCredentialContext, withAccountCred
 
 interface QueueOptions {
   accountPool?: AccountPool
+  /** false: 排队只允许持原租约等待，不能借其他账号的配额重发。 */
+  rotateQueuedAccounts?: boolean
   resolveCredential?: (model?: string) => Promise<unknown>
   refresh?: (accountId?: string, reason?: 'auth', expectedGeneration?: number) => Promise<unknown>
   refreshAccount?: (
@@ -100,23 +102,33 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
       scoped.resolveCredential = async model => {
         const request = active()
         if (request?.account !== undefined) {
+          const pinned = options.rotateQueuedAccounts === false ? accountCredentialContextOf(request.account.credential) : undefined
+          const assertPinned = (credential: unknown) => {
+            if (options.rotateQueuedAccounts !== false) return
+            const next = accountCredentialContextOf(credential)
+            if (!pinned || !next || next.accountId !== pinned.accountId || next.credentialRef !== pinned.credentialRef || next.generation !== pinned.generation) {
+              throw new LlmError(`${provider}: 排队账号已移除或重新建立，停止重试`, 'QUEUE')
+            }
+          }
           const others = new Set(pool.listAccountsByProvider(provider).filter(account => account.id !== request.account!.entry.id).map(account => account.id))
           if (options.nextAccount !== undefined) {
             // 复用原选号策略验证当前账号；不能用 scoped.nextAccount，它会排除当前已试账号。
             const next = await options.nextAccount(request.model, others)
-              ?? await options.nextAccount(request.model, request.tried)
+              ?? (options.rotateQueuedAccounts === false ? undefined : await options.nextAccount(request.model, request.tried))
             if (next === undefined) {
               throw new LlmError(`${provider}: 当前账号不可用或无法确认余额，且没有符合渠道策略的备用账号`, 'QUEUE')
             }
             const entry = pool.listAccountsByProvider(provider).find(account => account.id === next.accountId && account.enabled
               && !((account.modelRateLimits?.[request.model] ?? 0) > Date.now()))
             if (entry === undefined) throw new LlmError(`${provider}: 当前请求的账号已移除、停用或受限`, 'QUEUE')
+            assertPinned(next.credential)
             remember(request, { entry, credential: next.credential as Account['credential'] })
             return next.credential
           }
           const next = await pool.getAvailableAccount(provider, request.model, others)
-            ?? await pool.getAvailableAccount(provider, request.model, request.tried)
-          if (next === null) throw new LlmError(`${provider}: 当前账号不可用，且没有可用的备用账号`, 'QUEUE')
+            ?? (options.rotateQueuedAccounts === false ? null : await pool.getAvailableAccount(provider, request.model, request.tried))
+          if (next === null) throw new LlmError(`${provider}: 当前账号不可用，无法继续排队`, 'QUEUE')
+          assertPinned(next.credential)
           remember(request, next)
           return next.credential
         }
@@ -188,13 +200,15 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
         }
       } catch (error) {
         if (!(error instanceof ModelQueuedError) || delivered) throw error
+        // 绑定策略下必须知道原账号，不能因等待期间出现新的池号而悄悄更换身份。
+        if (options.rotateQueuedAccounts === false && !request.account) throw error
         signal?.throwIfAborted()
         if (++attempts > QUEUE_MAX_ATTEMPTS || now() >= deadline) {
           throw new LlmError(`${provider}: 排队重试次数或等待时间已用尽`, 'QUEUE')
         }
         queued += 1
         since ??= now()
-        if (queued >= 3 || now() - since >= 20_000) {
+        if (options.rotateQueuedAccounts !== false && (queued >= 3 || now() - since >= 20_000)) {
           queued = 0
           since = now()
           if (scoped.nextAccount !== undefined) {

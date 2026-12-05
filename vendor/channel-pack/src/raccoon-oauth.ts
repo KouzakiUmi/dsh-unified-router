@@ -3,7 +3,7 @@
  *
  * ## 两条登录路径
  *
- * 1. **微信扫码**（当前实现）：`code` 由**客户端本地随机生成**，服务端只做轮询查询。
+ * 1. **微信扫码**（显式 legacy fallback）：`code` 由**客户端本地随机生成**，服务端只做轮询查询。
  *    实测任意自造 code 都被接受并进入 `pending`。
  * 2. **短信验证码**（次选）：手机号需 AES-128-CFB 加密，且 `send_sms` 要求
  *    先过阿里云滑块拿到 `captcha_param`。
@@ -23,9 +23,8 @@
  * 服务端随后把授权码重定向到该回环地址（`webLoginLoopback.js` 里对
  * host/Origin/`state`/code 长度都有严格校验）。
  *
- * 故 {@link exchangeRaccoonAuthorizationCode} 不是「留给将来」的死代码 ——
- * 它是回环链路的兑换端点。当前登录仍走扫码/短信（历史实现，功能可用），
- * 改成回环链路是独立改动，见 `docs/AGENT-PROVIDER-PROTOCOL-AUDIT.md`。
+ * 故 {@link exchangeRaccoonAuthorizationCode} 是默认官方登录链路的兑换端点；
+ * 扫码/短信仅保留为显式 legacy fallback，见 `RaccoonAuth.startLogin`。
  *
  * ## 本模块是纯 API 层
  *
@@ -63,8 +62,6 @@ export interface RaccoonQrPollResult {
 /** 业务响应信封（失败可能带 HTTP 400/401，也可能 HTTP 200 + 非 0 code）。 */
 interface RaccoonEnvelope {
   code: number
-  message: string
-  details: string
   data: Record<string, unknown> | undefined
 }
 
@@ -73,20 +70,19 @@ function parseEnvelope(payload: unknown, status: number): RaccoonEnvelope {
   const record = typeof payload === 'object' && payload !== null && !Array.isArray(payload)
     ? payload as Record<string, unknown>
     : {}
-  const code = typeof record.code === 'number' ? record.code : (status >= 400 ? status : 0)
-  const message = typeof record.message === 'string' ? record.message : ''
-  const details = typeof record.details === 'string' ? record.details : ''
+  const rawCode = typeof record.code === 'string' && /^[0-9]{1,9}$/u.test(record.code) ? Number(record.code) : record.code
+  const code = typeof rawCode === 'number' && Number.isSafeInteger(rawCode) && rawCode !== 0 ? rawCode
+    : (status < 200 || status >= 300 ? status : (record.error == null && record.success !== false && rawCode === 0 ? 0 : -1))
   const data = typeof record.data === 'object' && record.data !== null && !Array.isArray(record.data)
     ? record.data as Record<string, unknown>
     : undefined
-  return { code, message, details, data }
+  return { code, data }
 }
 
-/** 把信封里的错误拼成一条可读信息（服务端文案优先）。 */
+/** 仅公开错误阶段与业务码，不保留上游可能回显的登录材料。 */
 function envelopeError(envelope: RaccoonEnvelope, fallback: string): Error {
-  const parts = [envelope.message, envelope.details].filter((s) => s.length > 0)
-  const text = parts.length > 0 ? parts.join(': ') : fallback
-  return new Error(`raccoon: ${text}`)
+  // 上游文案可能回显提交的授权材料；只投影本地阶段与数值业务码。
+  return new Error(`raccoon: ${fallback}（code=${envelope.code}）`)
 }
 
 /** 发一次 JSON 请求并解析信封。 */
@@ -102,12 +98,11 @@ async function postJson(
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify(body),
+      redirect: 'error',
       signal: AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS),
     })
-  } catch (error) {
-    throw new Error(
-      `raccoon: 请求失败：${error instanceof Error ? error.message : String(error)}`,
-    )
+  } catch {
+    throw new Error('raccoon: 无法连接认证服务，请稍后再试')
   }
   let parsed: unknown
   try {
@@ -269,8 +264,8 @@ function credentialFromEnvelope(envelope: RaccoonEnvelope): RaccoonCredential {
  * - 自定义协议 `office-raccoon://auth/callback` —— 需注册协议处理器，插件收不到；
  * - 本机回环 `http://127.0.0.1:<port>/auth/callback` —— 宿主进程可直接监听。
  *
- * 当前登录流程尚未接入回环链路（仍走扫码/短信），故这里是可独立单测的兑换点；
- * 接回环时只需在本地 HTTP 服务收到 code 后调用本函数即可。
+ * 默认 loopback 登录由 `raccoon-loopback-login.ts` 在收到合法回调后调用本函数；
+ * 旧扫码/短信 fallback 不经过这里。
  */
 export async function exchangeRaccoonAuthorizationCode(
   product: RaccoonProduct,
@@ -350,6 +345,7 @@ export async function fetchRaccoonUserInfo(
     const response = await fetcher(`${product.apiBase}${product.authApiPrefix}/user_info`, {
       method: 'GET',
       headers: raccoonHeaders(credential),
+      redirect: 'error',
       signal: AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS),
     })
     if (!response.ok) return {}

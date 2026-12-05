@@ -5,7 +5,7 @@
  *
  * | 维度 | raccoon | 对照 |
  * |---|---|---|
- * | 登录 | 微信扫码 + 短信（本地页承载） | — |
+ * | 登录 | 官方 loopback 浏览器授权（默认）；扫码/短信本地页为显式 fallback | — |
  * | 续期 | **有** `refresh_token` 轮换 | — |
  * | 凭据过期 | JWT `exp` 本地解码 | — |
  *
@@ -30,6 +30,8 @@ import {
   raccoonDisplayName,
   raccoonOrgCode,
   decodeJwtExpMs,
+  parseRaccoonBillingDiscounts,
+  type RaccoonBillingDiscount,
   type RaccoonCredential,
   type RaccoonModelMeta,
 } from './raccoon.js'
@@ -38,6 +40,7 @@ import {
   checkInRaccoon,
   fetchRaccoonCreditBalance,
   fetchRaccoonOnboardingStatus,
+  type RaccoonRewardOutcome,
 } from './raccoon-credits.js'
 import {
   fetchRaccoonUserInfo,
@@ -81,6 +84,25 @@ const RACCOON_EXPIRY_ACCESSORS: ExpiryAccessors<RaccoonCredential> = {
 export const RACCOON_CREDENTIAL_REF = 'RACCOON_ACCESS_TOKEN'
 
 /**
+ * 账号续期 single-flight。
+ *
+ * key 必须同时包含账号、ref 与租约代次：只按 ref 合并会让同 id/ref 重建后的
+ * 新账号继承旧请求；只按账号合并则可能把不同凭据引用混在一起。模块级表让
+ * 免费面/订阅面两个 Auth 实例也能共享同一次轮转，避免旧 refresh_token 被
+ * 并发请求作废。Promise 结清即删除，后续请求仍按最新凭据正常续期。
+ */
+const ACCOUNT_REFRESH_INFLIGHT = new WeakMap<object, Map<string, Promise<RaccoonCredential>>>()
+
+function inflightFor(owner: object): Map<string, Promise<RaccoonCredential>> {
+  let pending = ACCOUNT_REFRESH_INFLIGHT.get(owner)
+  if (pending === undefined) {
+    pending = new Map()
+    ACCOUNT_REFRESH_INFLIGHT.set(owner, pending)
+  }
+  return pending
+}
+
+/**
  * 续期令牌失效。
  *
  * 单独一个类而不是 `Error`：调用方据此区分「需要重新登录」（终态）
@@ -99,6 +121,14 @@ export class RefreshTokenExpiredError extends Error {
     super(message)
     this.name = 'RefreshTokenExpiredError'
   }
+}
+
+/** `startLogin` 的显式选项；默认走官方 loopback 浏览器授权。 */
+export interface RaccoonStartLoginOptions {
+  /** `loopback`（默认）= 官方授权码链路；`legacy` = 旧本地扫码/短信页。 */
+  method?: 'loopback' | 'legacy'
+  /** 仅 loopback 模式使用的超时、浏览器打开与取消选项。 */
+  loopback?: Omit<RaccoonLoopbackLoginOptions, 'product' | 'fetcher'>
 }
 
 /** 登录/续期后的结果。 */
@@ -125,7 +155,7 @@ export interface RaccoonLoginStatus {
 /** 远端模型条目（已归一）。 */
 export interface RaccoonRemoteModel {
   id: string
-  /** **已规范化**的展示名（含倍率）。 */
+  /** **已规范化**的展示名；倍率由适配器徽标单独呈现。 */
   name: string
   contextWindow: number
   maxTokens: number
@@ -157,6 +187,8 @@ export interface RaccoonRemoteModel {
   baseMultiplier?: number
   /** 状态角标文案（远端 `billing_status_note`，如「限免一个月」）。 */
   statusNote?: string
+  /** 促销时间窗；展示时按当前时刻重算，不信任缓存中的活跃状态。 */
+  billingDiscounts?: readonly RaccoonBillingDiscount[]
   /**
    * 逐模型托管思考档位（远端 `params.raccoon_thinking`，2026-11 上线）。
    *
@@ -220,6 +252,7 @@ function normalizeRemoteModel(entry: Record<string, unknown>): RaccoonRemoteMode
     ? rawStatus
     : 'normal'
   const statusNote = typeof entry.billing_status_note === 'string' ? entry.billing_status_note : ''
+  const billingDiscounts = parseRaccoonBillingDiscounts(entry.billing_discounts)
 
   // 托管思考档位：上游 2026-11 起逐模型下发。解析失败/缺失一律 undefined
   //（适配器回退旧方言两态），**不猜**该模型支持哪些档。
@@ -254,6 +287,7 @@ function normalizeRemoteModel(entry: Record<string, unknown>): RaccoonRemoteMode
     status,
     ...Number.isFinite(base) ? { baseMultiplier: base } : {},
     ...statusNote.length > 0 ? { statusNote } : {},
+    ...billingDiscounts.length === 0 ? {} : { billingDiscounts },
     ...thinking === undefined ? {} : { thinking },
     // ⚠️ **不能只看 tags**：`vision` 是客户端「Raccoon-Auto 选模」的偏好标签，
     // 不是服务端能力契约（远端根本没有模态字段，已穷举证实）。`tags` 不含
@@ -331,8 +365,8 @@ export function parseRaccoonPlan(payload: unknown): RaccoonPlan {
 /**
  * Raccoon Work 认证服务。
  *
- * 登录走**本地页承载**的扫码/短信双路径（见 `raccoon-login-page.ts`），
- * 续期走 `refresh_token` 轮换。
+ * 登录默认走**官方 loopback 浏览器授权**（见 `raccoon-loopback-login.ts`），
+ * 旧扫码/短信本地页仅作显式 fallback；续期走 `refresh_token` 轮转。
  */
 export class RaccoonAuth extends Service {
   /** 本实例所属的产品配置。 */
@@ -356,19 +390,15 @@ export class RaccoonAuth extends Service {
   }
 
   /**
-   * 启动登录（微信扫码 + 短信双路径）。
+   * 启动登录：默认使用官方 loopback 浏览器授权。
    *
-   * 起本地服务器承载弹窗页，**立即返回 `loginUrl`** —— 与其余 provider 的
-   * 「两步式」契约一致（`window.open` 只在用户手势窗口内有效，
-   * 不能等流程跑完再返回）。
+   * **立即返回 `loginUrl`** —— 与其余 provider 的「两步式」契约一致
+   * （`window.open` 只在用户手势窗口内有效，不能等流程跑完再返回）。
+   * 旧扫码/短信本地页仅保留为显式 `{ method: 'legacy' }` fallback，不再因
+   * 图形桌面检测而暗中切换；手机 proot 与桌面环境使用同一条官方授权链路。
    */
-  async startLogin(): Promise<StartedRaccoonLoginFlow> {
-    // 无图形桌面（手机 proot / 无头容器 / SSH）：本地登录页依赖内嵌表单与 127.0.0.1 导航，
-    // 改用官方回环授权码链路——外部 https 授权页由宿主系统浏览器打开，完成后服务端把 code
-    // 重定向回本机回环，不依赖图形桌面或本机 Chromium。桌面环境保持原本地页（扫码/短信）。
-    if (!hasGraphicalDesktop()) {
-      return this.startLoopbackLogin()
-    }
+  async startLogin(options: RaccoonStartLoginOptions = {}): Promise<StartedRaccoonLoginFlow> {
+    if (options.method !== 'legacy') return this.startLoopbackLogin(options.loopback)
     return startRaccoonLoginFlow({
       product: this.product,
       ...this.options.fetcher === undefined ? {} : { fetcher: this.options.fetcher },
@@ -376,14 +406,9 @@ export class RaccoonAuth extends Service {
   }
 
   /**
-   * 启动**回环授权码**登录（官方桌面端的第二条链路）。
+   * 启动**回环授权码**登录（官方桌面端链路，也是 {@link startLogin} 的默认）。
    *
-   * 与 {@link startLogin} 的关系：**并存的可选能力，不替代默认行为** ——
-   * `startLogin` 仍返回扫码/短信的本地页流程，现有调用方（RPC、测试）不受
-   * 任何影响；宿主在适合的场景（有浏览器可用、希望走官方授权码形态）可
-   * 显式选择本方法。
-   *
-   * 返回形状与 `startLogin` 一致（`{ loginUrl, result, close }`），故
+   * 返回形状与旧本地页一致（`{ loginUrl, result, close }`），故
    * `channel-pack-rpc` 里「占位条目 → 后台 await result → persistLogin」
    * 的既有编排可以原样复用，不需要任何分支。
    *
@@ -406,19 +431,20 @@ export class RaccoonAuth extends Service {
   /**
    * 把登录结果落盘成凭据。
    *
-   * 与 `startLogin` 分开：流程编排（本地服务器 + 轮询 + 表单）在
-   * `raccoon-login-page.ts` 里，本方法只负责「补全用户信息 + 写凭据 +
-   * 静默领取一次性登录奖励」。
+   * 与 `startLogin` 分开：流程编排分别在 `raccoon-loopback-login.ts`
+   * （默认官方授权）与 `raccoon-login-page.ts`（显式旧版 fallback）里，
+   * 本方法补全用户信息并写凭据。池号奖励交给宿主调度，独立旧入口保留登录赠分。
    */
   async persistLogin(
     credential: RaccoonCredential,
-    flowOptions: { refName?: string; accountId?: string; pool?: AccountPool } = {},
+    flowOptions: { refName?: string; accountId?: string; pool?: AccountPool; expectedGeneration?: number } = {},
   ): Promise<RaccoonLoginResult> {
     const refName = flowOptions.refName ?? this.credentialRefName
     const lease = flowOptions.accountId !== undefined && flowOptions.pool !== undefined
       ? flowOptions.pool.credentialLeaseForAccount(flowOptions.accountId, refName)
       : undefined
-    if (flowOptions.accountId !== undefined && flowOptions.pool !== undefined && lease === undefined) {
+    if (flowOptions.accountId !== undefined && flowOptions.pool !== undefined && (lease === undefined
+      || (flowOptions.expectedGeneration !== undefined && lease.generation !== flowOptions.expectedGeneration))) {
       throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
     }
 
@@ -444,21 +470,18 @@ export class RaccoonAuth extends Service {
 
     const ref = credentialRef(refName)
     if (lease !== undefined && flowOptions.pool !== undefined) {
-      const written = await flowOptions.pool.writeAccountCredential(lease, JSON.stringify(enriched))
+      // 同一租约也只允许第一个成功回调填充占位；迟到的结果不能覆盖已落盘的凭据。
+      const written = await flowOptions.pool.writeAccountCredential(lease, JSON.stringify(enriched), null)
       if (!written) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
     } else {
       await this.ctx.credentials.set(ref, JSON.stringify(enriched))
     }
     this.lastRefreshError = undefined
 
-    // 尽力领取**一次性**登录奖励（3000 分）。幂等：已领过返回 granted:false。
-    // 失败不影响登录成功 —— 登录已经完成了，不能因为积分接口抖动而报错。
-    try {
-      await claimRaccoonLoginReward(this.product, enriched, this.fetchImpl)
-    } catch (error) {
-      this.ctx.logger?.warn?.(
-        `[raccoon] 登录后领取登录奖励失败（不影响登录）：${error instanceof Error ? error.message : String(error)}`,
-      )
+    // 宿主池号交给用户开关控制的奖励调度器；仅无池的独立旧入口保留登录赠分动作。
+    if (flowOptions.pool === undefined) {
+      try { await claimRaccoonLoginReward(this.product, enriched, this.fetchImpl) }
+      catch { this.ctx.logger?.warn?.('[raccoon] 登录奖励未确认，不影响登录') }
     }
 
     return {
@@ -499,19 +522,12 @@ export class RaccoonAuth extends Service {
    * @throws {RefreshTokenExpiredError} refresh_token 失效（需重新登录）。
    */
   async refresh(): Promise<void> {
-    const credential = await this.resolveDefaultCredential()
-    if (credential === undefined) throw new RefreshTokenExpiredError('凭据未配置，请先登录')
-    if (!isRaccoonRefreshable(credential)) {
-      throw new RefreshTokenExpiredError('凭据缺少 refresh_token，请重新登录')
-    }
     try {
-      const next = await refreshRaccoonCredential(this.product, credential, this.fetchImpl)
-      await this.ctx.credentials.set(credentialRef(this.credentialRefName), JSON.stringify(next))
+      // 默认 ref 同样可能被多个并行流续期，与同一凭据存储内按 ref 的请求合并。
+      await this.refreshAccountCredential(this.credentialRefName)
       this.lastRefreshError = undefined
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      this.lastRefreshError = message
-      if (message.includes('重新登录')) throw new RefreshTokenExpiredError(message)
+      this.lastRefreshError = error instanceof RefreshTokenExpiredError ? '凭据已失效，请重新登录' : '续期未完成'
       throw error
     }
   }
@@ -550,46 +566,64 @@ export class RaccoonAuth extends Service {
       || (expectedGeneration !== undefined && lease.generation !== expectedGeneration))) {
       throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
     }
-    const resolved = await this.ctx.credentials.resolve(ref)
-    if (!resolved) throw new Error('凭据未配置')
-    const credential = parseRaccoonCredential(resolved.value)
-    if (!credential) throw new Error('凭据解析失败')
-    if (!isRaccoonRefreshable(credential)) {
-      throw new RefreshTokenExpiredError('凭据缺少 refresh_token，请重新登录')
-    }
-    try {
-      const next = await refreshRaccoonCredential(this.product, credential, this.fetchImpl)
-      if (lease !== undefined && pool !== undefined) {
-        const written = await pool.writeAccountCredential(lease, JSON.stringify(next))
-        if (!written) throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
-      } else {
-        await this.ctx.credentials.set(ref, JSON.stringify(next))
+    const generation = lease?.generation ?? expectedGeneration
+    const key = JSON.stringify([accountId ?? '', refName, generation ?? ''])
+    // generation 只在一个池内唯一；同一进程中两个 profile 可有完全相同的账号/ref/代次。
+    const flights = inflightFor(pool ?? this.ctx.credentials)
+    const pending = flights.get(key)
+    if (pending !== undefined) return pending
+
+    const operation = (async (): Promise<RaccoonCredential> => {
+      const resolved = await this.ctx.credentials.resolve(ref)
+      if (!resolved) throw new RefreshTokenExpiredError('凭据未配置，请先登录')
+      const credential = parseRaccoonCredential(resolved.value)
+      if (!credential) throw new Error('凭据解析失败')
+      if (!isRaccoonRefreshable(credential)) {
+        throw new RefreshTokenExpiredError('凭据缺少 refresh_token，请重新登录')
       }
-      if (lease !== undefined && pool !== undefined) {
-        const expiresAt = RACCOON_EXPIRY_ACCESSORS.expiresAtOf(next)
-        const refreshable = RACCOON_EXPIRY_ACCESSORS.refreshableOf?.(next)
-        if (expiresAt !== undefined || refreshable !== undefined) {
-          await pool.updateAccountCredentialMetadata(lease, {
-            ...(expiresAt === undefined ? {} : { expiresAt }),
-            ...(refreshable === undefined ? {} : { refreshable }),
+      try {
+        const next = await refreshRaccoonCredential(this.product, credential, this.fetchImpl)
+        if (lease !== undefined && pool !== undefined) {
+          const written = await pool.writeAccountCredential(lease, JSON.stringify(next), resolved.value)
+          if (!written) throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
+        } else {
+          if ((await this.ctx.credentials.resolve(ref))?.value !== resolved.value) {
+            throw new Error('凭据在续期期间已变化，放弃写回')
+          }
+          await this.ctx.credentials.set(ref, JSON.stringify(next))
+        }
+        if (lease !== undefined && pool !== undefined) {
+          const expiresAt = RACCOON_EXPIRY_ACCESSORS.expiresAtOf(next)
+          const refreshable = RACCOON_EXPIRY_ACCESSORS.refreshableOf?.(next)
+          if (expiresAt !== undefined || refreshable !== undefined) {
+            await pool.updateAccountCredentialMetadata(lease, {
+              ...(expiresAt === undefined ? {} : { expiresAt }),
+              ...(refreshable === undefined ? {} : { refreshable }),
+            }, JSON.stringify(next))
+          }
+        } else {
+          await syncAccountExpiry({
+            pool,
+            provider: this.product.id,
+            credential: next,
+            accessors: RACCOON_EXPIRY_ACCESSORS,
+            accountId,
+            tag: '[raccoon]',
+            warn: (message) => this.ctx.logger?.warn?.(message),
           })
         }
-      } else {
-        await syncAccountExpiry({
-          pool,
-          provider: this.product.id,
-          credential: next,
-          accessors: RACCOON_EXPIRY_ACCESSORS,
-          accountId,
-          tag: '[raccoon]',
-          warn: (message) => this.ctx.logger?.warn?.(message),
-        })
+        return next
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (message.includes('重新登录')) throw new RefreshTokenExpiredError(message)
+        throw error
       }
-      return next
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (message.includes('重新登录')) throw new RefreshTokenExpiredError(message)
-      throw error
+    })()
+    flights.set(key, operation)
+    try {
+      return await operation
+    } finally {
+      if (flights.get(key) === operation) flights.delete(key)
     }
   }
 
@@ -644,7 +678,7 @@ export class RaccoonAuth extends Service {
         // 容忍 1 秒误差（毫秒时间戳来自 JWT 的秒级 exp，换算后可能有舍入）
         if (actual !== undefined && Math.abs((entry.expiresAt ?? 0) - actual) > 1000) {
           try {
-            const updated = await pool.updateAccountCredentialMetadata(lease, { expiresAt: actual })
+            const updated = await pool.updateAccountCredentialMetadata(lease, { expiresAt: actual }, resolved.value)
             if (updated) {
               this.ctx.logger?.info?.(
                 `[raccoon] 已校正账号 ${entry.id} 的有效期显示`
@@ -652,11 +686,8 @@ export class RaccoonAuth extends Service {
                 + ` → ${new Date(actual).toISOString()}）`,
               )
             }
-          } catch (error) {
-            this.ctx.logger?.warn?.(
-              `[raccoon] 校正账号 ${entry.id} 的有效期失败（不影响使用）：`
-              + `${error instanceof Error ? error.message : String(error)}`,
-            )
+          } catch {
+            this.ctx.logger?.warn?.(`[raccoon] 未能校正账号 ${entry.id} 的有效期，不影响使用`)
           }
         }
         continue
@@ -670,9 +701,7 @@ export class RaccoonAuth extends Service {
         if (error instanceof RefreshTokenExpiredError) {
           this.ctx.logger?.warn?.(`[raccoon] 账号 ${entry.id} 的 refresh_token 已失效，需重新登录`)
         } else {
-          this.ctx.logger?.warn?.(
-            `[raccoon] 账号 ${entry.id} 续期失败：${error instanceof Error ? error.message : String(error)}`,
-          )
+          this.ctx.logger?.warn?.(`[raccoon] 账号 ${entry.id} 续期未完成`)
         }
       }
     }
@@ -726,6 +755,7 @@ export class RaccoonAuth extends Service {
               : { 'X-Org-Code': raccoonOrgCode(credential.office_identity) },
             'X-Raccoon-Language': 'zh',
           },
+          redirect: 'error',
           signal: AbortSignal.timeout(20_000),
         },
       )
@@ -796,7 +826,7 @@ export class RaccoonAuth extends Service {
   }
 
   /** 领取一次性登录奖励。 */
-  async claimLoginReward(credential: RaccoonCredential): Promise<ClaimOutcome> {
+  async claimLoginReward(credential: RaccoonCredential): Promise<RaccoonRewardOutcome> {
     return claimRaccoonLoginReward(this.product, credential, this.fetchImpl)
   }
 
@@ -813,7 +843,7 @@ export class RaccoonAuth extends Service {
   /** 查询一次性登录奖励是否已领。 */
   async fetchOnboardingStatus(
     credential: RaccoonCredential,
-  ): Promise<{ claimed: boolean; points: number }> {
+  ): Promise<{ claimed: boolean; points?: number }> {
     return fetchRaccoonOnboardingStatus(this.product, credential, this.fetchImpl)
   }
 
@@ -882,7 +912,7 @@ export class RaccoonAuth extends Service {
           }
           const changed = JSON.stringify(patched) !== JSON.stringify(credential)
           if (changed) {
-            const written = await pool.writeAccountCredential(lease, JSON.stringify(patched))
+            const written = await pool.writeAccountCredential(lease, JSON.stringify(patched), resolved.value)
             if (!written) continue
             next = patched
           }
@@ -892,14 +922,10 @@ export class RaccoonAuth extends Service {
         // ⚠️ 只在**确实变化**时写账号池：否则每次启动都落盘一次
         //（`updateAccount` 是整体 replace，会触发一次文档写）。
         if (target !== entry.nickname) {
-          await pool.updateAccount(entry.id, { nickname: target })
-          repaired.push(entry.id)
+          if (await pool.updateAccountCredentialMetadata(lease, { nickname: target }, next === credential ? resolved.value : JSON.stringify(next))) repaired.push(entry.id)
         }
-      } catch (error) {
-        this.ctx.logger?.warn?.(
-          `[raccoon] 修复账号 ${entry.id} 的昵称失败（不影响使用）：`
-          + `${error instanceof Error ? error.message : String(error)}`,
-        )
+      } catch {
+        this.ctx.logger?.warn?.(`[raccoon] 未能修复账号 ${entry.id} 的昵称，不影响使用`)
       }
     }
     return repaired
@@ -910,7 +936,7 @@ export class RaccoonAuth extends Service {
  * 解析 `GET /model_catalog` 响应。
  *
  * 只取 `categories[].type === 'chat'` 的那个分类（实测只有一个），
- * 过滤 `visible === false`，并用 `raccoonDisplayName` 生成含倍率的展示名。
+ * 过滤 `visible === false`，并用 `raccoonDisplayName` 生成不含倍率的展示名。
  */
 export function parseRaccoonModelCatalog(payload: unknown): RaccoonRemoteModel[] {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return []

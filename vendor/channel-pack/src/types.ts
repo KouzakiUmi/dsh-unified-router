@@ -34,6 +34,8 @@ export interface ProviderAccountEntry {
   expiresAt?: number
   /** 是否可静默续期 */
   refreshable: boolean
+  /** 明确由上游声明的全号冷却；独立于目录及模型 ID，毫秒时间戳。 */
+  accountRateLimitResetAtMs?: number
   /** 每个模型的重置时间，key=模型ID（毫秒时间戳） */
   modelRateLimits?: Record<string, number>
   /**
@@ -538,12 +540,11 @@ export interface RpcOnboardingStatusRequest {
 }
 /** RPC: 新手任务状态响应。 */
 export interface RpcOnboardingStatusResponse {
-  /** 8 个 task key 的完成状态。 */
+  /** 每项任务的完成状态，与是否知道金额相互独立。 */
   tasks: Record<string, boolean>
-  /** 本地现算的已领积分。 */
-  earned: number
-  /** 总分（10000）。 */
-  total: number
+  /** 实际已领金额；缺证据时不写。 */
+  earned?: number
+  total?: number
   /** task key → 中文标题（供前端渲染清单）。 */
   titles: Record<string, string>
   /** task key → 积分。 */
@@ -558,12 +559,14 @@ export interface RpcOnboardingClaimRequest {
 /** RPC: 领取新手任务的响应。 */
 export interface RpcOnboardingClaimResponse {
   /** 本次处理的任务（含幂等重放）。 */
-  claimed: { key: string; title: string; points: number }[]
+  claimed: { key: string; title: string; points?: number }[]
   /** 此前已完成、本次跳过的 key。 */
   skipped: string[]
-  /** 领取后本地现算的累计已领。 */
-  earned: number
-  total: number
+  /** 没有明确回执：只读核实，不因这个响应再次提交。 */
+  outcome?: 'pending'
+  /** 没有金额证据时省略，不以 0 或预设奖励代替。 */
+  earned?: number
+  total?: number
 }
 
 /**

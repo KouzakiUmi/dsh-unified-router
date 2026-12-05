@@ -24,6 +24,7 @@ const { outputFiles } = await build({
       export { RaccoonAdapter } from './vendor/channel-pack/src/raccoon-adapter.ts'
       export { withQueueAccountRotation } from './vendor/channel-pack/src/queue-rotation.ts'
       export { TRAE } from './vendor/channel-pack/src/trae-product.ts'
+      export { claimTraeDailyCheckin } from './vendor/channel-pack/src/trae-credits.ts'
       export { pooledCredentials } from './src/backend/providers/pool-credentials.ts'
       export { recordThroughStream } from './vendor/channel-pack/src/llm-register-compat.ts'
       export {
@@ -53,6 +54,7 @@ const {
   RaccoonAuth,
   TraeAdapter,
   registerTraeLlm,
+  claimTraeDailyCheckin,
   RaccoonAdapter,
   withQueueAccountRotation,
   TRAE,
@@ -354,6 +356,27 @@ test('TRAE refreshAll 的旧写回同样不能重建已删除 secret', async () 
   assert.equal(credentials.values.has('TRAE_ACCOUNT_A'), false)
 })
 
+test('TRAE 同代迟到的续期成功或拒绝都不能覆盖新凭据及其元数据', async () => {
+  for (const rejected of [false, true]) {
+    const ref = 'TRAE_ACCOUNT_A'
+    const original = JSON.stringify({ ...traeCredential('old'), expires_at: String(Date.now() - 1_000) })
+    const next = JSON.stringify(traeCredential('new'))
+    const credentials = credentialStore({ [ref]: original })
+    const ctx = context(credentials, settingsStore({ accounts: [entry('a', ref)], disabledModels: {} }).service)
+    const pool = new AccountPool(ctx), called = deferred(), response = deferred()
+    const auth = new TraeAuth(ctx, { fetcher: () => { called.resolve(); return response.promise } })
+    const work = rejected ? auth.refreshAll(pool) : auth.refreshAccountCredential(ref, pool, 'a')
+    await called.promise
+    const lease = pool.credentialLeaseForAccount('a', ref)
+    assert.equal(await pool.writeAccountCredential(lease, next, original), true)
+    response.resolve(rejected ? Response.json({}, { status: 401 }) : Response.json({ Result: { Token: 'late', RefreshToken: 'late-refresh' } }))
+    if (rejected) await work
+    else await assert.rejects(work, /放弃续期写回/)
+    assert.equal(credentials.values.get(ref), next)
+    assert.equal(pool.findAccount('a').refreshable, true)
+  }
+})
+
 test('TRAE 续期绑定原账号/ref，停用与重排后仍写回原账号', async () => {
   const settings = settingsStore({
     accounts: [entry('a', 'TRAE_ACCOUNT_A'), entry('b', 'TRAE_ACCOUNT_B')],
@@ -402,6 +425,46 @@ test('Qoder 续期同样受账号删除墓碑保护', async () => {
   }), { status: 200, headers: { 'content-type': 'application/json' } }))
   await assert.rejects(refreshing, /放弃续期写回/)
   assert.equal(credentials.values.has('QODER_ACCOUNT_A'), false)
+})
+
+test('Qoder 迟到的同代续期不能覆盖先落盘的新票；响应原文不进错误', async () => {
+  const ref = 'QODER_ACCOUNT_A', next = JSON.stringify(qoderCredential('new'))
+  const credentials = credentialStore({ [ref]: JSON.stringify(qoderCredential('old')) })
+  const ctx = context(credentials, settingsStore({ accounts: [entry('a', ref, 'qoder')], disabledModels: {} }).service)
+  const pool = new AccountPool(ctx), called = deferred(), response = deferred()
+  const auth = new QoderAuth(ctx, { fetcher: (_url, init) => { assert.equal(init.redirect, 'error'); called.resolve(); return response.promise } })
+  const late = auth.refreshAccountCredential(ref, pool, 'a')
+  await called.promise
+  const lease = pool.credentialLeaseForAccount('a', ref)
+  await pool.writeAccountCredential(lease, next)
+  response.resolve(Response.json({ device_token: 'late', refresh_token: 'late-refresh' }))
+  await assert.rejects(late, /放弃续期写回/)
+  assert.equal(credentials.values.get(ref), next)
+  for (const make of [() => { throw new Error('offline-private') }, () => Response.json({ message: 'offline-private' }, { status: 503 }), () => Response.json({ message: 'offline-private' })]) {
+    const failed = new QoderAuth(ctx, { fetcher: make })
+    await assert.rejects(failed.refreshAccountCredential(ref, pool, 'a'), error => error.name !== 'RefreshTokenExpiredError' && !String(error).includes('offline-private'))
+    assert.equal(credentials.values.get(ref), next)
+  }
+})
+
+test('Qoder 批量续期收到针对旧票的拒绝时，不停用同代新票，也不记录响应原文', async () => {
+  const ref = 'QODER_ACCOUNT_A'
+  const original = JSON.stringify({ ...qoderCredential('old'), expire_time: Date.now() - 1000 })
+  const credentials = credentialStore({ [ref]: original })
+  const ctx = context(credentials, settingsStore({ accounts: [entry('a', ref, 'qoder')], disabledModels: {} }).service)
+  const logs = [], called = deferred(), response = deferred(), pool = new AccountPool(ctx)
+  ctx.logger.warn = text => logs.push(text)
+  const auth = new QoderAuth(ctx, { fetcher: () => { called.resolve(); return response.promise } })
+  const batch = auth.refreshAll(pool)
+  await called.promise
+  const lease = pool.credentialLeaseForAccount('a', ref)
+  const next = JSON.stringify(qoderCredential('new'))
+  assert.equal(await pool.writeAccountCredential(lease, next, original), true)
+  response.resolve(Response.json({ message: 'private-upstream-detail' }, { status: 401 }))
+  await batch
+  assert.equal(credentials.values.get(ref), next)
+  assert.equal(pool.findAccount('a').refreshable, true)
+  assert.ok(logs.length && logs.every(line => !line.includes('private-upstream-detail')))
 })
 
 test('TRAE 401 续期显式绑定请求账号/ref，重排后仍写回原账号', async () => {
@@ -612,6 +675,48 @@ test('Qoder/Trae 登录占位不存在时拒绝写回，不 direct set', async (
   await assert.rejects(trae.persistLogin({
     access: JSON.stringify(traeCredential('t')), expires: 0, loginUrl: '', refreshable: true,
   }, { refName: 'TRAE_ACCOUNT_MISSING', accountId: 'missing', pool }), /拒绝写回/)
+  assert.equal(credentials.values.size, 0)
+})
+
+test('TRAE 签到写请求只提交一次，结果不明留待核实，业务拒单不外泄原文', async () => {
+  const marker = 'offline-private-detail'
+  const cases = [
+    [() => { throw new Error(marker) }, 'pending', 'no-response'],
+    [() => new Response(marker, { status: 503 }), 'pending', 'response-unconfirmed'],
+    [() => new Response(marker), 'pending', 'response-unconfirmed'],
+    [() => Response.json({ message: marker }), 'pending', 'response-unconfirmed'],
+    [() => Response.json({ code: 9074, message: marker }), 'failed', undefined],
+    [() => new Response(marker, { status: 429 }), 'failed', undefined],
+  ]
+  for (const [respond, kind, reason] of cases) {
+    let requests = 0
+    const result = await claimTraeDailyCheckin(traeCredential('local'), TRAE, async (_url, init) => {
+      requests++
+      assert.equal(init.redirect, 'error')
+      return respond()
+    })
+    assert.equal(requests, 1)
+    assert.equal(result.kind, kind)
+    assert.equal(result.pendingReason, reason)
+    assert.ok(!JSON.stringify(result).includes(marker))
+  }
+})
+
+test('Qoder 池内授权开始前核对代次，旧结束回调不能写入重建账号', async () => {
+  const a = entry('a', 'QODER_ACCOUNT_A', 'qodercn')
+  const settings = settingsStore({ accounts: [a], disabledModels: {} })
+  const credentials = credentialStore()
+  const ctx = context(credentials, settings.service), pool = new AccountPool(ctx)
+  const old = pool.credentialLeaseForAccount(a.id, a.credentialRef)
+  await pool.removeAccount(a.id)
+  await pool.addAccount(a)
+  const target = { refName: a.credentialRef, accountId: a.id, pool, expectedGeneration: old.generation }
+  let requests = 0
+  const auth = new QoderAuth(ctx, { fetcher: () => { requests++; throw new Error('offline') } })
+  await assert.rejects(auth.startLogin(target), /拒绝写回/)
+  await assert.rejects(auth.login(target), /拒绝写回/)
+  await assert.rejects(auth.persistLogin({ access: '{}', expires: 0, loginUrl: '', refreshable: true }, target), /拒绝写回/)
+  assert.equal(requests, 0)
   assert.equal(credentials.values.size, 0)
 })
 

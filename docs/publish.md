@@ -12,7 +12,7 @@
 2. **准备运行时**：`actions/setup-node@v4`，`node-version: 22`。
 3. **安装开发依赖**：`npm install --no-audit --no-fund --legacy-peer-deps`。peer 依赖由宿主提供，本地不安装，因此使用 `--legacy-peer-deps`。
 4. **构建并运行测试**：`npm test`（先 `node scripts/build.mjs` 再跑全部测试）。
-5. **产物语法检查**：`node --check lib/web-host.js` 与 `node --check lib/backend.js`。
+5. **产物语法与 vendor 残留检查**：`node --check lib/web-host.js` 与 `node --check lib/backend.js`；残留检查在分支推送时以父提交为基准，在 PR 中与目标分支比较。
 6. **打包并校验发布产物**：`npm pack --ignore-scripts --json > pack.json`，随后用 `scripts/verify-pack.mjs` 校验，规则见下文「打包校验规则」。校验通过后把 tarball 复制为 `dist/dsh-unified-router.tgz`。
 7. **上传构建产物**：仅当事件为 push 且分支是 `refs/heads/main` 时，用 `actions/upload-artifact@v4` 上传 `dist/dsh-unified-router.tgz`，artifact 名为 `build-package`，`if-no-files-found: error`，保留 7 天。
 
@@ -67,7 +67,7 @@ npm 发布是**可选**步骤，由仓库变量 `PUBLISH_NPM` 控制：只有当
 - 发布脚本显式指定公共 registry `https://registry.npmjs.org/`，不生成空的令牌认证项；身份令牌由 GitHub 自动提供，不写入日志或仓库。
 - 发布前先查 registry：`npm view <包名>@<版本> version --json --prefer-online`。**已存在该版本则跳过发布**；registry 返回非 `E404` 的错误则直接失败，不尝试发布。
 - 发布命令为 `npm publish ./dist/dsh-unified-router.tgz --access public --ignore-scripts --json`。
-- 发布后核验可见性：每 10 秒查询一次，最多 60 次；读到该版本即成功，期间出现非 `E404` 错误则停止并失败。窗口耗尽仍读不到版本时，脚本以「发布核验失败」结束，此时先到 registry 核对实际状态，再决定是否重跑原标签的工作流。
+- 发布后核验可见性：直接读取官方 registry 的包元数据，每 10 秒查询一次，最多 60 次；读到该版本即成功。读取失败或版本尚未可见时继续等候。窗口耗尽时先到 registry 核对实际状态，再决定是否重跑原标签的工作流。
 
 ## 固定下载地址
 
@@ -83,9 +83,9 @@ https://github.com/KouzakiUmi/dsh-unified-router/releases/download/v<版本>/dsh
 
 1. **版本号**：更新 `package.json` 的 `version`，版本号满足语义化格式（工作流校验 `^\d+\.\d+\.\d+(-[\w.]+)?$`）。
 2. **更新记录**：在 [changelog.md](changelog.md) 增补本次变更条目。
-3. **包内容**：执行 `npm pack --dry-run` 检查打包内容与 `package.json` 的 `files` 白名单一致；确认 `src/`、`test/`、`scripts/`、`*.tgz`、`*.log` 未进入包内。
-4. **标签**：推送 `vX.Y.Z` 标签，标签必须与 `package.json` 版本一致。
-5. **npm（可选）**：确认仓库变量 `PUBLISH_NPM` 的取值与 npm Trusted Publisher 绑定（owner、repository、workflow filename）一致。
-6. **回归**：`npm test` 全绿，`node --check` 三份产物通过后再推送标签。
+3. **本地回归和实际包**：运行 `npm test`、三份入口的 `node --check` 及残留检查。以 `npm pack --ignore-scripts --json` 生成的实际 tarball 核对许可、权限和文件白名单；排除 `src/`、`test/`、压缩包和日志，`scripts/` 只允许清单中点名的维护命令。
+4. **提交与 CI**：先推送 `main`，确认对应提交的 CI 通过。
+5. **npm（可选）**：确认仓库变量 `PUBLISH_NPM` 与 npm Trusted Publisher 绑定，核实候选版本未被占用。
+6. **标签与核验**：标签必须等于 `v` 加包版本、指向通过 CI 的提交。推送后核对 Release 工作流、两份资产和官方 npm 的版本与完整性。
 
 本地测试通过不等于已发布；发布结果以标签对应的 Actions 状态、GitHub Release 资产与 npm registry 的实际返回为准。

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDailyCheckin } from '../lib/daily-checkin.js'
 import { createAutoTasks } from '../lib/auto-tasks.js'
-import { settingsCheckinAdapters } from '../lib/settings-providers.js'
+import { settingsCheckinAdapters, settingsTaskAdapters } from '../lib/settings-providers.js'
 
 const sha = id => createHash('sha256').update(id).digest('hex')
 const NOW = Date.parse('2026-11-20T02:00:00Z')
@@ -149,6 +149,31 @@ test('签到：自动调度对 pending 行只读核实，额度增长后落确�
     assert.equal(confirmed.outcome.kind, 'claimed')
     assert.equal(confirmed.outcome.credit, 140)
   } finally { checkin.dispose() }
+})
+
+test('Raccoon 登录奖励：只有收入回执能确认，空响应或余额增长不伪造已领、不重发', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'raccoon-reward-evidence-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const id = 'local-a', provider = 'raccoon'
+  let claims = 0, reads = 0, confirmed = false
+  const adapters = settingsTaskAdapters({ standalone: true, rpc: async (method, payload) => {
+    if (method === 'account.list') { assert.equal(payload.forCheckin, true, '不能领取未完成登录的占位账号'); return { accounts: [{ provider, id }] } }
+    if (method === 'onboarding.claim') { claims++; return { claimed: [], skipped: [] } }
+    assert.equal(method, 'onboarding.status')
+    if (!confirmed) throw new Error('账单未读全')
+    return { tasks: { desktop_login_reward: true }, earned: 150 }
+  } })
+  const tasks = createAutoTasks({ dir, adapters, now: () => NOW, readBalance: async () => ++reads * 100 })
+  t.after(() => tasks.dispose())
+  assert.equal((await tasks.run(provider, 'claimRewards', id))[0].outcome.kind, 'pending')
+  assert.equal((await tasks.query(provider, 'claimRewards', id))[0].verified, false)
+  assert.equal((await tasks.run(provider, 'claimRewards', id))[0].repeated, true)
+  assert.equal(claims, 1)
+  assert.equal(reads, 0)
+  confirmed = true
+  const row = (await tasks.query(provider, 'claimRewards', id))[0]
+  assert.equal(row.outcome.kind, 'done'); assert.equal(row.verified, true)
+  assert.equal(row.outcome.points, 150)
 })
 
 test('领取奖励：额度增长即确认（claimed + points，主记录不被覆盖）', async t => {

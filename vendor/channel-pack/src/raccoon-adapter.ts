@@ -1,5 +1,5 @@
 import { withQueueAccountRotation } from './queue-rotation.js'
-import { checkQueuedResponse } from './model-queue.js'
+import { ModelQueuedError, throwIfModelQueued } from './model-queue.js'
 /**
  * Raccoon Work LLM 适配器。
  *
@@ -9,9 +9,9 @@ import { checkQueuedResponse } from './model-queue.js'
  * （`chat.completion.chunk` + `data: [DONE]`，无加密、无信封、无格式转换），
  * 与 Qoder / Loomy 同形，正是 `openai-compat.ts` 的适用场景。
  *
- * ⚠️ **不改 `openai-compat.ts` 的内部逻辑** —— 它当前服务 qoder 与 loomy；
- * raccoon 是第三个消费者。若实测发现字段形态不符，应在**本文件**内做局部适配，
- * 而不是改共享层（那会影响另外两个 provider 的既有行为）。
+ * ⚠️ `openai-compat.ts` 是 qoder 等渠道的共享层；Raccoon 只在其默认关闭的
+ * `upstreamError` 钩子里表达自己的错误语义，不改变未注入
+ * 钩子时的既有行为。其余字段形态差异仍在本文件内做局部适配。
  *
  * ## 两个必须真的做到的点
  *
@@ -33,13 +33,24 @@ import type {
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { canonicalEffortId, privateEffortFor, uniqueCanonicalEfforts } from './reasoning-ladder.js'
-import { AccountPool, accountCredentialContextOf, providerCatalogVisible, type AccountCredentialLease } from './account-pool.js'
+import { AccountPool, accountCredentialContextOf, providerCatalogVisible } from './account-pool.js'
 import { readCatalogCache, saveCatalogCache } from '../../../lib/catalog-cache.js'
 import { isModelDisabled } from './model-selection.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
 import { settingsNamespaceFor } from './settings-compat.js'
 import { nextUtc8DayStartMs } from './model-queue.js'
-import { isRaccoonExpired, raccoonOrgCode, type RaccoonCredential } from './raccoon.js'
+import {
+  applyRaccoonBillingDiscounts,
+  classifyRaccoonErrorData,
+  classifyRaccoonUpstreamError,
+  isRaccoonExpired,
+  raccoonOrgCode,
+  raccoonMayHaveOutput,
+  RACCOON_MAX_RETRY_AFTER_MS,
+  type RaccoonBillingDiscount,
+  type RaccoonCredential,
+  type RaccoonUpstreamErrorInfo,
+} from './raccoon.js'
 import {
   RACCOON,
   RACCOON_EFFORT_OFF,
@@ -56,26 +67,49 @@ import {
 import {
   collectImages,
   consumeOpenAiSse,
-  errorDetail,
   httpErrorCode,
-  isTransportError,
   serializeMessages,
 } from './openai-compat.js'
-import { isRateLimited, parseRateLimitError, RATE_LIMIT_FALLBACK_MS } from './rate-limit.js'
+import { parseRateLimitError, RATE_LIMIT_FALLBACK_MS } from './rate-limit.js'
+import { retryAfterMsFromResponse } from './retry-after.js'
 import { modelRateBadge, type ModelRateBadge } from './model-rate-badge.js'
 import { defaultModelOutputTokens, readableModelName, modelRecommendationExclusions } from '../../../lib/model-catalog.js'
 
 /** 本适配器注册的 provider 路由名（等价于 `RACCOON.id`）。 */
 export const PROVIDER = 'raccoon'
 
-function isQuotaError(data: Record<string, unknown>): boolean {
-  const error = typeof data.error === 'object' && data.error !== null
-    ? data.error as Record<string, unknown>
-    : data
-  return String(error.code ?? data.code) === '402'
-    || /积分不足|余额不足|insufficient[_\s]+(?:points|balance|credits)/i.test(
-      String(error.message ?? error.msg ?? ''),
-    )
+type RaccoonRateLimitError = LlmError & {
+  rateLimitResetAtMs?: number
+  limitScope?: 'account' | 'model' | 'shared' | 'unknown'
+}
+
+/** Retry-After 优先，封顶 24 小时；缺失/非法才使用正文或本地估算。 */
+function raccoonRateLimitResetAtMs(
+  body: string,
+  headers: { get(name: string): string | null } | undefined,
+  nowMs: number = Date.now(),
+): number {
+  const retryAfter = retryAfterMsFromResponse(headers, nowMs)
+  if (retryAfter !== undefined) return nowMs + Math.min(retryAfter, RACCOON_MAX_RETRY_AFTER_MS)
+  const parsed = parseRateLimitError(body, '')
+  if (parsed !== null) return Math.min(parsed.resetTimeMs, nowMs + RACCOON_MAX_RETRY_AFTER_MS)
+  return nowMs + RATE_LIMIT_FALLBACK_MS
+}
+
+/** HTTP 拒绝、HTTP 200 普通 JSON 与 SSE 共用公开投影：从不把上游文案、报文或 cause 带出。 */
+function raccoonFailure(info: RaccoonUpstreamErrorInfo, response: Response, detail: string): LlmError {
+  const messages = {
+    'account-risk': '账号风控终态，请按官方客户端提示处理', forbidden: '上游未授权此请求', auth: '当前账号凭据失效',
+    quota: '上游可用额度不足', 'rate-limit': '上游限制请求频率，请稍后重试',
+    server: '上游模型服务暂时不可用', client: '请求被上游拒绝',
+  }
+  const code = info.kind === 'account-risk' || info.kind === 'forbidden' ? 'PERMISSION_DENIED' : info.kind === 'auth' ? 'AUTH'
+    : info.kind === 'quota' ? 'QUOTA_EXCEEDED' : info.kind === 'rate-limit' ? 'RATE_LIMIT'
+    : response.ok ? 'SERVER' : httpErrorCode(response.status)
+  const failure = new LlmError(`raccoon: ${messages[info.kind]}`, code, response.ok ? {} : { status: response.status }) as RaccoonRateLimitError
+  if (info.kind === 'rate-limit') failure.rateLimitResetAtMs = raccoonRateLimitResetAtMs(detail, response.headers)
+  if (info.scope !== undefined) failure.limitScope = info.scope
+  return failure
 }
 
 /**
@@ -159,7 +193,7 @@ export function raccoonReasoningInfo(thinking?: RaccoonThinkingInfo): {
 /** 远端模型条目（已归一）。 */
 export interface RaccoonRemoteModel {
   id: string
-  /** **已规范化**的展示名（含倍率）。 */
+  /** **已规范化**的展示名；倍率由原生徽标单独呈现。 */
   name: string
   contextWindow: number
   maxTokens: number
@@ -172,6 +206,8 @@ export interface RaccoonRemoteModel {
   status?: 'normal' | 'discount' | 'limited_free'
   /** 状态角标文案。 */
   statusNote?: string
+  /** 促销时间窗；每次展示按当前时刻重算。 */
+  billingDiscounts?: readonly RaccoonBillingDiscount[]
   /** 逐模型托管思考档位；缺失 = 走旧方言两态。 */
   thinking?: RaccoonThinkingInfo
   /** 统一目录中的已知套餐路由；缺失的 proId 表示未核实。 */
@@ -204,6 +240,7 @@ function fallbackToRemote(model: RaccoonFallbackModel): RaccoonRemoteModel {
     ...model.baseMultiplier === undefined ? {} : { baseMultiplier: model.baseMultiplier },
     ...model.status === undefined ? {} : { status: model.status },
     ...model.statusNote === undefined ? {} : { statusNote: model.statusNote },
+    ...model.billingDiscounts === undefined ? {} : { billingDiscounts: model.billingDiscounts },
     ...model.thinking === undefined ? {} : { thinking: model.thinking },
   }
 }
@@ -354,6 +391,7 @@ export class RaccoonAdapter extends LlmAdapter {
     this.syncCatalogScope()
     const source = this.remoteModels ?? this.product.fallbackModels.map(fallbackToRemote)
     return source.map((model) => {
+      const current = applyRaccoonBillingDiscounts(model)
       const fallback = this.fallbackIndex.get(model.id)
       const defaultMaxTokens = defaultModelOutputTokens(positiveMaxTokens(model.maxTokens) ?? fallback?.maxTokens, model.contextWindow)
       // 逐模型思考档位：有托管档位就按上游目录给（含允许关闭时的 `off`），
@@ -361,7 +399,7 @@ export class RaccoonAdapter extends LlmAdapter {
       const reasoning = raccoonReasoningInfo(model.thinking ?? fallback?.thinking)
       return {
         id: model.id,
-        rateBadge: modelRateBadge(model.effectiveMultiplier, { status: model.status, baseMultiplier: model.baseMultiplier }),
+        rateBadge: modelRateBadge(current.effectiveMultiplier, { status: current.status, baseMultiplier: current.baseMultiplier }),
         name: model.name,
         ...(typeof (model as any).contextWindow === 'number' ? { contextWindow: (model as any).contextWindow } : {}),
         ...(typeof (model as any).maxTokens === 'number' ? { maxTokens: (model as any).maxTokens } : {}),
@@ -442,18 +480,18 @@ export class RaccoonAdapter extends LlmAdapter {
       && !isModelDisabled({ id: model.id, stale: this.fallbackIndex.get(model.id)?.stale }, overrides, exclusions))
 
     return listed.map((model) => {
-      // 当前价格倍率徽标：数据源是本侧账号在上游拿到的 `billing_effective_multiplier`
-      //（含促销状态与原价）。离线兜底表没有上游倍率 → `undefined` → **不挂徽标**
-      //（不谎报免费，规则见 `model-rate-badge.ts`）。
+      // 当前价格倍率徽标：先按促销时间窗动态重算，再取生效倍率/状态/原价。
+      // 窗口过期立即回到原价；无原价则撤掉价格结论，不继续展示缓存中的促销。
       // ⚠️ 只挂徽标，`name` 里既有的「· x倍率」文本保持不动（附加信息，不去重）。
-      const badge = modelRateBadge(model.effectiveMultiplier, {
-        status: model.status,
-        baseMultiplier: model.baseMultiplier,
+      const current = applyRaccoonBillingDiscounts(model)
+      const badge = modelRateBadge(current.effectiveMultiplier, {
+        status: current.status,
+        baseMultiplier: current.baseMultiplier,
       })
       return {
         provider: this.product.id,
         id: model.id,
-        // 倍率拼进 name（不是 description）：composer 的模型切换菜单只渲染 name。
+        // 倍率只放原生 badge，不再拼进 name，避免同一信息重复展示。
         name: readableModelName(model.id, model.name),
         inputModalities: this.inputModalitiesFor(model),
         ...badge === undefined ? {} : { badge },
@@ -547,29 +585,8 @@ export class RaccoonAdapter extends LlmAdapter {
     if (credential === undefined && entry?.unifiedAvailability?.freeExcluded === true) {
       throw new LlmError('raccoon: 此模型没有可用订阅账号', 'MISSING_CREDENTIAL')
     }
-    if (credential === undefined || isRaccoonExpired(credential)) {
-      if (lease !== undefined && this.options.refreshAccount !== undefined) {
-        const refreshed = await this.options.refreshAccount(
-          lease.accountId, lease.credentialRef, lease.generation,
-        )
-        if (typeof refreshed !== 'object' || refreshed === null
-          || typeof (refreshed as { access_token?: unknown }).access_token !== 'string') {
-          throw new LlmError('raccoon: credential expired and refresh failed', 'AUTH')
-        }
-        credential = refreshed as RaccoonCredential
-        lease = accountCredentialContextOf(credential) ?? lease
-        accountId = lease.accountId
-      } else {
-        const refreshed = await this.options.refresh(accountId, undefined, lease?.generation)
-        credential = refreshed ?? (accountId !== undefined && this.options.accountPool !== undefined
-          ? await this.options.accountPool.resolveCredentialForAccount(accountId) as RaccoonCredential | undefined
-          : await this.options.resolveCredential(options.model)) ?? credential
-        lease = accountCredentialContextOf(credential)
-        accountId = lease?.accountId
-      }
-    }
-    if (credential === undefined || credential.access_token.length === 0) {
-      throw new LlmError('raccoon: no usable credential; log in first', 'MISSING_CREDENTIAL')
+    if (typeof credential?.access_token !== 'string' || !credential.access_token) {
+      throw new LlmError('raccoon: 没有可用凭据，请先登录', 'MISSING_CREDENTIAL')
     }
 
     const messages = serializeMessages(options.messages, imageUrls)
@@ -578,25 +595,22 @@ export class RaccoonAdapter extends LlmAdapter {
       this.options.outboundModelId?.(options.model, accountId) ?? options.model
     let wireModel = wireModelOf(accountId)
     const refreshActive = async (reason?: 'auth'): Promise<void> => {
-      if (lease !== undefined && this.options.refreshAccount !== undefined) {
-        const refreshed = await this.options.refreshAccount(
-          lease.accountId, lease.credentialRef, lease.generation, reason,
-        )
-        if (typeof refreshed !== 'object' || refreshed === null
-          || typeof (refreshed as { access_token?: unknown }).access_token !== 'string') {
-          throw new LlmError('raccoon: credential expired and refresh failed', 'AUTH')
-        }
-        credential = refreshed as RaccoonCredential
-      } else {
-        const refreshed = await this.options.refresh(accountId, reason, lease?.generation)
-        credential = refreshed ?? (accountId !== undefined && this.options.accountPool !== undefined
-          ? await this.options.accountPool.resolveCredentialForAccount(accountId) as RaccoonCredential | undefined
-          : await this.options.resolveCredential(options.model)) ?? credential
+      options.signal?.throwIfAborted()
+      let refreshed: unknown
+      if (lease !== undefined) {
+        if (this.options.refreshAccount !== undefined) refreshed = await this.options.refreshAccount(lease.accountId, lease.credentialRef, lease.generation, reason)
+        else refreshed = (await this.options.refresh(lease.accountId, reason, lease.generation))
+          ?? await this.options.accountPool?.resolveCredentialForAccount(lease.accountId)
+      } else refreshed = (await this.options.refresh(undefined, reason)) ?? await this.options.resolveCredential(options.model)
+      const next = refreshed as RaccoonCredential | undefined
+      const nextLease = accountCredentialContextOf(next)
+      if (typeof next?.access_token !== 'string' || !next.access_token || lease?.accountId !== nextLease?.accountId
+        || lease?.credentialRef !== nextLease?.credentialRef || lease?.generation !== nextLease?.generation) {
+        throw new LlmError('raccoon: 未能确认同一账号的续期凭据', 'AUTH')
       }
-      lease = accountCredentialContextOf(credential) ?? lease
-      accountId = lease?.accountId
-      wireModel = wireModelOf(accountId)
+      credential = next
     }
+    if (isRaccoonExpired(credential)) await refreshActive()
 
     /**
      * 前置 system 消息（若有）。
@@ -763,6 +777,7 @@ export class RaccoonAdapter extends LlmAdapter {
 
     /** 发送一次 chat 请求。 */
     const send = async (): Promise<Response> => {
+      options.signal?.throwIfAborted()
       try {
         return await this.fetchImpl(
           `${this.product.apiBase}${this.product.llmApiPrefix}/chat/completions`,
@@ -770,119 +785,86 @@ export class RaccoonAdapter extends LlmAdapter {
             method: 'POST',
             headers: headers(),
             body: buildBody(),
+            redirect: 'error',
             signal: options.signal,
           },
-        ).then(checkQueuedResponse)
+        )
       } catch (error) {
         if (options.signal?.aborted) throw error
-        if (isTransportError(error)) {
-          throw new LlmError(
-            `raccoon: transport error: ${error instanceof Error ? error.message : String(error)}`,
-            'TRANSPORT',
-            { cause: error as Error },
-          )
-        }
-        throw error
+        throw new LlmError('raccoon: 无法连接模型服务', 'TRANSPORT')
       }
     }
 
     const tried = new Set<string>()
     for (let attempt = 0; attempt < 3; attempt++) {
       if (accountId) tried.add(accountId)
-      let emitted = false
+      let outputPossible = false
       try {
-        let response = await send()
-        if (response.status === 401 || response.status === 403) {
-          await response.body?.cancel()
-        let refreshed: unknown
-        if (lease !== undefined && this.options.refreshAccount !== undefined) {
-          refreshed = await this.options.refreshAccount(
-            lease.accountId, lease.credentialRef, lease.generation, 'auth',
-          )
-        } else {
-          const next = await this.options.refresh(accountId, 'auth', lease?.generation)
-          refreshed = next ?? (accountId !== undefined && this.options.accountPool !== undefined
-            ? await this.options.accountPool.resolveCredentialForAccount(accountId) as RaccoonCredential | undefined
-            : await this.options.resolveCredential(options.model))
-        }
-        if (refreshed === undefined || refreshed === null
-          || typeof (refreshed as { access_token?: unknown }).access_token !== 'string'
-          || (refreshed as { access_token: string }).access_token.length === 0) {
-          throw new LlmError('raccoon: credential expired and refresh failed', 'AUTH', { status: response.status })
-        }
-        credential = refreshed as RaccoonCredential
-        lease = accountCredentialContextOf(credential) ?? lease
-        accountId = lease?.accountId
-        // 统一模式下出站 id 依赖账号套餐（订阅账号要加 `-p`），账号与 wireModel
-        // 必须跟着租约重算，不能沿用上一轮或重新按 token 反查。
-        wireModel = wireModelOf(accountId)
-        response = await send()
-        }
-        if (!response.ok) {
-          const errorText = await response.text().catch(() => '')
-          let quota = response.status === 402
-          try { quota ||= isQuotaError(JSON.parse(errorText)) } catch {}
-          // 频率限制（429/限流文案）与额度耗尽同等对待：标记该账号该模型受限并换号。
-          const limited = quota || isRateLimited(errorText, response.status)
-          const code = quota ? 'QUOTA_EXCEEDED' : limited ? 'RATE_LIMIT' : httpErrorCode(response.status)
-          const failure = new LlmError(
-            `raccoon: ${errorDetail(errorText)}`,
-            code,
-            { status: response.status },
-          )
-          if (code === 'RATE_LIMIT') {
-            const parsed = parseRateLimitError(errorText, options.model, response.status)
-            ;(failure as LlmError & { rateLimitResetAtMs?: number }).rateLimitResetAtMs =
-              parsed?.resetTimeMs ?? Date.now() + RATE_LIMIT_FALLBACK_MS
+        // 鉴权重放只允许同一租约一次，且仅在还没产出任何 chunk 时进行。
+        for (let authAttempt = 0; ; authAttempt++) {
+          try {
+            const response = await send()
+            if (!response.ok) {
+              const text = await response.text().catch(() => { throw new LlmError('raccoon: 无法确认上游拒单', 'SERVER') })
+              const info = classifyRaccoonUpstreamError(response.status, text)
+              outputPossible ||= info.outputPossible === true
+              if (!outputPossible && response.status !== 403 && (info.kind === 'client' || info.kind === 'server')) throwIfModelQueued(text, response.headers)
+              throw raccoonFailure(info, response, text)
+            }
+            for await (const chunk of consumeOpenAiSse(response, { signal: options.signal }, {
+              label: 'raccoon', firstTokenTimeoutMs: resolveFirstTokenTimeoutMs(), chunkTimeoutMs: resolveChunkTimeoutMs(), maxTokens,
+              redactUpstreamErrors: true,
+              upstreamError: data => {
+                // 即使消费器还在缓冲未命名工具或空白思考，也不能假定模型尚未产出。
+                outputPossible ||= raccoonMayHaveOutput(data)
+                const info = classifyRaccoonErrorData(data)
+                if (!outputPossible && data.choices == null && (info === undefined || info.kind === 'server' || info.kind === 'client')) {
+                  throwIfModelQueued(data, response.headers)
+                }
+                return info && raccoonFailure(info, response, info.kind === 'rate-limit' ? JSON.stringify(data) : '')
+              },
+            })) {
+              outputPossible = true
+              yield chunk
+            }
+            return
+          } catch (error) {
+            if (options.signal?.aborted || !(error instanceof LlmError) || error.code !== 'AUTH' || outputPossible || authAttempt !== 0) throw error
+            await refreshActive('auth')
           }
-          throw failure
         }
-        for await (const chunk of consumeOpenAiSse(response, { signal: options.signal }, {
-          label: 'raccoon',
-          firstTokenTimeoutMs: resolveFirstTokenTimeoutMs(),
-          chunkTimeoutMs: resolveChunkTimeoutMs(),
-          isQuotaError,
-          maxTokens,
-        })) {
-          emitted = true
-          yield chunk
-        }
-        return
       } catch (error) {
-        if (options.signal?.aborted || !(error instanceof LlmError)) throw error
-        // 额度耗尽与频率限制都表示「该账号在该模型上暂时不可用」，共用换号路径。
-        if (error.code === 'RATE_LIMIT') {
-          const resetAt = (error as LlmError & { rateLimitResetAtMs?: number }).rateLimitResetAtMs
-          if (accountId) {
-            await this.options.accountPool?.updateModelRateLimit(
-              accountId,
-              wireModel,
-              resetAt ?? Date.now() + RATE_LIMIT_FALLBACK_MS,
-              lease?.generation,
-            )
-          }
-          // A new SSE consumer starts block indices at zero; never replay after output.
-          if (emitted || attempt === 2 || this.options.nextAccount === undefined) throw error
-          const nextOnLimit = await this.options.nextAccount(options.model, tried)
-          if (nextOnLimit === undefined || tried.has(nextOnLimit.accountId)) throw error
-          accountId = nextOnLimit.accountId
-          credential = nextOnLimit.credential
-          lease = accountCredentialContextOf(credential)
-          wireModel = wireModelOf(accountId)
-          if (isRaccoonExpired(credential)) await refreshActive()
-          continue
+        if (error instanceof ModelQueuedError) {
+          // 不把 queueInfo 中的上游字符串传到宿主；只有未产出的同号请求可以等待。
+          if (outputPossible) throw new LlmError('raccoon: 有输出后收到排队通知，未重放', 'QUEUE')
+          throw new ModelQueuedError('raccoon: 模型排队中', { queueInfo: {}, retryAfterMs: error.retryAfterMs })
         }
-        if (error.code !== 'QUOTA_EXCEEDED') throw error
-        if (accountId) {
-          await this.options.accountPool?.updateModelRateLimit(accountId, wireModel, nextUtc8DayStartMs(), lease?.generation)
+        if (options.signal?.aborted || outputPossible || !(error instanceof LlmError)) throw error
+        // 额度耗尽与频率限制都表示「该账号暂时不可用」，共用换号路径；账号风控
+        // 是 PERMISSION_DENIED，不会进入这里，也不会被换号/重试掩盖。
+        if (error.code !== 'RATE_LIMIT' && error.code !== 'QUOTA_EXCEEDED') throw error
+        if (lease === undefined || lease.accountId !== accountId) throw error
+        const { limitScope, rateLimitResetAtMs } = error as RaccoonRateLimitError
+        if (limitScope !== 'account' && limitScope !== 'model') throw error // IP/共享/不明范围不能换号或误记账号。
+        if (error.code === 'RATE_LIMIT') {
+          const resetAt = rateLimitResetAtMs ?? Date.now() + RATE_LIMIT_FALLBACK_MS
+          if (limitScope === 'account') await this.options.accountPool?.updateAccountRateLimit(lease, resetAt)
+          else await this.options.accountPool?.updateModelRateLimit(lease.accountId, wireModel, resetAt, lease.generation)
+        } else {
+          await this.options.accountPool?.updateModelRateLimit(lease.accountId, wireModel, nextUtc8DayStartMs(), lease.generation)
         }
         // A new SSE consumer starts block indices at zero; never replay after output.
-        if (emitted || attempt === 2 || this.options.nextAccount === undefined) throw error
+        if (attempt === 2 || this.options.nextAccount === undefined) throw error
+        options.signal?.throwIfAborted()
         const next = await this.options.nextAccount(options.model, tried)
+        options.signal?.throwIfAborted()
         if (next === undefined || tried.has(next.accountId)) throw error
+        const nextLease = accountCredentialContextOf(next.credential)
+        if (nextLease === undefined || nextLease.accountId !== next.accountId
+          || typeof next.credential?.access_token !== 'string' || !next.credential.access_token) throw error
         accountId = next.accountId
         credential = next.credential
-        lease = accountCredentialContextOf(credential)
+        lease = nextLease
         wireModel = wireModelOf(accountId)
         if (isRaccoonExpired(credential)) await refreshActive()
       }
@@ -959,7 +941,8 @@ function resolveChunkTimeoutMs(): number {
  */
 export function registerRaccoonLlm(ctx: Context, options: RaccoonAdapterOptions): RaccoonAdapter {
   const product = options.product ?? RACCOON
-  const adapter = withQueueAccountRotation(product.id, options, scoped => new RaccoonAdapter(scoped))
+  // 服务端排队没有证明同一账号/模型被单独限流，不能靠改账号消除排队。
+  const adapter = withQueueAccountRotation(product.id, { ...options, rotateQueuedAccounts: false }, scoped => new RaccoonAdapter(scoped))
   registerAdapterIdempotent(ctx.llm, [product.id], adapter, undefined, options.accountPool && (() => options.accountPool!.isProviderEnabled(product.id)))
   return adapter
 }

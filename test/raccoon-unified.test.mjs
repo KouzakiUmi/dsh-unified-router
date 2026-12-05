@@ -76,7 +76,7 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
       }
       if ((token.endsWith('free-token') && freeQuotaFails)
         || (token === 'Bearer pro-token' && model === exhaustedPaidModel)) {
-        return new Response(JSON.stringify({ error: { code: '402', message: '积分不足' } }),
+        return new Response(JSON.stringify({ error: { code: '402', scope: 'account', message: '当前账号积分不足' } }),
           { status: 402, headers: { 'content-type': 'application/json' } })
       }
       return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n',
@@ -258,6 +258,29 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     await assert.rejects(adapter.options.resolveCredential('sn-a'), { code: 'QUOTA_EXCEEDED' })
     await pool.clearModelRateLimits('free-acc', ['sn-a'])
     await pool.clearModelRateLimits('pro-acc', ['sn-a-p'])
+
+    await t.test('统一模型的全受限必须覆盖所有授权套餐，不能拿默认 ref 越过缺凭据候选', async () => {
+      const now = Date.now(), reset = now + 60_000
+      const free = pool.credentialLeaseForAccount('free-acc', 'REF_FREE')
+      const paid = pool.credentialLeaseForAccount('pro-acc', 'REF_PRO')
+      const saved = credentials.get('REF_PRO')
+      await pool.updateAccountRateLimit(free, reset)
+      credentials.delete('REF_PRO'); credentials.set('RACCOON_ACCESS_TOKEN', { value: JSON.stringify({ access_token: 'legacy-fixture' }) })
+      try {
+        await assert.rejects(adapter.options.resolveCredential('sn-a'), { code: 'MISSING_CREDENTIAL' })
+        credentials.set('REF_PRO', saved)
+        await pool.updateAccountRateLimit(paid, reset)
+        // sn-d 是订阅侧独有的原始 ID（没有 -p）。它受真正的全号标记影响。
+        await assert.rejects(adapter.options.resolveCredential('sn-d'), { code: 'QUOTA_EXCEEDED' })
+        await assert.rejects(adapter.options.resolveCredential('sn-a'), { code: 'QUOTA_EXCEEDED' })
+        await pool.clearModelRateLimits('pro-acc'); await pool.updateModelRateLimit('pro-acc', 'sn-d', reset)
+        await assert.rejects(adapter.options.resolveCredential('sn-d'), { code: 'QUOTA_EXCEEDED' })
+        assert.equal((await adapter.options.nextAccount('sn-a', new Set()))?.accountId, 'pro-acc')
+      } finally {
+        credentials.set('REF_PRO', saved); credentials.delete('RACCOON_ACCESS_TOKEN')
+        await pool.clearModelRateLimits('free-acc'); await pool.clearModelRateLimits('pro-acc')
+      }
+    })
 
     // ---- 关闭开关：回到两侧独立 ----
     unifiedFlag = false

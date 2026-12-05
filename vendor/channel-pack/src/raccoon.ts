@@ -3,16 +3,16 @@
  *
  * ## 与既有 provider 的关系
  *
- * raccoon 是本插件第 9 个 provider，也是**第二个用「本地页承载登录」**的
- * （第一个是 Loomy）：登录页跑在 `127.0.0.1` 的临时 HTTP 服务上，
- * 页面内联渲染二维码与短信表单，宿主侧持有全部敏感状态。
+ * raccoon 是本插件第 9 个 provider。默认登录走官方 loopback 浏览器授权：
+ * 授权页由上游托管，授权码回到 `127.0.0.1` 的临时 HTTP 服务；旧扫码/短信
+ * 本地页仅保留为显式 fallback。两种流程的敏感状态都只留在宿主侧。
  *
  * ## 三个必须记住的坑
  *
- * 1. **官方桌面端的登录链路不可复用**：它靠 `office-raccoon://auth/callback`
- *    自定义协议回调，而本插件是宿主侧 Node 进程，收不到该回调；且
- *    `/code/authorize` 页面的回调地址是**写死的**，改不成 localhost。
- *    故改为「客户端本地生成 code + 自行轮询」—— 实测任意自造 code 都被接受。
+ * 1. **自定义协议回调不可复用，但官方 loopback 可以**：宿主 Node 进程收不到
+ *    `office-raccoon://auth/callback`，但官方 1.2.7 同时支持
+ *    `desktop_callback=loopback` + `state`，授权码可重定向到本机回环。
+ *    默认走这条官方链路；旧「本地生成 code + 自行轮询」只作显式 fallback。
  * 2. **手机号必须 AES-128-CFB 加密**（密钥见 `RACCOON_PHONE_CIPHER_SECRET`），
  *    否则 `send_sms` 回 `100003 params_encryted_error`。
  * 3. **每日积分没有专门的「签到」端点，但可由桌面端请求触发**：服务端按日
@@ -215,6 +215,302 @@ export function encryptRaccoonPhone(phone: string, iv?: Buffer): string {
   return Buffer.concat([nonce, ciphertext]).toString('base64')
 }
 
+/** 模型促销时间窗；时间字段沿用上游 snake_case 语义。 */
+export interface RaccoonBillingDiscount {
+  /** 促销名（上游 `name`）。 */
+  name: string
+  /** 相对原价的倍率因子（0 = 免费），不是最终生效倍率。 */
+  multiplier: number
+  /** 每日窗口起点（北京时间 `HH:mm`）。 */
+  dailyStart?: string
+  /** 每日窗口终点（北京时间 `HH:mm`）；早于起点表示跨午夜。 */
+  dailyEnd?: string
+  /** 绝对窗口起点。 */
+  startAt?: string
+  /** 绝对窗口终点。 */
+  endAt?: string
+  /** 上游本次目录快照里的活跃标记；无时间窗时仅以此为准。 */
+  active?: boolean
+}
+
+/** 目录行里与计价有关的字段（远端形状与兜底形状共用）。 */
+export interface RaccoonBillingFields {
+  effectiveMultiplier?: number
+  baseMultiplier?: number
+  status?: 'normal' | 'discount' | 'limited_free'
+  statusNote?: string
+  billingDiscounts?: readonly RaccoonBillingDiscount[]
+}
+
+/** 解析上游 `billing_discounts`；非法条目丢弃，不编造促销。 */
+export function parseRaccoonBillingDiscounts(value: unknown): RaccoonBillingDiscount[] {
+  if (!Array.isArray(value)) return []
+  const out: RaccoonBillingDiscount[] = []
+  for (const raw of value) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
+    const row = raw as Record<string, unknown>
+    const name = typeof row.name === 'string' ? row.name.trim() : ''
+    const multiplier = typeof row.multiplier === 'number' && Number.isFinite(row.multiplier) && row.multiplier >= 0
+      ? row.multiplier
+      : undefined
+    if (name.length === 0 || name.length > 256 || multiplier === undefined) continue
+    const text = (key: string): string | undefined => {
+      const item = row[key]
+      if (typeof item !== 'string') return undefined
+      const trimmed = item.trim()
+      return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : undefined
+    }
+    const dailyStart = text('daily_start')
+    const dailyEnd = text('daily_end')
+    const startAt = text('start_at')
+    const endAt = text('end_at')
+    out.push({
+      name,
+      multiplier,
+      ...(dailyStart === undefined ? {} : { dailyStart }),
+      ...(dailyEnd === undefined ? {} : { dailyEnd }),
+      ...(startAt === undefined ? {} : { startAt }),
+      ...(endAt === undefined ? {} : { endAt }),
+      ...(typeof row.active === 'boolean' ? { active: row.active } : {}),
+    })
+    if (out.length >= 32) break
+  }
+  return out
+}
+
+/** 解析北京时间边界；无时区的日期/时间按 UTC+8 解释，日期终点包含整日。 */
+function parseBillingBoundary(value: string | undefined, endOfDay: boolean): number | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim()
+  if (text.length === 0) return undefined
+  if (/^\d+(?:\.\d+)?$/u.test(text)) {
+    const numeric = Number(text)
+    if (!Number.isFinite(numeric) || numeric <= 0) return undefined
+    const milliseconds = numeric > 1_000_000_000_000 ? numeric : numeric * 1000
+    return Number.isSafeInteger(milliseconds) ? milliseconds : undefined
+  }
+  let normalized = text
+  if (/^\d{4}-\d{2}-\d{2}$/u.test(text)) {
+    normalized = `${text}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+08:00`
+  } else if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/u.test(text)) {
+    normalized = `${text.replace(' ', 'T')}+08:00`
+  }
+  const parsed = Date.parse(normalized)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+/** 解析北京时间内的每日分钟数；非法值返回 undefined。 */
+function billingMinutes(value: string | undefined, fallback: number): number | undefined {
+  if (value === undefined) return fallback
+  if (typeof value !== 'string') return undefined
+  const match = /^(\d{1,2}):(\d{2})$/u.exec(value.trim())
+  if (match === null) return undefined
+  const hours = Number(match[1])
+  const minutes = Number(match[2])
+  if (hours > 23 || minutes > 59) return undefined
+  return hours * 60 + minutes
+}
+
+/** 促销窗口是否覆盖指定时刻；无法解析的边界按不活跃处理。 */
+export function raccoonDiscountIsLive(discount: RaccoonBillingDiscount, nowMs: number = Date.now()): boolean {
+  if (typeof discount !== 'object' || discount === null || typeof discount.name !== 'string'
+    || typeof discount.multiplier !== 'number' || !Number.isFinite(discount.multiplier) || discount.multiplier < 0) return false
+  const hasAbsolute = discount.startAt !== undefined || discount.endAt !== undefined
+  const hasDaily = discount.dailyStart !== undefined || discount.dailyEnd !== undefined
+  if (!hasAbsolute && !hasDaily) return discount.active === true
+  if (hasAbsolute) {
+    const from = parseBillingBoundary(discount.startAt, false) ?? Number.NEGATIVE_INFINITY
+    const to = parseBillingBoundary(discount.endAt, true) ?? Number.POSITIVE_INFINITY
+    if ((discount.startAt !== undefined && !Number.isFinite(from))
+      || (discount.endAt !== undefined && !Number.isFinite(to))) return false
+    if (nowMs < from || nowMs > to) return false
+  }
+  if (hasDaily) {
+    const from = billingMinutes(discount.dailyStart, 0)
+    const to = billingMinutes(discount.dailyEnd, 1440)
+    if (from === undefined || to === undefined) return false
+    const shifted = new Date(nowMs + 8 * 3_600_000)
+    const minutes = shifted.getUTCHours() * 60 + shifted.getUTCMinutes()
+    const inside = from <= to ? minutes >= from && minutes < to : minutes >= from || minutes < to
+    if (!inside) return false
+  }
+  return true
+}
+
+/**
+ * 按当前时刻重算目录行的计价字段。
+ *
+ * 上游 `billing_effective_multiplier` / `billing_status` 只是拉取那一刻的快照；
+ * `billing_discounts[].multiplier` 才是相对原价的因子。窗口全部过期后必须回到
+ * 原价（拿不到原价就撤掉促销结论），不能继续展示缓存中的「免费 / 折扣」。
+ */
+export function applyRaccoonBillingDiscounts<T extends RaccoonBillingFields>(model: T, nowMs: number = Date.now()): T {
+  const discounts = model.billingDiscounts
+  if (discounts === undefined || discounts.length === 0) return model
+  const live = discounts.filter(discount => raccoonDiscountIsLive(discount, nowMs))
+  const base = model.baseMultiplier
+  if (base === undefined || !Number.isFinite(base) || base < 0) {
+    // 没有原价就无法从因子重算最终价格；无论窗口是否活跃，都撤掉快照里的
+    // effective/status，保留活跃窗口名作为 note，避免把未知价格装扮成折扣。
+    const { effectiveMultiplier: _effective, status: _status, statusNote: _note, ...rest } = model
+    return {
+      ...rest,
+      statusNote: live.map(discount => discount.name).join(' + '),
+      billingDiscounts: discounts,
+    } as T
+  }
+  if (live.length === 0) {
+    return { ...model, effectiveMultiplier: base, status: 'normal', statusNote: '' } as T
+  }
+  const best = live.reduce((cheapest, discount) => discount.multiplier < cheapest.multiplier ? discount : cheapest)
+  const effective = base * best.multiplier
+  return {
+    ...model,
+    effectiveMultiplier: effective,
+    status: effective === 0 ? 'limited_free' : 'discount',
+    statusNote: live.map(discount => discount.name).join(' + '),
+  }
+}
+
+/** Raccoon 上游错误分类；账号风控必须与可恢复限流分开。 */
+export type RaccoonUpstreamErrorKind = 'account-risk' | 'forbidden' | 'auth' | 'quota' | 'rate-limit' | 'server' | 'client'
+
+export interface RaccoonUpstreamErrorInfo {
+  kind: RaccoonUpstreamErrorKind
+  /** 限流作用域；账号级限流不能只标记当前模型。 */
+  scope?: 'account' | 'model' | 'shared' | 'unknown'
+  /** 拒单也携带了产出/计量信息，不能安全重放。 */
+  outputPossible?: boolean
+}
+
+/** 只看字段存在性，不拿模型内容当错误信号。 */
+export function raccoonMayHaveOutput(value: unknown, depth = 0): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const row = value as Record<string, unknown>
+  return (Array.isArray(row.choices) && row.choices.length > 0) || row.usage != null || row.output != null
+    || row.delta != null || row.content != null || row.tool_calls != null || row.reasoning_content != null
+    || (depth < 3 && ['data', 'result', 'response', 'body'].some(key => raccoonMayHaveOutput(row[key], depth + 1)))
+}
+
+/** Retry-After 的最大冷却时间：24 小时，避免异常头把账号永久锁死。 */
+export const RACCOON_MAX_RETRY_AFTER_MS = 24 * 3_600_000
+
+const RACCOON_ACCOUNT_RISK_CODES = new Set(['200108', '200109'])
+const RACCOON_AUTH_CODES = new Set(['401', '200003', '200822'])
+const RACCOON_QUOTA_CODES = new Set(['402', '200402', '200429', '100402'])
+// 只把明确点名「账号」的限流码视为全号；account_model_rate_limited 这类
+// 带 model 的码仍按账号×模型处理，避免一次模型限流冷却整个账号。
+const RACCOON_ACCOUNT_RATE_CODES = new Set(['user_rate_limited', 'account_rate_limited'])
+
+/** 收集错误对象里的 code/message/type 信号；跳过正常 choices，避免正文误判。 */
+function raccoonErrorSignals(root: unknown): { codes: string[]; texts: string[]; scopes: string[] } {
+  const codes: string[] = []
+  const texts: string[] = []
+  const scopes: string[] = []
+  const seen = new Set<unknown>()
+  const queue: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 0 }]
+  while (queue.length > 0 && seen.size < 48) {
+    const current = queue.shift()!
+    if (current.value === null || typeof current.value !== 'object' || seen.has(current.value)) continue
+    seen.add(current.value)
+    if (Array.isArray(current.value)) {
+      if (current.depth >= 6) continue
+      for (const item of current.value.slice(0, 16)) queue.push({ value: item, depth: current.depth + 1 })
+      continue
+    }
+    const record = current.value as Record<string, unknown>
+    // 含 choices 的正常帧绝不检查正文；有独立 error 时只读该错误信封。
+    if (record.choices !== undefined && record.error == null) continue
+    if (record.isQueued === true) texts.push('queued')
+    for (const key of ['code', 'type', 'scope', 'rate_limit_scope', 'statusCodeValue', 'message', 'msg', 'details', 'error']) {
+      const value = record[key]
+      if (typeof value === 'number' && Number.isFinite(value)) codes.push(String(value))
+      else if (typeof value === 'string') {
+        const text = value.trim()
+        if (text.length === 0) continue
+        if (key === 'code' || key === 'type') codes.push(text.toLowerCase())
+        if (key === 'scope' || key === 'rate_limit_scope') scopes.push(text.toLowerCase())
+        if (key !== 'code') {
+          texts.push(text)
+          if (text.startsWith('{') || text.startsWith('[')) {
+            try { queue.push({ value: JSON.parse(text), depth: current.depth + 1 }) } catch { /* 普通文案 */ }
+          }
+        }
+      } else if (value !== null && typeof value === 'object' && current.depth < 6) {
+        queue.push({ value, depth: current.depth + 1 })
+      }
+    }
+    for (const key of ['data', 'result', 'body', 'response']) {
+      const value = record[key]
+      if (value !== null && typeof value === 'object' && current.depth < 6) queue.push({ value, depth: current.depth + 1 })
+    }
+  }
+  return { codes, texts, scopes }
+}
+
+/** 分类已解析的错误对象（HTTP 错误体或 SSE 错误帧）。 */
+export function classifyRaccoonErrorData(data: unknown, status?: number): RaccoonUpstreamErrorInfo | undefined {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return undefined
+  const record = data as Record<string, unknown>
+  if (record.choices !== undefined && record.error == null) return undefined
+  const { codes, texts, scopes } = raccoonErrorSignals(data)
+  const lower = texts.join(' ').toLowerCase()
+  const signals = [...codes, lower].join(' ').toLowerCase()
+  const explicitlyShared = /(?:^|[^a-z])(?:global|shared|org(?:anization)?|tenant|team|workspace|ip)(?:[^a-z]|$)|全局|全站|组织|团队|共享|网关(?:级|限流)/iu.test(signals)
+  if (codes.some(value => RACCOON_ACCOUNT_RISK_CODES.has(value))
+    || /账号存在异常调用|异常调用|风控|模型调用功能已暂时受限|账号(?:已被|遭到|触发).{0,4}限制/u.test(lower)) {
+    return { kind: 'account-risk', scope: 'account' }
+  }
+  if (status === 403 || codes.includes('403')) return { kind: 'forbidden' }
+  if (codes.some(value => RACCOON_AUTH_CODES.has(value))) return { kind: 'auth' }
+  const modelScope = scopes.some(scope => ['account_model', 'user_model', 'account:model', 'user:model'].includes(scope))
+  const accountScope = scopes.some(scope => ['account', 'user', 'personal'].includes(scope))
+  const scopedAccount = accountScope || modelScope
+  // 结构化字段若给出其它范围，不能用单独的错误码推翻它；单纯 scope=model 不保证是账号×模型。
+  const ambiguous = scopes.some(scope => !['account', 'user', 'personal', 'account_model', 'user_model', 'account:model', 'user:model'].includes(scope))
+    || /(?:^|[^a-z])(?:model_queued|queued|busy|overloaded)(?:[^a-z]|$)|排队|服务繁忙/u.test(signals)
+  const creditDenied = /积分不足|余额不足|点数不足|insufficient[_\s]+(?:points|balance|credits)/u.test(lower)
+  const accountWallet = scopedAccount || /(?:当前|该|本|您的)账号.{0,10}(?:积分|余额|点数)|(?:current|this|your) (?:account|user).{0,24}(?:balance|credits|points)/u.test(lower)
+  const quotaCode = codes.some(value => RACCOON_QUOTA_CODES.has(value))
+  if (quotaCode || creditDenied || /quota exceeded|payment required/u.test(lower)) {
+    // 含明确余额/积分不足的独立账号才按当前出站模型标记；仅凭 402 的语义不能证明归属。
+    return { kind: 'quota', scope: explicitlyShared ? 'shared' : !ambiguous && accountWallet ? 'model' : 'unknown' }
+  }
+  const modelScoped = codes.some(value => /^(?:account|user)_model_rate_limited$/u.test(value))
+    || /(?:当前账号(?:的|该)?|该账号(?:的|该)?|您的)模型(?:请求)?频率(?:限制|超限)/u.test(lower)
+  const accountScoped = codes.some(value => RACCOON_ACCOUNT_RATE_CODES.has(value)) || /全号限流|账号级限流|账号请求频率/u.test(lower)
+  if (accountScoped || modelScoped || codes.includes('429') || codes.some(value => /rate[_\s-]?limit/u.test(value))
+    || /频率限制|频率超限|请求频繁|too many requests|rate[_\s-]?limit/u.test(lower) || status === 429) {
+    return { kind: 'rate-limit', scope: explicitlyShared ? 'shared' : ambiguous ? 'unknown'
+      : modelScoped || modelScope ? 'model' : accountScoped || accountScope ? 'account' : 'unknown' }
+  }
+  // 明确的业务码优先于 HTTP 兜底；只凭 HTTP 402 不能证明额度限制只作用于一份账号。
+  if (status === 401) return { kind: 'auth' }
+  if (status === 402) return { kind: 'quota', scope: 'unknown' }
+  if (status !== undefined && status >= 500) return { kind: 'server' }
+  if (status !== undefined && status >= 400) return { kind: 'client' }
+  // 带 type / message 的正常元数据、空 choices 的 usage 和成功信封不是错误。
+  const errorEnvelope = record.error != null || (record.code !== undefined && ![0, '0', 200, '200'].includes(record.code as number | string))
+    || record.type === 'error' || record.type === 'model_error' || record.stackTrace !== undefined
+    || (typeof record.statusCodeValue === 'number' && record.statusCodeValue >= 400)
+  return errorEnvelope ? { kind: 'server' } : undefined
+}
+
+/** 分类 HTTP 错误体；非 JSON 文案只按状态码与明确短语判断。 */
+export function classifyRaccoonUpstreamError(status: number, body: string): RaccoonUpstreamErrorInfo {
+  try {
+    const parsed: unknown = JSON.parse(body)
+    // 即便 HTTP 失败，也不可把正常模型正文里的字符重新当成错误信号。
+    const classified = classifyRaccoonErrorData(parsed, status) ?? classifyRaccoonErrorData({}, status) ?? { kind: 'server' as const }
+    return raccoonMayHaveOutput(parsed) ? { ...classified, outputPossible: true } : classified
+  } catch {
+    if (body.trimStart().startsWith('{') || body.trimStart().startsWith('[') || /(?:^|\n)data:/u.test(body)) {
+      return { kind: 'server', outputPossible: true } // 拒单体不完整或可能已带流，不能继续执行。
+    }
+    return classifyRaccoonErrorData({ message: body }, status) ?? { kind: 'server' }
+  }
+}
+
 /** 远端模型条目中本插件关心的字段。 */
 export interface RaccoonModelMeta {
   /** 模型 id（发给 `chat/completions` 的 `model`）。 */
@@ -231,23 +527,9 @@ export interface RaccoonModelMeta {
   statusNote: string
 }
 
-/** 倍率格式化：去掉浮点噪声，`0.75` → `0.75`、`1` → `1`、`0.1` → `0.1`。 */
-function formatMultiplier(value: number): string {
-  // 最多 4 位小数，并去掉尾随 0（服务端实测值最多 2 位，留余量）
-  return String(Number(value.toFixed(4)))
-}
-
 /**
- * 最终展示名：`GLM-5-3 · x0.75` / `SenseNova-6.8-Flash · 免费` /
- * `GLM-5-3-Flash · x0.2→x0.1` / `Kimi-K3 · x1`。
- *
- * ⚠️ 倍率必须拼进 `name`（**不是** `description`）：composer 的模型切换菜单
- * 只渲染 `name`，`description` 仅用于 `/model` 弹窗。这是被用户报障纠正过的结论。
- *
- * ⚠️ **1 倍也要显示**（真实缺陷，用户报障：「为什么 Kimi-K3 没有倍率，
- * ide 是 1 倍，1 倍也要显示倍率」）。早期按「1 倍是默认，显示属噪声」省略它，
- * 结果该模型在列表里**看起来没有计费信息** —— 用户无法区分
- * 「它就是 1 倍」与「我们没取到它的倍率」。IDE 的模型选择器同样显示「1 倍」，故对齐。
+ * 最终展示名只保留模型描述/ID；倍率（含 1 倍）由原生 `LlmModelInfo.badge`
+ * 单独呈现。早期把倍率拼进 `name` 的做法会造成同一信息显示两次，已移除。
  */
 export function raccoonDisplayName(model: RaccoonModelMeta): string {
   // ⚠️ 这里**不再拼倍率**（`· x0.75` / `· 免费`）：DSH 0.2.2+ 的模型选择器会原生渲染

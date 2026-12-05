@@ -1,0 +1,499 @@
+/**
+ * Raccoon 确认缺口回归（全部离线，不请求真实上游）。
+ *
+ * 覆盖：轮转 refresh_token single-flight、Retry-After 封顶、账号风控终态、
+ * SSE 嵌套/全号限流、income 账单分页、促销时间窗与默认 loopback 登录。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const kernel = path.join(root, 'test/kernel.mjs')
+const bundled = await build({
+  stdin: {
+    contents: `
+      export { RaccoonAuth } from './vendor/channel-pack/src/raccoon-auth.ts'
+      export { RaccoonAdapter } from './vendor/channel-pack/src/raccoon-adapter.ts'
+      export { RACCOON, RACCOON_PRO } from './vendor/channel-pack/src/raccoon-product.ts'
+      export {
+        classifyRaccoonErrorData, classifyRaccoonUpstreamError,
+        applyRaccoonBillingDiscounts, raccoonDiscountIsLive,
+        RACCOON_MAX_RETRY_AFTER_MS,
+      } from './vendor/channel-pack/src/raccoon.ts'
+      export { consumeOpenAiSse } from './vendor/channel-pack/src/openai-compat.ts'
+      export { AccountPool, allAccountsRateLimitedForModel, withAccountCredentialContext } from './vendor/channel-pack/src/account-pool.ts'
+      export { exchangeRaccoonAuthorizationCode, refreshRaccoonCredential } from './vendor/channel-pack/src/raccoon-oauth.ts'
+    `,
+    resolveDir: root,
+    sourcefile: 'raccoon-confirmation-entry.ts',
+    loader: 'ts',
+  },
+  alias: {
+    '@deepseek-ai/cordis': kernel,
+    '@deepseek-ai/dsh-credentials': kernel,
+    '@deepseek-ai/dsh-llm': kernel,
+    '@deepseek-ai/schemastery': kernel,
+  },
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  write: false,
+})
+const {
+  RaccoonAuth,
+  RaccoonAdapter,
+  RACCOON,
+  RACCOON_PRO,
+  classifyRaccoonErrorData,
+  classifyRaccoonUpstreamError,
+  applyRaccoonBillingDiscounts,
+  raccoonDiscountIsLive,
+  RACCOON_MAX_RETRY_AFTER_MS,
+  consumeOpenAiSse,
+  AccountPool,
+  allAccountsRateLimitedForModel,
+  withAccountCredentialContext,
+  exchangeRaccoonAuthorizationCode,
+  refreshRaccoonCredential,
+} = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`)
+
+const json = (payload, status = 200, headers = {}) => new Response(JSON.stringify(payload), {
+  status,
+  headers: { 'content-type': 'application/json', ...headers },
+})
+const sse = frame => new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, {
+  status: 200,
+  headers: { 'content-type': 'text/event-stream' },
+})
+const credential = (access = 'access-fixture', refresh = 'refresh-fixture') => ({ access_token: access, refresh_token: refresh })
+const lease = { accountId: 'account-a', credentialRef: 'RACCOON_ACCOUNT_A', generation: 7 }
+
+function authContext(values = new Map()) {
+  return {
+    provide() {},
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    credentials: {
+      resolve: async ref => values.get(ref),
+      set: async (ref, value) => { values.set(ref, { value }) },
+      unset: async ref => { values.delete(ref) },
+      describe: async () => ({ configured: false }),
+    },
+  }
+}
+
+async function collect(iterable) {
+  const chunks = []
+  for await (const chunk of iterable) chunks.push(chunk)
+  return chunks
+}
+
+test('refreshAccountCredential 按账号/ref/generation 跨请求 single-flight', async () => {
+  const values = new Map([['RACCOON_ACCOUNT_A', { value: JSON.stringify(credential()) }]])
+  const ctx = authContext(values)
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let fetchCalls = 0
+  let writes = 0
+  const pool = {
+    credentialLeaseForAccount: () => lease,
+    writeAccountCredential: async (_lease, value) => {
+      writes++
+      values.set('RACCOON_ACCOUNT_A', { value })
+      return true
+    },
+    updateAccountCredentialMetadata: async () => {},
+  }
+  const auth = new RaccoonAuth(ctx, {
+    fetcher: async () => {
+      fetchCalls++
+      await gate
+      return json({ code: 0, data: { access_token: 'access-new', refresh_token: 'refresh-new' } })
+    },
+  })
+  // 另一个 Auth 实例也必须加入同一次轮转，不能各自拿旧 refresh_token 发请求。
+  const other = new RaccoonAuth(ctx, { fetcher: async () => assert.fail('第二个 Auth 不应重复访问上游') })
+  const pending = [
+    auth.refreshAccountCredential('RACCOON_ACCOUNT_A', pool, 'account-a', 7),
+    other.refreshAccountCredential('RACCOON_ACCOUNT_A', pool, 'account-a', 7),
+    auth.refreshAccountCredential('RACCOON_ACCOUNT_A', pool, 'account-a', 7),
+  ]
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(fetchCalls, 1)
+  release()
+  const results = await Promise.all(pending)
+  assert.ok(results.every(item => item.access_token === 'access-new' && item.refresh_token === 'refresh-new'))
+  assert.equal(writes, 1)
+  assert.equal(JSON.parse(values.get('RACCOON_ACCOUNT_A').value).refresh_token, 'refresh-new')
+
+  // 旧代次不能加入新代次的 in-flight，也不能覆盖新凭据。
+  await assert.rejects(
+    auth.refreshAccountCredential('RACCOON_ACCOUNT_A', pool, 'account-a', 6),
+    /放弃续期写回/,
+  )
+  assert.equal(fetchCalls, 1)
+})
+
+// settings 桩只存在内存；本测试不读取或写入宿主文件和凭据。
+function fixturePool() {
+  let state
+  const values = new Map()
+  const scope = { get: () => state, replace: async next => { state = structuredClone(next) } }
+  const ctx = authContext(values)
+  ctx.get = name => name === 'settings' ? { register: () => scope } : undefined
+  const pool = new AccountPool(ctx)
+  const entry = { id: lease.accountId, credentialRef: lease.credentialRef, nickname: 'fixture', provider: 'raccoon', enabled: true, createdAt: 1 }
+  return { ctx, pool, values, entry }
+}
+
+test('真池冷却对目录中新模型有效，模型级冷却只看出站键，旧代次不能污染重建账号', async () => {
+  const { ctx, pool, values, entry } = fixturePool()
+  await pool.addAccount(entry); await ctx.credentials.set(entry.credentialRef, JSON.stringify(credential()))
+  const first = pool.credentialLeaseForAccount(entry.id, entry.credentialRef)
+  const reset = Date.now() + 60_000
+  await pool.updateAccountRateLimit(first, reset); await pool.updateAccountRateLimit(first, reset - 1)
+  assert.equal(await pool.getAvailableAccount('raccoon', 'future-model-p'), null)
+  assert.deepEqual(allAccountsRateLimitedForModel([pool.findAccount(entry.id)], 'future-model-p'), { resetAtMs: reset, accountCount: 1 })
+  assert.equal(new AccountPool(ctx).findAccount(entry.id).accountRateLimitResetAtMs, reset)
+  assert.equal(await pool.clearModelRateLimits(entry.id, ['future-model-p']), 0)
+  assert.equal(await pool.clearModelRateLimits(entry.id), 1)
+  await pool.updateModelRateLimit(entry.id, 'paid-original', reset + 1000, first.generation)
+  assert.ok(await pool.getAvailableAccount('raccoon', 'future-model-p')); assert.equal(await pool.getAvailableAccount('raccoon', 'paid-original'), null)
+  await pool.updateAccountRateLimit(first, reset)
+  assert.equal(allAccountsRateLimitedForModel([pool.findAccount(entry.id)], 'paid-original').resetAtMs, reset + 1000)
+  // 带租约的失败登录清理仅能删无凭据的原占位；手动删除按原契约。
+  assert.equal(await pool.updateAccountCredentialMetadata(first, { nickname: 'stale' }, null), false)
+  assert.equal(await pool.updateAccountCredentialMetadata(first, { nickname: 'stale' }, 'old-value'), false)
+  assert.equal(await pool.updateAccountCredentialMetadata(first, { nickname: 'current' }, values.get(entry.credentialRef).value), true)
+  assert.equal(pool.findAccount(entry.id).nickname, 'current')
+  await pool.removeAccount(entry.id, first); assert.ok(pool.findAccount(entry.id)); assert.ok(values.has(entry.credentialRef))
+  await pool.removeAccount(entry.id); await pool.addAccount(entry)
+  await pool.updateAccountRateLimit(first, reset); await pool.removeAccount(entry.id, first)
+  assert.ok(pool.findAccount(entry.id)); assert.equal(pool.findAccount(entry.id).accountRateLimitResetAtMs, undefined)
+  const second = pool.credentialLeaseForAccount(entry.id, entry.credentialRef)
+  let rewardRequests = 0
+  const auth = new RaccoonAuth(ctx, { fetcher: async () => { rewardRequests++; return json({ code: 0, data: { granted: true } }) } })
+  const enriched = { ...credential(), nickname: 'fixture', user_id: 'u', phone: 'fixture' }
+  await assert.rejects(auth.persistLogin(enriched, { pool, accountId: entry.id, refName: entry.credentialRef, expectedGeneration: first.generation }), /拒绝写回/)
+  assert.equal(values.size, 0)
+  await auth.persistLogin(enriched, { pool, accountId: entry.id, refName: entry.credentialRef, expectedGeneration: second.generation })
+  assert.equal(values.size, 1); assert.equal(rewardRequests, 0)
+  await assert.rejects(auth.persistLogin({ ...enriched, access_token: 'late-login' }, { pool, accountId: entry.id, refName: entry.credentialRef, expectedGeneration: second.generation }), /拒绝写回/)
+  assert.equal(JSON.parse(values.get(entry.credentialRef).value).access_token, enriched.access_token)
+  await pool.updateAccountRateLimit(second, Date.now() - 1); await pool.sweepExpiredRateLimits()
+  assert.equal(pool.findAccount(entry.id).accountRateLimitResetAtMs, undefined)
+})
+
+test('两池 id/ref/代次相同的并发续期不能共享请求或结果', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const calls = [], writes = []
+  const pending = ['one', 'two'].map(id => {
+    const auth = new RaccoonAuth(authContext(new Map([[lease.credentialRef, { value: JSON.stringify(credential(id, `old-${id}`)) }]])), {
+      fetcher: async (_url, init) => {
+        assert.equal(JSON.parse(init.body).refresh_token, `old-${id}`)
+        calls.push(id); await gate
+        return json({ code: 0, data: { access_token: `new-${id}` } })
+      },
+    })
+    const pool = { credentialLeaseForAccount: () => lease, updateAccountCredentialMetadata: async () => {},
+      writeAccountCredential: async (_lease, value) => { writes.push(JSON.parse(value).access_token); return true } }
+    return auth.refreshAccountCredential(lease.credentialRef, pool, lease.accountId, lease.generation)
+  })
+  await new Promise(resolve => setImmediate(resolve)); release()
+  assert.deepEqual((await Promise.all(pending)).map(row => row.access_token), ['new-one', 'new-two'])
+  assert.equal(calls.length, 2); assert.equal(writes.length, 2)
+})
+
+test('OAuth 错误不会带上游原文；提交登录/续期材料禁止重定向', async () => {
+  for (const reply of ['business', 'network', 'redirect']) {
+    for (const call of [f => exchangeRaccoonAuthorizationCode(RACCOON, 'login-fixture', f), f => refreshRaccoonCredential(RACCOON, credential(), f)]) {
+      await assert.rejects(call(async (_url, init) => {
+        assert.equal(init.redirect, 'error')
+        if (reply === 'network') throw new Error('echo-private-fixture')
+        if (reply === 'redirect') return json({ code: 0, data: { access_token: 'not-accepted' } }, 307)
+        return json({ code: '50012', message: 'echo-private-fixture', details: 'echo-private-fixture' })
+      }), e => !String(e).includes('echo-private-fixture') && !e.cause && /raccoon/.test(e.message))
+    }
+  }
+})
+
+test('错误分类：200108/200109 账号风控优先于 429，模型/全号限流与额度分开', () => {
+  const risk108 = classifyRaccoonUpstreamError(429, JSON.stringify({
+    error: { code: 200108, message: '系统检测到当前账号存在异常调用，模型调用功能已暂时受限。' },
+    type: 'rate_limit_error',
+  }))
+  assert.equal(risk108.kind, 'account-risk')
+  assert.equal(risk108.scope, 'account')
+
+  const risk109 = classifyRaccoonErrorData({ error: { code: '200109', message: '账号存在异常调用' } }, 429)
+  assert.equal(risk109.kind, 'account-risk')
+
+  const modelLimit = classifyRaccoonErrorData({ error: { code: 'user_model_rate_limited', message: '您的模型请求频率超限，请稍后重试' } }, 429)
+  assert.equal(modelLimit.kind, 'rate-limit')
+  assert.equal(modelLimit.scope, 'model')
+  assert.equal(classifyRaccoonErrorData({ error: { code: 429, scope: 'user_model' } }).scope, 'model')
+  assert.equal(classifyRaccoonErrorData({ error: { code: 429, scope: 'account' } }).scope, 'account')
+  assert.equal(classifyRaccoonErrorData({ error: { code: 429, scope: 'model' } }).scope, 'unknown')
+
+  const accountLimit = classifyRaccoonErrorData({ error: { code: 'account_rate_limited', message: '当前账号请求频率超限' } }, 429)
+  assert.equal(accountLimit.kind, 'rate-limit')
+  assert.equal(accountLimit.scope, 'account')
+
+  const accountModel = classifyRaccoonErrorData({ error: { code: 'account_model_rate_limited', message: '当前账号该模型请求频率超限' } }, 429)
+  assert.equal(accountModel.kind, 'rate-limit')
+  assert.equal(accountModel.scope, 'model')
+
+  const quota = classifyRaccoonUpstreamError(429, JSON.stringify({ error: { code: 200402, message: '积分不足' } }))
+  assert.equal(quota.kind, 'quota')
+  const explicitRateOn403 = classifyRaccoonUpstreamError(403, JSON.stringify({ error: { code: 'user_model_rate_limited', message: '模型请求频率超限' } }))
+  assert.equal(explicitRateOn403.kind, 'forbidden')
+})
+
+test('HTTP 429 使用 Retry-After 并封顶 24 小时；账号风控不续期不换号', async () => {
+  const before = Date.now()
+  const adapter = new RaccoonAdapter({
+    credentialRef: 'RACCOON_ACCESS_TOKEN',
+    resolveCredential: async () => credential(),
+    refresh: async () => assert.fail('限流不应触发续期'),
+    fetchImpl: async () => json({ error: { code: 'user_model_rate_limited', message: '模型请求频率超限' } }, 429, {
+      'Retry-After': '999999999',
+    }),
+  })
+  await assert.rejects(
+    collect(adapter.stream({ model: 'sn-glm-5-3', messages: [{ role: 'user', content: 'hi' }] })),
+    error => {
+      assert.equal(error.code, 'RATE_LIMIT')
+      assert.ok(error.rateLimitResetAtMs >= before + RACCOON_MAX_RETRY_AFTER_MS)
+      assert.ok(error.rateLimitResetAtMs <= Date.now() + RACCOON_MAX_RETRY_AFTER_MS)
+      return true
+    },
+  )
+
+  const risk = new RaccoonAdapter({
+    credentialRef: 'RACCOON_ACCESS_TOKEN',
+    resolveCredential: async () => credential(),
+    refresh: async () => assert.fail('账号风控不应触发续期'),
+    nextAccount: async () => assert.fail('账号风控不应换号'),
+    fetchImpl: async () => json({ error: { code: 200109, message: '账号存在异常调用' } }, 429, { 'Retry-After': '1' }),
+  })
+  await assert.rejects(
+    collect(risk.stream({ model: 'sn-glm-5-3', messages: [{ role: 'user', content: 'hi' }] })),
+    error => {
+      assert.equal(error.code, 'PERMISSION_DENIED')
+      assert.equal('rateLimitResetAtMs' in error, false)
+      return true
+    },
+  )
+})
+
+test('SSE 嵌套 user_model_rate_limited 只标记模型；全号限流只标记租约账号', async () => {
+  const marked = []
+  const bound = withAccountCredentialContext(credential(), lease)
+  const adapter = new RaccoonAdapter({
+    credentialRef: 'RACCOON_ACCOUNT_A',
+    resolveCredential: async () => bound,
+    refresh: async () => assert.fail('限流不应触发续期'),
+    accountPool: { updateAccountRateLimit: async (...args) => { marked.push(args) } },
+    fetchImpl: async () => sse({ error: { code: 'account_rate_limited', message: '当前账号请求频率超限' } }),
+  })
+  await assert.rejects(
+    collect(adapter.stream({ model: 'sn-glm-5-3', messages: [{ role: 'user', content: 'hi' }] })),
+    { code: 'RATE_LIMIT' },
+  )
+  assert.equal(marked.length, 1, '全号只落一次账号级状态，不枚举目录')
+  assert.deepEqual(marked[0][0], lease)
+  assert.ok(marked[0][1] > Date.now())
+
+  const modelMarked = []
+  const modelAdapter = new RaccoonAdapter({
+    credentialRef: 'RACCOON_ACCOUNT_A',
+    resolveCredential: async () => withAccountCredentialContext(credential(), lease),
+    refresh: async () => {},
+    accountPool: { updateModelRateLimit: async (...args) => { modelMarked.push(args) } },
+    fetchImpl: async () => sse({ error: { code: 'user_model_rate_limited', message: '您的模型请求频率超限' } }),
+  })
+  await assert.rejects(
+    collect(modelAdapter.stream({ model: 'sn-glm-5-3', messages: [{ role: 'user', content: 'hi' }] })),
+    { code: 'RATE_LIMIT' },
+  )
+  assert.deepEqual(modelMarked.map(args => args[1]), ['sn-glm-5-3'])
+})
+
+test('明确的账号限流才轮到已授权的备用租约，401 只续原账号一次', async () => {
+  const model = 'sn-glm-5-3', b = { ...lease, accountId: 'b', credentialRef: 'ref-b' }
+  for (const mode of ['rotate', 'auth', 'auth-other', 'auth-again', 'invalid-next', 'abort']) {
+    const aborter = new AbortController(), sent = [], marks = [], refreshed = []
+    const adapter = new RaccoonAdapter({ credentialRef: lease.credentialRef,
+      resolveCredential: async () => withAccountCredentialContext(credential('fixture-a'), lease),
+      nextAccount: async (_model, tried) => {
+        assert.deepEqual([...tried], [lease.accountId]); return { accountId: b.accountId, credential: withAccountCredentialContext(credential('fixture-b'), mode === 'invalid-next' ? lease : b) }
+      },
+      refresh: async () => assert.fail('不回退默认凭据'),
+      refreshAccount: async (...args) => { refreshed.push(args); return withAccountCredentialContext(credential('fixture-renewed'), mode === 'auth-other' ? b : lease) },
+      accountPool: { updateAccountRateLimit: async (l) => { marks.push(l); if (mode === 'abort') aborter.abort() } },
+      fetchImpl: async (_url, init) => {
+        assert.equal(init.redirect, 'error'); sent.push(init.headers.Authorization)
+        if (sent.length === 1 || mode === 'auth-again') return mode.startsWith('auth') ? json({ error: { code: 401 } }, 401) : json({ error: { code: 'user_rate_limited' } }, 429)
+        return sse({ choices: [{ delta: { content: 'ok' } }] })
+      },
+    })
+    const consume = collect(adapter.stream({ model, messages: [], signal: aborter.signal }))
+    if (mode === 'abort') await assert.rejects(consume, { name: 'AbortError' })
+    else if (mode === 'auth-other' || mode === 'auth-again') await assert.rejects(consume, { code: 'AUTH' })
+    else if (mode === 'invalid-next') await assert.rejects(consume, { code: 'RATE_LIMIT' })
+    else await consume
+    assert.deepEqual(refreshed, mode.startsWith('auth') ? [[lease.accountId, lease.credentialRef, lease.generation, 'auth']] : [])
+    assert.deepEqual(marks, mode.startsWith('auth') ? [] : [lease])
+    assert.deepEqual(sent, ['Bearer fixture-a', ...(mode === 'rotate' ? ['Bearer fixture-b'] : mode === 'auth' || mode === 'auth-again' ? ['Bearer fixture-renewed'] : [])])
+  }
+})
+
+test('三种载体同一错误具有相同的脱敏结果，未知和共享范围不标记/换号', async () => {
+  const request = { model: 'sn-glm-5-3', messages: [] }
+  for (const [payload, status, code] of [
+    [{ error: { code: 200108, isQueued: true } }, 429, 'PERMISSION_DENIED'],
+    [{ choices: [], error: { code: '200109' } }, 403, 'PERMISSION_DENIED'],
+    [{ error: { code: '402' } }, 402, 'QUOTA_EXCEEDED'],
+    [{ error: { code: 402 } }, 402, 'QUOTA_EXCEEDED'],
+    [{ error: { code: 402, details: '积分不足' } }, 402, 'QUOTA_EXCEEDED'],
+    [{ error: { code: '402', scope: 'team', details: '当前账号积分不足' } }, 402, 'QUOTA_EXCEEDED'],
+    [{ error: { code: 429 } }, 429, 'RATE_LIMIT'],
+    [{ error: { code: 'ip_rate_limited' } }, 429, 'RATE_LIMIT'],
+    [{ error: { code: 'account_rate_limited', details: 'global rate limit' } }, 429, 'RATE_LIMIT'],
+    [{ error: { code: 'user_model_rate_limited', scope: 'global' } }, 429, 'RATE_LIMIT'],
+    [{ error: { code: 'user_model_rate_limited', scope: 'unknown' } }, 429, 'RATE_LIMIT'],
+    [{ error: { code: 'user_model_rate_limited', isQueued: true } }, 429, 'RATE_LIMIT'],
+    [{ error: { code: 'account_rate_limited', scope: 'IP' } }, 429, 'RATE_LIMIT'],
+    [{ error: { code: 'account_rate_limited', isQueued: true } }, 429, 'RATE_LIMIT'],
+    [{ usage: { completion_tokens: 1 }, error: { code: 'user_model_rate_limited' } }, 429, 'RATE_LIMIT'],
+    [{ choices: [{ delta: { content: 'fixture' } }], error: { code: 'user_model_rate_limited' } }, 429, 'RATE_LIMIT'],
+    [{ output: [{ text: 'fixture' }], error: { code: 'user_model_rate_limited' } }, 429, 'RATE_LIMIT'],
+    [{ error: { code: 'unknown' } }, 503, 'SERVER'],
+  ]) {
+    payload.error.message = 'echo-private-marker'
+    for (const reply of [() => json(payload, status), () => json(payload), () => sse(payload)]) {
+      let sends = 0, switched = 0, marked = 0
+      const adapter = new RaccoonAdapter({ credentialRef: lease.credentialRef, resolveCredential: async () => withAccountCredentialContext(credential(), lease),
+        refresh: async () => assert.fail(), nextAccount: async () => { switched++ }, accountPool: { updateAccountRateLimit: async () => { marked++ }, updateModelRateLimit: async () => { marked++ } },
+        fetchImpl: async () => { sends++; return reply() } })
+      await assert.rejects(collect(adapter.stream(request)), e => e.code === code && !e.cause && !e.message.includes('echo-private-marker'))
+      assert.equal(sends, 1)
+      assert.equal(switched, 0); assert.equal(marked, 0)
+    }
+  }
+})
+
+test('HTTP 403 优先于可重试/排队；畸形帧之后的账号限流不再执行', async () => {
+  for (const [reply, code] of [
+    [() => json({ error: { code: 'account_rate_limited', isQueued: true } }, 403), 'PERMISSION_DENIED'],
+    [() => json({ error: { code: 200402, message: '余额不足' } }, 403), 'PERMISSION_DENIED'],
+    [() => new Response('data: {invalid}\n\ndata: {"error":{"code":"account_rate_limited"}}\n\n'), 'SERVER'],
+  ]) {
+    let sends = 0
+    const never = async () => assert.fail('不能续期、标记或换号')
+    const adapter = new RaccoonAdapter({ credentialRef: lease.credentialRef, resolveCredential: async () => withAccountCredentialContext(credential(), lease),
+      refresh: never, nextAccount: never, accountPool: { updateModelRateLimit: never, updateAccountRateLimit: never }, fetchImpl: async () => { sends++; return reply() } })
+    await assert.rejects(collect(adapter.stream({ model: 'sn-glm-5-3', messages: [] })), { code }); assert.equal(sends, 1)
+  }
+})
+
+test('成功元信息或正文出现错误关键词不分流；产出流内容后不重放', async () => {
+  const request = { model: 'sn-glm-5-3', messages: [] }
+  for (const code of [undefined, 'user_model_rate_limited', 401]) {
+    let sent = 0, switched = 0, refreshed = 0
+    const rows = [{ code: 0, message: 'ok' }, { choices: [{ delta: { content: '讨论 200108 和 user_model_rate_limited' } }] }]
+    if (code !== undefined) rows.push({ error: { code } })
+    const adapter = new RaccoonAdapter({ credentialRef: lease.credentialRef, resolveCredential: async () => withAccountCredentialContext(credential(), lease),
+      refresh: async () => { refreshed++ }, nextAccount: async () => { switched++ }, accountPool: { updateModelRateLimit: async () => {} },
+      fetchImpl: async () => { sent++; return new Response(rows.map(r => `data: ${JSON.stringify(r)}\n\n`).join('') + 'data: [DONE]\n\n') } })
+    const captured = []
+    const consume = async () => { for await (const item of adapter.stream(request)) captured.push(item) }
+    if (code === undefined) await consume(); else await assert.rejects(consume(), { code: code === 401 ? 'AUTH' : 'RATE_LIMIT' })
+    assert.ok(captured.some(chunk => chunk.type === 'text-delta'))
+    assert.equal(sent, 1); assert.equal(switched, 0); assert.equal(refreshed, 0)
+  }
+})
+
+test('SSE 账号风控终态不被共享消费器降级成 SERVER', async () => {
+  const adapter = new RaccoonAdapter({
+    credentialRef: 'RACCOON_ACCESS_TOKEN',
+    resolveCredential: async () => credential(),
+    refresh: async () => {},
+    fetchImpl: async () => sse({ error: { code: 200108, message: '账号存在异常调用，模型调用功能已暂时受限' } }),
+  })
+  await assert.rejects(
+    collect(adapter.stream({ model: 'sn-glm-5-3', messages: [{ role: 'user', content: 'hi' }] })),
+    { code: 'PERMISSION_DENIED' },
+  )
+})
+
+test('openai-compat 新钩子默认缺省：Qoder 等渠道的嵌套错误仍走原 SERVER 分支', async () => {
+  const frame = { error: { code: 'user_model_rate_limited', message: '模型请求频率超限' } }
+  const legacy = consumeOpenAiSse(sse(frame), {}, {
+    label: 'qoder', firstTokenTimeoutMs: 1000, chunkTimeoutMs: 1000,
+  })
+  await assert.rejects(collect(legacy), { code: 'SERVER' })
+
+  const adapter = new RaccoonAdapter({
+    credentialRef: 'RACCOON_ACCESS_TOKEN', resolveCredential: async () => credential(), refresh: async () => {}, fetchImpl: async () => sse(frame),
+  })
+  await assert.rejects(collect(adapter.stream({ model: 'sn-glm-5-3', messages: [] })), { code: 'RATE_LIMIT' })
+})
+
+test('billing_discounts 按北京时间动态重算，过期促销回到原价', () => {
+  const now = Date.parse('2026-12-05T12:00:00+08:00')
+  const model = {
+    id: 'fixture',
+    effectiveMultiplier: 0,
+    baseMultiplier: 0.5,
+    status: 'limited_free',
+    statusNote: '限免到11月30日',
+    billingDiscounts: [{ name: '限免到11月30日', multiplier: 0, endAt: '2026-11-30' }],
+  }
+  assert.deepEqual(applyRaccoonBillingDiscounts(model, now), {
+    ...model,
+    effectiveMultiplier: 0.5,
+    status: 'normal',
+    statusNote: '',
+  })
+  assert.equal(applyRaccoonBillingDiscounts(model, Date.parse('2026-11-15T12:00:00+08:00')).status, 'limited_free')
+
+  const noBase = applyRaccoonBillingDiscounts({
+    id: 'unknown-base',
+    effectiveMultiplier: 0,
+    status: 'limited_free',
+    billingDiscounts: [{ name: '未知原价促销', multiplier: 0, endAt: '2026-12-31' }],
+  }, now)
+  assert.equal('effectiveMultiplier' in noBase, false)
+  assert.equal('status' in noBase, false)
+  assert.equal(noBase.statusNote, '未知原价促销')
+})
+
+test('每日促销窗口跨午夜按 UTC+8 计算，不依赖宿主本地时区', () => {
+  const discount = { name: '夜间折扣', multiplier: 0.5, dailyStart: '22:00', dailyEnd: '06:00' }
+  assert.equal(raccoonDiscountIsLive(discount, Date.parse('2026-12-05T16:00:00Z')), true, '北京时间 12 月 6 日 00:00')
+  assert.equal(raccoonDiscountIsLive(discount, Date.parse('2026-12-05T04:00:00Z')), false, '北京时间 12 月 5 日 12:00')
+})
+
+test('过期兜底促销不再显示免费/折扣徽标', t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-05T12:00:00+08:00'))
+  for (const product of [RACCOON, RACCOON_PRO]) {
+    const adapter = new RaccoonAdapter({
+      credentialRef: product.defaultCredentialRef,
+      resolveCredential: async () => undefined,
+      refresh: async () => {},
+      product,
+    })
+    const models = adapter.listAllModels()
+    const suffix = product.id === 'raccoon-pro' ? '-p' : ''
+    const flash = models.find(model => model.id === `sn-sensenova-6-8-flash${suffix}`)
+    assert.equal(flash.rateBadge.text.zh, 'x0.50')
+    assert.equal(flash.rateBadge.tone, 'neutral')
+    const qwen = models.find(model => model.id === `sn-qwen4-max${suffix}`)
+    assert.equal(qwen.rateBadge.text.zh, 'x0.75')
+    assert.equal(qwen.rateBadge.tone, 'neutral')
+  }
+})

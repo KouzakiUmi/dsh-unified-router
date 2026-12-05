@@ -9,7 +9,7 @@
 - 短信登录已修复：最终 `auth/login` 补回内存中的 `__Host-loomy_sms_owner`，用户实测登录成功。
 - 路由检测已按 2.0 恢复：最小探测后读 `GET /api/workspace/points/by-turn?turnId=` 的 `modelName`；真实账号实测返回 `spark-x2.6-low`，已标记 `restricted`。
 - 设置页恢复单账号/批量路由检测与「自动避开有问题路由」；结果写 `loomy-route-state.json`。
-- 全量测试 1011/1011 通过。未卸载插件；GitHub Release 与 npm 发布由 CI 执行。
+- 后续版本 `0.9.15` 新增 Loomy 限流换号；与前述短信登录实测分开，真实上游 429 仍待用户确认。全量验证见[审查报告](audit-2026-12-05.md)。未卸载插件；GitHub Release 与 npm 发布由 CI 执行。
 
 ## 重启后验收
 
@@ -26,7 +26,7 @@
 - 提交验证码后「验证失败」，尚未拿到官网 `loomy_web_session`。
 - 发码阶段已通；失败点在第二步 `POST /api/workspace/auth/login` 或其后的 `auth/me` / `model-session`。
 
-## 运行/安装状态
+## 当时的运行/安装快照（0.9.14 发布前，非当前状态）
 
 - 工作区：`/data/user/0/io.github.ccch1mneyyy.dsh_app/files/runtime/rootfs/root/workspace/dsh-unified-router`
 - 手机当前安装：`0.9.14-local.4`（本地 tgz，不是 npm 线上版）

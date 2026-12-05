@@ -32,7 +32,7 @@
  *
  * ## 公共约定（与另三套协议一致）
  *
- * - `claimAll` / `status` **处理该 provider 下的全部账号，含已停用**
+ * - 参加签到的账号由调度器筛选，停用账号不参加
  * - 逐账号**顺序执行**（并发易触发风控），单个账号失败不中断整批
  * - 返回同一个 `ClaimOutcome` / `CreditBalance` 判别联合
  */
@@ -149,7 +149,7 @@ async function postJson(
   userId: string | undefined,
 ): Promise<{ ok: true; body: Record<string, unknown>; httpStatus: number } | { ok: false; message: string; httpStatus: number }> {
   const uid = userId ?? credential.uid
-  if (uid.length === 0) {
+  if (typeof uid !== 'string' || !uid) {
     return { ok: false, message: '缺少 user_id，无法构造设备身份', httpStatus: 0 }
   }
   try {
@@ -157,26 +157,26 @@ async function postJson(
       method: 'POST',
       headers: traeCheckinHeaders(credential, {} as never, uid) as Record<string, string>,
       body,
+      redirect: 'error',
       signal: AbortSignal.timeout(TRAE_REQUEST_TIMEOUT_MS),
     })
     const httpStatus = response.status
-    const text = await response.text()
     if (!response.ok) {
-      const snippet = text.trim().slice(0, 80).replace(/\s+/g, ' ')
-      return { ok: false, message: `HTTP ${response.status}: ${snippet}`, httpStatus }
+      await response.body?.cancel().catch(() => {})
+      return { ok: false, message: `积分服务请求未完成（HTTP ${httpStatus}）`, httpStatus }
     }
     let parsed: unknown
     try {
-      parsed = JSON.parse(text)
+      parsed = await response.json()
     } catch {
-      return { ok: false, message: `非 JSON 响应: ${text.trim().slice(0, 80)}`, httpStatus }
+      return { ok: false, message: '积分服务响应格式未确认', httpStatus }
     }
-    if (typeof parsed !== 'object' || parsed === null) {
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       return { ok: false, message: '响应不是对象', httpStatus }
     }
     return { ok: true, body: parsed as Record<string, unknown>, httpStatus }
-  } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : String(error), httpStatus: 0 }
+  } catch {
+    return { ok: false, message: '未收到积分服务的有效应答', httpStatus: 0 }
   }
 }
 
@@ -194,7 +194,7 @@ export async function fetchTraeCheckinStatus(
   if (!result.ok) return null
   const body = result.body
   const code = readClaimCode(body)
-  if (code !== 0) return null
+  if (code !== 0 || typeof body.enable !== 'boolean' || typeof body.checked_in !== 'boolean') return null
   return {
     active: body.enable === true,
     todayCheckedIn: body.checked_in === true,
@@ -220,66 +220,35 @@ export async function fetchTraeCheckinStatus(
  * 1. **请求头**：使用完整客户端头（含 `X-Market-User-ID` / `X-Lscbd-Aid` 等）
  * 2. **设备身份**：基于 `credential.uid` 确定性派生，每个账号独立稳定
  * 3. **Body**：`{}` 而非 `{"req_source":2}`
- * 4. **网络重试**：网络异常（非业务码、HTTP 不可达）重试，业务码不重试
+ * 4. **提交一次**：无回包、服务端错误和畸形回包都按待确认处理，不重复提交
  * 5. **错误分类**：返回分类信息供调用方做冷却
  *
- * @param userId 可选的手动 user_id（默认用 credential.uid）
  */
 export async function claimTraeDailyCheckin(
   credential: TraeCredential,
   product: TraeProduct,
   fetcher: typeof fetch = fetch,
-  generation = 0,
-  onRotate?: (nextGeneration: number) => void | Promise<void>,
-  userId?: string,
-  retryCount = 3,
 ): Promise<ClaimOutcome & { errorType?: string; cooldownSecs?: number }> {
-  const uid = userId ?? credential.uid
-  if (!uid) return { kind: 'failed', code: -1, message: '缺少账号身份', unsubmitted: true }
-  // 多次重试
-  const doClaim = async (): Promise<{ ok: boolean; body?: Record<string, unknown>; httpStatus: number; message: string; code: number }> => {
-    let lastError = { ok: false, httpStatus: 0, message: '', code: 0 }
-    for (let attempt = 0; attempt <= Math.max(0, retryCount); attempt++) {
-      const result = await postJson(TRAE_CHECKIN_CLAIM_PATH, credential, '{}', fetcher, uid)
-      if (result.ok) {
-        const c = readClaimCode(result.body)
-        return { ok: true, body: result.body, httpStatus: result.httpStatus, message: '', code: c }
-      }
-      lastError = { ok: false, httpStatus: result.httpStatus, message: result.message, code: 0 }
-      // 只重试网络异常（非 Web 页面/非 JSON 等）——业务错误不再重试
-      if (result.httpStatus > 0) {
-        return lastError
-      }
-      if (attempt < retryCount) {
-        await new Promise((r) => setTimeout(r, 1000))
-      }
-    }
-    return lastError
-  }
-
-  const response = await doClaim()
+  if (!credential.uid) return { kind: 'failed', code: -1, message: '缺少账号身份', unsubmitted: true }
+  const response = await postJson(TRAE_CHECKIN_CLAIM_PATH, credential, '{}', fetcher, credential.uid)
   if (!response.ok) {
-    if (response.httpStatus === 0) return { kind: 'pending', pendingReason: 'no-response', message: '未收到签到结果' }
-    return { kind: 'failed', code: -1, message: response.message, errorType: 'Unknown', cooldownSecs: 0 }
-  }
-
-  const body = response.body!
-  const code = readClaimCode(body)
-
-  // ── 9074：设备轮换已废弃，不再重试 ──
-  // trae-mate 基于 user_id 确定性派生设备身份，不同账号天然不同设备，
-  // 不再需要 9074 时换设备号重试。
-  if (code === 9074) {
-    return {
-      kind: 'failed',
-      code: 9074,
-      message: readString(body, 'message') || readString(body, 'msg') || '签到人数过多，请稍后再试',
-      errorType: 'BusinessError',
-      cooldownSecs: 300,
+    const status = response.httpStatus
+    if (!status) return { kind: 'pending', pendingReason: 'no-response', message: '未收到签到结果' }
+    if (status < 400 || status === 408 || status >= 500) {
+      return { kind: 'pending', pendingReason: 'response-unconfirmed', message: '签到结果未确认' }
     }
+    const { type, cooldownSecs } = classifyTraeCheckinError(status, undefined)
+    return { kind: 'failed', code: status, message: response.message, errorType: type, cooldownSecs }
   }
-
-  const msg = readString(body, 'message') || readString(body, 'msg') || ''
+  const rawCode = response.body.code
+  const code = typeof rawCode === 'string' && /^-?\d{1,6}$/.test(rawCode) ? Number(rawCode) : rawCode
+  if (typeof code !== 'number' || !Number.isSafeInteger(code) || Math.abs(code) > 999999) {
+    return { kind: 'pending', pendingReason: 'response-unconfirmed', message: '签到结果未确认' }
+  }
+  // 服务端拒单不换设备、不改身份、不重放。
+  if (code === TRAE_CHECKIN_BUSY_CODE) {
+    return { kind: 'failed', code, message: '签到服务繁忙，请稍后再试', errorType: 'BusinessError', cooldownSecs: 300 }
+  }
 
   if (code === 0) {
     // ⚠️ **claim 响应不含积分数**：实测（2026-09-20）它的完整响应就是
@@ -304,7 +273,7 @@ export async function claimTraeDailyCheckin(
   return {
     kind: 'failed',
     code,
-    message: msg.length > 0 ? msg : `签到失败（code=${code}）`,
+    message: `签到失败（code=${code}）`,
     errorType: type,
     cooldownSecs,
   }

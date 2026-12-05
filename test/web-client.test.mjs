@@ -1333,7 +1333,7 @@ test('TRAE 卡账号行显示订阅类型，快照状态携带 planLabel', async
   const host = hostFixture(); let Settings
   host.overrides.set('provider.status', async () => ({ ok: true, value: { statuses: { trae: { closed: false, accounts: { enabled: 2 }, models: { total: 0 } } } } }))
   host.overrides.set('account.list', async () => ({ ok: true, value: { accounts: [
-    { id: 'trae-a', provider: 'trae', nickname: '付费账号', enabled: true, planLabel: 'Pro' },
+    { id: 'trae-a', provider: 'trae', nickname: '付费账号', enabled: true, planLabel: 'Pro', accountRateLimitResetAtMs: Date.now() + 120_000 },
     { id: 'trae-b', provider: 'trae', nickname: '免费账号', enabled: true, planLabel: 'Free' },
   ] } }))
   host.overrides.set('model.list', async () => ({ ok: true, value: { models: [] } }))
@@ -1349,6 +1349,7 @@ test('TRAE 卡账号行显示订阅类型，快照状态携带 planLabel', async
   const badges = treeNodes(tree).filter(n => n.props.className === 'eac-tag' && ['Pro', 'Free'].includes(n.children[0]))
     .map(n => [n.children[0], n.props['data-tone']])
   assert.deepEqual(badges, [['Pro', 'info'], ['Free', 'info']])
+  assert.equal(treeNodes(tree).filter(n => n.props.className === 'eac-tag' && n.children[0] === '账号限流').length, 1)
   // planLabel 也进入客户端状态，额度药丸直接消费同一份。
   const store = module.createRouterStore(host.call)
   try {

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loomySpec, __testing } from '../lib/managed-providers/loomy.js'
 import { createManagedChannelManager } from '../lib/managed-channel.js'
+import { createManagedAdapter } from '../lib/managed-llm.js'
 import { publicResult } from '../lib/web-host.js'
 import { publicCheckinStatus } from '../lib/settings-providers.js'
 import { createDailyCheckin } from '../lib/daily-checkin.js'
@@ -139,6 +140,59 @@ test('推理出站：workspace 凭据走 Bearer + 2.0 头；Anthropic 走 /messa
   assert.equal(requests[1].init.headers.get('anthropic-version'), '2023-06-01')
   // Messages 事件流原样交给 pi 解析。
   assert.match(raw.headers.get('content-type'), /event-stream/)
+})
+
+test('Loomy HTTP 200 业务限流码映射为 429；未声明作用域时不判作账号限流', async () => {
+  const handle = {
+    transportScope: {},
+    getCredential: async () => ({ auth_mode: 'workspace', access_token: 'ms-1', website_session: 'cookie-1', userid: 'u-1', expires_at: String(Date.now() + 3_600_000) }),
+    fetch: async () => Response.json({ code: 'RATE_LIMITED', message: 'too many requests' }, { status: 200 }),
+  }
+  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
+  const response = await transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, { model: { api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {} })
+  assert.equal(response.status, 429)
+  assert.equal(loomySpec.rateLimitScope(response), 'provider')
+})
+
+test('Loomy 明示账号限流才自动换号，并把上游 Retry-After 用于账号冷却', async () => {
+  const credential = { auth_mode: 'workspace', access_token: 'ms-A', website_session: 'cookie-A', userid: 'u-A', expires_at: String(Date.now() + 3_600_000), device_id: 'desktop-A' }
+  const seen = []
+  const marked = []
+  let capturedFetch = null
+  const peers = {
+    assemblePiAiAdapter: ({ api }) => ({ providerIds: ['loomy'], adapter: { api } }),
+    openAICompletionsApi: () => ({
+      stream: (_model, _ctx, options) => { capturedFetch = options.fetch; return [] },
+      streamSimple: (_model, _ctx, options) => { capturedFetch = options.fetch; return [] },
+    }),
+    anthropicMessagesApi: () => ({}),
+    openAIResponsesApi: null,
+  }
+  const row = { id: 'DeepSeek-V4.1-Flash', name: 'DeepSeek-V4.1-Flash', enabled: true, protocol: 'openai-completions', contextWindow: 128_000, maxOutputLength: 8192, efforts: [] }
+  const { adapter } = await createManagedAdapter({
+    spec: loomySpec,
+    rows: [row],
+    selectTransport: async (_modelId, _request, excluded) => {
+      const accountId = ['A', 'B', 'C', 'D'].find(id => !excluded.has(id))
+      if (!accountId) throw new Error('no more accounts')
+      const handle = {
+        transportScope: {},
+        getCredential: async () => ({ ...credential, access_token: `ms-${accountId}`, website_session: `cookie-${accountId}`, userid: `u-${accountId}`, device_id: `desktop-${accountId}` }),
+        fetch: async (url, init) => {
+          seen.push({ accountId, url: String(url), init })
+          if (accountId !== 'D') return Response.json({ error: { code: 'RATE_LIMITED', scope: 'account' } }, { status: 429, headers: { 'retry-after': '120' } })
+          return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+        },
+      }
+      const transport = await loomySpec.createTransport(handle, { modelId: row.id })
+      return { accountId, markRateLimited(ms) { marked.push([accountId, ms]) }, fetch: transport.fetch }
+    },
+  }, peers)
+  adapter.api.stream({ id: row.id, api: 'openai-completions' }, {}, {})
+  const response = await capturedFetch('http://localhost/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: row.id, messages: [] }) })
+  assert.deepEqual(seen.map(item => item.accountId), ['A', 'B', 'C', 'D'])
+  assert.deepEqual(marked, [['A', 120_000], ['B', 120_000], ['C', 120_000]])
+  assert.equal(response.status, 200)
 })
 
 test('非 2.0 登录态：推理前就被拒绝，不发任何请求', async () => {

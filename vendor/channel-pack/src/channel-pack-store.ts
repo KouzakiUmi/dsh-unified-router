@@ -257,8 +257,11 @@ export function sanitizeAccounts(raw: unknown): ProviderAccountEntry[] {
     if (typeof candidate.id !== 'string' || candidate.id.length === 0) continue
     if (typeof candidate.provider !== 'string' || candidate.provider.length === 0) continue
     if (typeof candidate.credentialRef !== 'string' || candidate.credentialRef.length === 0) continue
+    const { accountRateLimitResetAtMs, ...fields } = candidate
     accounts.push({
-      ...candidate,
+      ...fields,
+      ...(typeof accountRateLimitResetAtMs === 'number' && Number.isSafeInteger(accountRateLimitResetAtMs) && accountRateLimitResetAtMs > 0
+        ? { accountRateLimitResetAtMs } : {}),
       enabled: candidate.enabled !== false,
       refreshable: candidate.refreshable !== false,
       nickname: typeof candidate.nickname === 'string' ? candidate.nickname : candidate.id,
