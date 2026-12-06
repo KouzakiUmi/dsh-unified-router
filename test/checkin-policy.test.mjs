@@ -1,0 +1,138 @@
+// 自动签到策略（2026-12-07 用户决定：疑似自动轮询触发上游风控）。
+//
+// 被测的是**功能行为**，不是具体时刻表/阈值：
+// 1. 自动路径每个业务日每账号至多一次提交；当日已有任何记录即停手
+//    ——退避票据到期也不自动重试，pending 也不自动轮询核实。
+// 2. 手动触发不受「当日已停」限制：确定失败（failed/inactive/ineligible）可显式重试；
+//    pending（已提交结果不明）永不重放，只核实；done 直接应答。
+// 3. 跨日后自动恢复（每日签到功能本身保留）。
+// 4. Raccoon 的只读核实走 raccoon.checkinStatus（账单），绝不走领取端点。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createDailyCheckin } from '../lib/daily-checkin.js'
+import { settingsCheckinAdapters } from '../lib/settings-providers.js'
+
+const DAY = 86_400_000
+
+async function harness(t, { claim, verify, start = Date.parse('2026-12-07T02:00:00Z') }) {
+  const dir = await mkdtemp(join(tmpdir(), 'checkin-policy-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let clock = start
+  const submissions = []
+  const verifyCalls = []
+  const adapters = new Map([['fixture', {
+    resetHour: 0,
+    balanceEvidence: false,
+    list: async () => [{ id: 'a1', name: 'A1' }],
+    claim: async accountId => { submissions.push(accountId); return claim(accountId) },
+    ...(verify ? { verify: async accountId => { verifyCalls.push(accountId); return verify(accountId) } } : {}),
+  }]])
+  const checkin = createDailyCheckin({ dir, adapters, now: () => clock, readBalance: async () => null })
+  t.after(() => checkin.dispose())
+  return {
+    checkin, submissions, verifyCalls,
+    advance: ms => { clock += ms },
+    auto: () => checkin.claim('fixture', 'a1', undefined, true),
+    manual: () => checkin.claim('fixture', 'a1', undefined, false),
+    query: () => checkin.query('fixture', 'a1'),
+  }
+}
+
+test('自动路径：当日已有记录即停手——不重复提交、不重试退避票据、不轮询核实', async t => {
+  let mode = 'pending'
+  const h = await harness(t, {
+    claim: () => mode === 'ticket' ? { kind: 'failed', unsubmitted: true, retryable: true } : { kind: 'pending', pendingReason: 'response-unconfirmed' },
+    verify: () => ({ kind: 'already-claimed' }),
+  })
+  // 当日首次自动提交发生；之后无论过多久、跑多少轮，自动路径都不再提交。
+  await h.auto()
+  assert.equal(h.submissions.length, 1)
+  h.advance(60_000)
+  const again = await h.auto()
+  assert.equal(again[0].repeated, true)
+  assert.equal(h.submissions.length, 1, '当日已有记录，自动不再提交')
+  // pending 的只读核实也不自动轮询（用户手动「查询状态」才核实）。
+  h.advance(6 * 60_000)
+  await h.auto()
+  assert.deepEqual(h.verifyCalls, [], '自动路径不轮询核实')
+  // 换成「未提交」退避票据：即使票据到期，自动路径当日也不重试。
+  mode = 'ticket'
+  const h2 = await harness(t, { claim: () => ({ kind: 'failed', unsubmitted: true, retryable: true }) })
+  await h2.auto()
+  assert.equal(h2.submissions.length, 1)
+  h2.advance(DAY / 2) // 远超任何退避时长
+  await h2.auto()
+  assert.equal(h2.submissions.length, 1, '退避票据到期也不自动重试')
+})
+
+test('跨日后自动恢复：每日签到功能保留，新业务日重新允许一次自动提交', async t => {
+  const h = await harness(t, { claim: () => ({ kind: 'claimed', credit: 100 }) })
+  await h.auto()
+  await h.auto()
+  assert.equal(h.submissions.length, 1)
+  h.advance(DAY)
+  await h.auto()
+  assert.equal(h.submissions.length, 2, '新业务日自动签到照常')
+})
+
+test('手动触发：确定失败可显式重试；pending 永不重放；done 直接应答', async t => {
+  let mode = 'failed'
+  const h = await harness(t, {
+    claim: () => mode === 'failed' ? { kind: 'failed', rejected: true } : { kind: 'pending', pendingReason: 'response-unconfirmed' },
+  })
+  await h.auto()
+  assert.equal(h.submissions.length, 1)
+  // 确定失败（上游明确拒绝）：用户手动按下 → 允许再试。
+  await h.manual()
+  assert.equal(h.submissions.length, 2, '手动可重试确定失败')
+  // pending（已提交结果不明）：手动也不重放，只返回待确认。
+  mode = 'pending'
+  const h2 = await harness(t, { claim: () => ({ kind: 'pending', pendingReason: 'no-response' }) })
+  await h2.auto()
+  const repeated = await h2.manual()
+  assert.equal(h2.submissions.length, 1, 'pending 手动也不重放')
+  assert.equal(repeated[0].outcome.kind, 'pending')
+  // done：自动与手动都直接应答，不再提交。
+  const h3 = await harness(t, { claim: () => ({ kind: 'claimed', credit: 100 }) })
+  await h3.auto()
+  await h3.manual()
+  await h3.auto()
+  assert.equal(h3.submissions.length, 1)
+})
+
+test('手动查询核实：pending 经只读核实落确认票据，此后自动/手动都不再提交', async t => {
+  const h = await harness(t, {
+    claim: () => ({ kind: 'pending', pendingReason: 'response-unconfirmed' }),
+    verify: () => ({ kind: 'already-claimed', credit: 500 }),
+  })
+  await h.auto()
+  const rows = await h.query()
+  assert.equal(rows[0].outcome.kind, 'already-claimed')
+  assert.equal(rows[0].verified, true)
+  assert.equal(h.verifyCalls.length, 1, '核实由手动查询触发')
+  await h.auto()
+  await h.manual()
+  assert.equal(h.submissions.length, 1, '确认后不再提交')
+})
+
+test('Raccoon 适配器核实走只读端点，绝不走领取端点', async () => {
+  const calls = []
+  const adapters = settingsCheckinAdapters({
+    standalone: true,
+    rpc: async (method, payload) => {
+      calls.push({ method, payload })
+      return { outcome: 'done', credit: 500 }
+    },
+    workbuddy: {},
+    managed: new Map(),
+  })
+  const raccoon = adapters.get('raccoon')
+  assert.equal(typeof raccoon.verify, 'function', 'Raccoon 必须有只读核实通道')
+  const verdict = await raccoon.verify('raccoon-fixture')
+  assert.equal(verdict.kind, 'already-claimed')
+  assert.equal(verdict.credit, 500)
+  assert.deepEqual(calls.map(call => call.method), ['raccoon.checkinStatus'], '核实只读账单，不触发领取')
+})

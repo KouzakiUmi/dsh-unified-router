@@ -30,6 +30,7 @@ const ROUTE_PHASE_LABELS = Object.freeze({
   preflight: '核对目录与会话…',
   response: '等待上游响应…',
   ledger: '等待入账…',
+  'ledger-pending': '台账延迟 · 后台复核中',
 })
 
 const ROUTE_STATUS_LABELS = Object.freeze({
@@ -45,9 +46,17 @@ const ROUTE_STATUS_LABELS = Object.freeze({
 
 function currentAccountRoute(state, id, account) {
   const live = state.liveRoutes?.[id]?.[account.id]
-  if (live?.routeObservation && (!account.routeObservation || live.routeObservation.checkedAt >= account.routeObservation.checkedAt
-    || account.routeObservation.status === 'unknown')) return live.routeObservation
-  return account.routeObservation
+  const snapshot = account.routeObservation
+  // 直播行存在即权威（含「成功读到空」）：TTL/hold 到期后不得退回旧快照让受限标签幽灵复活。
+  // 例外：更新的手测结论（非 unknown、checkedAt 更新）优先于在途旧读；
+  // 快照是 unknown 时直播结论优先（hold 中的旧受限结论仍要展示）。
+  // 无直播行 = 未读或旧宿主，才回填快照。
+  if (live) {
+    const liveObservation = live.routeObservation
+    if (liveObservation && snapshot && snapshot.status !== 'unknown' && snapshot.checkedAt > liveObservation.checkedAt) return snapshot
+    return liveObservation
+  }
+  return snapshot
 }
 
 const PROBLEM_ROUTE_STATUSES = new Set(['restricted', 'expired', 'exhausted', 'rate-limited', 'catalog-missing'])
@@ -244,6 +253,8 @@ export function managedChannel({
           const routeQueued = routeRun?.queued?.includes(account.id) === true
           const phase = extraCaps.routeCheck && account.enabled !== false && state.liveRoutes?.[id]?.[account.id]?.phase
           const phaseLabel = ROUTE_PHASE_LABELS[phase]
+          // 后台补判是背景态：不压制路由结论标签（受限/正常与「复核中」并存）。
+          const backgroundRoutePhase = phase === 'ledger-pending'
           const routeObservation = currentAccountRoute(state, id, account)
           const routeLabel = routeObservation && ROUTE_STATUS_LABELS[routeObservation.status]
           const routeTag = routeLabel ? [routeLabel[0] + (routeObservation.servedModel ? ` · ${routeObservation.servedModel}` : ''), routeLabel[1]] : null
@@ -278,7 +289,7 @@ export function managedChannel({
               quotaRefreshing && ['正在读取额度…', 'info'],
               (phaseLabel || routeChecking) && !routeQueued && [phaseLabel ?? '核对目录与会话…', 'info'],
               routeQueued && ['等待检测', 'info'],
-              ...(!phaseLabel && !routeChecking && !routeQueued ? extraCaps.accountTags?.({ ...account, routeObservation }) ?? (routeTag ? [routeTag] : []) : []),
+              ...((!phaseLabel || backgroundRoutePhase) && !routeChecking && !routeQueued ? extraCaps.accountTags?.({ ...account, routeObservation }) ?? (routeTag ? [routeTag] : []) : []),
             ],
              metric,
             groups: account.windows.length ? [{
@@ -605,6 +616,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
           const evidence = checkinEvidenceLabel(value?.pendingReason, outcome)
           if (evidence) return `${evidence}。`
           if (value?.actionRequired === true) return '每日积分需要到官网完成安全验证后领取。'
+          if (value?.rejected === true) return '上游拒绝该账号领取每日积分（账号风控），请到官网查看账号状态。'
           if (outcome === 'claimed') return `签到成功${typeof value?.credit === 'number' ? `，领取 ${value.credit} 积分` : ''}。`
           if (outcome === 'done' || outcome === 'already-claimed') return '今日已签到。'
            if (outcome === 'inactive') return id === 'codearts' ? '未查到今日签到记录。' : '今日签到活动未开启。'

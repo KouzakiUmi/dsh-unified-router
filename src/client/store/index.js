@@ -611,11 +611,13 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
   async function refreshRouteStatus(provider = state.provider) {
     if (disposed || provider !== state.provider || !providerById(provider)?.caps?.routeCheck || routeStatusRead) return
     const ticket = revision
+    // 跨越写操作（手测回写）的在途旧读作废：否则旧宿主的空/旧结论会盖掉新手测。
+    const writeTicket = writeRevision
     const task = request('managed.routeStatus', { provider }, lifetime.signal)
     routeStatusRead = task
     try {
       const value = await task
-      if (disposed || ticket !== revision || state.provider !== provider || !Array.isArray(value?.accounts)) return
+      if (disposed || ticket !== revision || writeTicket !== writeRevision || state.provider !== provider || !Array.isArray(value?.accounts)) return
       const entries = value.accounts.slice(0, 16).flatMap(row => {
         if (typeof row?.accountId !== 'string' || !row.accountId) return []
         const phase = projectRoutePhase(row.phase)

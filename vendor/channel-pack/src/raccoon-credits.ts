@@ -373,6 +373,17 @@ async function readBills(
  * 时发放（`biz_type: 'daily_grant'`）—— 这就是官方客户端「打开即加积分」的行为。
  * 故签到 = 发一次该 GET，再由 `points/v2/bills` 的前后差值确认新增金额。
  *
+ * ## 异步结算与上游回执（2026-12-07 实测修正）
+ *
+ * 发放落账**晚于触发回包数秒**（实测四账号 00:00:25–00:01:13 才落账，而调度器
+ * 00:00 触发后立即读账单读不到）——旧实现因此天天「未核实」。现在：
+ * 1. 触发回包自带 `daily_point_claim`（`status:'claimed'` + 当日业务日时间戳）
+ *    与 `point_grant_popups` 发放提示，**先认这两个上游回执**；
+ * 2. 无回执且账单完整但无新增时，对账单做**有界只读重读**（默认累计 5/15/30s，
+ *    测试经 `opts.settleDelaysMs` 注入）——绝不重新触发、绝不按余额推断；
+ * 3. 今日发放账单已在时直接早退 `already-claimed`，省一次触发。
+ * 只读核实（调度器 verify / 查询状态）走 `checkinStatusRaccoon`，不触发发放。
+ *
  * ⚠️ **官方另有显式签到端点，但插件用不了**（2026-12-04 核验）：
  * 1.2.7 走 `POST /points/v2/daily-claim/prepare` 拿 `claim_token` →
  * **阿里云滑块验证**（SceneId `18ft7tr8`，popup 模式，需要浏览器 DOM 与
@@ -391,16 +402,43 @@ async function readBills(
  *
  * 没有明确旧账或新增账单时只报告领取未核实，不从零增量推断已经签到。
  */
+/** 异步结算的有界只读重读时刻表（累计 5/15/30s）；测试经 opts 注入短时刻表。 */
+const RACCOON_SETTLE_DELAYS_MS = [5_000, 10_000, 15_000]
+
+/** 触发回包里的「今日已领」回执（2026-12-07 实测形态）。 */
+function dailyClaimReceipt(data: Record<string, unknown>, today: string): boolean {
+  const claim = data.daily_point_claim
+  if (typeof claim !== 'object' || claim === null || Array.isArray(claim)) return false
+  const record = claim as Record<string, unknown>
+  if (record.status !== 'claimed') return false
+  const stamp = readNumber(record.business_date_timestamp)
+  return stamp !== undefined && beijingDayKey(stamp) === today
+}
+
+/** 触发回包自带的发放提示金额（`point_grant_popups`；当日已结算过则为空）。 */
+function popupPoints(data: Record<string, unknown>): number {
+  let total = 0
+  for (const raw of Array.isArray(data.point_grant_popups) ? data.point_grant_popups : []) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
+    const points = readNumber((raw as Record<string, unknown>).points)
+    if (points !== undefined && points > 0) total += points
+  }
+  return total
+}
+
 export async function checkInRaccoon(
   product: RaccoonProduct,
   credential: RaccoonCredential,
   fetcher: typeof fetch = fetch,
+  opts: { settleDelaysMs?: readonly number[] } = {},
 ): Promise<ClaimOutcome> {
   const today = beijingDayKey()
 
   // 前置快照：今天已发放的账单键。读不到就记为「无法比对」。
   const before = await readBills(product, credential, fetcher)
   const beforeKeys = new Set(before.items.filter(item => isDailyGrantBill(item, today)).map(billKey))
+  // 今日发放账单已在：结算已完成，无需再触发（账单不完整时不早退，保留原保守口径）。
+  if (before.complete && beforeKeys.size > 0) return { kind: 'already-claimed', message: '今日已签到' }
 
   // 触发器：只读 GET，副作用是服务端发放当日积分。
   const trigger = await requestJson(
@@ -420,23 +458,38 @@ export async function checkInRaccoon(
     }
   }
 
-  const unsettled = { kind: 'pending', pendingReason: 'response-unconfirmed', message: '已收到回包，积分未确认' } as const
-  const after = await readBills(product, credential, fetcher)
-  if (!before.complete || !after.complete) {
-    // 即使不知道旧页是否完整，只要看到今日发放就能确认已签；不能宣称是这次新赚了多少。
-    return beforeKeys.size > 0 || after.items.some(item => isDailyGrantBill(item, today))
-      ? { kind: 'already-claimed', message: '今日已签到' } : unsettled
-  }
+  const triggerData = (trigger.data ?? {}) as Record<string, unknown>
+  const receipt = dailyClaimReceipt(triggerData, today)
+  const popups = popupPoints(triggerData)
 
+  const unsettled = { kind: 'pending', pendingReason: 'response-unconfirmed', message: '已收到回包，积分未确认' } as const
+  // 金额只从**完整**的前后账单差值来；不完整读数不参与金额判定（既有纪律）。
+  const collect = (after: { items: Record<string, unknown>[] }) => {
+    let credit = 0
+    const names: string[] = []
+    for (const item of after.items) {
+      if (!isDailyGrantBill(item, today)) continue
+      if (beforeKeys.has(billKey(item))) continue
+      beforeKeys.add(billKey(item))
+      credit += readNumber(item.points) ?? 0
+      const event = item.event_name
+      if (typeof event === 'string' && ['每日积分发放', '每日签到奖励', '连续签到奖励'].includes(event) && !names.includes(event)) names.push(event)
+    }
+    return { credit, names }
+  }
+  let after = await readBills(product, credential, fetcher)
   let credit = 0
-  const names: string[] = []
-  for (const item of after.items) {
-    if (!isDailyGrantBill(item, today)) continue
-    if (beforeKeys.has(billKey(item))) continue
-    beforeKeys.add(billKey(item))
-    credit += readNumber(item.points) ?? 0
-    const event = item.event_name
-    if (typeof event === 'string' && ['每日积分发放', '每日签到奖励', '连续签到奖励'].includes(event) && !names.includes(event)) names.push(event)
+  let names: string[] = []
+  if (before.complete && after.complete) ({ credit, names } = collect(after))
+  // 异步结算：无回执、账单完整但无新增时，有界只读重读；绝不重新触发。
+  if (credit <= 0 && !receipt && before.complete && after.complete) {
+    for (const wait of opts.settleDelaysMs ?? RACCOON_SETTLE_DELAYS_MS) {
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, wait)))
+      after = await readBills(product, credential, fetcher)
+      if (!after.complete) break
+      ;({ credit, names } = collect(after))
+      if (credit > 0) break
+    }
   }
 
   if (credit > 0) {
@@ -449,7 +502,42 @@ export async function checkInRaccoon(
       ...(names.length > 0 ? { delayedMessage: names.join(' + ') } : {}),
     }
   }
+  // 上游回执确认今日已领（账单可能尚未落账）：金额取发放提示，取不到就不报数。
+  if (receipt) {
+    return popups > 0
+      ? { kind: 'claimed', credit: popups, streakDays: 0, isStreakDay: false }
+      : { kind: 'already-claimed', message: '今日已签到' }
+  }
+  if (!before.complete || !after.complete) {
+    // 即使不知道旧页是否完整，只要看到今日发放就能确认已签；不能宣称是这次新赚了多少。
+    return beforeKeys.size > 0 || after.items.some(item => isDailyGrantBill(item, today))
+      ? { kind: 'already-claimed', message: '今日已签到' } : unsettled
+  }
   return beforeKeys.size ? { kind: 'already-claimed', message: '今日已签到' } : unsettled
+}
+
+/**
+ * 只读核实今日签到（调度器 verify / 界面「查询状态」）：只看当日收入账单。
+ * **绝不触发 `setting_info`**（那是领取动作），也不按余额推断。
+ * 有今日发放账单 → `already-claimed`（附金额）；读不到或未见 → 保留待确认。
+ */
+export async function checkinStatusRaccoon(
+  product: RaccoonProduct,
+  credential: RaccoonCredential,
+  fetcher: typeof fetch = fetch,
+): Promise<ClaimOutcome & { credit?: number }> {
+  const today = beijingDayKey()
+  const bills = await readBills(product, credential, fetcher)
+  const grants = bills.items.filter(item => isDailyGrantBill(item, today))
+  if (grants.length > 0) {
+    const credit = grants.reduce((sum, item) => sum + (readNumber(item.points) ?? 0), 0)
+    return { kind: 'already-claimed', message: '今日已签到', ...(credit > 0 ? { credit } : {}) }
+  }
+  return {
+    kind: 'pending',
+    pendingReason: 'response-unconfirmed',
+    message: bills.complete ? '今日发放未见账单' : '签到状态未能核实',
+  }
 }
 
 /**

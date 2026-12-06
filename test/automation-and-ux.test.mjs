@@ -591,7 +591,7 @@ test('TRAE 模型参数与思考等级修复：客户端版本升级到 0.1.69�
   assert.match(backendSource, /fallbackChannels/, 'TRAE code=1005 需具备降级 Max 与备用 function 回退逻辑并已编进 lib/backend.js')
 })
 
-test('签到：pending 记录绝不重放（陈旧/重启/手动均不重复提交），仅明确"未提交"才按退避释放', async t => {
+test('签到：pending 绝不重放；自动当日一次即停，确定失败与退避票据仅手动可重试', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pending-never-replay-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   let now = Date.parse('2026-11-20T02:00:00Z') // 2026-11-20 10:00 +08
@@ -632,7 +632,7 @@ test('签到：pending 记录绝不重放（陈旧/重启/手动均不重复提�
       ['pending'], '重启后残留 pending 仍不得再提交')
     assert.deepEqual(calls, [], '任何已有 pending 记录都不得触发上游提交')
 
-    // 2) 终态记录同样拦截：failed 之后手动 claim 不再重放（没有明确"未提交"证据）
+    // 2) 确定失败：自动路径当日不重试；手动触发（用户显式按下）允许再试。
     const failCalls = []
     const checkinFailed = createDailyCheckin({
       dir,
@@ -644,12 +644,15 @@ test('签到：pending 记录绝不重放（陈旧/重启/手动均不重复提�
     })
     try {
       assert.deepEqual((await checkinFailed.claim('astudio2', 'b1')).map(r => r.outcome.kind), ['failed'])
-      assert.deepEqual((await checkinFailed.claim('astudio2', 'b1')).map(r => ({ kind: r.outcome.kind, repeated: r.repeated })),
-        [{ kind: 'failed', repeated: true }], 'failed 终态手动不得重放')
+      assert.deepEqual((await checkinFailed.claim('astudio2', 'b1', undefined, true)).map(r => ({ kind: r.outcome.kind, repeated: r.repeated })),
+        [{ kind: 'failed', repeated: true }], 'failed 终态自动不得重试')
       assert.deepEqual(failCalls, ['b1'])
+      assert.deepEqual((await checkinFailed.claim('astudio2', 'b1')).map(r => r.outcome.kind), ['failed'])
+      assert.deepEqual(failCalls, ['b1', 'b1'], '手动可重试确定失败')
     } finally { checkinFailed.dispose() }
 
-    // 3) 仅 preflight 明确"未提交"（unsubmitted）才允许撤预留转退避票据；退避内自动路径不提交，到期后自动放行
+    // 3) 仅 preflight 明确"未提交"（unsubmitted）才撤预留转退避票据；
+    //    自动路径当日有票据即停手（到期也不重试），手动触发才放行。
     const retryCalls = []
     let unsubmitted = true
     const checkinRetry = createDailyCheckin({
@@ -666,14 +669,17 @@ test('签到：pending 记录绝不重放（陈旧/重启/手动均不重复提�
     })
     try {
       assert.deepEqual((await checkinRetry.claim('astudio3', 'c1')).map(r => r.outcome.kind), ['failed'])
-      // 自动路径：.retry 票据未到期 → 拦截，不再发
+      // 自动路径：当日已有退避票据 → 停手
       assert.deepEqual((await checkinRetry.claim('astudio3', 'c1', undefined, true)).map(r => r.outcome.kind), ['failed'])
-      assert.deepEqual(retryCalls, ['c1'], '退避期内自动路径不得重复提交')
-      // 退避到期 + 上游仍报未提交 → 自动路径允许重新提交一次
-      unsubmitted = false
+      assert.deepEqual(retryCalls, ['c1'], '自动路径不得重复提交')
+      // 退避到期：自动路径依然停手（2026-12-07 策略）
       now += 16 * 60_000
-      assert.deepEqual((await checkinRetry.claim('astudio3', 'c1', undefined, true)).map(r => r.outcome.kind), ['claimed'])
-      assert.deepEqual(retryCalls, ['c1', 'c1'], '退避到期后自动路径放行一次')
+      assert.deepEqual((await checkinRetry.claim('astudio3', 'c1', undefined, true)).map(r => r.outcome.kind), ['failed'])
+      assert.deepEqual(retryCalls, ['c1'], '退避到期自动路径也不重试')
+      // 手动触发：用户显式按下 → 放行一次（上游此时确认回执）
+      unsubmitted = false
+      assert.deepEqual((await checkinRetry.claim('astudio3', 'c1')).map(r => r.outcome.kind), ['claimed'])
+      assert.deepEqual(retryCalls, ['c1', 'c1'], '手动触发放行一次')
     } finally { checkinRetry.dispose() }
   } finally { checkin.dispose(); checkinRestarted.dispose() }
 })
@@ -928,7 +934,7 @@ test('自动任务：account 账本跨日+跨模式(claimRewards)采纳，核实
   } finally { tasks.dispose() }
 })
 
-test('签到：pending 主记录在后续 tick 中自动只读核实，确认入账后落 .confirmed 票据并通知刷新（不重放 claim）', async t => {
+test('签到：pending 不自动轮询核实；手动查询确认入账后落 .confirmed 票据并通知刷新（不重放 claim）', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'router-checkin-pending-verify-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   let clock = Date.parse('2026-11-26T04:00:00Z')
@@ -954,24 +960,21 @@ test('签到：pending 主记录在后续 tick 中自动只读核实，确认入
     assert.equal(verifyCalls, 0)
     assert.equal((await checkin.status()).providers.codearts.accounts[0].kind, 'pending')
 
-    // 2) 次轮 tick（防抖内先核实一次，上游尚未结算 → 仍 pending，绝不重放 claim）
+    // 2) 后续 tick：自动路径停手——不重放 claim，也不轮询核实（2026-12-07 策略）
+    clock += 6 * 60_000
+    await checkin.tick()
     clock += 6 * 60_000
     await checkin.tick()
     assert.equal(claimCalls, 1, 'pending 绝不重放 claim')
-    assert.equal(verifyCalls, 1)
+    assert.equal(verifyCalls, 0, '自动路径不轮询核实')
     assert.equal((await checkin.status()).providers.codearts.accounts[0].kind, 'pending')
 
-    // 3) 5 分钟内再 tick 不重复打 verify（防抖）
-    clock += 2 * 60_000
-    await checkin.tick()
-    assert.equal(verifyCalls, 1)
-
-    // 4) 上游已结算，超过防抖后 tick 自动只读核实 → 落 .confirmed 票据并通知刷新
+    // 3) 上游已结算，用户手动「查询状态」→ 只读核实落 .confirmed 票据并通知刷新
     upstreamSettled = true
-    clock += 4 * 60_000
-    await checkin.tick()
+    const rows = await checkin.query('codearts', 'acc-1')
     assert.equal(claimCalls, 1, '核实确认仍不重放 claim')
-    assert.equal(verifyCalls, 2)
+    assert.equal(verifyCalls, 1)
+    assert.equal(rows[0].outcome.kind, 'already-claimed')
     assert.equal((await checkin.status()).providers.codearts.accounts[0].kind, 'already-claimed')
     assert.deepEqual(changes.at(-1), ['codearts', 'already-claimed'])
   } finally { checkin.dispose() }

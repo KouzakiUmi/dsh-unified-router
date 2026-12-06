@@ -2575,3 +2575,104 @@ test('QwenWork 页头刷新等待全量信息并且立即更新计划、额度�
     assert.equal(seenCursors.at(-1), null)
   } finally { finish(); store.dispose() }
 })
+
+test('离线路由结论合并：直播空行权威不幽灵复活，unknown 快照让位 hold 受限，新手测优先在途旧读', async () => {
+  const { module, providerById } = loadRouteFixture(); const host = routeHost()
+  let live = {}
+  host.overrides.set('managed.routeStatus', async () => ({ ok: true, value: { accounts: [{ accountId: 'b', ...live }] } }))
+  let checkReply = { status: 'unknown', checkedAt: Date.now() + 500 }
+  host.overrides.set('managed.routeCheck', async ({ accountId }) => ({ ok: true, value: { accountId, routeObservation: { ...checkReply } } }))
+  const store = module.createRouterStore(host.call)
+  try {
+    await store.load('qwenwork')
+    const tagsOf = () => {
+      const rows = providerById('qwenwork').accounts(store.getSnapshot())
+      return JSON.stringify(rows.rows.find(row => row.id === 'b')?.tags ?? [])
+    }
+    // 初始快照 b 是 restricted；直播成功读到空 → 权威空，不得退回快照幽灵复活。
+    await store.refreshRouteStatus('qwenwork')
+    assert.doesNotMatch(tagsOf(), /上游改路由或限制调用/, '直播空行权威，旧快照不得幽灵复活')
+    // 直播 hold 中的受限结论（较旧）：快照 restricted 更新 → 仍显示受限。
+    live = { routeObservation: { status: 'restricted', checkedAt: Date.now() - 60_000, servedModel: 'spark-x2.6-low' } }
+    await store.refreshRouteStatus('qwenwork')
+    assert.match(tagsOf(), /上游改路由或限制调用/)
+    // 手测返回 unknown（更新）：快照 unknown 让位直播 hold 受限，不显示「路由未核实」。
+    await store.qwenworkRouteCheck('b')
+    assert.match(tagsOf(), /上游改路由或限制调用/, 'unknown 快照不得盖掉 hold 中的受限结论')
+    assert.doesNotMatch(tagsOf(), /路由未核实/)
+    // 手测返回 ready（更新、非 unknown）：优先于在途旧读。
+    checkReply = { status: 'ready', checkedAt: Date.now() + 1000 }
+    await store.qwenworkRouteCheck('b')
+    assert.match(tagsOf(), /路由正常/, '新手测结论优先于在途旧读')
+    assert.doesNotMatch(tagsOf(), /上游改路由或限制调用/)
+    // 直播再次成功读到空：权威空，快照结论也不回填（宿主说没有就是没有）。
+    await tick() // 等检测尾部的在途刷新落定，避免去重跳过下一次显式刷新
+    live = {}
+    await store.refreshRouteStatus('qwenwork')
+    assert.doesNotMatch(tagsOf(), /路由正常/, '权威空直播行不回填快照')
+    assert.doesNotMatch(tagsOf(), /上游改路由或限制调用/)
+  } finally { store.dispose() }
+})
+
+test('离线路由状态：跨越手测写操作的在途旧读作废，不盖掉新结论', async () => {
+  const { module, providerById } = loadRouteFixture(); const host = routeHost()
+  let releaseOld
+  const oldGate = new Promise(resolve => { releaseOld = resolve })
+  let reads = 0
+  host.overrides.set('managed.routeStatus', async () => {
+    reads += 1
+    if (reads === 1) {
+      await oldGate
+      return { ok: true, value: { accounts: [{ accountId: 'b' }] } } // 旧读：空行
+    }
+    return { ok: true, value: { accounts: [{ accountId: 'b', routeObservation: { status: 'restricted', checkedAt: Date.now() - 60_000, servedModel: 'spark-x2.6-low' } }] } }
+  })
+  host.overrides.set('managed.routeCheck', async ({ accountId }) => ({ ok: true, value: { accountId, routeObservation: { status: 'unknown', checkedAt: Date.now() + 500 } } }))
+  const store = module.createRouterStore(host.call)
+  try {
+    await store.load('qwenwork')
+    const tagsOf = () => {
+      const rows = providerById('qwenwork').accounts(store.getSnapshot())
+      return JSON.stringify(rows.rows.find(row => row.id === 'b')?.tags ?? [])
+    }
+    const oldRead = store.refreshRouteStatus('qwenwork') // 在途旧读（卡闸门）
+    await store.qwenworkRouteCheck('b') // 写操作递增 writeRevision；其尾部刷新因在途去重被跳过
+    releaseOld()
+    await oldRead
+    assert.match(tagsOf(), /路由未核实/, '旧读被作废：无直播行，回填快照 unknown')
+    assert.doesNotMatch(tagsOf(), /上游改路由或限制调用/)
+    await store.refreshRouteStatus('qwenwork') // 新读带回 hold 受限
+    assert.match(tagsOf(), /上游改路由或限制调用/, 'unknown 快照让位直播 hold 受限')
+  } finally { releaseOld(); store.dispose() }
+})
+
+test('离线路由视图：后台复核相位与受限标签并存，前台相位仍压制结论', async () => {
+  const timers = new Map()
+  const { module, react } = loadRouteFixture(reactHarness(), {
+    localStorage: { getItem: key => key === 'eac-unified-router-last-provider' ? 'qwenwork' : null, setItem() {} },
+    document: { hidden: false }, setInterval: (fn, ms) => { timers.set(ms, fn); return ms },
+    clearInterval: ms => timers.delete(ms),
+  })
+  const host = routeHost()
+  let Settings
+  let route = { phase: 'ledger-pending', routeObservation: { status: 'restricted', checkedAt: Date.now() + 100, servedModel: 'spark-x2.6-low' } }
+  host.overrides.set('managed.routeStatus', async () => ({ ok: true, value: { accounts: [{ accountId: 'b', ...route }] } }))
+  const ctx = {
+    slots: { inject(slot, run) { if (slot === 'settings.section') run() }, register(_spec, view) { Settings = view } },
+    connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } },
+  }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  const labels = () => JSON.stringify(render())
+  try {
+    render(); await tick()
+    treeNodes(render()).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
+    render(); await tick()
+    assert.match(labels(), /台账延迟 · 后台复核中/)
+    assert.match(labels(), /上游改路由或限制调用/, '背景复核不压制受限结论')
+    route = { phase: 'response' }
+    timers.get(1500)(); await tick()
+    assert.match(labels(), /等待上游响应/)
+    assert.doesNotMatch(labels(), /上游改路由或限制调用/, '前台检测相位仍按既有语义压制结论标签')
+  } finally { react.dispose() }
+})

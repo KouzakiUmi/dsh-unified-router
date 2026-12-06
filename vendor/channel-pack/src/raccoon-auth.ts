@@ -38,6 +38,7 @@ import {
 import {
   claimRaccoonLoginReward,
   checkInRaccoon,
+  checkinStatusRaccoon,
   fetchRaccoonCreditBalance,
   fetchRaccoonOnboardingStatus,
   type RaccoonRewardOutcome,
@@ -838,6 +839,11 @@ export class RaccoonAuth extends Service {
    */
   async checkIn(credential: RaccoonCredential): Promise<ClaimOutcome> {
     return checkInRaccoon(this.product, credential, this.fetchImpl)
+  }
+
+  /** 只读核实今日签到（当日发放账单），不触发发放。 */
+  async checkinStatus(credential: RaccoonCredential): Promise<ClaimOutcome & { credit?: number }> {
+    return checkinStatusRaccoon(this.product, credential, this.fetchImpl)
   }
 
   /** 查询一次性登录奖励是否已领。 */

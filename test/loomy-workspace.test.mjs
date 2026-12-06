@@ -413,6 +413,13 @@ test('每日积分主动领取：只认 claimed 回执；安全验证要报错',
     fetch: async () => Response.json({ success: false, code: 'FREE_REWARD_VERIFICATION_REQUIRED' }),
   }, {}), { outcome: 'failed', actionRequired: true, unsubmitted: true })
 
+  // 上游明确拒绝该账号领取（账号级风控）：终态失败 + rejected，与「需人机验证」区分；
+  // 不带 unsubmitted —— 不是「未提交」，自动路径不重试，用户可手动再试。
+  assert.deepEqual(await loomySpec.checkin({
+    transportScope: {}, getCredential: async () => credential,
+    fetch: async () => Response.json({ success: false, code: 'FREE_REWARD_REJECTED' }, { status: 403 }),
+  }, {}), { outcome: 'failed', rejected: true })
+
   // 回执形状不对：保留「待确认」，不把不可确认的响应当成已领取。
   const pending = await loomySpec.checkin({
     transportScope: {}, getCredential: async () => credential,
@@ -456,6 +463,13 @@ test('签到安全验证原因透出到 RPC 与账号行状态', () => {
     date: businessDate, resetHour: 0, accounts: [{ accountId: 'loomy-1', kind: 'failed', actionRequired: true, retryable: true }],
   } } })
   assert.equal(status.providers.loomy.accounts[0].actionRequired, true)
+  // 上游拒绝（账号风控）同样结构化透出，供账号行显示专门文案。
+  const rejected = publicResult('managed.checkin', { provider: 'loomy', outcome: 'failed', rejected: true })
+  assert.equal(rejected.rejected, true)
+  const rejectedStatus = publicCheckinStatus({ enabled: true, providers: { loomy: {
+    date: businessDate, resetHour: 0, accounts: [{ accountId: 'loomy-2', kind: 'failed', rejected: true, retryable: false }],
+  } } })
+  assert.equal(rejectedStatus.providers.loomy.accounts[0].rejected, true)
 })
 
 test('真实签到账本保留 actionRequired，账号行能提示到官网领取', async t => {

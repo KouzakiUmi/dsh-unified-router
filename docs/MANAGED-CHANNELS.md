@@ -104,12 +104,17 @@
 - **只认回执**：`data.dailyCheckIn{status, amount, businessDate, resetsAt}` 的 `status === 'claimed'` 且业务日是今天才判「已签到」；`inactive` 判「活动未开启」。渠道声明 `checkinBalanceEvidence: false`，**不允许用余额增量补确认**。
 - **状态核实**：`checkinStatus` 只读官网 summary 的同一份 `dailyCheckIn`；没有官网会话时如实返回「未核实」。
 - **安全验证**：上游要求 GT4 时返回明确错误（提示到官网领取），不假装成功、不重放领取。
+- **上游拒绝（2026-12-07 实测）**：被风控账号的领取返回 HTTP 403 `FREE_REWARD_REJECTED`——映射终态 `failed + rejected`（账号行「上游拒绝领取」），与 GT4 的 `actionRequired` 区分；不是「未提交」，自动路径不重试，用户可手动再试。同期实测：路由受限与奖励拒绝是两个独立的服务端账号级判定，会逐日收紧；四账号中仅未被标记者可正常领取。
 - **入口**：账号行「签到」按钮 + `automation.json` 的 `autoCheckin`（默认开）。2.0 之前的账号没有这个入口，请重新登录为 2.0 会话。
 
 ### 4.4 路由检测
 
 - 发一条 `max_tokens=1` 的最小探测，再用官网 `GET /api/workspace/points/by-turn?turnId=` 的 `modelName` 与请求模型族比较；响应体里的 `model` 只是请求回显，不能作为实际模型证据。
 - 2.0 的 `by-turn` 实测返回 `found`、`ledger_count`、`points_consumed` 与 `modelName`；受限账号会返回 `spark-x2.6-low`。检测结果写入 `loomy-route-state.json`，设置页支持单账号与批量检测，`avoidRestrictedRoutes` 默认开启并在选号阶段跳过已知受限账号。
+- **延迟台账补判（2026-12-07，按实测定型）**：受限账号的 TTFT 随时段变化（晚高峰可超 60s，低峰约 3.5s），台账最终一致——「超时」不等于「未执行」。探测或真实推理**本地预算先赢**地超时（外部取消不算）时，用**同一个 TurnId** 安排后台只读 `by-turn` 复查（偏移 +1/+3/+10/+30 分钟，每偏移一次 GET，±10% 抖动，跨账号并发 ≤2），绝不重放推理。查到异族回执 → `restricted`；同族且请求族非兜底族 → `ready`；**请求族是已知兜底族（spark，实测改路由目标恒为 spark-x2.6-low）且已有受限结论 → 不判**（无鉴别力，不清旧限制）；auto/未知族不种。401/403/402/429 即停且不换票；账号停用/移除/重登（官网 Cookie 变化）即停。
+- **代次与保持**：手测开始递增账号代次，出站推理只读取当前代次；同代允许 pending→终态（手测自己的 unknown 不否决自己的补判），跨代/跨登录的迟到证据不得覆盖新结论。补判在途时，刚过期的 restricted 标记在**绝对上限（TTL 24h + 补判窗口 30min，不续租）**内继续参与避让；过期很久的旧磁盘结论不随首次 pending 复活。每账号恒一个任务：手测取代后台，后台超时合并只换 turn 不刷新窗口；手测在跑时后台不种。pending/代次只存内存，重启只恢复磁盘结论与正常 TTL。
+- **明确边界**：SSE 响应头已返回即成功出站，流中途停滞不种补判；TTL 自身不触发复查——没有手测或真实超时的账号，TTL 到期后仍可能被第一次推理选中并等满传输预算（300s），补判只救后续轮次。无人值守零缝隙需要独立的到期前复核策略，本机制不承诺。
+- 客户端：`routeStatus` 新增背景相位 `ledger-pending`（`projectRoutePhase` 白名单同步），账号行显示「台账延迟 · 后台复核中」且**不压制**路由结论标签；直播行存在即权威（含成功读到空），旧快照不得幽灵复活，跨越手测写操作的在途旧读作废。回归 `test/loomy-route.test.mjs`（24 条）+ `test/web-client.test.mjs` 路由合并/相位用例 + `test/channel-contract.test.mjs` 相位白名单。
 
 ### 4.5 不能对齐与救不回的部分
 

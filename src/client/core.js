@@ -609,7 +609,8 @@ export function checkinEntry(state, provider, accountId) {
     ?? (Object.hasOwn(overrides, kind) ? overrides[kind] : null)
     ?? (Object.hasOwn(CHECKIN_LABELS, kind) ? CHECKIN_LABELS[kind] : null)
   const actionRequired = account?.actionRequired === true
-  const finalLabel = actionRequired ? '需到官网领取' : label
+  const rejected = account?.rejected === true
+  const finalLabel = rejected ? '上游拒绝领取' : actionRequired ? '需到官网领取' : label
   if (!finalLabel) return null
   // 「额度增长即确认」时把本次到账量写进标签，文案主体仍是「已签到」。
   const credit = Number.isFinite(account.credit) && account.credit > 0 ? account.credit : null

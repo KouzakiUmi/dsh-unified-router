@@ -43,7 +43,7 @@ function installSourceHooks() {
 }
 
 installSourceHooks()
-const { checkInRaccoon, claimRaccoonLoginReward, fetchRaccoonCreditBalance, fetchRaccoonOnboardingStatus } = await import('../vendor/channel-pack/src/raccoon-credits.ts')
+const { checkInRaccoon, checkinStatusRaccoon, claimRaccoonLoginReward, fetchRaccoonCreditBalance, fetchRaccoonOnboardingStatus } = await import('../vendor/channel-pack/src/raccoon-credits.ts')
 const { RACCOON } = await import('../vendor/channel-pack/src/raccoon-product.ts')
 
 /** 北京时间（UTC+8）的「今天」——与被测函数的口径一致。 */
@@ -103,7 +103,7 @@ test('签到：一次性登录奖励既不算已签到，也不计入本次发�
   const unknown = grant(500, { biz_type: '', event_name: '' })
   const daily = grant(300.25, { biz_type: '', event_name: '每日积分发放' })
   const onlyRewards = stubFetcher({ before: [login], after: [login, unknown] })
-  assert.equal((await checkInRaccoon(RACCOON, credential, onlyRewards.fetcher)).kind, 'pending')
+  assert.equal((await checkInRaccoon(RACCOON, credential, onlyRewards.fetcher, { settleDelaysMs: [] })).kind, 'pending')
   const mixed = stubFetcher({ before: [], after: [daily, daily, login, unknown] })
   assert.equal((await checkInRaccoon(RACCOON, credential, mixed.fetcher)).credit, 300.25)
 })
@@ -185,7 +185,7 @@ test('签到：账单读不到时报回包未确认，而不是已领', async ()
 
 test('签到：空账单或触发未回包都不推断已签', async () => {
   const { fetcher } = stubFetcher()
-  const replied = await checkInRaccoon(RACCOON, credential, fetcher)
+  const replied = await checkInRaccoon(RACCOON, credential, fetcher, { settleDelaysMs: [] })
   assert.equal(replied.pendingReason, 'response-unconfirmed')
   const lost = await checkInRaccoon(RACCOON, credential, (url, init) => {
     if (String(url).includes('/setting_info')) throw new Error('offline')
@@ -231,7 +231,7 @@ test('账单端点：走 v2 + cursor 分页，个人账号在 v1/v2 都不发 X-
       if (text.includes('/office/v3/setting_info')) return json({ code: 0, data: {} })
       if (text.includes('/points/v2/bills')) billCalls.push({ identity, url: text, headers: init.headers })
       return json({ code: 0, data: { items: [] } })
-    })
+    }, { settleDelaysMs: [] })
   }
   // 每次签到会读两次账单（前快照 + 后比对），取第一次即可。
   const byIdentity = new Map()
@@ -359,4 +359,76 @@ test('登录奖励查询同样读完 income 多页，不被其它流水挤出', 
   })
   assert.deepEqual(status, { claimed: true, points: 3000 })
   assert.equal(calls.length, 2)
+})
+
+// ── 异步结算与上游回执（2026-12-07 实测：发放落账晚于触发回包数秒）──
+// 断言的是功能：迟到的发放终被确认、金额来自真实账单/回执、绝不重新触发领取。
+
+test('签到：发放晚于回包落账时，只读重读仍能确认本次金额，且绝不重新触发', async () => {
+  const amount = 730
+  const daily = grant(amount)
+  let triggers = 0, billReads = 0
+  const fetcher = async url => {
+    const text = String(url)
+    if (text.includes('/setting_info')) { triggers++; return json({ code: 0, data: {} }) }
+    if (text.includes('/points/v2/bills')) {
+      billReads++
+      // 前快照与触发后的前两次复查都未落账，第三次复查才看到发放（异步结算）。
+      return json({ code: 0, data: { items: billReads >= 4 ? [daily] : [] } })
+    }
+    throw new Error(`unexpected url: ${text}`)
+  }
+  const outcome = await checkInRaccoon(RACCOON, credential, fetcher, { settleDelaysMs: [0, 0, 0] })
+  assert.equal(outcome.kind, 'claimed')
+  assert.equal(outcome.credit, amount, '金额来自落账账单，不是猜的')
+  assert.equal(triggers, 1, '重读是只读复查，绝不重新触发发放')
+})
+
+test('签到：上游回包自带今日已领回执时，账单未落账也确认；金额取发放提示，取不到不报数', async () => {
+  const midnight = Date.parse(`${todayKey()}T00:00:00+08:00`)
+  const receipt = { daily_point_claim: { enabled: false, status: 'claimed', points: 0, business_date_timestamp: midnight } }
+  const popupAmount = 640
+  const withPopups = stubFetcher({ settingInfo: json({ code: 0, data: { ...receipt, point_grant_popups: [{ display_name: '每日积分发放', points: popupAmount }] } }) })
+  const a = await checkInRaccoon(RACCOON, credential, withPopups.fetcher, { settleDelaysMs: [] })
+  assert.equal(a.kind, 'claimed')
+  assert.equal(a.credit, popupAmount)
+  const noPopups = stubFetcher({ settingInfo: json({ code: 0, data: receipt }) })
+  const b = await checkInRaccoon(RACCOON, credential, noPopups.fetcher, { settleDelaysMs: [] })
+  assert.equal(b.kind, 'already-claimed')
+  assert.equal('credit' in b, false, '回执确认已领但金额未知时不编造数字')
+})
+
+test('签到：昨日回执不能确认今日；今日发放已在时不再触发', async () => {
+  const yesterdayMidnight = Date.parse(`${todayKey()}T00:00:00+08:00`) - 86_400_000
+  const stale = stubFetcher({ settingInfo: json({ code: 0, data: { daily_point_claim: { status: 'claimed', business_date_timestamp: yesterdayMidnight } } }) })
+  const outcome = await checkInRaccoon(RACCOON, credential, stale.fetcher, { settleDelaysMs: [] })
+  assert.equal(outcome.kind, 'pending', '昨日回执不算今日证据')
+  let triggers = 0
+  const { fetcher } = stubFetcher({ before: [grant(410)], after: [grant(410)] })
+  const wrapped = async (url, init) => { if (String(url).includes('/setting_info')) triggers++; return fetcher(url, init) }
+  const early = await checkInRaccoon(RACCOON, credential, wrapped)
+  assert.equal(early.kind, 'already-claimed')
+  assert.equal(triggers, 0, '结算已完成，无需再触发上游')
+})
+
+test('只读核实：只看当日发放账单，绝不触发发放；金额是当日发放之和', async () => {
+  let triggers = 0
+  const first = 280, second = 320
+  const fetcher = async url => {
+    const text = String(url)
+    if (text.includes('/setting_info')) { triggers++; return json({ code: 0, data: {} }) }
+    if (text.includes('/points/v2/bills')) {
+      return json({ code: 0, data: { items: [
+        grant(first), grant(second, { event_name: '连续签到奖励' }),
+        { bill_id: 'old', points: 999, created_at: `${yesterdayKey()}T10:00:00`, biz_type: 'daily_grant' },
+      ] } })
+    }
+    throw new Error(`unexpected url: ${text}`)
+  }
+  const done = await checkinStatusRaccoon(RACCOON, credential, fetcher)
+  assert.equal(done.kind, 'already-claimed')
+  assert.equal(done.credit, first + second, '只计今日发放之和，昨日与其它收入不计')
+  assert.equal(triggers, 0, '核实是只读，绝不触发领取动作')
+  assert.equal((await checkinStatusRaccoon(RACCOON, credential, stubFetcher().fetcher)).kind, 'pending')
+  assert.equal((await checkinStatusRaccoon(RACCOON, credential, stubFetcher({ billsFail: true }).fetcher)).kind, 'pending')
 })

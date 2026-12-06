@@ -128,7 +128,7 @@ test('签到：提交时写入额度基线，终态改写仍保留基线', async
   } finally { checkin.dispose() }
 })
 
-test('签到：自动调度对 pending 行只读核实，额度增长后落确认票据', async t => {
+test('签到：pending 不自动轮询；手动查询时额度增长即确认，落确认票据', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'balance-checkin-tick-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const main = await seed(dir, ['astudio', '2026-11-20'], 'a1', { id: 'a1', outcome: { kind: 'pending' }, baseline: 120 })
@@ -145,6 +145,11 @@ test('签到：自动调度对 pending 行只读核实，额度增长后落确�
   })
   try {
     await checkin.tick()
+    // 自动路径不轮询核实：尚无确认票据（2026-12-07 策略）。
+    await assert.rejects(readFile(main + '.confirmed', 'utf8'), /ENOENT/)
+    // 手动查询：额度增长是到账证据，落 .confirmed 观察票据。
+    const rows = await checkin.query('astudio', 'a1')
+    assert.equal(rows[0].outcome.kind, 'claimed')
     const confirmed = JSON.parse(await readFile(main + '.confirmed', 'utf8'))
     assert.equal(confirmed.outcome.kind, 'claimed')
     assert.equal(confirmed.outcome.credit, 140)

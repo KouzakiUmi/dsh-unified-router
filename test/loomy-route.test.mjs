@@ -371,3 +371,449 @@ test('额度读取错误映射：401 会话失效，403 权限错误，临时故
     assert.equal(usage.balance, null)
   }
 })
+
+// ── 延迟台账补判（2026-12-07）──────────────────────────────────────────────
+// 实测背景：受限账号晚高峰 TTFT 可超 60s（探测 30s 预算必超时），但请求仍会执行、
+// 台账最终一致（数小时后 found:true / spark-x2.6-low）。补判用同一个 turnId 只读复查，
+// 绝不重放探测；手测自己写的 unknown 不得否决自己的补判（同代允许 pending→终态）。
+
+async function waitFor(predicate, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await predicate()) return true
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  return false
+}
+
+/** 永不主动解决的出站桩：按 signal 拒绝，复刻真实预算超时语义。 */
+function hangingUntilAbort(init) {
+  return new Promise((resolve, reject) => {
+    init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+  })
+}
+
+function abortableGate(signal, gate) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason)
+    signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    gate.then(resolve)
+  })
+}
+
+test('探测本地预算超时：判 unknown/probe-timeout 并种补判，台账迟到落账判受限，不重放探测', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-defer-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let probes = 0, ledgerReads = 0, releaseLedger
+  const ledgerGate = new Promise(resolve => { releaseLedger = resolve })
+  t.after(() => releaseLedger())
+  const fetch = async (url, init = {}) => {
+    const text = String(url)
+    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
+    if (text.endsWith('/chat/completions')) { probes += 1; return hangingUntilAbort(init) }
+    if (text.includes('/api/workspace/points/by-turn')) {
+      ledgerReads += 1
+      if (ledgerReads === 1) return Response.json({ success: true, data: { found: false, ledger_count: 0 } })
+      await abortableGate(init.signal, ledgerGate)
+      return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low', points_consumed: 1, ledger_count: 1 } })
+    }
+    throw new Error(`意外请求: ${text}`)
+  }
+  const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0, 5] }
+  const observation = await loomySpec.checkRoute(handle, { force: true })
+  assert.equal(observation.status, 'unknown')
+  assert.equal(observation.reason, 'probe-timeout')
+  assert.equal(probes, 1)
+  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending')
+  releaseLedger()
+  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).routeObservation?.status === 'restricted'), '补判应落受限')
+  const final = (await loomySpec.routeStatus(handle)).routeObservation
+  assert.equal(final.servedModel, 'spark-x2.6-low')
+  assert.equal(final.reason, 'ledger-reroute')
+  assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted')
+  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).phase === undefined), '终态后清 pending')
+  assert.equal(probes, 1, '绝不重放推理探测')
+  assert.equal(ledgerReads, 2, '每个绝对偏移只一次 GET')
+})
+
+test('补判同族且有鉴别力：请求 DeepSeek 回执 DeepSeek 判 ready 并解除避让', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-defer-ready-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const fetch = async (url, init = {}) => {
+    const text = String(url)
+    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
+    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
+    if (text.includes('/api/workspace/points/by-turn')) return Response.json({ success: true, data: { found: true, modelName: 'deepseek-v4-flash-1017' } })
+    throw new Error(`意外请求: ${text}`)
+  }
+  const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
+  await loomySpec.checkRoute(handle, { force: true })
+  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).routeObservation?.status === 'ready'))
+  assert.equal(await loomySpec.blockedRoute(handle), undefined)
+})
+
+test('补判无鉴别力：已有受限结论时 spark 请求的 spark 回执不清旧限制', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-defer-nondiscrim-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const checkedAt = Date.now()
+  await writeFile(join(dir, 'loomy-route-state.json'), JSON.stringify({
+    version: 1,
+    accounts: { 'loomy-route': { status: 'restricted', checkedAt, servedModel: 'spark-x2.6-low' } },
+    byUserId: {},
+  }))
+  let ledgerReads = 0
+  const fetch = async (url, init = {}) => {
+    const text = String(url)
+    if (text.endsWith('/desktop/models')) return Response.json({ data: [{ id: 'spark-x2.6', protocol: 'openai' }] })
+    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
+    if (text.includes('/api/workspace/points/by-turn')) {
+      ledgerReads += 1
+      return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } })
+    }
+    throw new Error(`意外请求: ${text}`)
+  }
+  const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0, 5] }
+  const observation = await loomySpec.checkRoute(handle, { force: true })
+  assert.equal(observation.status, 'restricted', 'unknown 不能抹掉仍有效的受限结论')
+  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).phase === undefined))
+  const final = (await loomySpec.routeStatus(handle)).routeObservation
+  assert.equal(final.status, 'restricted')
+  assert.equal(final.checkedAt, checkedAt, '无鉴别力回执不得刷新/清除旧结论')
+  assert.equal(ledgerReads, 1, '判据不成立即停，不空转窗口')
+  assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted')
+})
+
+test('TTL 保持：补判在途时刚过期的受限结论继续避让（绝对上限不续租），过期很久的不复活', async t => {
+  const TTL = 24 * 3_600_000
+  for (const [label, age, heldAtStart] of [['刚过期5分钟', TTL + 300_000, true], ['过期2小时', TTL + 2 * 3_600_000, false]]) {
+    const dir = await mkdtemp(join(tmpdir(), 'loomy-hold-'))
+    t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+    await writeFile(join(dir, 'loomy-route-state.json'), JSON.stringify({
+      version: 1,
+      accounts: { 'loomy-route': { status: 'restricted', checkedAt: Date.now() - age, servedModel: 'spark-x2.6-low' } },
+      byUserId: {},
+    }))
+    let releaseLedger
+    const ledgerGate = new Promise(resolve => { releaseLedger = resolve })
+    t.after(() => releaseLedger())
+    const fetch = async (url, init = {}) => {
+      const text = String(url)
+      if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
+      if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
+      if (text.includes('/api/workspace/points/by-turn')) {
+        await abortableGate(init.signal, ledgerGate)
+        return Response.json({ success: true, data: { found: true, modelName: 'deepseek-v4-flash-1017' } })
+      }
+      throw new Error(`意外请求: ${text}`)
+    }
+    const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
+    const observation = await loomySpec.checkRoute(handle, { force: true })
+    assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending', label)
+    if (heldAtStart) {
+      assert.equal(observation.status, 'restricted', `${label}: hold 保留旧受限`)
+      assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted', label)
+    } else {
+      assert.equal(observation.status, 'unknown', `${label}: 超过绝对上限不复活`)
+      assert.equal(await loomySpec.blockedRoute(handle), undefined, label)
+    }
+    releaseLedger()
+    assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).routeObservation?.status === 'ready'), label)
+    assert.equal(await loomySpec.blockedRoute(handle), undefined, `${label}: 鉴别力回执解除避让`)
+  }
+})
+
+test('手测取代后台补判：代次递增后，旧任务的迟到回执不得覆盖新结论', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-epoch-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let releaseLedger
+  const ledgerGate = new Promise(resolve => { releaseLedger = resolve })
+  t.after(() => releaseLedger())
+  const turnReads = new Map()
+  let transportTurnId = null
+  const fetch = async (url, init = {}) => {
+    const text = String(url)
+    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
+    if (text.endsWith('/chat/completions')) {
+      const body = JSON.parse(init.body ?? '{}')
+      if (body.max_tokens === 1) return Response.json({ choices: [] }) // 手测探针：快速成功
+      transportTurnId = new Headers(init.headers).get('TurnId')
+      return hangingUntilAbort(init) // 真实推理：挂到预算超时
+    }
+    if (text.includes('/api/workspace/points/by-turn')) {
+      const turnId = new URL(text).searchParams.get('turnId')
+      turnReads.set(turnId, (turnReads.get(turnId) ?? 0) + 1)
+      if (turnId === transportTurnId) {
+        await abortableGate(init.signal, ledgerGate) // 旧任务的第一次 GET 卡在闸门
+        return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } })
+      }
+      return Response.json({ success: true, data: { found: true, modelName: 'deepseek-v4-flash-1017' } })
+    }
+    throw new Error(`意外请求: ${text}`)
+  }
+  const handle = { ...routeHarness(fetch, dir), routeTimeoutMs: 15, routeProbeTimeoutMs: 1000, routeDeferredDelaysMs: [0, 20] }
+  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
+  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, {
+    model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {},
+  }), error => error?.name === 'TimeoutError')
+  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending')
+  assert.ok(await waitFor(async () => turnReads.has(transportTurnId)), '旧任务的第一次 GET 已发出')
+  const observation = await loomySpec.checkRoute(handle, { force: true })
+  assert.equal(observation.status, 'ready', '手测快速成功')
+  releaseLedger()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'ready', '旧任务迟到回执不得覆盖')
+  assert.equal((await loomySpec.routeStatus(handle)).phase, undefined)
+  assert.equal([...turnReads.values()].reduce((a, b) => a + b, 0), 2, '旧任务被取消后不再追加 GET')
+})
+
+test('补判终止条件：401/403/402/429 停且不换票，5xx/未落账不判、窗口耗尽清 pending', async t => {
+  for (const status of [401, 403, 402, 429]) {
+    const dir = await mkdtemp(join(tmpdir(), `loomy-defer-stop-${status}-`))
+    t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+    let ledgerReads = 0, exchanges = 0
+    const fetch = async (url, init = {}) => {
+      const text = String(url)
+      if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
+      if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
+      if (text.endsWith('/api/workspace/auth/model-session')) { exchanges += 1; throw new Error('补判不得换票') }
+      if (text.includes('/api/workspace/points/by-turn')) { ledgerReads += 1; return Response.json({ success: false }, { status }) }
+      throw new Error(`意外请求: ${text}`)
+    }
+    const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0, 5] }
+    await loomySpec.checkRoute(handle, { force: true })
+    assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).phase === undefined), String(status))
+    assert.equal(ledgerReads, 1, `${status} 一次即停`)
+    assert.equal(exchanges, 0, `${status} 不换票`)
+    assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'unknown')
+  }
+  for (const [label, reply] of [['5xx', () => Response.json({ success: false }, { status: 503 })], ['未落账', () => Response.json({ success: true, data: { found: false } })]]) {
+    const dir = await mkdtemp(join(tmpdir(), 'loomy-defer-exhaust-'))
+    t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+    let ledgerReads = 0
+    const fetch = async (url, init = {}) => {
+      const text = String(url)
+      if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
+      if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
+      if (text.includes('/api/workspace/points/by-turn')) { ledgerReads += 1; return reply() }
+      throw new Error(`意外请求: ${text}`)
+    }
+    const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0, 0] }
+    await loomySpec.checkRoute(handle, { force: true })
+    assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).phase === undefined), label)
+    assert.equal(ledgerReads, 2, `${label}: 每偏移一次，耗尽即止`)
+    assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'unknown', `${label}: 无证据不判`)
+  }
+})
+
+test('推理传输超时挂钩：本地预算先赢才种补判；外部取消/SSE 已回包/auto 不种', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-transport-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let ledgerReads = 0
+  const fetch = async (url, init = {}) => {
+    const text = String(url)
+    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
+    if (text.includes('/api/workspace/points/by-turn')) {
+      ledgerReads += 1
+      return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } })
+    }
+    throw new Error(`意外请求: ${text}`)
+  }
+  const context = { model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {} }
+  const handle = { ...routeHarness(fetch, dir), routeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
+  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
+  // 1) 本地预算先赢：保留原错并种补判 → 台账异族 → restricted。
+  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, context),
+    error => error?.name === 'TimeoutError')
+  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).routeObservation?.status === 'restricted'))
+  assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted')
+  // 2) 外部取消先赢：不种补判，原错保留。
+  const before = ledgerReads
+  const external = new AbortController()
+  const timer = setTimeout(() => external.abort(), 5)
+  t.after(() => clearTimeout(timer))
+  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}', signal: external.signal }, context),
+    error => error?.name === 'AbortError')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(ledgerReads, before, '外部取消不种补判')
+  // 3) auto 无鉴别力：超时也不种。
+  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{"model":"auto"}' }, context),
+    error => error?.name === 'TimeoutError')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(ledgerReads, before, 'auto 不种补判')
+  // 4) 出站模型对齐 payload.model：spark 请求 + spark 回执 + 无旧受限 → ready（若误用 descriptor 会判 restricted）。
+  const dir2 = await mkdtemp(join(tmpdir(), 'loomy-transport-model-'))
+  t.after(() => rm(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const handle2 = { ...routeHarness(fetch, dir2), routeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
+  const transport2 = await loomySpec.createTransport(handle2, { modelId: 'DeepSeek-V4.1-Flash' })
+  await assert.rejects(transport2.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{"model":"spark-x2.6"}' }, context),
+    error => error?.name === 'TimeoutError')
+  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle2)).routeObservation?.status === 'ready'))
+  assert.equal((await loomySpec.routeStatus(handle2)).routeObservation.servedModel, 'spark-x2.6-low')
+})
+
+test('SSE 响应头已返回即成功出站：流中途停滞不种补判（明确边界）', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-sse-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let ledgerReads = 0
+  const stream = new ReadableStream({ start() {} })
+  t.after(() => stream.cancel().catch(() => {}))
+  const fetch = async url => {
+    const text = String(url)
+    if (text.endsWith('/chat/completions')) return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    if (text.includes('/api/workspace/points/by-turn')) { ledgerReads += 1; throw new Error('SSE 已回包不应补判') }
+    throw new Error(`意外请求: ${text}`)
+  }
+  const handle = { ...routeHarness(fetch, dir), routeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
+  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
+  const response = await transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, {
+    model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {},
+  })
+  assert.equal(response.status, 200)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal((await loomySpec.routeStatus(handle)).phase, undefined)
+  assert.equal(ledgerReads, 0)
+})
+
+test('补判清理：渠道 dispose 中止任务；账号移除/重登后旧任务不查不写', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-cleanup-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let releaseLedger
+  const ledgerGate = new Promise(resolve => { releaseLedger = resolve })
+  t.after(() => releaseLedger())
+  let ledgerReads = 0
+  const fetch = async (url, init = {}) => {
+    const text = String(url)
+    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
+    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
+    if (text.includes('/api/workspace/points/by-turn')) {
+      ledgerReads += 1
+      await abortableGate(init.signal, ledgerGate)
+      return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } })
+    }
+    throw new Error(`意外请求: ${text}`)
+  }
+  const lifetime = new AbortController()
+  const handle = { ...routeHarness(fetch, dir), signal: lifetime.signal, routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
+  await loomySpec.checkRoute(handle, { force: true })
+  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending')
+  lifetime.abort()
+  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).phase === undefined), 'dispose 清 pending')
+  releaseLedger()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'unknown', '中止后不得落结论')
+  // 账号移除 + 重登（Cookie 变化）：查询前守卫即停，不查不写。
+  const dir2 = await mkdtemp(join(tmpdir(), 'loomy-relogin-'))
+  t.after(() => rm(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let present = true
+  let current = { ...credential }
+  const fetch2 = async (url, init = {}) => {
+    const text = String(url)
+    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
+    if (text.includes('/api/workspace/points/by-turn')) { ledgerReads += 1; return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } }) }
+    throw new Error(`意外请求: ${text}`)
+  }
+  const handle2 = {
+    ...routeHarness(fetch2, dir2), routeTimeoutMs: 15, routeDeferredDelaysMs: [30],
+    getCredential: async () => current,
+    isAccountPresent: async () => present,
+  }
+  const transport = await loomySpec.createTransport(handle2, { modelId: 'DeepSeek-V4.1-Flash' })
+  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, {
+    model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {},
+  }), error => error?.name === 'TimeoutError')
+  const readsBefore = ledgerReads
+  present = false
+  current = { ...current, website_session: 'cookie-relogin' }
+  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle2)).phase === undefined))
+  assert.equal(ledgerReads, readsBefore, '账号移除后不查')
+  assert.equal((await loomySpec.routeStatus(handle2)).routeObservation, undefined, '重登不写旧证据，也不清既有结论')
+})
+
+test('缓存命中不动 pending；后台超时合并只换 turn 不续租；手测在跑时后台不种', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'loomy-merge-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const turnReads = []
+  let ledgerReply = () => Response.json({ success: true, data: { found: false } })
+  const fetch = async (url, init = {}) => {
+    const text = String(url)
+    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
+    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
+    if (text.includes('/api/workspace/points/by-turn')) {
+      const turnId = new URL(text).searchParams.get('turnId')
+      turnReads.push(turnId)
+      return ledgerReply()
+    }
+    throw new Error(`意外请求: ${text}`)
+  }
+  const context = { model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {} }
+  const handle = { ...routeHarness(fetch, dir), routeTimeoutMs: 15, routeProbeTimeoutMs: 60, routeDeferredDelaysMs: [0, 40] }
+  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
+  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, context), () => true)
+  await waitFor(async () => turnReads.length === 1)
+  // 第二次出站超时：合并进同一任务（换 turn，不刷新窗口，不立即追加 GET）。
+  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, context), () => true)
+  assert.equal(turnReads.length, 1, '合并不立即追加 GET')
+  ledgerReply = () => Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } })
+  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).routeObservation?.status === 'restricted'))
+  assert.equal(turnReads.length, 2)
+  assert.notEqual(turnReads[0], turnReads[1], '合并后复查的是新 turn')
+  // 缓存命中（非 force、35 分钟内已有结论）：不取消在途 pending。
+  ledgerReply = () => Response.json({ success: true, data: { found: false } })
+  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, context), () => true)
+  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending')
+  const cached = await loomySpec.checkRoute(handle, {})
+  assert.equal(cached.status, 'restricted', '35 分钟内缓存命中')
+  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending', '缓存命中不动 pending')
+  // 手测在跑时，后台超时不种任务。
+  const dir2 = await mkdtemp(join(tmpdir(), 'loomy-manual-priority-'))
+  t.after(() => rm(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let manualReads = 0
+  const fetch2 = async (url, init = {}) => {
+    const text = String(url)
+    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
+    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
+    if (text.includes('/api/workspace/points/by-turn')) { manualReads += 1; return Response.json({ success: true, data: { found: false } }) }
+    throw new Error(`意外请求: ${text}`)
+  }
+  const handle2 = { ...routeHarness(fetch2, dir2), routeTimeoutMs: 15, routeProbeTimeoutMs: 80, routeDeferredDelaysMs: [0, 30] }
+  const checking = loomySpec.checkRoute(handle2, { force: true })
+  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle2)).phase === 'response'))
+  const transport2 = await loomySpec.createTransport(handle2, { modelId: 'DeepSeek-V4.1-Flash' })
+  await assert.rejects(transport2.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, context), () => true)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(manualReads, 0, '手测在跑，后台不种')
+  await checking
+  assert.equal((await loomySpec.routeStatus(handle2)).phase, 'ledger-pending', '手测超时后自己种')
+})
+
+test('重启只恢复磁盘结论与正常 TTL：新进程无假 pending', async t => {
+  const dir1 = await mkdtemp(join(tmpdir(), 'loomy-restart-a-'))
+  const dir2 = await mkdtemp(join(tmpdir(), 'loomy-restart-b-'))
+  t.after(() => rm(dir1, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  t.after(() => rm(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  await writeFile(join(dir1, 'loomy-route-state.json'), JSON.stringify({
+    version: 1,
+    accounts: { 'loomy-route': { status: 'unknown', checkedAt: Date.now(), reason: 'probe-timeout' } },
+    byUserId: {},
+  }))
+  const fetch = async (url, init = {}) => {
+    const text = String(url)
+    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
+    if (text.includes('/api/workspace/points/by-turn')) return Response.json({ success: true, data: { found: false } })
+    throw new Error(`意外请求: ${text}`)
+  }
+  const lifetime = new AbortController()
+  t.after(() => lifetime.abort())
+  const handle = { ...routeHarness(fetch, dir1), signal: lifetime.signal, routeTimeoutMs: 15, routeDeferredDelaysMs: [50] }
+  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
+  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, {
+    model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {},
+  }), () => true)
+  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending')
+  // 「重启」：同磁盘内容、新 stateDir 键 → 全新内存 store。
+  await writeFile(join(dir2, 'loomy-route-state.json'), await readFile(join(dir1, 'loomy-route-state.json'), 'utf8'))
+  const restarted = routeHarness(async () => { throw new Error('重启后不应发请求') }, dir2)
+  assert.equal((await loomySpec.routeStatus(restarted)).phase, undefined, '无假 pending')
+  assert.equal((await loomySpec.routeStatus(restarted)).routeObservation.status, 'unknown')
+  assert.equal(await loomySpec.blockedRoute(restarted), undefined)
+})

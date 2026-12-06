@@ -479,7 +479,7 @@ test('临时签到失败：网络/408/5xx/畸形 200 记 pending，只有 429 �
   await assert.rejects(() => loomySpec.checkin(handle(async () => Response.json({ success: false }, { status: 401 })), {}), /登录已失效/)
 })
 
-test('签到明确拒单写退避票据，到期后当天可自动重试', async t => {
+test('签到明确拒单写退避票据：自动当日不重试，手动触发可再试', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'loomy-checkin-retry-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
   let now = Date.parse('2026-12-05T01:00:00Z')
@@ -513,9 +513,12 @@ test('签到明确拒单写退避票据，到期后当天可自动重试', async
   assert.equal(first[0].outcome.kind, 'failed')
   assert.equal(calls, 1)
   now += 16 * 60_000
-  const second = await scheduler.claim('loomy', undefined, undefined, true)
-  assert.equal(second[0].outcome.kind, 'claimed')
-  assert.equal(calls, 2)
+  const auto = await scheduler.claim('loomy', undefined, undefined, true)
+  assert.equal(auto[0].outcome.kind, 'failed')
+  assert.equal(calls, 1, '退避到期自动路径也不重试')
+  const manual = await scheduler.claim('loomy', undefined, undefined, false)
+  assert.equal(manual[0].outcome.kind, 'claimed')
+  assert.equal(calls, 2, '手动触发放行一次')
 })
 
 test('签到 5xx 保留 pending，不重放，只读 summary 可确认', async t => {

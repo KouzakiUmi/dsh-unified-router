@@ -11,7 +11,7 @@
 //      载荷验证 —— 内层投影本身不会产出，故这里直接验函数形状与净化契约）。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { accountView, accountWire, modelView, modelWire, wireJson } from '../lib/channel-contract.js'
+import { accountView, accountWire, modelView, modelWire, wireJson, projectRoutePhase } from '../lib/channel-contract.js'
 
 /** 断言对象里没有任何「值为 undefined」的自有键。 */
 function assertNoUndefinedKeys(value, path = '$') {
@@ -127,4 +127,13 @@ test('publicResult 出口确实过 wireJson：净化对「含 NaN 的额度」�
   assertNoUndefinedKeys(projected)
   const text = JSON.stringify(projected)
   assert.equal(/NaN|Infinity/.test(text), false, '出口不得残留 NaN / Infinity')
+})
+
+test('路由相位白名单：前台三相位与后台补判相位放行，脏值不透出', () => {
+  for (const phase of ['preflight', 'response', 'ledger', 'ledger-pending']) {
+    assert.equal(projectRoutePhase(phase), phase)
+  }
+  for (const dirty of ['', 'LEDGER', 'pending', 'ledger_pending', null, undefined, {}, 0]) {
+    assert.equal(projectRoutePhase(dirty), undefined)
+  }
 })

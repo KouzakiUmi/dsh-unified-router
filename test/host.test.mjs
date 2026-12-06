@@ -967,7 +967,7 @@ test('独立模式签到名单过滤停用账号，只读状态查询不受影�
   assert.deepEqual(await adapters.get('raccoon').list(), [{ id: 'enabled', name: '启用' }])
 })
 
-test('只读预检暂不可领时隔一段时间重查，提交成功后停止', async t => {
+test('只读预检暂不可领：自动当日停手，手动触发才重试，提交成功后停止', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'router-checkin-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   let clock = Date.parse('2026-11-18T03:00:00Z')
@@ -987,6 +987,9 @@ test('只读预检暂不可领时隔一段时间重查，提交成功后停止',
     clock += 15 * 60_000
     await checkin.tick()
     await checkin.tick()
+    assert.equal(calls, 1, '退避到期自动路径也不重试')
+    // 手动触发 → 重试成功，此后自动/手动都不再提交。
+    await checkin.claim('qodercn', 'account')
     assert.equal(calls, 2)
     assert.deepEqual((await checkin.status()).providers.qodercn.accounts, [{ accountId: 'account', kind: 'claimed', pendingReason: 'response-unconfirmed', retryable: false }])
   } finally { checkin.dispose() }

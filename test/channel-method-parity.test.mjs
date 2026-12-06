@@ -135,10 +135,11 @@ test('失效规则本身自洽：资源名合法、不重复、不吞掉只有�
       seen.set(method, rule.id)
     }
   }
-  // `credits.status` / `onboarding.status` 是**只读**核实端点：写进失效规则只会每次
-  // 轮询都触发一次无意义的重采集。注意 `raccoon.checkin` 同属宿主内部端点，但它是
-  // **写**（会改积分余额），因此必须有失效规则 ——「内部」不等于「只读」。
-  for (const readOnly of HOST_INTERNAL_METHODS.filter(method => method.endsWith('.status'))) {
+  // `credits.status` / `onboarding.status` / `raccoon.checkinStatus` 是**只读**核实
+  // 端点：写进失效规则只会每次轮询都触发一次无意义的重采集。注意 `raccoon.checkin`
+  // 同属宿主内部端点，但它是**写**（会改积分余额），因此必须有失效规则 ——
+  //「内部」不等于「只读」。
+  for (const readOnly of HOST_INTERNAL_METHODS.filter(method => method.endsWith('.status') || method === 'raccoon.checkinStatus')) {
     assert.equal(invalidationRule(readOnly), null, `${readOnly} 是只读端点，不该有失效规则`)
   }
   assert.notEqual(invalidationRule('raccoon.checkin'), null, 'raccoon.checkin 是写操作，必须有失效规则')

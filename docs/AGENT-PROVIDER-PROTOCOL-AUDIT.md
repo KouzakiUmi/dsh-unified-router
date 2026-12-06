@@ -62,6 +62,8 @@
 
 **每日签到的边界**：官方 1.2.7 有需要用户在浏览器中完成验证的显式领取流程，也会读取 `GET /office/v3/setting_info`。插件保留后者，并以当日发放账单核实是否到账；没有正面回执时显示未核实，不模拟人机验证。
 
+**异步结算与上游回执（2026-12-07 实测修正）**：四账号当日 `daily_grant` 500 分全部到账，但落账时间（00:00:25–00:01:13）晚于调度器触发后的立即读账单——旧实现因此天天「未核实」。现在 `checkInRaccoon`：①今日发放账单已在 → 早退 `already-claimed`，不再触发；②触发回包自带 `daily_point_claim`（`status:'claimed'` + 当日 `business_date_timestamp`）与 `point_grant_popups` 发放提示，先认这两个上游回执（金额取提示，取不到不报数）；③无回执且账单完整但无新增时，对账单做有界只读重读（默认累计 5/15/30s，绝不重新触发）。只读核实走 `checkinStatusRaccoon`（当日收入账单，内部端点 `raccoon.checkinStatus`），供调度器 verify 与手动「查询状态」；自动路径不再轮询核实（见 AGENTS.md 自动签到策略）。
+
 **本次 Windows 验证可复核的部分：**
 
 

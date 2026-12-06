@@ -340,3 +340,26 @@ test('Loomy 账号行显示路由结论与实际服务模型', () => {
   assert.ok(view.rows[0].tags.some(tag => Array.isArray(tag) && tag[0] === '上游改路由或限制调用 · spark-x2.6-low'))
   react.dispose()
 })
+
+test('Loomy 账号行：上游拒绝领取与需官网验证分别显示专门文案', () => {
+  const react = reactHarness()
+  const module = loadClient(react, { document: { hidden: false }, localStorage: { getItem: () => null, setItem() {} } })
+  const businessDate = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
+  const base = { name: '测试账号', uid: 'u-1', enabled: true, signedIn: true, source: 'sms', balance: 100, unit: '积分', windows: [], updatedAt: Date.now(), error: '' }
+  const accounts = [
+    { ...base, id: 'loomy-rejected' },
+    { ...base, id: 'loomy-verify' },
+  ]
+  const state = {
+    managed: { loomy: { accounts, enabled: true, registered: true } },
+    checkin: { providers: { loomy: { date: businessDate, resetHour: 0, accounts: [
+      { accountId: 'loomy-rejected', kind: 'failed', rejected: true, retryable: false },
+      { accountId: 'loomy-verify', kind: 'failed', actionRequired: true, retryable: true },
+    ] } } },
+  }
+  const view = module.providerById('loomy').accounts(state)
+  const tagsOf = id => view.rows.find(row => row.id === id).tags
+  assert.ok(tagsOf('loomy-rejected').some(tag => Array.isArray(tag) && tag[0] === '上游拒绝领取'), '拒绝与通用「签到失败」区分')
+  assert.ok(tagsOf('loomy-verify').some(tag => Array.isArray(tag) && tag[0] === '需到官网领取'))
+  react.dispose()
+})
