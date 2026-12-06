@@ -3,7 +3,7 @@ import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { AccountPool } from './account-pool.js'
 import { ModelQueuedError, QUEUE_MAX_ATTEMPTS, QUEUE_MAX_DELAY_MS } from './model-queue.js'
 import { reportLedgerAccount } from './token-ledger.js'
-import { accountCredentialContextOf, isDefaultCredentialContext, withAccountCredentialContext } from './account-pool.js'
+import { accountCredentialContextOf, isDefaultCredentialContext, withAccountCredentialContext, FALLBACK_EXCLUDED_CODES } from './account-pool.js'
 
 interface QueueOptions {
   accountPool?: AccountPool
@@ -33,6 +33,9 @@ interface QueueRequest {
 }
 
 const requests = new AsyncLocalStorage<QueueRequest>()
+
+/** 单请求内兜底强制换号的上限，防止在所有坏号之间无限循环。 */
+const FALLBACK_MAX_ROTATIONS = 3
 
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted()
@@ -185,7 +188,7 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
     const { model, signal } = input as { model: string; signal?: AbortSignal }
     const request: QueueRequest = { owner: options, provider, model, tried: new Set(), credentialRefreshes: new Set(), authRefreshes: new Set() }
     const deadline = now() + 30 * 60_000
-    let attempts = 0, queued = 0, since: number | undefined
+    let attempts = 0, queued = 0, fallbackRotations = 0, since: number | undefined
     let delivered = false
     for (;;) {
       signal?.throwIfAborted()
@@ -194,12 +197,38 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
       try {
         for (;;) {
           const step = await requests.run(request, () => iterator.next())
-          if (step.done) return
+          if (step.done) {
+            // 成功送达即清零该账号的兜底失败计数（未识别失败是「连续」的）。
+            // 能力检测：测试替身与共用模式的外部池可能没有该方法。
+            if (pool !== undefined && request.account !== undefined && typeof pool.noteInferenceSuccess === 'function') {
+              pool.noteInferenceSuccess(request.account.entry.id, model)
+            }
+            return
+          }
           delivered = true
           yield step.value
         }
       } catch (error) {
-        if (!(error instanceof ModelQueuedError) || delivered) throw error
+        if (!(error instanceof ModelQueuedError) || delivered) {
+          // 兜底：未识别失败（尚未产出、非取消、非专属错误码）按账号×模型累计；
+          // 连续到阈值即冷却该号并强制切到下一个可用账号。已有专属路径的错误
+          // （限流/额度/认证/风控/排队）不在此计数，避免与适配器内部换号重复。
+          if (!delivered && !signal?.aborted && pool !== undefined && request.account !== undefined
+            && typeof pool.noteInferenceFailure === 'function'
+            && error instanceof LlmError && !FALLBACK_EXCLUDED_CODES.has(error.code)
+            && fallbackRotations < FALLBACK_MAX_ROTATIONS) {
+            const cooled = await pool.noteInferenceFailure(provider, request.account.entry.id, model)
+            if (cooled) {
+              const next = await pool.getAvailableAccount(provider, model, request.tried)
+              if (next !== null) {
+                fallbackRotations += 1
+                remember(request, next)
+                continue
+              }
+            }
+          }
+          throw error
+        }
         // 绑定策略下必须知道原账号，不能因等待期间出现新的池号而悄悄更换身份。
         if (options.rotateQueuedAccounts === false && !request.account) throw error
         signal?.throwIfAborted()

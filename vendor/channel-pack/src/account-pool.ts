@@ -156,6 +156,20 @@ export function allAccountsRateLimitedForModel(
   return earliest === undefined ? undefined : { resetAtMs: earliest, accountCount: accounts.length }
 }
 
+/** 兜底：连续「未识别」失败达到该次数即强制冷却并换号（用户要求第 5 次仍失败就切换）。 */
+export const FALLBACK_FAILURE_THRESHOLD = 5
+/** 兜底冷却窗口：未识别失败可能是瞬时故障，取适中窗口，到期自动恢复、不永久封号。 */
+export const FALLBACK_COOLDOWN_MS = 5 * 60_000
+/**
+ * 不参与兜底计数的错误码：它们已有专属处理路径（限流/额度标记换号、认证续期、
+ * 风控冷却、排队等待），或换号无意义（内容不支持、凭据缺失）。只有
+ * SERVER / TRANSPORT / CLIENT / UNKNOWN 等「未识别」失败才累计兜底计数。
+ */
+export const FALLBACK_EXCLUDED_CODES: ReadonlySet<string> = new Set([
+  'RATE_LIMIT', 'QUOTA_EXCEEDED', 'AUTH', 'PERMISSION_DENIED',
+  'MISSING_CREDENTIAL', 'QUEUE', 'UNSUPPORTED_CONTENT',
+])
+
 /**
  * AccountPool —— 多账号管理核心
  *
@@ -238,6 +252,8 @@ export class AccountPool {
   private readonly accountGenerations = new Map<string, number>()
   /** 已删除账号的墓碑；删除落盘前阻止任何续期写回重建 secret。 */
   private readonly accountTombstones = new Set<string>()
+  /** 兜底：账号×模型的连续未识别失败计数（仅内存；成功或触发冷却即清零）。 */
+  private readonly inferenceFailures = new Map<string, number>()
   /** dispose 后不再接受新写方；已排队操作 drain 完即结束。 */
   private closed = false
   private closePromise: Promise<void> | undefined
@@ -1343,6 +1359,43 @@ export class AccountPool {
       next[idx] = { ...entry, accountRateLimitResetAtMs: resetAtMs }
       return { accounts: next, result: undefined }
     })
+  }
+
+  /** 清零某账号×模型的兜底失败计数（推理成功时调用）。 */
+  noteInferenceSuccess(accountId: string, modelId: string): void {
+    if (accountId && modelId) this.inferenceFailures.delete(`${accountId}\0${modelId}`)
+  }
+
+  /**
+   * 兜底机制：账号×模型连续 **未识别** 失败达到 {@link FALLBACK_FAILURE_THRESHOLD} 次时，
+   * 写入 {@link FALLBACK_COOLDOWN_MS} 冷却，让后续选号强制跳过该账号。
+   *
+   * 覆盖「额度已耗尽、但上游文案未被分类识别」的缺口：无论重试来自 SDK、宿主还是
+   * 用户重发，失败都按账号累计，到阈值即换号，不再反复撞同一个不可用的号。
+   *
+   * ⚠️ 仅当池内还有 **其它启用账号** 时才触发：单账号保持原行为（冷却会造成
+   * 「无号可用」，比重试更糟）。调用方负责只对未识别错误调用（见
+   * {@link FALLBACK_EXCLUDED_CODES}）；限流/额度/认证等已有专属路径，不走这里。
+   *
+   * @returns 是否触发了兜底冷却（调用方据此强制换号）。
+   */
+  async noteInferenceFailure(provider: string, accountId: string, modelId: string): Promise<boolean> {
+    if (!accountId || !modelId) return false
+    const key = `${accountId}\0${modelId}`
+    const next = (this.inferenceFailures.get(key) ?? 0) + 1
+    if (next < FALLBACK_FAILURE_THRESHOLD) {
+      this.inferenceFailures.set(key, next)
+      return false
+    }
+    this.inferenceFailures.delete(key)
+    const hasAlternative = this.readAccounts().some(a => a.provider === provider && a.enabled && a.id !== accountId)
+    if (!hasAlternative) return false
+    await this.updateModelRateLimit(accountId, modelId, Date.now() + FALLBACK_COOLDOWN_MS)
+    this.ctx.logger?.warn?.(
+      `[channel-pack] 兜底：账号 ${accountId} 模型 ${modelId} 连续 ${FALLBACK_FAILURE_THRESHOLD} 次未识别失败，`
+      + `冷却 ${FALLBACK_COOLDOWN_MS / 60_000} 分钟并强制换号`,
+    )
+    return true
   }
 
   /** 清理已过期的重置时间记录 */

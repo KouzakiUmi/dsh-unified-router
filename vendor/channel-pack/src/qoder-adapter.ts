@@ -27,7 +27,7 @@ import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { randomUUID } from 'node:crypto'
-import { AccountPool, accountCredentialContextOf, providerCatalogVisible, withAccountCredentialContext, type AccountCredentialLease } from './account-pool.js'
+import { AccountPool, accountCredentialContextOf, providerCatalogVisible, withAccountCredentialContext, FALLBACK_EXCLUDED_CODES, type AccountCredentialLease } from './account-pool.js'
 import { isModelDisabled } from './model-selection.js'
 import { isQoderExpired, type QoderCredential } from './qoder.js'
 import { QoderEncryptedInfer, type QoderInferMessage, type QoderInferRequest, type QoderInferTool, type QoderInferToolCall } from './qoder-wasm.js'
@@ -1209,7 +1209,19 @@ export class QoderAdapter extends LlmAdapter {
           activeLease = accountCredentialContextOf(credential) ?? activeLease
           continue
         }
-        throw new LlmError(`qoder: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
+        const authFailure = new LlmError(`qoder: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
+        const fbAuth = await this.fallbackRotate(options, triedAccounts, activeAccountId, authFailure, emittedAnyChunk)
+        if (fbAuth !== undefined) {
+          credential = fbAuth.credential
+          activeAccountId = fbAuth.accountId
+          activeLease = accountCredentialContextOf(fbAuth.credential)
+          authRefreshed = false
+          accountQueueAttempts = 0
+          accountQueueStartedAt = undefined
+          accountQueueLastCheckAt = undefined
+          continue
+        }
+        throw authFailure
       }
 
       // 重复请求（客户端 `duplicate_request`）：凭据没问题，重发一次即可。
@@ -1223,7 +1235,19 @@ export class QoderAdapter extends LlmAdapter {
         if (isRateLimited(errorText, response.status)) {
           throw rateLimitedFailure(errorText, options.model, response.status)
         }
-        throw new LlmError(`qoder: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
+        const httpFailure = new LlmError(`qoder: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
+        const fbHttp = await this.fallbackRotate(options, triedAccounts, activeAccountId, httpFailure, emittedAnyChunk)
+        if (fbHttp !== undefined) {
+          credential = fbHttp.credential
+          activeAccountId = fbHttp.accountId
+          activeLease = accountCredentialContextOf(fbHttp.credential)
+          authRefreshed = false
+          accountQueueAttempts = 0
+          accountQueueStartedAt = undefined
+          accountQueueLastCheckAt = undefined
+          continue
+        }
+        throw httpFailure
       }
 
       // ⚠️ 消费 SSE 时捕获流内排队错误，走与 HTTP 层完全相同的有限重试策略。
@@ -1289,6 +1313,18 @@ export class QoderAdapter extends LlmAdapter {
             }
             throw error
           }
+          const fbSse = await this.fallbackRotate(options, triedAccounts, activeAccountId, error, emittedAnyChunk)
+          if (fbSse !== undefined) {
+            credential = fbSse.credential
+            activeAccountId = fbSse.accountId
+            activeLease = accountCredentialContextOf(fbSse.credential)
+            authRefreshed = false
+            accountQueueAttempts = 0
+            accountQueueStartedAt = undefined
+            accountQueueLastCheckAt = undefined
+            queued = true
+            break
+          }
           throw error
         }
         if (step.done === true) break
@@ -1349,6 +1385,37 @@ export class QoderAdapter extends LlmAdapter {
 
     const credential = next.credential as QoderCredential
     // 切号后必须重新过一遍 uid 补齐（每个账号的 uid 不同）。
+    return { credential: await this.bindAccountCredential(credential, next.entry), accountId: next.entry.id }
+  }
+
+  /**
+   * 兜底：**未识别**失败连续到阈值时冷却并强制换号（用户要求：第 5 次仍失败就切换）。
+   *
+   * 补齐额度/限流分类未覆盖的缺口：无论重试来自宿主还是用户重发，失败都按账号×模型
+   * 累计（见 {@link AccountPool.noteInferenceFailure}），到阈值即冷却该号，这里取下一个
+   * 可用账号。已产出片段（emittedAnyChunk）后禁止重放；专属错误码不参与兜底计数。
+   *
+   * @returns 新凭据；无需/无法换号时 undefined（调用方原样抛出原错误）。
+   */
+  private async fallbackRotate(
+    options: GenerateOptions,
+    tried: Set<string>,
+    activeAccountId: string | undefined,
+    error: unknown,
+    emittedAnyChunk: boolean,
+  ): Promise<{ credential: QoderCredential; accountId: string } | undefined> {
+    const pool = this.options.accountPool
+    if (pool === undefined || !activeAccountId || emittedAnyChunk) return undefined
+    if (!(error instanceof LlmError) || FALLBACK_EXCLUDED_CODES.has(error.code)) return undefined
+    // 能力检测：测试替身与共用模式的外部池可能没有该方法。
+    if (typeof pool.noteInferenceFailure !== 'function') return undefined
+    const cooled = await pool.noteInferenceFailure(this.product.id, activeAccountId, options.model)
+    if (!cooled) return undefined
+    tried.add(activeAccountId)
+    const next = await pool.getAvailableAccount(this.product.id, options.model, tried)
+    if (next === null || tried.has(next.entry.id)) return undefined
+    tried.add(next.entry.id)
+    const credential = next.credential as QoderCredential
     return { credential: await this.bindAccountCredential(credential, next.entry), accountId: next.entry.id }
   }
 
