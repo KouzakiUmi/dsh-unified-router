@@ -81,11 +81,11 @@ test('跨日后自动恢复：每日签到功能保留，新业务日重新允�
 test('手动触发：确定失败可显式重试；pending 永不重放；done 直接应答', async t => {
   let mode = 'failed'
   const h = await harness(t, {
-    claim: () => mode === 'failed' ? { kind: 'failed', rejected: true } : { kind: 'pending', pendingReason: 'response-unconfirmed' },
+    claim: () => mode === 'failed' ? { kind: 'failed' } : { kind: 'pending', pendingReason: 'response-unconfirmed' },
   })
   await h.auto()
   assert.equal(h.submissions.length, 1)
-  // 确定失败（上游明确拒绝）：用户手动按下 → 允许再试。
+  // 确定失败（非拒绝类）：用户手动按下 → 允许再试。
   await h.manual()
   assert.equal(h.submissions.length, 2, '手动可重试确定失败')
   // pending（已提交结果不明）：手动也不重放，只返回待确认。
@@ -101,6 +101,22 @@ test('手动触发：确定失败可显式重试；pending 永不重放；done �
   await h3.manual()
   await h3.auto()
   assert.equal(h3.submissions.length, 1)
+})
+
+test('无权限领取（rejected）是纯终态标记：自动/手动都不重试，跨业务日自动再核一次', async t => {
+  const h = await harness(t, { claim: () => ({ kind: 'failed', rejected: true }) })
+  await h.auto()
+  assert.equal(h.submissions.length, 1)
+  // 手动也不重试——拒绝类重试无益且徒增上游击打。
+  const again = await h.manual()
+  assert.equal(h.submissions.length, 1, 'rejected 手动不重试')
+  assert.equal(again[0].outcome.rejected, true)
+  await h.auto()
+  assert.equal(h.submissions.length, 1, 'rejected 当日自动也不重试')
+  // 跨业务日：自动路径重新核一次（风控/活动状态可能变化）。
+  h.advance(DAY)
+  await h.auto()
+  assert.equal(h.submissions.length, 2, '新业务日自动再核一次')
 })
 
 test('手动查询核实：pending 经只读核实落确认票据，此后自动/手动都不再提交', async t => {

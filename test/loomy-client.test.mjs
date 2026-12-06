@@ -359,7 +359,46 @@ test('Loomy 账号行：上游拒绝领取与需官网验证分别显示专门�
   }
   const view = module.providerById('loomy').accounts(state)
   const tagsOf = id => view.rows.find(row => row.id === id).tags
-  assert.ok(tagsOf('loomy-rejected').some(tag => Array.isArray(tag) && tag[0] === '上游拒绝领取'), '拒绝与通用「签到失败」区分')
+  assert.ok(tagsOf('loomy-rejected').some(tag => Array.isArray(tag) && tag[0] === '无权限领取'), '拒绝与通用「签到失败」区分')
   assert.ok(tagsOf('loomy-verify').some(tag => Array.isArray(tag) && tag[0] === '需到官网领取'))
+  react.dispose()
+})
+
+test('Loomy 账号行：需人机验证时给出「去官网领取」浏览器入口，已签到不显示', () => {
+  const react = reactHarness()
+  const module = loadClient(react, { document: { hidden: false }, localStorage: { getItem: () => null, setItem() {} } })
+  const businessDate = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
+  const base = { name: '测试账号', uid: 'u-1', enabled: true, signedIn: true, source: 'sms', balance: 100, unit: '积分', windows: [], updatedAt: Date.now(), error: '' }
+  const accounts = [{ ...base, id: 'loomy-gt4' }, { ...base, id: 'loomy-done' }]
+  const state = {
+    managed: { loomy: { accounts, enabled: true, registered: true } },
+    checkin: { providers: { loomy: { date: businessDate, resetHour: 0, accounts: [
+      { accountId: 'loomy-gt4', kind: 'failed', actionRequired: true, retryable: true },
+      { accountId: 'loomy-done', kind: 'claimed', credit: 5000, retryable: false },
+    ] } } },
+  }
+  const view = module.providerById('loomy').accounts(state)
+  const help = view.rows.find(row => row.id === 'loomy-gt4').actions.find(action => action.label === '去官网领取')
+  assert.ok(help, '需人机验证的账号应给出官网领取入口')
+  assert.equal(help.href, 'https://loomy.xunfei.cn/', 'href 由渠道能力声明，App 据此调起浏览器')
+  assert.ok(!view.rows.find(row => row.id === 'loomy-done').actions.some(action => action.label === '去官网领取'), '已签到不显示官网入口')
+  react.dispose()
+})
+
+test('Loomy 账号行：无权限领取（rejected）不给官网入口——风控/活动结束官网也领不了', () => {
+  const react = reactHarness()
+  const module = loadClient(react, { document: { hidden: false }, localStorage: { getItem: () => null, setItem() {} } })
+  const businessDate = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
+  const account = { id: 'loomy-rejected', name: '测试账号', uid: 'u-1', enabled: true, signedIn: true, source: 'sms', balance: 100, unit: '积分', windows: [], updatedAt: Date.now(), error: '' }
+  const state = {
+    managed: { loomy: { accounts: [account], enabled: true, registered: true } },
+    checkin: { providers: { loomy: { date: businessDate, resetHour: 0, accounts: [
+      { accountId: 'loomy-rejected', kind: 'failed', rejected: true, retryable: false },
+    ] } } },
+  }
+  const view = module.providerById('loomy').accounts(state)
+  const actions = view.rows[0].actions
+  assert.ok(actions.some(action => action.label === '签到'), '签到按钮仍在（跨日自动会再核）')
+  assert.ok(!actions.some(action => action.label === '去官网领取'), 'rejected 不给官网入口')
   react.dispose()
 })

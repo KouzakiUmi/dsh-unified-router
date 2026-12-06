@@ -304,6 +304,11 @@ export function managedChannel({
                  disabled: routeRun !== null,
                },
               checkin && account.signedIn && account.enabled !== false && { label: '签到', accessible: `为 ${name} 签到`, call: [`${id}Checkin`, account.id], disabled: ck?.locked },
+              // 上游要求人机验证（actionRequired）且渠道声明了官网领取地址：给出打开浏览器的入口。
+              // 能力驱动、不按渠道名分支；用户在官网完成验证后回来手动「签到」即确认（不自动轮询）。
+              checkin && ck?.actionRequired && extraCaps.checkinHelpUrl && account.signedIn && {
+                label: '去官网领取', href: extraCaps.checkinHelpUrl, accessible: `到官网为 ${name} 完成人机验证并领取每日积分`,
+              },
                claimRewards && account.signedIn && account.enabled !== false && { label: '领奖励', accessible: `为 ${name} 领取奖励`, call: [`${id}ClaimRewards`, account.id], disabled: rw?.locked },
               completeTasks && account.signedIn && account.enabled !== false && { label: '执行任务', accessible: `为 ${name} 执行任务`, call: [`${id}CompleteTasks`, account.id] },
               { label: '移除账号', accessible: `移除 ${name}`, call: ['requestDelete', account.id], danger: true },
@@ -616,7 +621,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
           const evidence = checkinEvidenceLabel(value?.pendingReason, outcome)
           if (evidence) return `${evidence}。`
           if (value?.actionRequired === true) return '每日积分需要到官网完成安全验证后领取。'
-          if (value?.rejected === true) return '上游拒绝该账号领取每日积分（账号风控），请到官网查看账号状态。'
+          if (value?.rejected === true) return '该账号无权限领取每日积分（账号风控或活动已结束），无需重试。'
           if (outcome === 'claimed') return `签到成功${typeof value?.credit === 'number' ? `，领取 ${value.credit} 积分` : ''}。`
           if (outcome === 'done' || outcome === 'already-claimed') return '今日已签到。'
            if (outcome === 'inactive') return id === 'codearts' ? '未查到今日签到记录。' : '今日签到活动未开启。'

@@ -610,12 +610,17 @@ export function checkinEntry(state, provider, accountId) {
     ?? (Object.hasOwn(CHECKIN_LABELS, kind) ? CHECKIN_LABELS[kind] : null)
   const actionRequired = account?.actionRequired === true
   const rejected = account?.rejected === true
-  const finalLabel = rejected ? '上游拒绝领取' : actionRequired ? '需到官网领取' : label
+  const finalLabel = rejected ? '无权限领取' : actionRequired ? '需到官网领取' : label
   if (!finalLabel) return null
   // 「额度增长即确认」时把本次到账量写进标签，文案主体仍是「已签到」。
   const credit = Number.isFinite(account.credit) && account.credit > 0 ? account.credit : null
   const text = credit === null ? finalLabel : `${finalLabel} +${credit}`
-  return { tag: [text, kind === 'claimed' || kind === 'already-claimed' ? 'success' : 'warn'], locked: account.retryable !== true }
+  return {
+    tag: [text, kind === 'claimed' || kind === 'already-claimed' ? 'success' : 'warn'],
+    locked: account.retryable !== true,
+    actionRequired,
+    rejected,
+  }
 }
 export function modelDisplayName(model) {
   return readableModelName(text(model?.id, 256), text(model?.name, 160)) || '未命名模型'

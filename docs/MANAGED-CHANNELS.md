@@ -104,7 +104,8 @@
 - **只认回执**：`data.dailyCheckIn{status, amount, businessDate, resetsAt}` 的 `status === 'claimed'` 且业务日是今天才判「已签到」；`inactive` 判「活动未开启」。渠道声明 `checkinBalanceEvidence: false`，**不允许用余额增量补确认**。
 - **状态核实**：`checkinStatus` 只读官网 summary 的同一份 `dailyCheckIn`；没有官网会话时如实返回「未核实」。
 - **安全验证**：上游要求 GT4 时返回明确错误（提示到官网领取），不假装成功、不重放领取。
-- **上游拒绝（2026-12-07 实测）**：被风控账号的领取返回 HTTP 403 `FREE_REWARD_REJECTED`——映射终态 `failed + rejected`（账号行「上游拒绝领取」），与 GT4 的 `actionRequired` 区分；不是「未提交」，自动路径不重试，用户可手动再试。同期实测：路由受限与奖励拒绝是两个独立的服务端账号级判定，会逐日收紧；四账号中仅未被标记者可正常领取。
+- **官网领取入口（2026-12-07）**：账号行签到判 `actionRequired`（GT4）时，按渠道能力 `checkinHelpUrl` 渲染「去官网领取」`href` 动作——App 调起手机浏览器打开官网（`https://loomy.xunfei.cn/`），用户在官网完成人机验证并领取（官网自带 GT4），插件不代做验证码。回来后手动「签到」即确认（官网已领 → 上游回执 `claimed`），不自动轮询。能力驱动、共享层不按渠道名分支；回归 `test/loomy-client.test.mjs`。
+- **无权限领取（2026-12-07 实测）**：账号被风控或活动已结束时，领取返回 HTTP 403 `FREE_REWARD_REJECTED`（上游同一个拒绝码覆盖两种成因）——映射**纯终态** `failed + rejected`，账号行「无权限领取」，与 GT4 的 `actionRequired`（可官网恢复）区分。**自动与手动都不重试**（重试无益且徒增上游击打），不给官网入口；跨业务日自动路径再核一次（风控/活动状态可能变化）。同期实测：路由受限与奖励拒绝是两个独立的服务端账号级判定，会逐日收紧；四账号中仅未被标记者可正常领取。
 - **入口**：账号行「签到」按钮 + `automation.json` 的 `autoCheckin`（默认开）。2.0 之前的账号没有这个入口，请重新登录为 2.0 会话。
 
 ### 4.4 路由检测
