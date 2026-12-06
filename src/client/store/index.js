@@ -490,7 +490,8 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     if (state.loadFailed && target === state.provider) void load(target)
     try {
       await request('settings.refresh', { provider: target }, lifetime.signal)
-      if (!disposed && (target === 'all' || state.provider === target)) publish({ notice: '已请求更新。' })
+      // 宿主后台采集，客户端等不到结果：文案必须说明「已请求、稍后自动到」，不能假装刷新完成。
+      if (!disposed && (target === 'all' || state.provider === target)) publish({ notice: '已请求宿主更新目录，稍后自动刷新。' })
       return true
     } catch {
       if (!disposed && (target === 'all' || state.provider === target)) publish({ notice: '更新请求失败。' })
@@ -878,13 +879,14 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     },
     accountAction(method, accountId) {
       if (!['account.refresh', 'account.reset', 'account.retest'].includes(method)) return Promise.resolve(false)
-      return mutate(method, { accountId })
+      const message = { 'account.refresh': '账号凭据已刷新。', 'account.reset': '限流标记已重置。', 'account.retest': '限流已重测。' }[method]
+      return mutate(method, { accountId }, { message })
     },
     prioritize(accountId) {
       const account = state.accounts.find(a => a.id === accountId)
       if (!account) return Promise.resolve(false)
       return mutate('account.reorder', { provider: account.provider || state.provider,
-        orderedIds: [accountId, ...state.accounts.filter(a => a.id !== accountId).map(a => a.id)] })
+        orderedIds: [accountId, ...state.accounts.filter(a => a.id !== accountId).map(a => a.id)] }, { message: '已设为优先账号。' })
     },
     requestDelete(accountId) {
       const account = state.accounts.find(a => a.id === accountId)
@@ -905,18 +907,21 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     },
     setEnabled(enabled, target) {
       const targetProvider = typeof target === 'string' && target ? target : state.provider
-      return mutate('provider.setEnabled', { provider: targetProvider, enabled: enabled === true })
+      return mutate('provider.setEnabled', { provider: targetProvider, enabled: enabled === true },
+        { message: enabled === true ? '模型提供方已启用。' : '模型提供方已关闭。' })
     },
     toggleModel(key) {
       const model = state.models.find(m => m.key === key)
       if (!model) return Promise.resolve(false)
       return mutate(model.dead ? 'model.clearDead' : 'model.setDisabled',
         model.dead ? { provider: model.provider, modelId: model.id }
-          : { provider: model.provider, modelId: model.id, disabled: !model.disabled })
+          : { provider: model.provider, modelId: model.id, disabled: !model.disabled },
+        { message: model.dead ? '模型已恢复。' : '模型开关已保存。' })
     },
     setModels(disabled, target) {
       const targetProvider = typeof target === 'string' && target ? target : state.provider
-      return mutate('model.setAllDisabled', { provider: targetProvider, disabled: disabled === true })
+      return mutate('model.setAllDisabled', { provider: targetProvider, disabled: disabled === true },
+        { message: disabled === true ? '已禁用全部模型。' : '已启用全部模型。' })
     },
     resetModels(target) {
       const targetProvider = typeof target === 'string' && target ? target : state.provider

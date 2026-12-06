@@ -2,7 +2,7 @@ export const codearts = managedChannel({
   id: 'codearts',
   title: 'CodeArts',
   authMethods: ['local', 'browser', 'credential'],
-  credentialHint: '粘贴含 accessKey / secretKey / securityToken 的 JSON 凭据',
+  credentialHint: '粘贴 JSON 凭据（含 accessKey、secretKey、securityToken）',
   checkin: true,
   extraCaps: {
     // 签到查不到当日记录时，用「未查到今日签到记录」而不是通用的「活动未开启」

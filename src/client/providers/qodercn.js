@@ -14,7 +14,7 @@ export const qodercn = {
     ],
     // 宿主只透出有限的诊断码，不用 CLI stderr 作界面文案。
     catalogIssue: Object.freeze({
-      'login-required': 'Qoder CLI 未登录 · qoderclicn login',
+      'login-required': 'Qoder CLI 未登录，请先在终端完成 Qoder 登录。',
       'cli-missing': '找不到 Qoder 中国版 CLI。安装后可刷新目录。',
       timeout: 'Qoder CLI 读取超时，可稍后重试。',
       'cli-failed': 'Qoder CLI 读取失败，可稍后重试。',

@@ -177,11 +177,37 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
   const outputTiers = outputTiersForModel(model, providerId)
   const efforts = Array.isArray(model.efforts) ? model.efforts : []
   // 即点即存，保存成功或失败都留在当前编辑器，便于连续调整或重试。
-  const save = (values, field) => { if (!disabled) void onSave(values, field) }
-  const set = (key, value) => { if (current[key] !== (value ?? undefined)) save({ ...current, [key]: value ?? undefined }, key) }
+  const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState('')
+  const [saved, setSaved] = React.useState(false)
+  const [outputDraft, setOutputDraft] = React.useState(null)
+  const locked = disabled || pending
+  const save = async (values, field) => {
+    if (locked) return
+    setPending(true); setError(''); setSaved(false)
+    const ok = await onSave(values, field)
+    setPending(false)
+    if (ok === false) setError('保存失败，可重试。'); else setSaved(true)
+  }
+  const set = (key, value) => { if (current[key] !== (value ?? undefined)) void save({ ...current, [key]: value ?? undefined }, key) }
   const vision = typeof model.supportsImage === 'boolean' ? model.supportsImage : null
   // TRAE 支持 Max 的模型，上下文由「Max 模式」开关决定，这里不再给上下文档位，避免两套控件重复。
   const showContextTiers = model.maxModeCapable !== true
+  // 自定义输出上限：目录档位之外、在模型能力上限内取任意值（规范 §3）；失焦或回车才提交，
+  // 避免每敲一位数字就写一次。
+  const outputCeiling = modelOutputCeiling(model, providerId)
+  const outputContext = contextOverride ?? model.contextWindow
+  const commitOutput = () => {
+    if (outputDraft === null) return
+    const raw = outputDraft.trim()
+    setOutputDraft(null)
+    if (raw === '') { if (current.maxTokens != null) set('maxTokens', null); return }
+    const tokens = Number(raw)
+    if (!modelTokenValue(tokens)) { setError('请输入 1 至 10,000,000 的整数。'); return }
+    if (outputCeiling && tokens > outputCeiling) { setError(`输出上限最多 ${formatTokens(outputCeiling)}。`); return }
+    if (outputConflicts(tokens, outputContext)) { setError('输出上限须小于上下文窗口。'); return }
+    set('maxTokens', tokens)
+  }
   return h('div', { className: 'eac-params' },
     showContextTiers && (modelTokenValue(model.contextWindow) || modelTokenValue(current.contextWindow))
       ? ContextWindowField({ capacity: model.contextWindow, exact: model.contextOptions,
@@ -189,21 +215,26 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
         reserve: current.maxTokens ?? model.defaultMaxTokens,
         // 渠道自己声明的上下文档位（如 Qoder 的 200K/400K/1M）；没声明用默认表。
         tiers: providerCaps(providerId)?.contextTiers,
-        disabled, onChange: value => set('contextWindow', value) }) : null,
+        disabled: locked, onChange: value => set('contextWindow', value) }) : null,
     outputTiers.length || current.maxTokens !== undefined ? h('div', { className: 'eac-param-group' },
       h('p', { className: 'eac-group-title' }, '输出上限'),
       h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '输出上限' },
         ...outputButtons({ choices: outputChoices(outputTiers, model.defaultMaxTokens), value: current.maxTokens,
-          context: contextOverride ?? model.contextWindow, disabled, onChange: value => set('maxTokens', value) }))) : null,
+          context: outputContext, disabled: locked, onChange: value => set('maxTokens', value) })),
+      h('input', { className: 'eac-input', type: 'number', inputMode: 'numeric', min: 1, max: outputCeiling ?? 10_000_000,
+        step: 1, disabled: locked, 'aria-label': '自定义输出上限', value: outputDraft ?? (current.maxTokens ?? ''),
+        placeholder: '自定义 Token 数', onChange: event => setOutputDraft(event.target.value),
+        onBlur: commitOutput,
+        onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); commitOutput() } } })) : null,
     efforts.length ? h('div', { className: 'eac-param-group' },
       h('p', { className: 'eac-group-title' }, '思考深度'),
       h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '思考深度' },
         !efforts.includes(model.defaultEffort) ? h('button', {
-          type: 'button', className: 'eac-tier', disabled, 'aria-pressed': current.reasoningEffort === undefined,
+          type: 'button', className: 'eac-tier', disabled: locked, 'aria-pressed': current.reasoningEffort === undefined,
           onClick: () => set('reasoningEffort', null),
         }, '清除覆盖') : null,
         ...efforts.map(level => h('button', {
-          type: 'button', key: level, className: 'eac-tier', disabled,
+          type: 'button', key: level, className: 'eac-tier', disabled: locked,
           'aria-pressed': (current.reasoningEffort ?? model.defaultEffort) === level,
           title: level === model.defaultEffort ? '恢复默认思考深度' : undefined,
           onClick: () => set('reasoningEffort', level === model.defaultEffort ? null : level),
@@ -213,7 +244,7 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
       h('p', { className: 'eac-group-title' }, '图片输入'),
       h('div', { className: 'eac-tier-row' },
         ...[true, false].map(enabled => h('button', {
-          key: String(enabled), type: 'button', className: 'eac-tier', disabled,
+          key: String(enabled), type: 'button', className: 'eac-tier', disabled: locked,
           'aria-pressed': (current.supportsImage ?? vision) === enabled,
           title: enabled === vision ? '恢复默认图片输入' : undefined,
           onClick: () => set('supportsImage', enabled === vision ? null : enabled),
@@ -221,7 +252,10 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
     // Max 模式（TRAE 上下文扩展）：跟随全局 / 开 / 关 三段；只对目录确认有 Max 档的模型出现。
     model.maxModeCapable ? MaxModeField({ value: current.maxMode, global: model.globalMaxMode !== false,
       maxContext: model.maxModeContextWindow, regularContext: model.regularContextWindow,
-      disabled, onChange: value => set('maxMode', value) }) : null,
+      disabled: locked, onChange: value => set('maxMode', value) }) : null,
+    pending ? h('p', { className: 'eac-params-note', role: 'status' }, '正在保存…') : null,
+    error ? h('p', { className: 'eac-model-reason', role: 'alert' }, error) : null,
+    saved && !pending && !error ? h('p', { className: 'eac-params-note', role: 'status' }, '已保存。') : null,
     // 说明性段落一律不渲染：档位与上限本身就是信息，解释它们只会把页面读成说明书。
     !modelTokenValue(model.contextWindow) && !modelTokenValue(current.contextWindow) && !outputTiers.length && current.maxTokens === undefined && !efforts.length && vision === null && !model.maxModeCapable
       ? h('p', { className: 'eac-muted' }, '该模型未上报可调能力')

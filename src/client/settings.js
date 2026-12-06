@@ -16,11 +16,36 @@ function tabKeys(event, index, ids, activate) {
     Home: 0,
     End: last,
   }[event.key]
-  if (typeof next !== 'number') return
+  // 渠道选择器是自动换行的多列网格：只有左右键时，键盘用户要横穿整行才能到下一行。
+  const vertical = event.key === 'ArrowDown' || event.key === 'ArrowUp'
+  if (typeof next !== 'number' && !vertical) return
   event.preventDefault()
   const list = event.currentTarget.closest?.('[role="tablist"]') ?? event.currentTarget.parentElement
-  list?.querySelectorAll('[role="tab"]')[next]?.focus()
+  const tabs = [...(list?.querySelectorAll?.('[role="tab"]') ?? [])]
+  if (vertical) {
+    const target = verticalNeighbor(event.currentTarget, tabs, event.key === 'ArrowDown' ? 1 : -1)
+    if (!target) return
+    target.focus?.()
+    const at = tabs.indexOf(target)
+    if (at >= 0 && at < ids.length) activate(ids[at])
+    return
+  }
+  tabs[next]?.focus?.()
   activate(ids[next])
+}
+
+// 同一行里按列对齐找上下行的邻居：行由 offsetTop 判定，列取当前条目在本行内的序号。
+// 布局不可测（离线测试桩没有几何信息）时返回 null，交给调用方什么都不做。
+function verticalNeighbor(current, tabs, direction) {
+  const top = current?.offsetTop
+  if (typeof top !== 'number') return null
+  const column = Math.max(0, tabs.filter(tab => tab.offsetTop === top).indexOf(current))
+  const others = tabs.filter(tab => direction > 0 ? tab.offsetTop > top : tab.offsetTop < top)
+  if (!others.length) return null
+  const tops = others.map(tab => tab.offsetTop)
+  const nextTop = direction > 0 ? Math.min(...tops) : Math.max(...tops)
+  const line = tabs.filter(tab => tab.offsetTop === nextTop)
+  return line[Math.min(column, line.length - 1)] ?? null
 }
 
 const panelsFor = id => {
@@ -52,6 +77,7 @@ export function Settings({ ctx }) {
   const [editParams, setEditParams] = React.useState('')
   const [importOpen, setImportOpen] = React.useState('')
   const [smsOpen, setSmsOpen] = React.useState('')
+  const [confirmKey, setConfirmKey] = React.useState('')
   const panels = panelsFor(state.provider)
   const panel = selection.provider === state.provider && panels.some(item => item.id === selection.panel) ? selection.panel : panels[0].id
   const setPanel = (tab, open) => {
@@ -92,7 +118,8 @@ export function Settings({ ctx }) {
     }
   }, [])
   React.useEffect(() => {
-    if (panel !== 'accounts' || !providerById(state.provider)?.caps?.routeCheck || typeof document === 'undefined') return
+    if (panel !== 'accounts' || !providerById(state.provider)?.caps?.routeCheck || typeof document === 'undefined'
+      || typeof globalThis.setInterval !== 'function') return
     // Only read ephemeral host state while this tab is visible. No upstream IO.
     const tick = () => { if (!document.hidden) void storeRef.current?.refreshRouteStatus(state.provider) }
     tick()
@@ -106,11 +133,21 @@ export function Settings({ ctx }) {
     if (method === 'toggleMore') return setMore(previous => ({ ...previous, [args[0]]: !previous[args[0]] }))
     if (method === 'toggleImportForm') return setImportOpen(previous => previous === args[0] ? '' : (args[0] || ''))
     if (method === 'toggleSmsForm') return setSmsOpen(previous => previous === args[0] ? '' : (args[0] || ''))
+    if (method === 'askConfirm') { setConfirmKey(args[0] ?? ''); return }
     void invoke(method, ...args)
   }
+  // 二次确认的按钮停留在「确认…」状态 4 秒后自动恢复，避免误触残留。
+  React.useEffect(() => {
+    if (!confirmKey || typeof globalThis.setTimeout !== 'function') return
+    const timer = globalThis.setTimeout(() => setConfirmKey(''), 4000)
+    return () => { globalThis.clearTimeout?.(timer) }
+  }, [confirmKey])
   function selectProvider(id) {
     try { globalThis.localStorage?.setItem(LAST_PROVIDER_KEY, id) } catch { /* Storage unavailable. */ }
-    setQuery(''); setPage(0); setEditParams(''); setImportOpen(''); setSmsOpen(''); setSelection({ provider: id, panel: panelsFor(id)[0].id })
+    const next = panelsFor(id)
+    // 目标渠道有同名分区时留在原分区：跨渠道对比账号时不必每次被弹回「模型」。
+    setQuery(''); setPage(0); setEditParams(''); setImportOpen(''); setSmsOpen('')
+    setSelection({ provider: id, panel: next.some(item => item.id === selection.panel) ? selection.panel : next[0].id })
     void invoke('load', id)
   }
   const provider = providerById(state.provider)
@@ -124,7 +161,7 @@ export function Settings({ ctx }) {
   const ui = { providerId: provider.id, invoke, act, disabled, isPending, loading: state.loading,
     failed: state.loadFailed || provider.snapshot?.failed(state), importOpen, smsOpen,
     query, setQuery, page, setPage, enabledFirst, setEnabledFirst, more, drafts, setDrafts, editParams, setPanel,
-    accountDisplayOrder, setAccountDisplayOrder }
+    accountDisplayOrder, setAccountDisplayOrder, confirmKey }
   const providerIds = PROVIDERS.map(item => item.id)
   return h('div', { className: 'eac-settings' },
     h('nav', { className: 'eac-provider-groups', role: 'tablist', 'aria-label': '选择渠道' },
@@ -137,14 +174,17 @@ export function Settings({ ctx }) {
             const selected = state.provider === item.id
             // 标题可被渠道按状态改写（小浣熊统一模型模式去掉「体验版」后缀）。
             const title = item.titleFor ? item.titleFor(state) : item.title
+            const metaText = value ? value.cardMeta ?? (value.closed ? '已关闭' : `${value.totalAccounts ?? value.accounts ?? '—'} 账号 · ${value.models ?? '—'} 模型`) : '待读取'
             return h('button', { key: item.id, id: `eac-provider-${item.id}`, type: 'button', role: 'tab', className: 'eac-provider',
               'aria-selected': selected, tabIndex: selected ? 0 : -1, 'aria-label': `切换到 ${title}`, 'aria-controls': 'eac-provider-workspace',
+              // 卡片上的连接状态与数量必须对读屏可见（aria-label 会盖掉可见文字，用 describedby 补上）。
+              'aria-describedby': `eac-provider-meta-${item.id}`,
               onClick: () => { if (!selected) selectProvider(item.id) },
               onKeyDown: event => tabKeys(event, index, providerIds, id => { if (id !== state.provider) selectProvider(id) }) },
               h('span', { className: 'eac-provider-name' }, title),
-              h('span', { className: 'eac-provider-meta' },
-                h('span', { className: 'eac-provider-dot', 'data-tone': toneFor(value) }),
-                value ? value.cardMeta ?? (value.closed ? '已关闭' : `${value.totalAccounts ?? value.accounts ?? '—'} 账号 · ${value.models ?? '—'} 模型`) : '待读取'))
+              h('span', { className: 'eac-provider-meta', id: `eac-provider-meta-${item.id}` },
+                h('span', { className: 'eac-provider-dot', 'data-tone': toneFor(value), 'aria-hidden': 'true' }),
+                metaText))
           }))))),
     GlobalSettingsPanel(state, ui, settingsNotice(state.globalSettingsNotice, () => act('clearGlobalSettingsNotice'))),
     h('div', { className: 'eac-workspace', 'data-panel': panel, role: 'tabpanel', id: 'eac-provider-workspace', 'aria-labelledby': `eac-provider-${state.provider}` },

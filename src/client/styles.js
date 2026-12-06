@@ -9,12 +9,15 @@
 // 4. 重复条目用**列表**（.eac-row-item / .eac-model 的紧凑形态），不叠卡片；
 // 5. 动效只碰 opacity / transform / 颜色，并响应对 reduced-motion 的关闭。
 export const CLIENT_STYLES = `
-:where(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-image-result){
+:where(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-quota-popover,.eac-image-result){
   --eac-surface:var(--dsw-alias-bg-layer-1,#fff);--eac-subtle:color-mix(in srgb,currentColor 4%,transparent);
   --eac-hover:color-mix(in srgb,currentColor 7%,transparent);--eac-text:var(--dsw-alias-label-primary,CanvasText);
   --eac-muted:color-mix(in srgb,currentColor 66%,transparent);--eac-faint:color-mix(in srgb,currentColor 50%,transparent);
   --eac-border:color-mix(in srgb,currentColor 20%,transparent);--eac-divider:color-mix(in srgb,currentColor 12%,transparent);
-  --eac-accent:#3b82f6;--eac-on-accent:#fff;
+  --eac-accent:#3b82f6;--eac-accent-strong:#2563eb;--eac-on-accent:#fff;
+  /* 基础块特异度为 0：暗色媒体查询与显式 dark/light 选择器都能覆盖它。原先写在 .eac-settings 上，
+     暗色主题下原生控件（滚动条 / 输入框 / select）的 color-scheme 仍是 light。 */
+  color-scheme:light;
   --eac-success:#22c55e;--eac-warn:#eab308;--eac-danger:#ef4444;--eac-shadow:0 1px 2px rgba(16,24,40,.04);
   --eac-s1:4px;--eac-s2:8px;--eac-s3:12px;--eac-s4:16px;--eac-s5:24px;--eac-s6:32px;
   --eac-r-sm:8px;--eac-r:12px;--eac-r-lg:14px;
@@ -27,8 +30,8 @@ export const CLIENT_STYLES = `
   --eac-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 }
 .eac-settings{
-  position:relative;display:flex;flex-direction:column;gap:var(--eac-s4);width:100%;max-width:1040px;margin:0 auto;padding:var(--eac-s2) 2px var(--eac-s6);
-  min-width:0;box-sizing:border-box;container-type:inline-size;container-name:eac;color:var(--eac-text);color-scheme:light;font-size:var(--eac-fs);line-height:1.55;
+  position:relative;display:flex;flex-direction:column;gap:var(--eac-s4);width:100%;max-width:1040px;margin:0 auto;padding:var(--eac-s2) var(--eac-s2) var(--eac-s6);
+  min-width:0;box-sizing:border-box;container-type:inline-size;container-name:eac;color:var(--eac-text);font-size:var(--eac-fs);line-height:1.55;
 }
 .eac-settings *{box-sizing:border-box}
 .eac-settings button,.eac-settings input{font:inherit}
@@ -47,8 +50,9 @@ export const CLIENT_STYLES = `
 .eac-button:hover:not(:disabled){border-color:color-mix(in srgb,var(--eac-accent) 40%,var(--eac-border));background:var(--eac-subtle)}
 .eac-button:active:not(:disabled){transform:translateY(.5px)}
 .eac-button:disabled{opacity:.45;cursor:not-allowed}
-.eac-button.is-primary{border-color:var(--eac-accent);background:var(--eac-accent);color:var(--eac-on-accent);font-weight:500}
-.eac-button.is-primary:hover:not(:disabled){background:var(--eac-accent);filter:brightness(1.06);border-color:var(--eac-accent)}
+/* 主按钮用更深的强调色：白字在 #3b82f6 上只有 3.7:1，达不到 4.5:1。 */
+.eac-button.is-primary{border-color:var(--eac-accent-strong);background:var(--eac-accent-strong);color:var(--eac-on-accent);font-weight:500}
+.eac-button.is-primary:hover:not(:disabled){background:var(--eac-accent-strong);filter:brightness(1.06);border-color:var(--eac-accent-strong)}
 .eac-button.is-danger{border-color:transparent;background:transparent;color:var(--eac-danger);box-shadow:none}
 .eac-button.is-danger:hover:not(:disabled){border-color:color-mix(in srgb,var(--eac-danger) 40%,var(--eac-border));background:color-mix(in srgb,var(--eac-danger) 8%,var(--eac-surface))}
 .eac-button.is-quiet{border-color:transparent;background:transparent;color:var(--eac-muted)}
@@ -108,27 +112,32 @@ export const CLIENT_STYLES = `
 
 /* ---------- 标签 ---------- */
 .eac-tag{display:inline-flex;align-items:center;max-width:100%;padding:1px 6px;border:1px solid var(--eac-divider);border-radius:999px;background:var(--eac-subtle);color:var(--eac-muted);font-size:var(--eac-fs-xs);font-weight:570;line-height:1.6;white-space:normal;overflow-wrap:anywhere}
-.eac-tag[data-tone=success]{border-color:color-mix(in srgb,var(--eac-success) 30%,var(--eac-divider));background:color-mix(in srgb,var(--eac-success) 10%,var(--eac-surface));color:color-mix(in srgb,var(--eac-success) 65%,var(--eac-text))}
-.eac-tag[data-tone=warn]{border-color:color-mix(in srgb,var(--eac-warn) 32%,var(--eac-divider));background:color-mix(in srgb,var(--eac-warn) 10%,var(--eac-surface));color:color-mix(in srgb,var(--eac-warn) 65%,var(--eac-text))}
-.eac-tag[data-tone=error]{border-color:color-mix(in srgb,var(--eac-danger) 32%,var(--eac-divider));background:color-mix(in srgb,var(--eac-danger) 10%,var(--eac-surface));color:color-mix(in srgb,var(--eac-danger) 65%,var(--eac-text))}
-.eac-tag[data-tone=info]{border-color:color-mix(in srgb,var(--eac-accent) 28%,var(--eac-divider));background:color-mix(in srgb,var(--eac-accent) 8%,var(--eac-surface));color:color-mix(in srgb,var(--eac-accent) 65%,var(--eac-text))}
+/* 状态色与正文按 55% 混合：65% 时 success / warn 在亮色底上低于 4.5:1。 */
+.eac-tag[data-tone=success]{border-color:color-mix(in srgb,var(--eac-success) 30%,var(--eac-divider));background:color-mix(in srgb,var(--eac-success) 10%,var(--eac-surface));color:color-mix(in srgb,var(--eac-success) 55%,var(--eac-text))}
+.eac-tag[data-tone=warn]{border-color:color-mix(in srgb,var(--eac-warn) 32%,var(--eac-divider));background:color-mix(in srgb,var(--eac-warn) 10%,var(--eac-surface));color:color-mix(in srgb,var(--eac-warn) 55%,var(--eac-text))}
+.eac-tag[data-tone=error]{border-color:color-mix(in srgb,var(--eac-danger) 32%,var(--eac-divider));background:color-mix(in srgb,var(--eac-danger) 10%,var(--eac-surface));color:color-mix(in srgb,var(--eac-danger) 55%,var(--eac-text))}
+.eac-tag[data-tone=info]{border-color:color-mix(in srgb,var(--eac-accent) 28%,var(--eac-divider));background:color-mix(in srgb,var(--eac-accent) 8%,var(--eac-surface));color:color-mix(in srgb,var(--eac-accent) 55%,var(--eac-text))}
 .eac-status-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid var(--eac-divider);border-radius:999px;background:var(--eac-subtle);color:var(--eac-muted);font-size:var(--eac-fs-xs);font-weight:580;line-height:1.6;white-space:nowrap}
 .eac-status-chip::before{content:"";width:5px;height:5px;flex:none;border-radius:50%;background:currentColor}
-.eac-status-chip[data-tone=success]{color:color-mix(in srgb,var(--eac-success) 65%,var(--eac-text));border-color:color-mix(in srgb,var(--eac-success) 28%,var(--eac-divider))}
-.eac-status-chip[data-tone=warn]{color:color-mix(in srgb,var(--eac-warn) 65%,var(--eac-text));border-color:color-mix(in srgb,var(--eac-warn) 30%,var(--eac-divider))}
-.eac-status-chip[data-tone=error]{color:color-mix(in srgb,var(--eac-danger) 65%,var(--eac-text));border-color:color-mix(in srgb,var(--eac-danger) 30%,var(--eac-divider))}
+.eac-status-chip[data-tone=success]{color:color-mix(in srgb,var(--eac-success) 55%,var(--eac-text));border-color:color-mix(in srgb,var(--eac-success) 28%,var(--eac-divider))}
+.eac-status-chip[data-tone=warn]{color:color-mix(in srgb,var(--eac-warn) 55%,var(--eac-text));border-color:color-mix(in srgb,var(--eac-warn) 30%,var(--eac-divider))}
+.eac-status-chip[data-tone=error]{color:color-mix(in srgb,var(--eac-danger) 55%,var(--eac-text));border-color:color-mix(in srgb,var(--eac-danger) 30%,var(--eac-divider))}
 
 /* ---------- 提示条 ---------- */
 .eac-notice{display:flex;align-items:center;gap:var(--eac-s2);padding:var(--eac-s2) var(--eac-s3);border:1px solid color-mix(in srgb,var(--eac-accent) 28%,transparent);border-radius:10px;background:color-mix(in srgb,var(--eac-accent) 10%,transparent);color:var(--eac-text);font-size:var(--eac-fs-sm);overflow-wrap:anywhere}
 .eac-notice p{margin:0;min-width:0;flex:1}
-.eac-notice-close{padding:0;border:0;background:none;color:var(--eac-muted);cursor:pointer;font-size:14px;line-height:1;flex:none}
+/* 关闭按钮的可点区域不小于 24×24（原来 14×14，触屏上点不中）。 */
+.eac-notice-close{display:inline-flex;align-items:center;justify-content:center;min-width:24px;min-height:24px;padding:0;border:0;background:none;color:var(--eac-muted);cursor:pointer;font-size:14px;line-height:1;flex:none}
 .eac-notice-close:hover{color:var(--eac-text)}
+/* 分区顶部的操作反馈吸顶：改完参数往下滚也看得见「已保存 / 失败」。底色必须不透明，否则会透出下面内容。 */
+.eac-panel-body > .eac-notice{position:sticky;top:0;z-index:3;background:color-mix(in srgb,var(--eac-accent) 10%,var(--eac-surface))}
 .eac-callout{display:flex;align-items:center;justify-content:space-between;gap:var(--eac-s3);flex-wrap:wrap;padding:var(--eac-s3);border:1px solid color-mix(in srgb,var(--eac-accent) 28%,transparent);border-radius:12px;background:color-mix(in srgb,var(--eac-accent) 8%,transparent)}
 .eac-callout-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 220px}
 .eac-callout-title{margin:0;font-size:var(--eac-fs);font-weight:620}
 .eac-callout-url{margin:0;color:var(--eac-faint);font-family:var(--eac-mono);font-size:var(--eac-fs-xs);line-height:1.5;overflow-wrap:anywhere}
 .eac-callout-actions{display:flex;align-items:center;gap:var(--eac-s2);flex-wrap:wrap}
-.eac-model-reason{margin:0;color:var(--eac-warn);font-size:var(--eac-fs-sm);line-height:1.5;overflow-wrap:anywhere}
+/* 只用于表单/设置行的错误文案：与危险色混合保证对比度，不再按开关列缩进。 */
+.eac-model-reason{margin:0;color:color-mix(in srgb,var(--eac-danger) 72%,var(--eac-text));font-size:var(--eac-fs-sm);line-height:1.5;overflow-wrap:anywhere}
 .eac-empty{margin:0;padding:var(--eac-s5) var(--eac-s4);border:1px dashed var(--eac-border);border-radius:var(--eac-r);color:var(--eac-muted);text-align:center;font-size:var(--eac-fs-sm)}
 
 /* ---------- 账号列表 ---------- */
@@ -146,7 +155,7 @@ export const CLIENT_STYLES = `
 .eac-usage-detail .eac-remaining{margin-top:var(--eac-s2)}
 .eac-row-item:first-child{border-top:0}
 .eac-row-item:hover{background:var(--eac-subtle)}
-.eac-row-item[data-off=true] .eac-row-copy{opacity:.6}
+.eac-row-item[data-off=true] .eac-row-copy{opacity:.72}
 .eac-row-main{display:flex;align-items:center;gap:var(--eac-s3);min-width:0}
 .eac-avatar{display:grid;place-items:center;flex:none;width:26px;height:26px;border-radius:50%;background:var(--eac-subtle);border:1px solid var(--eac-divider);color:var(--eac-muted);font-size:var(--eac-fs-xs);font-weight:700}
 .eac-row-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
@@ -188,11 +197,10 @@ export const CLIENT_STYLES = `
 .eac-model-head>.eac-switch{grid-area:switch}.eac-model-copy{grid-area:copy}.eac-model-defaults{grid-area:defaults}.eac-model-aside{grid-area:aside}
 .eac-model-copy{display:flex;flex-direction:column;align-items:flex-start;gap:var(--eac-s1);min-width:0}
 .eac-model-name{font-size:var(--eac-fs);font-weight:620;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:100%}
-.eac-model-id{color:var(--eac-faint);font-family:var(--eac-mono);font-size:var(--eac-fs-xs);line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;max-width:15em}
+.eac-model-id{color:var(--eac-faint);font-family:var(--eac-mono);font-size:var(--eac-fs-xs);line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;max-width:32em}
 .eac-model-defaults{margin:0;color:var(--eac-muted);font-size:var(--eac-fs-xs);line-height:1.5;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
 .eac-model-aside{display:flex;align-items:center;gap:var(--eac-s2);flex:none}
 .eac-model-tags{display:flex;align-items:center;gap:var(--eac-s1);flex-wrap:wrap;min-width:0}
-.eac-model-reason{padding-left:44px}
 .eac-pagination{display:flex;align-items:center;justify-content:center;gap:var(--eac-s3);color:var(--eac-muted);font-size:var(--eac-fs-xs);font-variant-numeric:tabular-nums}
 
 /* ---------- 表单 ---------- */
@@ -353,10 +361,10 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
 .eac-image-viewport img{display:block;width:100%;height:100%;object-fit:contain;user-select:none;pointer-events:none}
 
 @media(prefers-color-scheme:dark){
-  :where(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-quota-popover,.eac-image-result){color-scheme:dark;--eac-surface:var(--dsw-alias-bg-layer-1,#191b20);--eac-subtle:color-mix(in srgb,currentColor 4%,transparent);--eac-hover:color-mix(in srgb,currentColor 7%,transparent);--eac-text:var(--dsw-alias-label-primary,#f2f4f7);--eac-muted:color-mix(in srgb,currentColor 66%,transparent);--eac-faint:color-mix(in srgb,currentColor 50%,transparent);--eac-border:color-mix(in srgb,currentColor 20%,transparent);--eac-divider:color-mix(in srgb,currentColor 12%,transparent);--eac-accent:#3b82f6;--eac-on-accent:#fff;--eac-success:#22c55e;--eac-warn:#eab308;--eac-danger:#ef4444;--eac-shadow:0 1px 2px rgba(0,0,0,.18)}
+  :where(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-quota-popover,.eac-image-result){color-scheme:dark;--eac-surface:var(--dsw-alias-bg-layer-1,#191b20);--eac-subtle:color-mix(in srgb,currentColor 4%,transparent);--eac-hover:color-mix(in srgb,currentColor 7%,transparent);--eac-text:var(--dsw-alias-label-primary,#f2f4f7);--eac-muted:color-mix(in srgb,currentColor 66%,transparent);--eac-faint:color-mix(in srgb,currentColor 50%,transparent);--eac-border:color-mix(in srgb,currentColor 20%,transparent);--eac-divider:color-mix(in srgb,currentColor 12%,transparent);--eac-accent:#3b82f6;--eac-accent-strong:#2563eb;--eac-on-accent:#fff;--eac-success:#22c55e;--eac-warn:#eab308;--eac-danger:#ef4444;--eac-shadow:0 1px 2px rgba(0,0,0,.18)}
 }
-:where(body[data-ds-dark-theme],.dark,[data-theme=dark],[data-color-scheme=dark]) :is(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-quota-popover,.eac-image-result),:is(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-quota-popover):where(.dark,[data-theme=dark],[data-color-scheme=dark]){color-scheme:dark;--eac-surface:var(--dsw-alias-bg-layer-1,#191b20);--eac-subtle:color-mix(in srgb,currentColor 4%,transparent);--eac-hover:color-mix(in srgb,currentColor 7%,transparent);--eac-text:var(--dsw-alias-label-primary,#f2f4f7);--eac-muted:color-mix(in srgb,currentColor 66%,transparent);--eac-faint:color-mix(in srgb,currentColor 50%,transparent);--eac-border:color-mix(in srgb,currentColor 20%,transparent);--eac-divider:color-mix(in srgb,currentColor 12%,transparent);--eac-accent:#3b82f6;--eac-on-accent:#fff;--eac-success:#22c55e;--eac-warn:#eab308;--eac-danger:#ef4444;--eac-shadow:0 1px 2px rgba(0,0,0,.18)}
-:where(.light,[data-theme=light],[data-color-scheme=light]) :is(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-quota-popover,.eac-image-result),:is(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-quota-popover):where(.light,[data-theme=light],[data-color-scheme=light]){color-scheme:light;--eac-surface:var(--dsw-alias-bg-layer-1,#fff);--eac-subtle:color-mix(in srgb,currentColor 4%,transparent);--eac-hover:color-mix(in srgb,currentColor 7%,transparent);--eac-text:var(--dsw-alias-label-primary,#182230);--eac-muted:color-mix(in srgb,currentColor 66%,transparent);--eac-faint:color-mix(in srgb,currentColor 50%,transparent);--eac-border:color-mix(in srgb,currentColor 20%,transparent);--eac-divider:color-mix(in srgb,currentColor 12%,transparent);--eac-accent:#3b82f6;--eac-on-accent:#fff;--eac-success:#22c55e;--eac-warn:#eab308;--eac-danger:#ef4444;--eac-shadow:0 1px 2px rgba(16,24,40,.04)}
+  :where(body[data-ds-dark-theme],.dark,[data-theme=dark],[data-color-scheme=dark]) :is(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-quota-popover,.eac-image-result),:is(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-quota-popover):where(.dark,[data-theme=dark],[data-color-scheme=dark]){color-scheme:dark;--eac-surface:var(--dsw-alias-bg-layer-1,#191b20);--eac-subtle:color-mix(in srgb,currentColor 4%,transparent);--eac-hover:color-mix(in srgb,currentColor 7%,transparent);--eac-text:var(--dsw-alias-label-primary,#f2f4f7);--eac-muted:color-mix(in srgb,currentColor 66%,transparent);--eac-faint:color-mix(in srgb,currentColor 50%,transparent);--eac-border:color-mix(in srgb,currentColor 20%,transparent);--eac-divider:color-mix(in srgb,currentColor 12%,transparent);--eac-accent:#3b82f6;--eac-accent-strong:#2563eb;--eac-on-accent:#fff;--eac-success:#22c55e;--eac-warn:#eab308;--eac-danger:#ef4444;--eac-shadow:0 1px 2px rgba(0,0,0,.18)}
+  :where(.light,[data-theme=light],[data-color-scheme=light]) :is(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-quota-popover,.eac-image-result),:is(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-quota-popover):where(.light,[data-theme=light],[data-color-scheme=light]){color-scheme:light;--eac-surface:var(--dsw-alias-bg-layer-1,#fff);--eac-subtle:color-mix(in srgb,currentColor 4%,transparent);--eac-hover:color-mix(in srgb,currentColor 7%,transparent);--eac-text:var(--dsw-alias-label-primary,#182230);--eac-muted:color-mix(in srgb,currentColor 66%,transparent);--eac-faint:color-mix(in srgb,currentColor 50%,transparent);--eac-border:color-mix(in srgb,currentColor 20%,transparent);--eac-divider:color-mix(in srgb,currentColor 12%,transparent);--eac-accent:#3b82f6;--eac-accent-strong:#2563eb;--eac-on-accent:#fff;--eac-success:#22c55e;--eac-warn:#eab308;--eac-danger:#ef4444;--eac-shadow:0 1px 2px rgba(16,24,40,.04)}
 @container eac (max-width:720px){
   .eac-row-item:has(.eac-row-controls .eac-tier-row){grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"main switch" "more more"}
   .eac-row-item:has(.eac-row-controls .eac-tier-row)>.eac-row-controls{justify-content:flex-start}
@@ -387,7 +395,6 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
      片段被当成 JS 执行（踩过一次：ReferenceError: p is not defined）。 */
   .eac-model-copy{flex-direction:column;align-items:flex-start;gap:0}
   .eac-model-id{max-width:100%;flex:0 0 auto;white-space:normal;overflow-wrap:anywhere}
-  .eac-model-reason{padding-left:0}
 }
 /* 极窄（宿主设置面板常见宽度 ~380px）：渠道 tab 由「横向滚动」改「两列网格」。
    横向滚动会把一半渠道藏起来（用户报障「点开是这样」= 只能看到 3 个渠道），
@@ -407,6 +414,14 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
   .eac-model-tags:empty{display:none}
 }
 @container eac (max-width:390px){.eac-title{font-size:15px}.eac-panels{gap:var(--eac-s3)}.eac-panel-tab{font-size:var(--eac-fs-sm)}}
+/* 触屏：可点区域放大到 36px 以上，输入框 16px（iOS 聚焦时不再自动放大整页）。 */
+@media (pointer:coarse){
+  .eac-settings .eac-button,.eac-settings .eac-more,.eac-settings .eac-tier,.eac-settings .eac-notice-close{min-height:36px}
+  .eac-settings .eac-switch{width:44px;height:24px}
+  .eac-settings .eac-switch-knob{width:20px;height:20px}
+  .eac-settings .eac-switch[aria-checked=true] .eac-switch-knob{transform:translateX(20px)}
+  .eac-settings .eac-input,.eac-settings select{font-size:16px}
+}
 @media(prefers-reduced-motion:reduce){:where(.eac-settings,.eac-context-pill,.eac-quota-pill,.eac-image-result) *{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 `
 

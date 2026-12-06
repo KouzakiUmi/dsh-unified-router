@@ -10,11 +10,16 @@ function renderTags(tags = []) {
 
 function renderActions(actions = [], ui, scope) {
   const locked = scope ? (ui.loading || ui.isPending(scope)) : ui.disabled
-  return actions.filter(Boolean).map(({ label, call, panel, open, href, primary: main, danger: destructive, disabled, accessible, scope: actionScope }) => {
+  return actions.filter(Boolean).map(({ label, call, panel, open, href, primary: main, danger: destructive, disabled, accessible, scope: actionScope, confirm, confirmLabel, title }) => {
     if (href && /^https:\/\//.test(href)) return h('a', { key: label, href, target: '_blank', rel: 'noopener noreferrer', className: 'eac-button' }, label)
-    const run = panel ? () => ui.setPanel(panel, open) : () => ui.act(...call)
+    // 不可撤销的批量动作：第一次点击只把按钮换成确认文案，第二次才执行；4 秒不点自动恢复。
+    const armed = !!confirm && ui.confirmKey === confirm
+    const run = armed ? () => { ui.act('askConfirm', ''); ui.act(...call) }
+      : confirm ? () => ui.act('askConfirm', confirm)
+        : panel ? () => ui.setPanel(panel, open) : () => ui.act(...call)
     const makeButton = main ? primary : destructive ? danger : button
-    return makeButton(label, run, locked || disabled || (actionScope && ui.isPending(actionScope)), { key: label, 'aria-label': accessible })
+    return makeButton(armed ? (confirmLabel ?? `确认${label}`) : label, run, locked || disabled || (actionScope && ui.isPending(actionScope)),
+      { key: label, 'aria-label': accessible, title })
   })
 }
 
@@ -54,7 +59,7 @@ function renderQuotaGroup(group) {
 
 function renderConfirmation(confirmation, ui) {
   if (!confirmation) return null
-  return h('div', { className: 'eac-danger-panel', role: 'alert', 'aria-label': '确认移除账号' },
+  return h('div', { className: 'eac-danger-panel', role: 'alert', 'aria-label': `确认${confirmation.confirmLabel || '移除账号'}` },
     h('p', null, confirmation.label),
     h('div', { className: 'eac-danger-actions' },
       danger(confirmation.confirmLabel || '移除', () => ui.act(...confirmation.call), ui.disabled),
@@ -137,9 +142,10 @@ function AccountsPanel(view, ui) {
       : `额度刷新完成：${quota.ok}/${quota.total} 个账号已更新${quota.failed ? `，${quota.failed} 个未更新，请查看账号状态` : ''}。`)
   // 路由检测的批量入口与进度收在账号列表上方的工具条里（不挤分区标题的按钮行：
   // Loomy 的标题已经有浏览器登录 / 粘贴凭据 / 指引 / 刷新额度四个）。
-  const routeBar = !route ? null : h('div', { className: 'eac-route-check', role: 'status', 'aria-live': 'polite' },
+  // live region 只包进度文字：把按钮一起放进去，读屏会把「检测全部」当状态播报。
+  const routeBar = !route ? null : h('div', { className: 'eac-route-check' },
     h('div', { className: 'eac-route-check-copy' },
-      h('span', null, routeRunning ? `正在检测 ${Math.min(route.done + 1, route.total)}/${route.total}`
+      h('span', { role: 'status', 'aria-live': 'polite' }, routeRunning ? `正在检测 ${Math.min(route.done + 1, route.total)}/${route.total}`
         : route.done ? `已检测 ${route.done}/${route.total}` : '路由检测'),
       h('span', { className: 'eac-muted' }, routeRunning ? '每个账号依次发最小探测，可能消耗积分。' : '仅手动检测会发最小探测，可能消耗积分。'),
       route.failed ? h('span', null, `${route.failed} 个未完成`) : null,
@@ -160,7 +166,7 @@ function AccountsPanel(view, ui) {
       // 只有可主动查询额度的渠道显示刷新入口；账号的通用刷新保留在页头。
       view.canRefreshQuota !== false && button(ui.isPending(refreshScope) ? '正在刷新额度…' : '刷新额度', () => ui.act('refreshQuota'), ui.loading || ui.isPending(refreshScope), {
         key: 'refreshBalances',
-        'aria-label': `刷新${ui.providerId}的额度`,
+        'aria-label': '刷新额度',
       }),
     ],
     children: [
@@ -316,6 +322,8 @@ function ModelsPanel({ groups }, ui) {
   const primaryGroup = groups[0]
   const modelScope = `models:${ui.providerId}`
   const modelDisabled = ui.loading || ui.isPending(modelScope)
+  // 分组渠道搜不到时只在最上面说一次「没有匹配的模型。」，不在每个分组里重复一遍。
+  const groupedNoMatch = grouped && ui.query.trim() !== '' && !found.length
   return Section({
     title: '模型目录',
     summary: [
@@ -352,9 +360,10 @@ function ModelsPanel({ groups }, ui) {
                 `${modelDisplayName(alternative)} 的渠道倍率更低，可用于同类任务。`] : null
             return ModelRow({ ...model, tags: [...(model.tags ?? []), tag] }, ui, groupDisabled)
           }))
-             : grouped ? emptyModelList(group, ui) : null)
+             : grouped && !groupedNoMatch ? emptyModelList(group, ui) : null)
       }),
       !grouped && !found.length ? emptyModelList(primaryGroup, ui) : null,
+      groupedNoMatch ? emptyModelList(primaryGroup, ui) : null,
       pageCount > 1 ? h('div', { className: 'eac-pagination', role: 'group', 'aria-label': '模型分页' },
         button('上一页', () => ui.setPage(page - 1), page === 0),
         h('span', null, `${page + 1} / ${pageCount}`), button('下一页', () => ui.setPage(page + 1), page + 1 >= pageCount)) : null,

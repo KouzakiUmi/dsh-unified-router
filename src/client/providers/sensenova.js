@@ -55,7 +55,9 @@ export const sensenova = {
       label: '待配置 Key', tone: 'warn',
     }
     return {
-      closed: !plan.registerProvider, accounts: 1, cardMeta: `Key 已配置 · ${plan.models.length} 模型`, models: plan.models.length,
+      closed: !plan.registerProvider, accounts: 1, models: plan.models.length,
+      // 关闭态必须落在卡片文字上：只靠圆点颜色，色觉障碍与读屏都读不到「已关闭」。
+      cardMeta: !plan.registerProvider ? `已关闭 · ${plan.models.length} 模型` : `Key 已配置 · ${plan.models.length} 模型`,
       label: !plan.registerProvider ? '渠道已关闭' : plan.providerRegistered ? '渠道运行中' : '待注册',
       tone: plan.providerRegistered ? 'success' : 'warn',
     }
@@ -92,7 +94,9 @@ export const sensenova = {
     })))
     return [
       { id: 'models', name: '模型提供方', enabled: plan?.hasApiKey ? plan.registerProvider : undefined, toggle: ['planSetEnabled', !plan?.registerProvider],
-        tags: [plan?.registerProvider && !plan.providerRegistered && ['待注册', 'warn']] },
+        // 开关被禁用时必须给出原因：与 API Key 渠道同位置的口径一致。
+        tags: [plan && !plan.hasApiKey && ['先配置 API Key', 'warn'],
+          plan?.registerProvider && !plan.providerRegistered && ['待注册', 'warn']] },
       { id: 'key', name: '模型 API Key', tags: [[plan?.hasApiKey ? '已配置' : '待配置', plan?.hasApiKey ? 'success' : undefined]],
         form: { kind: 'key', call: ['planSetKey'] } },
       { id: 'console-quota', name: '控制台额度', scope: 'console-actions:sensenova-token-plan',
@@ -151,6 +155,13 @@ function createSenseNovaActions({ getState, publish, planMutate }) {
     planSetKey(apiKey) {
       if (typeof apiKey !== 'string' || !apiKey.trim()) { publish({ notice: '请输入商汤 API Key。' }); return Promise.resolve(false) }
       return planMutate('plan.setKey', { apiKey }, { progress: '正在保存商汤 API Key…', message: '商汤 API Key 已保存。' })
+        .then(async saved => {
+          // 填 Key 就是要用这个渠道：与 API Key 渠道一致，仍关闭时顺手启用并说明。
+          if (saved && getState().provider === sensenova.id && getState().plan?.hasApiKey && getState().plan?.registerProvider === false) {
+            await planMutate('plan.setEnabled', { enabled: true }, { progress: '正在启用商汤模型提供方…', message: '商汤 API Key 已保存，模型提供方已启用。' })
+          }
+          return saved
+        })
     },
     planSetEnabled(enabled) {
       return planMutate('plan.setEnabled', { enabled: enabled === true }, { progress: enabled ? '正在启用商汤模型提供方…' : '正在关闭商汤模型提供方…', message: enabled ? '商汤模型提供方已启用。' : '商汤模型提供方已关闭。' })

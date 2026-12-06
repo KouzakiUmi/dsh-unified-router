@@ -64,7 +64,7 @@ export function createHostSync({
       const automation = get('automation.status', 'automation')
       const patch = {}
       if (checkin?.value) patch.checkin = checkin.value
-      if (automation?.value) patch.automation = automationFrom(automation.value)
+      if (automation?.value) { patch.automation = automationFrom(automation.value); patch.automationFailed = false }
       if (status?.value && status.at >= newestStatusReadRef.current) patch.statuses = statusFrom(status.value)
       if (accounts?.value && accounts.at >= (newestAccountRead.get(state.provider) ?? 0) && (!state.loading || !state.accounts.length)) {
         patch.accounts = accountsFrom(accounts.value, state.provider)
@@ -98,7 +98,11 @@ export function createHostSync({
         else cache.persistCards(next)
       }
       return quotaRefresh?.key ? snapshots[quotaRefresh.key] ?? null : true
-    } catch { return false } finally {
+    } catch {
+      // 读取失败要让界面能区分「还在读」与「读不到」：否则全局设置永远停在「等待数据」。
+      if (!isDisposed()) publish({ automationFailed: true })
+      return false
+    } finally {
       if (lightController === controller) lightController = null
     }
   }

@@ -10,7 +10,8 @@ export const agnes = apiKeyChannel({
   title: 'Agnes',
   host: 'api.agnes-ai.cn',
   toolsLabel: '图像生成与编辑',
-  toolsMeta: '',
+  toolsMeta: '需同时开启「全局设置 → 图像生成」',
+  toolsNeedGlobalImage: true,
   freeTier: true,
   preferCreditsWindows: true,
 })

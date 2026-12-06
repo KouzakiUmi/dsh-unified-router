@@ -119,7 +119,7 @@ export const workbuddy = {
             { label: '退出登录', accessible: `退出 ${name}`, call: ['requestDelete', account.id], danger: true },
           ],
           form: { kind: 'account', account: { id: account.id, nickname: name, enabled: account.enabled !== false }, call: ['workbuddyUpdateAccount'] },
-          confirmation: confirmation ? { label: `退出「${name}」？`, confirmLabel: '退出登录',
+          confirmation: confirmation ? { label: `退出「${name}」？账号凭据将从本机移除。`, confirmLabel: '退出登录',
             call: ['confirmDelete', state.pendingDelete], cancel: ['cancelDelete'] } : null,
         }
       }),
@@ -130,6 +130,9 @@ export const workbuddy = {
     return { groups: [{
       id: 'workbuddy',
       source: modelSource,
+      // 没有可用账号时目录只是兜底表：从模型分区直达账号分区（§1.2）。
+      hint: state.workbuddy.accounts.some(account => account.signedIn && account.enabled !== false)
+        ? undefined : { label: '添加账号', panel: 'accounts' },
       actions: [
         { label: '刷新目录', call: ['refreshSettings'] },
         { label: '恢复推荐', call: ['workbuddyResetModels'], disabled: !models.length },

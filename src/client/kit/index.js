@@ -52,7 +52,8 @@ export const Row = ({ key, avatar, name, tags, meta, metric, switchControl, cont
       ...(controls?.length ? controls : []),
       moreLabel === undefined ? null
         : h('button', {
-          type: 'button', className: 'eac-more', 'aria-expanded': expanded, 'aria-label': `${name} 的更多操作`, 'aria-controls': detailId,
+          // 可访问名必须包含可见文字（WCAG 2.5.3）：「管理」而不是「更多操作」。
+          type: 'button', className: 'eac-more', 'aria-expanded': expanded, 'aria-label': `${expanded ? '收起' : moreLabel} ${name}`, 'aria-controls': detailId,
           onClick: onToggle,
         }, expanded ? '收起' : moreLabel)) : null,
     expanded && detail ? h('div', { className: 'eac-row-more', id: detailId }, detail) : null)

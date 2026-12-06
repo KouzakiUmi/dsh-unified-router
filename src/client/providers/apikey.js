@@ -47,7 +47,7 @@ function apiQuotaResetHint(row, at, now = Date.now()) {
   return duration ? `约 ${duration}后重置` : ''
 }
 
-function apiQuotaRows(quota, consoleUrl, capabilities, balance) {
+function apiQuotaRows(quota, consoleUrl, capabilities, balance, hasConsoleSession) {
   if (capabilities.freeTier && isFreeTierIdle(quota, balance)) {
     return [{
       id: 'console-quota', name: '账户额度', href: consoleUrl,
@@ -59,7 +59,9 @@ function apiQuotaRows(quota, consoleUrl, capabilities, balance) {
   // 有免费额度面的渠道只要有 API Key 余额，「未配置控制台会话」就不是需要提示的事。
   if (quota.status === 'needs-console' && capabilities.freeTier && balance && !balance.error) return []
   if (quota.status !== 'ready') return [{ id: 'console-quota', name: '控制台额度', href: consoleUrl,
-    meta: { 'needs-console': '未配置控制台会话', unavailable: '暂无额度数据', expired: '控制台会话已过期', error: '读取失败' }[quota.status] }]
+    // 没有控制台会话入口的渠道（规格只给环境变量）不能写「未配置控制台会话」——界面上无处可配。
+    meta: { 'needs-console': hasConsoleSession ? '未配置控制台会话' : '额度需在控制台查看',
+      unavailable: '暂无额度数据', expired: '控制台会话已过期', error: '读取失败' }[quota.status] }]
   return [
     ...(quota.plan ? [{ id: 'console-plan', name: '当前套餐', href: consoleUrl, tags: [[quota.plan, 'info']] }] : []),
     ...quota.windows.map(row => ({ id: row.id, name: apiQuotaLabels[row.id],
@@ -102,6 +104,7 @@ export function apiKeyChannel({
   id, title, host,
   toolsLabel = '多模态能力工具',
   toolsMeta = '语音转写 · 语音合成 · 声音克隆 · 文档解析 · 信息抽取',
+  toolsNeedGlobalImage = false,
   consoleMeta = '用于读取控制台额度',
   consoleFormHint = '',
   consoleFormGuide = '',
@@ -157,7 +160,9 @@ export function apiKeyChannel({
         : current.providerRegistered ? '渠道运行中' : '待注册'
       return {
         closed: !current.registerProvider, accounts: current.hasApiKey ? 1 : 0,
-        cardMeta: `${current.hasApiKey ? 'Key 已配置' : '待配置 Key'} · ${current.models.length} 模型`,
+        // 关闭态必须落在卡片文字上：只靠圆点颜色，色觉障碍与读屏都读不到「已关闭」。
+        cardMeta: current.hasApiKey && !current.registerProvider ? `已关闭 · ${current.models.length} 模型`
+          : `${current.hasApiKey ? 'Key 已配置' : '待配置 Key'} · ${current.models.length} 模型`,
         models: current.models.length, label,
         tone: current.hasApiKey && current.providerRegistered ? 'success' : 'warn',
       }
@@ -206,7 +211,10 @@ export function apiKeyChannel({
           enabled: current.hasApiKey ? current.toolsEnabled : undefined,
           toggle: [id + 'SetToolsEnabled', !current?.toolsEnabled],
           tags: [current && !current.hasApiKey && ['先配置 API Key', 'warn'],
-            current?.toolsEnabled && !current.toolsRegistered && ['待注册', 'warn']],
+            current?.toolsEnabled && !current.toolsRegistered && ['待注册', 'warn'],
+            // 统一生图工具还要全局「图像生成」开着才注册：渠道侧注册成功也白搭，必须就地说明。
+            current?.toolsEnabled && toolsNeedGlobalImage && state.automation?.config?.imageGeneration !== true
+              && ['全局图像生成未开启', 'warn']],
         }] : []),
         // 控制台会话：额度读取的凭据。桌面端支持浏览器自动收割；手机或无头环境可直接打开控制台并粘贴 Cookie / cURL / AK:SK。
         ...(current && 'hasConsoleSession' in current ? [{
@@ -225,7 +233,7 @@ export function apiKeyChannel({
         }] : []),
         ...(current?.rateLimit?.until > Date.now() ? [{ id: 'rate-limit', name: '限速提醒',
           meta: h(ApiKeyCooldown, { key: current.rateLimit.until, limit: current.rateLimit }) }] : []),
-        ...apiQuotaRows(current?.quota, current?.consoleQuotaUrl, capabilities, usage),
+        ...apiQuotaRows(current?.quota, current?.consoleQuotaUrl, capabilities, usage, !!current && 'hasConsoleSession' in current),
         ...(usage && current?.quota?.status !== 'ready' && !(capabilities.freeTier && isFreeTierIdle(current?.quota, usage)) ? [{ id: 'usage', name: '账户用量',
           meta: usage.error ? undefined : `已用 ${apikeyMoney(usage.used, usage.unit)}${usage.limit !== null ? ` / ${apikeyMoney(usage.limit, usage.unit)}` : ''}`,
           metric: !usage.error && Number.isFinite(usage.limit) && usage.limit > 0 && Number.isFinite(usage.used)

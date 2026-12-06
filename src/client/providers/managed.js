@@ -298,7 +298,7 @@ export function managedChannel({
               { label: '移除账号', accessible: `移除 ${name}`, call: ['requestDelete', account.id], danger: true },
             ],
             confirmation: confirmation ? {
-              label: `移除「${name}」？`,
+              label: `移除「${name}」？凭据与签到记录将一并清除。`,
               confirmLabel: '移除',
               call: ['confirmDelete', state.pendingDelete],
               cancel: ['cancelDelete'],

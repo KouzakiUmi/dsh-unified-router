@@ -294,7 +294,7 @@ test('账号页手动刷新额度：等待采集和快照读取，按额度结�
   let tree = render()
   treeNodes(tree).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
   tree = render()
-  const refreshButton = tree => treeNodes(tree).find(n => n.props['aria-label'] === '刷新raccoon的额度')
+  const refreshButton = tree => treeNodes(tree).find(n => n.props['aria-label'] === '刷新额度')
   quotaRead = deferred()
   refreshButton(tree).props.onClick()
   await tick()
@@ -344,7 +344,8 @@ test('已有目录时，账号读取失败不会把模型搜索无结果显示�
   find('id', 'eac-tab-models').props.onClick()
   find('aria-label', '搜索全部模型').props.onChange({ target: { value: 'unknown-model' } })
   const empty = treeNodes(find('id', 'eac-panel-models')).filter(node => node.props.className === 'eac-empty')
-  assert.deepEqual(empty.map(node => node.children[0]), ['没有匹配的模型。', '没有匹配的模型。'])
+  // 分组渠道搜不到时只在最上面说一次，不在每个分组里重复。
+  assert.deepEqual(empty.map(node => node.children[0]), ['没有匹配的模型。'])
   react.dispose()
 })
 
@@ -446,7 +447,7 @@ test('状态灯使用真实配色档；状态未知时渠道开关禁用且文�
   // 渠道启停统一在「渠道」分区：切过去再断言。
   const toAdvanced = () => { const tab = treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced'); tab.props.onClick(); return render() }
   tree = toAdvanced()
-  assert.equal(treeNodes(tree).find(n => n.props['aria-label'] === '关闭渠道').props.disabled, false)
+  assert.equal(treeNodes(tree).find(n => n.props['aria-label'] === '模型提供方').props.disabled, false)
   assert.equal(byText(treeNodes(tree).find(n => n.props.id === 'eac-panel-advanced'), '重新读取').length, 0,
     '渠道分区不重复提供页头已有的渠道刷新')
   // 状态读不到：按钮禁用，避免显示「打开渠道」却发出关闭指令。
@@ -456,7 +457,7 @@ test('状态灯使用真实配色档；状态未知时渠道开关禁用且文�
   const chip = treeNodes(tree).find(n => n.props.className === 'eac-status-chip')
   assert.equal(chip.props['data-tone'], undefined)
   assert.equal(chip.children.includes('状态未知'), true)
-  assert.equal(treeNodes(tree).find(n => n.props['aria-label'] === '打开渠道').props.disabled, true)
+  assert.equal(treeNodes(tree).find(n => n.props['aria-label'] === '模型提供方').props.disabled, true)
   react.dispose()
 })
 
@@ -1138,7 +1139,7 @@ test('WorkBuddy 使用统一分区、折叠额度明细及按账号确认退出'
   assert.equal(treeNodes(tree).filter(n => n.type === 'progress').length, 2)
   assert.equal(buttons(tree).filter(n => n.children.includes('添加账号')).length, 1)
   assert.equal(findButton('为 账号甲 签到'), undefined, '默认收起账号动作')
-  findButton('账号甲 的更多操作').props.onClick()
+  findButton('管理 账号甲').props.onClick()
   tree = render()
   assert.ok(findButton('为 账号甲 签到'))
   assert.equal(findButton('为 账号乙 签到'), undefined)
@@ -1311,15 +1312,15 @@ test('Raccoon 家族卡界面：套餐徽标、合并状态、两个模型分区
   assert.ok(hasText(tree, '体验模型提供方'))
   assert.ok(hasText(tree, '订阅模型提供方'))
   const byText = (label) => treeNodes(tree).filter(n => n.type === 'button' && n.props['aria-label'] === label)
-  assert.equal(byText('关闭模型提供方').length, 1, '免费面运行中 → 关闭它')
-  assert.equal(byText('打开模型提供方').length, 1, '订阅面已关闭 → 打开它')
-  byText('关闭模型提供方')[0].props.onClick()
+  assert.equal(byText('体验模型提供方').length, 1, '免费面运行中 → 关闭它')
+  assert.equal(byText('订阅模型提供方').length, 1, '订阅面已关闭 → 打开它')
+  byText('体验模型提供方')[0].props.onClick()
   await tick()
   assert.equal(host.calls.filter(c => c.method === 'provider.setEnabled').at(-1).payload.provider, 'raccoon')
   assert.equal(host.calls.filter(c => c.method === 'provider.setEnabled').at(-1).payload.enabled, false)
   await tick()
   tree = render()
-  treeNodes(tree).filter(n => n.type === 'button' && n.props['aria-label'] === '打开模型提供方')[0].props.onClick()
+  treeNodes(tree).filter(n => n.type === 'button' && n.props['aria-label'] === '订阅模型提供方')[0].props.onClick()
   await tick()
   assert.equal(host.calls.filter(c => c.method === 'provider.setEnabled').at(-1).payload.provider, 'raccoon-pro')
   assert.equal(host.calls.filter(c => c.method === 'provider.setEnabled').at(-1).payload.enabled, true)

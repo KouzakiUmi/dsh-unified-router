@@ -79,7 +79,7 @@ function GlobalSettingsPanel(state, ui, notice) {
     h('div', { className: 'eac-global-body', 'aria-busy': ui.isPending(scope) },
       notice,
       config ? settingsList(rows) : h('div', { className: 'eac-empty' },
-        h('span', { role: 'status' }, '等待全局设置数据。'),
+        h('span', { role: 'status' }, state.automationFailed ? '全局设置读取失败，点「重新读取」重试。' : '正在读取全局设置…'),
         button('重新读取', () => ui.act('readHostSnapshots'), false, { 'aria-label': '重新读取全局设置' })),
       config ? h('section', { className: 'eac-group', 'aria-labelledby': 'eac-automation-defaults' },
         h('h3', { id: 'eac-automation-defaults', className: 'eac-group-title' }, '自动化默认值'),

@@ -73,7 +73,7 @@ async function credentialFormFixture(providerId, providerTitle, rowName, compone
   render(); await tick()
   treeNodes(render()).find(n => n.props['aria-label'] === `切换到 ${providerTitle}`).props.onClick(); await tick()
   treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
-  treeNodes(render()).find(n => n.props['aria-label'] === `${rowName} 的更多操作`).props.onClick()
+  treeNodes(render()).find(n => n.props['aria-label'] === `配置 ${rowName}`).props.onClick()
   const node = treeNodes(render()).find(n => n.type?.name === componentName)
   assert.ok(node, `找不到 ${componentName}`)
   return { node, react }
@@ -472,7 +472,7 @@ test('云知声控制台登录可取消，在途时禁用粘贴且渠道页提�
     treeNodes(render()).find(n => n.props['aria-label'] === '切换到 云知声').props.onClick(); await tick()
     treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
     assert.ok(treeNodes(render()).find(n => n.props['aria-label'] === '刷新渠道与用量'), '渠道页可直接刷新渠道与用量')
-    treeNodes(render()).find(n => n.props['aria-label'] === '控制台会话 的更多操作').props.onClick()
+    treeNodes(render()).find(n => n.props['aria-label'] === '配置 控制台会话').props.onClick()
     buttons(render()).find(n => (n.children || []).includes('浏览器登录')).props.onClick(); await tick()
     let tree = render()
     const cancel = buttons(tree).find(n => (n.children || []).includes('取消登录'))

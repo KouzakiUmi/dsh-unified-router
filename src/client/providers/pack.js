@@ -28,6 +28,7 @@ export function packSettings(provider) {
     },
     accounts(state) {
       const balances = new Map(state.balances.map(balance => [balance.accountId, balance]))
+      const routingMode = state.automation?.config?.routingMode ?? 'manual'
       const pool = summarizePoolCredits(
         state.accounts.filter(account => account.enabled !== false).map(account => {
           const bal = balances.get(account.id)
@@ -52,6 +53,7 @@ export function packSettings(provider) {
           const limited = Object.values(account.modelRateLimits).filter(expires => expires > Date.now()).length
           const balance = balances.get(accountId)
           const onboarding = caps.onboarding ? taskEntry(state, id, 'claimRewards', accountId) : null
+          const checkin = checkinEntry(state, id, accountId)
           const shownPackages = displayCreditPackages(balance?.packages)
           const groups = [
             ...(shownPackages.length ? [{ title: '额度包', items: shownPackages.map(pkg => ({
@@ -74,7 +76,7 @@ export function packSettings(provider) {
               account.expiresAt > 0 && account.expiresAt <= Date.now() && ['凭据过期', 'warn'],
               account.accountRateLimitResetAtMs > Date.now() ? ['账号限流', 'warn'] : limited > 0 && [`受限 ${limited}`, 'warn'],
               balance?.stale && [balance.total === null ? '读取失败' : '上次余额', 'warn'],
-              checkinEntry(state, id, accountId)?.tag,
+              checkin?.tag,
               onboarding?.tag,
             ],
             // 没有读数（失败）就是「—」+「读取失败」；「额度待更新」只给还没有读数的账号。
@@ -84,14 +86,21 @@ export function packSettings(provider) {
             form: { kind: 'account', account, call: ['save'] },
             actions: [
               caps.onboarding && { label: caps.rewardLabel ?? '领新手任务', call: ['onboarding', accountId], disabled: !enabled || onboarding?.locked },
-              { label: '优先使用', call: ['prioritize', accountId] },
-              { label: '刷新凭据', call: ['accountAction', 'account.refresh', accountId] },
-              { label: '重置限流', call: ['accountAction', 'account.reset', accountId] },
-              { label: '重测限流', call: ['accountAction', 'account.retest', accountId] },
-              { label: '移除账号', call: ['requestDelete', accountId], danger: true },
+              // 签到失败 / 待确认时给只读核实入口：宿主内部签到的渠道（如 Raccoon）没有行内签到按钮，
+              // 失败后原本只能等下一个周期。
+              checkin && checkin.tag?.[1] !== 'success' && { label: '查询状态', accessible: `查询 ${nickname} 的签到状态`,
+                call: ['queryAutomationTask', id, 'checkin', accountId], scope: taskScope(id, 'checkin') },
+              // 非「手动」选号模式下池内顺序会被额度重排覆盖：按钮必须禁用并说明，否则点了没效果。
+              { label: '优先使用', call: ['prioritize', accountId], accessible: `优先使用 ${nickname}`,
+                disabled: routingMode !== 'manual',
+                title: routingMode !== 'manual' ? '智能选号模式按额度自动排序，此处设置不生效。可在「全局设置 → 智能选号模式」改回手动。' : undefined },
+              { label: '刷新凭据', accessible: `刷新 ${nickname} 的凭据`, call: ['accountAction', 'account.refresh', accountId] },
+              { label: '重置限流', accessible: `重置 ${nickname} 的限流标记`, call: ['accountAction', 'account.reset', accountId] },
+              { label: '重测限流', accessible: `重测 ${nickname} 的限流`, call: ['accountAction', 'account.retest', accountId] },
+              { label: '移除账号', accessible: `移除 ${nickname}`, call: ['requestDelete', accountId], danger: true },
             ],
             confirmation: state.pendingDelete?.accountId === accountId ? {
-              label: `移除「${nickname}」？`,
+              label: `移除「${nickname}」？凭据与签到记录将一并清除。`,
               call: ['confirmDelete', state.pendingDelete], cancel: ['cancelDelete'],
             } : null,
           }
@@ -120,12 +129,16 @@ export function packSettings(provider) {
         return {
           id: side.id, title: side.title, rows, source: state.modelSource[side.id] ?? 'unknown',
           retry: ['refreshModels', side.id],
+          // 没有可用账号时目录只是兜底表：从模型分区直达账号分区（§1.2）。
+          hint: state.accounts.some(account => account.enabled !== false) ? undefined : { label: '添加账号', panel: 'accounts' },
           notice: caps.modelNotice ?? (caps.catalogIssue && Object.hasOwn(caps.catalogIssue, state.qoderCatalogIssue)
             ? caps.catalogIssue[state.qoderCatalogIssue] : undefined),
           actions: [
             { label: '刷新目录', call: ['refreshModels', side.id] },
             { label: '恢复推荐', call: ['resetModels', side.id], disabled: rows.length === 0 },
-            { label: '全部禁用', call: ['setModels', true, side.id], disabled: rows.length === 0, danger: true },
+            // 一次误点就丢掉整组模型选择且不可撤销：必须二次点击确认。
+            { label: '全部禁用', call: ['setModels', true, side.id], disabled: rows.length === 0, danger: true,
+              confirm: `bulk-disable:${side.id}`, confirmLabel: `确认禁用全部 ${rows.length} 个` },
           ],
         }
       }) }
@@ -137,13 +150,11 @@ export function packSettings(provider) {
           providerSwitch: true,
           enabled: state.statuses[sides[0].id] ? !state.statuses[sides[0].id].closed : undefined,
           toggle: ['setEnabled', state.statuses[sides[0].id]?.closed === true, sides[0].id],
-          toggleLabel: state.statuses[sides[0].id]?.closed !== false ? '打开模型提供方' : '关闭模型提供方',
         }] : sides.map(side => ({
           id: side.id, name: side.title ? `${side.title}提供方` : '模型提供方',
           providerSwitch: true,
           enabled: state.statuses[side.id] ? !state.statuses[side.id].closed : undefined,
           toggle: ['setEnabled', state.statuses[side.id]?.closed === true, side.id],
-          toggleLabel: state.statuses[side.id]?.closed !== false ? (family ? '打开模型提供方' : '打开渠道') : (family ? '关闭模型提供方' : '关闭渠道'),
         }))),
         ...(caps.unifiedModels && state.automation?.unifiedModelProviders?.includes(id) ? [{
           id: 'unified-models', name: '统一体验与订阅模型',

@@ -299,6 +299,10 @@ export function apikeySnapshotFrom(value) {
     // hasConsoleSession，这里保留「字段是否存在」语义，避免给 Agnes 也渲染控制台行。
     ...(typeof source.hasConsoleSession === 'boolean' ? { hasConsoleSession: source.hasConsoleSession } : {}),
     consoleLoginUrl: typeof source.consoleLoginUrl === 'string' ? source.consoleLoginUrl : '',
+    // 控制台页面地址（规格里的 `consoleQuota.consoleUrl`）：宿主已校验 https，客户端原样透出，
+    // 「打开控制台」与额度行的跳转都读它。漏收编会让这两处恒为 undefined（死入口）。
+    consoleQuotaUrl: typeof source.consoleQuotaUrl === 'string' && /^https:\/\//i.test(source.consoleQuotaUrl)
+      ? source.consoleQuotaUrl : '',
   }
 }
 // 重进设置页时恢复的渠道快照：按注册表里的渠道 id 逐个重建，未知 id 丢弃。

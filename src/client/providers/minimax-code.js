@@ -4,10 +4,10 @@ export const minimaxCode = managedChannel({
   title: 'MiniMax Code',
   authMethods: ['browser'],
   checkin: true,
-  accountNotice: '登录后，在「渠道」开启「模型提供方」，即可在 DSH 会话中选择该账号可用的模型。每日签到请在账号行点「管理」→「签到」。账号行显示积分余额，订阅 M Plan 后另显示 5 小时与每周额度剩余。',
+  accountNotice: '登录后到「渠道」开启「模型提供方」；每日签到在账号行「管理」→「签到」。',
   accountSetup: '还没有账号。点「浏览器登录」，在官方页面注册或登录国内账号并确认授权。',
   extraCaps: {
-    modelNotice: '免费账号的签到赠分可用于 M3.1-Flash，不适用于 M4。套餐额度：Go、Explore、Build 的 M3.1-Flash 受 5 小时和每周两个额度窗口限制，M4 只用周额度；Scale 两款都只用周额度。1M 上下文可能消耗更多额度。',
+    modelNotice: '签到赠分只适用于 M3.1-Flash；Go / Explore / Build 的额度窗口为 5 小时 + 每周，Scale 仅每周。',
     loginFailure: '登录未完成。请点「浏览器登录」，在官方页面重新授权。',
   },
   accountLinks: [
