@@ -386,10 +386,16 @@ async function waitFor(predicate, timeoutMs = 3000) {
   return false
 }
 
-/** 永不主动解决的出站桩：按 signal 拒绝，复刻真实预算超时语义。 */
+/** 永不主动解决的出站桩：按 signal 拒绝，复刻真实预算超时语义。
+ * AbortSignal.timeout 的定时器**不保持事件循环活跃**（Node 22 CI 实证：
+ * 等待期间无其它 ref'd 句柄时进程直接退出，整组用例 cancelledByParent）。
+ * 加一个 ref'd 看守_interval_，abort 即清除——等待期间进程不退出，结束后不留句柄。 */
 function hangingUntilAbort(init) {
   return new Promise((resolve, reject) => {
-    init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+    const keepAlive = setInterval(() => {}, 1000)
+    const settle = () => { clearInterval(keepAlive); reject(init.signal.reason) }
+    if (init.signal?.aborted) return settle()
+    init.signal?.addEventListener('abort', settle, { once: true })
   })
 }
 
