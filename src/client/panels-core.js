@@ -10,16 +10,21 @@ function renderTags(tags = []) {
 
 function renderActions(actions = [], ui, scope) {
   const locked = scope ? (ui.loading || ui.isPending(scope)) : ui.disabled
-  return actions.filter(Boolean).map(({ label, call, panel, open, href, primary: main, danger: destructive, disabled, accessible, scope: actionScope, confirm, confirmLabel, title }) => {
-    if (href && /^https:\/\//.test(href)) return h('a', { key: label, href, target: '_blank', rel: 'noopener noreferrer', className: 'eac-button' }, label)
+  return actions.filter(Boolean).flatMap(({ label, call, panel, open, href, primary: main, danger: destructive, disabled, accessible, scope: actionScope, confirm, confirmLabel, title, quick }) => {
+    if (href && /^https:\/\//.test(href)) return [h('a', { key: label, href, target: '_blank', rel: 'noopener noreferrer', className: 'eac-button' }, label)]
     // 不可撤销的批量动作：第一次点击只把按钮换成确认文案，第二次才执行；4 秒不点自动恢复。
     const armed = !!confirm && ui.confirmKey === confirm
     const run = armed ? () => { ui.act('askConfirm', ''); ui.act(...call) }
       : confirm ? () => ui.act('askConfirm', confirm)
         : panel ? () => ui.setPanel(panel, open) : () => ui.act(...call)
     const makeButton = main ? primary : destructive ? danger : button
-    return makeButton(armed ? (confirmLabel ?? `确认${label}`) : label, run, locked || disabled || (actionScope && ui.isPending(actionScope)),
-      { key: label, 'aria-label': accessible, title })
+    const element = makeButton(armed ? (confirmLabel ?? `确认${label}`) : label, run, locked || disabled || (actionScope && ui.isPending(actionScope)),
+      { key: label, 'aria-label': accessible, title, className: quick ? 'is-quick' : undefined })
+    // 禁用原因必须**看得见**：`title` 只有鼠标悬停才出现，触屏上禁用按钮既点不动也读不到原因，
+    // 等于把用户留在死路上。只在动作自身声明不可用时印出来；进行中（加载 / pending）不印——
+    // 那不是「不能用」，是「正在做」。
+    if (!disabled || !title) return [element]
+    return [h('span', { key: label, className: 'eac-action' }, element, h('span', { className: 'eac-action-note' }, title))]
   })
 }
 
@@ -158,15 +163,22 @@ function AccountsPanel(view, ui) {
         }) : null)),
     routeRunning ? h('progress', { className: 'eac-route-check-bar', max: Math.max(1, route.total), value: route.done,
       'aria-label': '路由检测进度' }) : null)
+  const canReorder = rows.length > 1 && rows.length <= 128
+  const reorderHint = ui.reorder && canReorder
+    ? h('p', { className: 'eac-muted', role: 'status' }, '调整显示顺序只改变这里的排列，不影响自动选号。') : null
   return Section({
     title: '账号与额度',
     summary: summary.length ? summary : null,
     actions: [
       ...renderActions(view.actions, ui, `login:${ui.providerId}`),
-      // 只有可主动查询额度的渠道显示刷新入口；账号的通用刷新保留在页头。
+      // 只有可主动查询额度的渠道显示刷新入口；渠道信息（连接、目录来源等）的刷新留在页头。
       view.canRefreshQuota !== false && button(ui.isPending(refreshScope) ? '正在刷新额度…' : '刷新额度', () => ui.act('refreshQuota'), ui.loading || ui.isPending(refreshScope), {
         key: 'refreshBalances',
         'aria-label': '刷新额度',
+      }),
+      // 多账号才给排序入口：开启后每行直接给出置顶 / 上移 / 下移，不必逐行展开。
+      canReorder && button(ui.reorder ? '完成排序' : '调整顺序', () => ui.setReorder(!ui.reorder), ui.loading, {
+        key: 'reorder', 'aria-pressed': ui.reorder, 'aria-label': ui.reorder ? '完成排序' : '调整顺序',
       }),
     ],
     children: [
@@ -174,6 +186,7 @@ function AccountsPanel(view, ui) {
       renderLogin(view.login, ui),
       routeBar,
       quotaNotice,
+      reorderHint,
       showImport ? h('div', { className: 'eac-callout' },
         h(CredentialImportForm, {
           key: `import:${ui.providerId}`,
@@ -204,33 +217,46 @@ function AccountsPanel(view, ui) {
         const key = `${ui.providerId}:account:${row.id}`
         const accountScope = `account:${row.id}`
         const rowDisabled = ui.loading || ui.isPending(accountScope)
-        const sortable = rows.length > 1 && rows.length <= 128
-        const move = offset => {
-          const next = index + offset
-          if (next < 0 || next >= rows.length) return
+        const sortable = canReorder
+        const moveTo = target => {
+          if (target < 0 || target >= rows.length || target === index) return
           const order = rows.map(item => item.id)
-          ;[order[index], order[next]] = [order[next], order[index]]
+          const [moved] = order.splice(index, 1)
+          order.splice(target, 0, moved)
           ui.setAccountDisplayOrder(ui.providerId, order)
         }
+        const move = offset => moveTo(index + offset)
         const manageable = !!(sortable || row.groups?.length || row.form || row.actions?.length)
+        // 动作分层（由渠道声明，共享层只按声明渲染）：
+        //   行内快捷 = 这一刻最该点的那一步（签到 / 查询状态 / 领新手任务）；
+        //   展开区   = 维护动作；危险动作独占最后一行并弱化，和排序、上移下移不再同权重混排。
+        const maintenance = (row.actions ?? []).filter(action => action && !action.danger)
+        const destructive = (row.actions ?? []).filter(action => action?.danger)
+        const orderButton = (label, target, disabled) => button(label, () => moveTo(target), rowDisabled || disabled,
+          { key: label, 'aria-label': `${label}第 ${index + 1} 个账号：${row.name}`, title: '仅调整显示顺序' })
+        const reorderControls = !ui.reorder || !sortable ? []
+          : [orderButton('置顶', 0, index === 0), orderButton('上移', index - 1, index === 0), orderButton('下移', index + 1, index === rows.length - 1)]
         return Row({
           key, name: row.name, avatar: avatarText(row.name), tags: renderTags(row.tags),
-          meta: row.updatedAt ? `更新于 ${displayTime(row.updatedAt)}` : undefined,
+          // 副行 = 更新时间 + 渠道补充的事实（如路由实际服务的模型）：放不进标签、又值得一眼看到的。
+          meta: [row.updatedAt ? `更新于 ${displayTime(row.updatedAt)}` : '', row.note].filter(Boolean).join(' · ') || undefined,
           metric: row.metric ? Metric({ ...row.metric, label: row.name }) : undefined,
           tone: row.enabled === false ? 'off' : undefined,
           switchControl: row.toggle ? Switch({ checked: row.enabled, disabled: rowDisabled,
             label: `${row.enabledLabel || '参与自动选号'} ${row.name}`, onChange: () => ui.act(...row.toggle) }) : undefined,
+          controls: [...renderActions(row.quick, ui, accountScope), ...reorderControls],
           moreLabel: manageable ? '管理' : undefined, expanded: ui.more[key] === true,
           onToggle: () => ui.act('toggleMore', key),
           detail: [
             ...(row.groups ?? []).map(renderQuotaGroup),
             row.form ? h('div', { key: 'form' }, renderForm({ ...row.form, enabledLabel: row.enabledLabel }, ui, `${ui.providerId}:${row.id}`, accountScope)) : null,
-            row.actions?.length ? h('div', { className: 'eac-row-links', key: 'actions' }, ...renderActions(row.actions, ui, accountScope)) : null,
+            maintenance.length ? h('div', { className: 'eac-row-links', key: 'actions' }, ...renderActions(maintenance, ui, accountScope)) : null,
             sortable ? h('div', { className: 'eac-row-links', key: 'account-order', role: 'group', 'aria-label': '账号显示顺序' },
               button('上移', () => move(-1), rowDisabled || index === 0,
                 { 'aria-label': `上移第 ${index + 1} 个账号：${row.name}`, title: '仅调整显示顺序' }),
               button('下移', () => move(1), rowDisabled || index === rows.length - 1,
                 { 'aria-label': `下移第 ${index + 1} 个账号：${row.name}`, title: '仅调整显示顺序' })) : null,
+            destructive.length ? h('div', { className: 'eac-row-danger', key: 'danger' }, ...renderActions(destructive, ui, accountScope)) : null,
             row.confirmation ? h('div', { key: 'confirm' }, renderConfirmation(row.confirmation, ui)) : null,
           ],
         })
@@ -394,10 +420,14 @@ function automationRowsFor(provider, state) {
   // `autoCheckin` 是显式覆盖位：签到（automation 任务）与「一键领取每日额度」
   // （`credits.claimAll`，由 `dailyReward` 控制）是不同端点，不能共用一个标志。
   // 例：Raccoon 有签到（靠只读 `setting_info` 触发），但没有 claimAll 入口。
-  const supportsCheckin = provider.caps?.autoCheckin === true
+  // 宿主签到快照里有没有这个渠道，是「调度器真的管它」的一手证据：共用模式下账号池签到仍由
+  // 原插件执行、本插件的调度器没有适配器，这时再渲染开关就是一个永远不生效的死开关。
+  // 宿主完全不给签到快照（旧宿主 / 离线）才退回静态能力表。
+  const staticCheckin = provider.caps?.autoCheckin === true
     || (provider.caps?.autoCheckin !== false && (provider.pack
       ? provider.caps?.dailyReward !== false
       : provider.caps?.dailyReward === true))
+  const supportsCheckin = state.checkin ? state.checkin.providers?.[id] !== undefined : staticCheckin
   const capabilities = state.automation?.tasks?.[id]?.capabilities
   const supportsRewards = capabilities?.claimRewards ?? (provider.caps?.onboarding === true && provider.caps?.completeTasks !== true || provider.caps?.claimRewards === true)
   const supportsTasks = capabilities?.completeTasks ?? (provider.caps?.completeTasks === true)

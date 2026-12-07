@@ -178,20 +178,22 @@ test('auto-tasks 调度器：claimRewards 默认可跑，completeTasks 需显式
   } finally { tasks.dispose() }
 })
 
-test('保存期间发出的旧快照即使在保存后返回，也不能覆盖新值或推进游标', async () => {
+test('保存期间发出的旧快照即使在保存后返回，也不能覆盖新值或推进游标；随后自动补一次新读', async () => {
   const { module } = loadClient()
   const snapshot = (cursor, quotaIngest, at) => ({ ok: true, value: { cursor, entries: {
     'automation/automation.status': { value: { config: { quotaIngest } }, at },
   } } })
   const save = Promise.withResolvers()
   const stale = Promise.withResolvers()
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const cursors = []
   let readCount = 0
   const store = module.createRouterStore(async (method, payload) => {
     if (method === 'automation.setConfig') return save.promise
     if (method !== 'settings.snapshot') return { ok: true, value: {} }
+    cursors.push(payload.cursor)
     if (++readCount === 1) return snapshot('initial', false, 100)
     if (readCount === 2) return stale.promise
-    assert.equal(payload.cursor, 'initial')
     return snapshot('current', true, 200)
   })
   try {
@@ -203,7 +205,12 @@ test('保存期间发出的旧快照即使在保存后返回，也不能覆盖�
     stale.resolve(snapshot('unrelated-update', false, 100))
     assert.equal(await reading, false)
     assert.equal(store.getSnapshot().automation.config.quotaIngest, true)
+    // 写后重读已排队：在途旧读被丢弃后自动补一次新读，且仍从旧游标出发（旧读没有推进它）。
+    await settle()
+    assert.deepEqual(cursors, [null, 'initial', 'initial'])
+    assert.equal(store.getSnapshot().automation.config.quotaIngest, true)
     assert.equal(await store.readHostSnapshots(), true)
+    assert.equal(cursors.at(-1), 'current')
     assert.equal(store.getSnapshot().automation.config.quotaIngest, true)
   } finally { store.dispose() }
 })
@@ -1041,8 +1048,8 @@ test('MiniMax Code：从模型卡登录、签到、启用提供方；模型与�
     byText(workspace(tree), 'button', '添加账号').props.onClick(); tree = await settle()
     assert.equal(byId(tree, 'eac-tab-accounts').props['aria-selected'], true)
     assert.match(JSON.stringify(workspace(tree)), /还没有账号.*浏览器登录.*注册或登录国内账号/)
-    assert.match(JSON.stringify(workspace(tree)), /开启「模型提供方」.*「管理」→「签到」/)
-    assert.ok(byLabel(workspace(tree), '刷新账号与额度'), '支持额度读取后提供刷新额度入口')
+    assert.match(JSON.stringify(workspace(tree)), /开启「模型提供方」.*账号行「签到」/)
+    assert.ok(byLabel(workspace(tree), '刷新渠道与账号'), '支持额度读取后提供刷新额度入口')
     assert.doesNotMatch(JSON.stringify(workspace(tree)), /粘贴凭据|API Key|本机导入|old-auth|OLD-AUTH/)
     const docs = byText(workspace(tree), 'a', '签到与积分说明'), official = byText(workspace(tree), 'a', '打开官方 Agent')
     assert.equal(docs.props.href, 'https://code.minimax.cn/docs/code/account/usage')
@@ -1071,6 +1078,8 @@ test('MiniMax Code：从模型卡登录、签到、启用提供方；模型与�
     assert.match(JSON.stringify(workspace(tree)), /额度待更新/, '已支持额度读取：首读前显示待更新')
     assert.doesNotMatch(JSON.stringify(workspace(tree)), /不提供额度查询|0 积分|account\.minimax\.cn|PUBLIC-FIXTURE|OLD-AUTH/)
     assert.equal(byLabel(tree, '参与自动选号 国内测试账号').props.role, 'switch')
+    // 签到在行内：不必先展开「管理」，展开也不会提交。
+    assert.ok(byLabel(tree, '为 国内测试账号 签到'), '签到在行内')
     byLabel(tree, '管理 国内测试账号').props.onClick()
     tree = await settle()
     assert.equal(miniCalls().filter(c => c.method === 'managed.checkin').length, 0, '管理账号不等于提交签到')

@@ -337,7 +337,9 @@ test('Loomy 账号行显示路由结论与实际服务模型', () => {
     routeObservation: { status: 'restricted', checkedAt: Date.now(), servedModel: 'spark-x2.6-low' },
   }
   const view = module.providerById('loomy').accounts({ managed: { loomy: { accounts: [account], enabled: true, registered: true } } })
-  assert.ok(view.rows[0].tags.some(tag => Array.isArray(tag) && tag[0] === '上游改路由或限制调用 · spark-x2.6-low'))
+  // 结论留在标签里；实际服务的模型名进副行，不和右侧额度数字抢位置。
+  assert.ok(view.rows[0].tags.some(tag => Array.isArray(tag) && tag[0] === '上游改路由或限制调用'))
+  assert.match(view.rows[0].note, /spark-x2\.6-low/)
   react.dispose()
 })
 
@@ -398,7 +400,11 @@ test('Loomy 账号行：无权限领取（rejected）不给官网入口——风
   }
   const view = module.providerById('loomy').accounts(state)
   const actions = view.rows[0].actions
-  assert.ok(actions.some(action => action.label === '签到'), '签到按钮仍在（跨日自动会再核）')
+  const checkin = view.rows[0].quick.find(action => action.label === '签到')
+  assert.ok(checkin, '签到按钮仍在行内（跨日自动会再核）')
+  assert.equal(checkin.disabled, true, '被拒后今天不再重试')
+  assert.match(checkin.title, /拒绝领取/, '禁用原因必须写出来，不能只留一个灰按钮')
   assert.ok(!actions.some(action => action.label === '去官网领取'), 'rejected 不给官网入口')
+  assert.ok(!view.rows[0].quick.some(action => action.label === '查询状态'), '被拒后核实也无意义，不给入口')
   react.dispose()
 })

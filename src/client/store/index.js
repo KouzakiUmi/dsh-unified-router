@@ -369,7 +369,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     }
     if (rows === undefined || contradictory()) {
       if (!disposed && current === revision && !controller.signal.aborted) {
-        publish({ loading: false, loadFailed: true, notice: '读取失败，点「刷新」重试。' })
+        publish({ loading: false, loadFailed: true, notice: '读取失败，点「刷新渠道」重试。' })
       }
       return false
     }
@@ -474,10 +474,12 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     const target = state.provider
     if (target === PLAN_PROVIDER_ID || target === WORKBUDDY_ID || providerById(target)?.snapshot) return false
     const controller = new AbortController()
+    // 写前取到的状态不得迟到覆盖写结果（例如读取期间刚切了提供方开关）。
+    const writeAtStart = writeRevision
     sync.setLightController(controller)
     try {
       const statuses = await request('provider.status', { providers: PACK_PROVIDERS.map(p => p.id) }, controller.signal)
-      if (!disposed && !controller.signal.aborted) { publish({ statuses: statusFrom(statuses) }); cache.persistCards(state) }
+      if (!disposed && !controller.signal.aborted && writeRevision === writeAtStart) { publish({ statuses: statusFrom(statuses) }); cache.persistCards(state) }
     } catch { /* 静默：下一轮再试 */ }
     finally { sync.clearLightController(controller) }
     if (state.accounts.length > 0 && state.provider === target) void refreshLatestBalances(target)
@@ -681,7 +683,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       routeControllers.delete(provider)
       release()
       routeProgress(provider, { running: false, current: null, queued: [], done, failed, total: list.length })
-      if (!disposed && sync.hasSnapshots()) void sync.readHostSnapshots()
+      if (!disposed && sync.hasSnapshots()) sync.readHostSnapshotsAfterWrite()
       void refreshRouteStatus(provider)
     }
     if (!disposed && state.provider === provider) {
@@ -754,7 +756,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       release()
       // 登录写已完成实时重载；立刻再读宿主快照可能拿到采集前的旧账号列表，
       // 把刚添加的账号覆盖掉。登录域只信任本次 live 重载。
-      if (!disposed && sync.hasSnapshots() && !scope.startsWith('login:')) void sync.readHostSnapshots()
+      if (!disposed && sync.hasSnapshots() && !scope.startsWith('login:')) sync.readHostSnapshotsAfterWrite()
     }
   }
 
@@ -788,7 +790,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     } finally {
       writes.delete(controller)
       release()
-      if (!disposed && sync.hasSnapshots()) void sync.readHostSnapshots()
+      if (!disposed && sync.hasSnapshots()) sync.readHostSnapshotsAfterWrite()
     }
   }
 
@@ -832,7 +834,6 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
           writeRevision++
           const next = automationFrom(value)
           publish({ ...(next ? { automation: next } : {}), [noticeKey]: globalNotice ? '全局设置已保存。' : '自动化设置已保存。' })
-          if (sync.hasSnapshots()) void sync.readHostSnapshots()
         }
         return true
       } catch {
@@ -841,6 +842,8 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       } finally {
         writes.delete(controller)
         release()
+        // 释放锁之后再重读（持锁时 busy 为真，读回来会被当作写期间的旧读丢弃）。
+        if (!disposed && sync.hasSnapshots()) sync.readHostSnapshotsAfterWrite()
       }
     },
     queryAutomationTask(targetProvider, mode, accountId) {
@@ -857,10 +860,10 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       publish({ notice: querying ? '正在查询状态…' : mode === 'completeTasks' ? '正在执行任务…' : '正在领取奖励…' })
       try {
         const value = await request(querying ? 'automation.query' : 'automation.run', { provider: target, mode, ...(accountId ? { accountId } : {}) }, controller.signal)
-        if (!disposed && state.provider === target) {
-          publish({ notice: taskMessage(value, mode, querying) })
-          if (sync.hasSnapshots()) void sync.readHostSnapshots()
-        }
+        // 与 mutate / setAutomationConfig 同口径：执行期间发起的快照读取可能带着执行前的状态，
+        // 成功后再递增一次写版本，让那些旧读作废。
+        writeRevision++
+        if (!disposed && state.provider === target) publish({ notice: taskMessage(value, mode, querying) })
         return true
       } catch {
         if (!disposed && state.provider === target) publish({ notice: querying ? '状态查询未完成。' : mode === 'completeTasks' ? '任务执行未完成。' : '奖励领取未完成。' })
@@ -868,6 +871,8 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       } finally {
         writes.delete(controller)
         release()
+        // 重读必须在释放锁之后：持锁期间 state.busy 为真，读回来会被判成「写操作期间的旧读」丢弃。
+        if (!disposed && sync.hasSnapshots()) sync.readHostSnapshotsAfterWrite()
       }
     },
     select(accountId) {

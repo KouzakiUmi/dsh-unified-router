@@ -337,10 +337,10 @@ test('已有目录时，账号读取失败不会把模型搜索无结果显示�
   assert.ok(find('title', 'raccoon-m0'))
   host.overrides.set('account.list', async () => ({ ok: false }))
   find('id', 'eac-tab-accounts').props.onClick()
-  find('aria-label', '刷新账号与额度').props.onClick()
+  find('aria-label', '刷新渠道与账号').props.onClick()
   await tick()
   const notice = find('className', 'eac-notice')
-  assert.ok(treeNodes(notice).some(n => n.children.includes('读取失败，点「刷新」重试。')))
+  assert.ok(treeNodes(notice).some(n => n.children.includes('读取失败，点「刷新渠道」重试。')))
   find('id', 'eac-tab-models').props.onClick()
   find('aria-label', '搜索全部模型').props.onChange({ target: { value: 'unknown-model' } })
   const empty = treeNodes(find('id', 'eac-panel-models')).filter(node => node.props.className === 'eac-empty')
@@ -443,7 +443,8 @@ test('状态灯使用真实配色档；状态未知时渠道开关禁用且文�
   // 账号页只有一个余额刷新入口，不再有第二个重复按钮。
   treeNodes(tree).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
   tree = render()
-  assert.equal(byText(tree, '刷新').length, 1)
+  assert.equal(byText(tree, '刷新额度').length, 1)
+  assert.equal(byText(tree, '刷新渠道').length, 1, '页头只负责渠道信息；额度刷新在账号分区')
   // 渠道启停统一在「渠道」分区：切过去再断言。
   const toAdvanced = () => { const tab = treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced'); tab.props.onClick(); return render() }
   tree = toAdvanced()
@@ -452,7 +453,7 @@ test('状态灯使用真实配色档；状态未知时渠道开关禁用且文�
     '渠道分区不重复提供页头已有的渠道刷新')
   // 状态读不到：按钮禁用，避免显示「打开渠道」却发出关闭指令。
   host.overrides.set('provider.status', async () => ({ ok: true, value: { statuses: {} } }))
-  byText(tree, '刷新')[0].props.onClick()
+  byText(tree, '刷新渠道')[0].props.onClick()
   await tick(); tree = toAdvanced()
   const chip = treeNodes(tree).find(n => n.props.className === 'eac-status-chip')
   assert.equal(chip.props['data-tone'], undefined)
@@ -1138,11 +1139,13 @@ test('WorkBuddy 使用统一分区、折叠额度明细及按账号确认退出'
   assert.ok(hasText(tree, '账号乙'))
   assert.equal(treeNodes(tree).filter(n => n.type === 'progress').length, 2)
   assert.equal(buttons(tree).filter(n => n.children.includes('添加账号')).length, 1)
-  assert.equal(findButton('为 账号甲 签到'), undefined, '默认收起账号动作')
+  // 高频动作在行内：签到不必先展开「管理」；退出登录这类危险动作留在展开区。
+  assert.ok(findButton('为 账号甲 签到'), '签到在行内')
+  assert.ok(findButton('为 账号乙 签到'))
+  assert.equal(findButton('退出 账号甲'), undefined, '危险动作默认收起')
   findButton('管理 账号甲').props.onClick()
   tree = render()
-  assert.ok(findButton('为 账号甲 签到'))
-  assert.equal(findButton('为 账号乙 签到'), undefined)
+  assert.ok(findButton('退出 账号甲'))
   findButton('为 账号甲 签到').props.onClick()
   await tick(); await tick()
   assert.equal(host.calls.filter(c => c.method === 'workbuddy.checkin').at(-1).payload.accountId, 'workbuddy-aaaaaaaa')
@@ -1170,7 +1173,7 @@ test('WorkBuddy 使用统一分区、折叠额度明细及按账号确认退出'
   assert.ok(hasText(tree, '浏览器授权'))
   host.overrides.set('workbuddy.snapshot', async () => workbuddySnapshot([]))
   host.overrides.set('workbuddy.models', async () => ({ ok: true, value: { source: 'fallback', models: [{ id: 'builtin-1', name: '内置模型' }] } }))
-  findButton('刷新账号与额度').props.onClick()
+  findButton('刷新渠道与账号').props.onClick()
   await tick()
   tabs[1].props.onClick()
   tree = render()
@@ -1788,8 +1791,10 @@ test('并行保存全局设置触发的旧快照不能回滚刚保存的模型�
       stale.resolve(snapshot('unrelated-update'))
       await tick()
       assert.equal(spec.read(store.getSnapshot()), spec.expected, '不撤销写入')
+      // 写后重读已排队：在途旧读被丢弃后自动补一次新读，且仍从旧游标出发。
+      await tick()
+      assert.equal(cursors[2], 'initial', '被丢弃的读取不推进游标')
       assert.equal(await store.readHostSnapshots(), true)
-      assert.equal(cursors.at(-1), 'initial', '被丢弃的读取不推进游标')
     } finally { store.dispose() }
   })
 })
@@ -2675,4 +2680,34 @@ test('离线路由视图：后台复核相位与受限标签并存，前台相�
     assert.match(labels(), /等待上游响应/)
     assert.doesNotMatch(labels(), /上游改路由或限制调用/, '前台检测相位仍按既有语义压制结论标签')
   } finally { react.dispose() }
+})
+
+test('刷新额度与刷新渠道同时进行：都等同一个在途读取时，两条都成功（不会有一方误报失败）', async () => {
+  const { module } = loadClient()
+  const host = hostFixture()
+  const slow = deferred()
+  let reads = 0
+  host.overrides.set('settings.snapshot', async () => {
+    reads++
+    if (reads === 2) await slow.promise
+    return { ok: true, value: { cursor: `c${reads}`, entries: {
+      'raccoon/credits.balances': { at: Date.now(), value: { accounts: [{ accountId: 'raccoon-a', balance: { total: 100 } }] } },
+    } } }
+  })
+  host.overrides.set('settings.refresh', async () => ({ ok: true, value: { updated: 1, failed: 0 } }))
+  const store = module.createRouterStore(host.call, 'raccoon')
+  try {
+    await store.load('raccoon', false)
+    await store.readHostSnapshots()
+    // 第二次读取挂在途：两条强制重读都要等它。
+    const inFlight = store.readHostSnapshots()
+    const quota = store.refreshQuota('raccoon')
+    const channel = store.refreshChannel()
+    slow.resolve()
+    // 在途的普通读取完成时刷新域正持锁（busy），按既有规则作废；两条强制重读不受影响。
+    await inFlight
+    assert.equal(await quota, true, '额度刷新完成')
+    assert.equal(await channel, true, '渠道刷新也完成：强制重读排队而不是直接判失败')
+    assert.equal(reads, 4, '在途读取之后各补一次真正的新读')
+  } finally { store.dispose() }
 })

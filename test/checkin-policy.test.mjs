@@ -152,3 +152,122 @@ test('Raccoon 适配器核实走只读端点，绝不走领取端点', async () 
   assert.equal(verdict.credit, 500)
   assert.deepEqual(calls.map(call => call.method), ['raccoon.checkinStatus'], '核实只读账单，不触发领取')
 })
+test('自管渠道适配器原样带出 rejected：漏掉它会被记成普通失败并反复重试', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'checkin-rejected-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let claims = 0
+  const adapters = settingsCheckinAdapters({
+    standalone: false, workbuddy: {},
+    managed: new Map([['loomy', { supportsCheckin: true, listAccounts: async () => [{ id: 'a1' }] }]]),
+    // 上游 403 FREE_REWARD_REJECTED：账号级风控，官网也领不了。
+    rpc: async method => { assert.equal(method, 'managed.checkin'); claims++; return { outcome: 'failed', rejected: true } },
+  })
+  const checkin = createDailyCheckin({ dir, adapters, now: () => Date.parse('2026-12-07T02:00:00Z') })
+  t.after(() => checkin.dispose())
+  await checkin.claim('loomy', 'a1')
+  assert.equal(claims, 1)
+  const row = (await checkin.status()).providers.loomy.accounts[0]
+  assert.equal(row.rejected, true, '公开状态必须带 rejected，界面才显示「上游拒绝领取」')
+  assert.equal(row.retryable, false, '被拒后今天不收重试')
+  await checkin.claim('loomy', 'a1', undefined, false)
+  assert.equal(claims, 1, '手动也不重发')
+})
+
+test('手动重试不留空窗：等额度基线期间进程退出，重启后的自动路径不会重复提交', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'checkin-no-window-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let submissions = 0
+  const adapters = new Map([['fixture', {
+    resetHour: 0, list: async () => [{ id: 'a1' }],
+    claim: async () => { submissions++; return { kind: 'failed' } },
+  }]])
+  const now = () => Date.parse('2026-12-07T02:00:00Z')
+  const first = createDailyCheckin({ dir, adapters, now, readBalance: async () => null })
+  await first.claim('fixture', 'a1', undefined, true)
+  assert.equal(submissions, 1)
+  // 手动重试：基线读取挂起（模拟进程在「旧记录已删、新预留未落」的窗口里被杀）。
+  const hanging = createDailyCheckin({ dir, adapters, now, readBalance: () => new Promise(() => {}) })
+  void hanging.claim('fixture', 'a1', undefined, false)
+  await new Promise(resolve => setImmediate(resolve))
+  hanging.dispose(); first.dispose()
+  // 重启：账本里必须仍有当天记录，自动路径因此停手。
+  const restarted = createDailyCheckin({ dir, adapters, now, readBalance: async () => null })
+  t.after(() => restarted.dispose())
+  const rows = await restarted.claim('fixture', 'a1', undefined, true)
+  assert.equal(submissions, 1, '空窗会让自动路径再提交一次')
+  assert.equal(rows[0].repeated, true)
+})
+
+test('两个调度器实例共用账本：并发手动重试只提交一次（跨实例临界区）', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'checkin-two-instances-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  let submissions = 0
+  let release
+  let hold = false
+  const gate = new Promise(resolve => { release = resolve })
+  const adapters = new Map([['fixture', {
+    resetHour: 0, list: async () => [{ id: 'a1' }],
+    // 第一轮（自动）立即返回失败；之后的手动重试挂在「上游调用」上，模拟慢提交。
+    claim: async () => { submissions++; if (hold) await gate; return hold ? { kind: 'pending', pendingReason: 'no-response' } : { kind: 'failed' } },
+  }]])
+  const now = () => Date.parse('2026-12-07T02:00:00Z')
+  const a = createDailyCheckin({ dir, adapters, now, readBalance: async () => null })
+  const b = createDailyCheckin({ dir, adapters, now, readBalance: async () => null })
+  t.after(() => { a.dispose(); b.dispose() })
+  await a.claim('fixture', 'a1', undefined, true)
+  assert.equal(submissions, 1)
+  // 两条手动重试同时进入：A 先预留，B 读到 pending 只会如实应答，绝不删掉 A 的预留重发。
+  hold = true
+  const first = a.claim('fixture', 'a1', undefined, false)
+  const second = b.claim('fixture', 'a1', undefined, false)
+  await new Promise(resolve => setImmediate(resolve))
+  release()
+  const [ra, rb] = await Promise.all([first, second])
+  assert.equal(submissions, 2, '只多提交一次（手动重试）')
+  assert.equal(rb[0].repeated, true)
+  assert.equal(rb[0].outcome.kind, 'pending')
+  assert.equal(ra[0].outcome.kind, 'pending')
+})
+
+test('账号级账本采纳旧版 .confirmed：状态页显示已完成，run 就不会再提交', async t => {
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  const { createHash } = await import('node:crypto')
+  const dir = await mkdtemp(join(tmpdir(), 'checkin-adopt-confirmed-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const hash = createHash('sha256').update('a1').digest('hex')
+  const legacy = join(dir, 'fixture', '2026-12-06')
+  await mkdir(legacy, { recursive: true })
+  // 旧按日账本里只有只读核实写下的 .confirmed（主记录已随日界清理）。
+  await writeFile(join(legacy, hash + '.confirmed'), JSON.stringify({ id: 'a1', outcome: { kind: 'claimed', credit: 500 } }))
+  let submissions = 0
+  const checkin = createDailyCheckin({
+    dir, now: () => Date.parse('2026-12-07T02:00:00Z'),
+    adapters: new Map([['fixture', {
+      doneScope: 'account', resetHour: 0, list: async () => [{ id: 'a1' }],
+      claim: async () => { submissions++; return { kind: 'claimed' } },
+    }]]),
+  })
+  t.after(() => checkin.dispose())
+  const rows = await checkin.claim('fixture', 'a1', undefined, false)
+  assert.equal(submissions, 0, '已核实完成的事项不得再提交')
+  assert.equal(rows[0].outcome.kind, 'claimed')
+  assert.equal(rows[0].outcome.credit, 500)
+})
+
+test('预留是原子发布：既有记录（哪怕读不出内容）不会被覆盖，也不会留下空文件', async t => {
+  const { readdir, readFile, writeFile, mkdir } = await import('node:fs/promises')
+  const { reserveRecord } = await import('../lib/automation-journal.js')
+  const dir = await mkdtemp(join(tmpdir(), 'journal-reserve-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const path = join(dir, 'record')
+  assert.equal(await reserveRecord(path, { id: 'a1', outcome: { kind: 'pending' } }), true)
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { id: 'a1', outcome: { kind: 'pending' } })
+  assert.equal(await reserveRecord(path, { id: 'a1', outcome: { kind: 'pending' } }), false, '已存在即失败，绝不覆盖')
+  assert.deepEqual(await readdir(dir), ['record'], '不残留临时文件')
+  // 崩溃留下的空预留：读不出内容，但绝不能被「清理」掉——删了就是重放。
+  const broken = join(dir, 'broken')
+  await mkdir(dir, { recursive: true })
+  await writeFile(broken, '')
+  assert.equal(await reserveRecord(broken, { id: 'a2', outcome: { kind: 'pending' } }), false)
+  assert.equal(await readFile(broken, 'utf8'), '')
+})

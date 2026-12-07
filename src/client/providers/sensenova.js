@@ -16,7 +16,8 @@ function senseNovaQuotaDetails(pool) {
     value: row.limit > 0 ? `${displayNumber(row.remaining)} / ${displayNumber(row.limit)} 积分` : `${displayNumber(row.remaining)} 积分`,
     reset: row.resetAt ? row.resetAt * 1000 : null,
   }])
-  if (Number.isFinite(pool.grantBalance)) windows.push({ label: '赠送积分', value: `${displayNumber(pool.grantBalance)} 积分`,
+  // 赠送积分为 0 时不占一行：既没有余额也没有到期时间，它只是「没有赠送额度」这句废话。
+  if (Number.isFinite(pool.grantBalance) && pool.grantBalance > 0) windows.push({ label: '赠送积分', value: `${displayNumber(pool.grantBalance)} 积分`,
     expires: pool.nearestGrantExpiry && pool.grantBalance > 0 ? pool.nearestGrantExpiry * 1000 : null,
     expiringAmount: pool.nearestGrantExpiringBalance > 0 ? `${displayNumber(pool.nearestGrantExpiringBalance)} 积分` : '' })
   return windows

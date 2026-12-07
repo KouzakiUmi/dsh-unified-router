@@ -308,3 +308,48 @@ test('自动任务：额度基线期间取消不写 pending，也不调用上游
     await assert.rejects(readFile(join(dir, 'astudio', 'claimRewards', '2026-11-20', sha('a1'))), /ENOENT/)
   } finally { tasks.dispose() }
 })
+
+test('上游明确给出未达成结论时，余额增长不得覆盖（CodeArts 多活动：A 已到账、B 仍在 settling）', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'balance-explicit-open-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  // 明确结论：结算中 / 可领未领 / 活动未开启。余额上涨来自别的活动，不能据此把整批记成已签。
+  for (const kind of ['settling', 'not-claimed', 'inactive']) {
+    const id = `a-${kind}`
+    const main = await seed(dir, ['codearts', '2026-11-20'], id, { id, outcome: { kind: 'pending' }, baseline: 100 })
+    const checkin = createDailyCheckin({
+      dir,
+      adapters: new Map([['codearts', {
+        resetHour: 0,
+        list: async () => [{ id, name: id }],
+        claim: async () => { throw new Error('不应提交') },
+        verify: async () => ({ kind }),
+      }]]),
+      now: () => NOW,
+      readBalance: async () => 500,
+    })
+    try {
+      const rows = await checkin.query('codearts', id)
+      assert.equal(rows[0].outcome.kind, kind, `${kind} 不被余额增长覆盖`)
+      await assert.rejects(readFile(main + '.confirmed', 'utf8'), /ENOENT/, `${kind} 不得落确认票据`)
+    } finally { checkin.dispose() }
+  }
+  // 结果不明（pending）仍按原规则用余额增长确认。
+  const id = 'a-pending'
+  const main = await seed(dir, ['codearts', '2026-11-20'], id, { id, outcome: { kind: 'pending' }, baseline: 100 })
+  const checkin = createDailyCheckin({
+    dir,
+    adapters: new Map([['codearts', {
+      resetHour: 0,
+      list: async () => [{ id, name: id }],
+      claim: async () => { throw new Error('不应提交') },
+      verify: async () => ({ kind: 'pending' }),
+    }]]),
+    now: () => NOW,
+    readBalance: async () => 500,
+  })
+  try {
+    const rows = await checkin.query('codearts', id)
+    assert.equal(rows[0].outcome.kind, 'claimed')
+    assert.equal(JSON.parse(await readFile(main + '.confirmed', 'utf8')).outcome.credit, 400)
+  } finally { checkin.dispose() }
+})

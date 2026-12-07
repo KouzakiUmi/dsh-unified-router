@@ -41,6 +41,9 @@ export const CLIENT_STYLES = `
 .eac-settings h2,.eac-settings h3,.eac-settings p{margin:0}
 
 /* ---------- 页头 ---------- */
+/* 页头 + 分区 tab + 操作提示一起吸顶：滚到列表深处也能换分区、看提示、切渠道。
+   底色必须不透明（与工作区同色），否则滚动内容会从下面透出来。 */
+.eac-workspace-head{position:sticky;top:0;z-index:4;display:flex;flex-direction:column;min-width:0;padding-top:var(--eac-s3);background:var(--eac-subtle)}
 .eac-header{display:flex;align-items:center;justify-content:space-between;gap:var(--eac-s3);min-width:0;padding:var(--eac-s2) 0 var(--eac-s3);flex-wrap:wrap}
 .eac-title{margin:0;font-size:var(--eac-fs-xl);font-weight:690;line-height:1.25;letter-spacing:-.02em}
 .eac-header-actions{display:flex;align-items:center;gap:var(--eac-s2);flex:none}
@@ -55,6 +58,13 @@ export const CLIENT_STYLES = `
 .eac-button.is-primary:hover:not(:disabled){background:var(--eac-accent-strong);filter:brightness(1.06);border-color:var(--eac-accent-strong)}
 .eac-button.is-danger{border-color:transparent;background:transparent;color:var(--eac-danger);box-shadow:none}
 .eac-button.is-danger:hover:not(:disabled){border-color:color-mix(in srgb,var(--eac-danger) 40%,var(--eac-border));background:color-mix(in srgb,var(--eac-danger) 8%,var(--eac-surface))}
+/* 行内快捷动作（签到 / 查询状态 / 领登录奖励）：描边 + 淡强调底，和「管理」文字按钮拉开层级，
+   又不至于每行一个实心主按钮。 */
+.eac-button.is-quick{border-color:color-mix(in srgb,var(--eac-accent) 45%,var(--eac-border));background:color-mix(in srgb,var(--eac-accent) 10%,var(--eac-surface));font-weight:620}
+.eac-button.is-quick:hover:not(:disabled){border-color:var(--eac-accent);background:color-mix(in srgb,var(--eac-accent) 16%,var(--eac-surface))}
+/* 禁用原因必须看得见（触屏没有悬停，禁用按钮也点不动）：紧贴按钮印一行小字，不靠 title。 */
+.eac-action{display:inline-flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0}
+.eac-action-note{max-width:24em;color:var(--eac-muted);font-size:var(--eac-fs-xs);line-height:1.4;overflow-wrap:anywhere}
 .eac-button.is-quiet{border-color:transparent;background:transparent;color:var(--eac-muted)}
 .eac-button.is-quiet:hover:not(:disabled){border-color:var(--eac-border);background:var(--eac-surface);color:var(--eac-text)}
 .eac-link{padding:0;border:0;background:none;color:var(--eac-muted);cursor:pointer;font-size:var(--eac-fs-sm);font-weight:560;text-decoration:none;transition:color .14s ease}
@@ -130,7 +140,7 @@ export const CLIENT_STYLES = `
 .eac-notice-close{display:inline-flex;align-items:center;justify-content:center;min-width:24px;min-height:24px;padding:0;border:0;background:none;color:var(--eac-muted);cursor:pointer;font-size:14px;line-height:1;flex:none}
 .eac-notice-close:hover{color:var(--eac-text)}
 /* 分区顶部的操作反馈吸顶：改完参数往下滚也看得见「已保存 / 失败」。底色必须不透明，否则会透出下面内容。 */
-.eac-panel-body > .eac-notice{position:sticky;top:0;z-index:3;background:color-mix(in srgb,var(--eac-accent) 10%,var(--eac-surface))}
+.eac-workspace-head > .eac-notice{margin-bottom:var(--eac-s2);background:color-mix(in srgb,var(--eac-accent) 10%,var(--eac-surface))}
 .eac-callout{display:flex;align-items:center;justify-content:space-between;gap:var(--eac-s3);flex-wrap:wrap;padding:var(--eac-s3);border:1px solid color-mix(in srgb,var(--eac-accent) 28%,transparent);border-radius:12px;background:color-mix(in srgb,var(--eac-accent) 8%,transparent)}
 .eac-callout-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 220px}
 .eac-callout-title{margin:0;font-size:var(--eac-fs);font-weight:620}
@@ -168,6 +178,8 @@ export const CLIENT_STYLES = `
 .eac-row-credit.is-unknown{color:var(--eac-faint);font-size:var(--eac-fs-sm);font-weight:500}
 .eac-row-more{grid-column:1/-1;display:flex;flex-direction:column;gap:var(--eac-s3);padding:10px 0 2px 12px;border-top:1px dashed var(--eac-divider);border-left:2px solid color-mix(in srgb,var(--eac-accent) 55%,transparent);margin-top:var(--eac-s2)}
 .eac-row-links{display:flex;align-items:center;gap:var(--eac-s4);flex-wrap:wrap}
+/* 危险动作独占最后一行：与维护动作、排序隔开，不再同权重混排。 */
+.eac-row-danger{display:flex;align-items:center;gap:var(--eac-s3);flex-wrap:wrap;padding-top:var(--eac-s2);border-top:1px dashed var(--eac-divider)}
 .eac-route-check{display:flex;flex-direction:column;gap:var(--eac-s1);padding:var(--eac-s2) var(--eac-s3);border:1px solid var(--eac-border);border-radius:var(--eac-r-sm);background:var(--eac-surface);font-size:var(--eac-fs-sm);color:var(--eac-muted)}
 .eac-route-check-copy{display:flex;align-items:center;gap:var(--eac-s2);flex-wrap:wrap;font-variant-numeric:tabular-nums}
 .eac-route-check-actions{display:flex;align-items:center;gap:var(--eac-s2);flex-wrap:wrap;margin-left:auto}
@@ -371,6 +383,9 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
   .eac-row-item:has(.eac-row-controls .eac-tier-row) .eac-tier-row{width:100%}
 }
 @container eac (max-width:640px){
+  .eac-workspace-head{padding-top:var(--eac-s2)}
+  .eac-header{padding-bottom:var(--eac-s2)}
+  .eac-header-actions{flex-wrap:wrap;justify-content:flex-end}
   .eac-header{align-items:center}
   .eac-global-summary,.eac-global-body{padding-inline:var(--eac-s3)}
   .eac-workspace{padding:var(--eac-s2) var(--eac-s3) var(--eac-s4)}

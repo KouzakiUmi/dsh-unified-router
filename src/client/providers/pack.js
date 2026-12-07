@@ -54,6 +54,8 @@ export function packSettings(provider) {
           const balance = balances.get(accountId)
           const onboarding = caps.onboarding ? taskEntry(state, id, 'claimRewards', accountId) : null
           const checkin = checkinEntry(state, id, accountId)
+          const taskAction = taskActionState(onboarding)
+          const checkinAction = checkinActionState(checkin)
           const shownPackages = displayCreditPackages(balance?.packages)
           const groups = [
             ...(shownPackages.length ? [{ title: '额度包', items: shownPackages.map(pkg => ({
@@ -84,12 +86,17 @@ export function packSettings(provider) {
             updatedAt: balance?.updatedAt,
             groups,
             form: { kind: 'account', account, call: ['save'] },
-            actions: [
-              caps.onboarding && { label: caps.rewardLabel ?? '领新手任务', call: ['onboarding', accountId], disabled: !enabled || onboarding?.locked },
-              // 签到失败 / 待确认时给只读核实入口：宿主内部签到的渠道（如 Raccoon）没有行内签到按钮，
-              // 失败后原本只能等下一个周期。
-              checkin && checkin.tag?.[1] !== 'success' && { label: '查询状态', accessible: `查询 ${nickname} 的签到状态`,
+            // 行内快捷：登录奖励（一次性，领完即消失）与签到失败 / 待确认时的只读核实入口。
+            // 宿主内部签到的渠道（如 Raccoon）没有行内签到按钮，失败后原本只能等下一个周期。
+            quick: [
+              // 宿主明确声明不支持时（共用模式）不渲染：这条走 `automation.run`，点下去只会报「不支持」。
+              caps.onboarding && state.automation?.tasks?.[id]?.capabilities?.claimRewards !== false && !taskAction.hidden
+                && { label: caps.rewardLabel ?? '领新手任务', accessible: `为 ${nickname} 领取登录奖励`, call: ['onboarding', accountId], quick: true,
+                  disabled: !enabled || taskAction.disabled, title: taskAction.reason },
+              checkin && !checkinAction.hidden && !checkin.rejected && { label: '查询状态', accessible: `查询 ${nickname} 的签到状态`, quick: true,
                 call: ['queryAutomationTask', id, 'checkin', accountId], scope: taskScope(id, 'checkin') },
+            ],
+            actions: [
               // 非「手动」选号模式下池内顺序会被额度重排覆盖：按钮必须禁用并说明，否则点了没效果。
               { label: '优先使用', call: ['prioritize', accountId], accessible: `优先使用 ${nickname}`,
                 disabled: routingMode !== 'manual',

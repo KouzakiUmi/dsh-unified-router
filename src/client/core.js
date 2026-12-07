@@ -132,17 +132,55 @@ export function quotaPercentText(fraction) {
 export function quotaValue(value, unit) {
   return `${displayNumber(value)}${unit ? ` ${unit}` : ''}`
 }
+/**
+ * 百分比窗口：上游只给 0..100 的比例（`unit` 是 `%`），`limit: 100` 是**刻度不是额度**。
+ * 把 `100 / 100 %` 当成「100 额度 / 上限 100」渲染出来是纯噪音（它恒等于「剩余 100%」）。
+ */
+export function isPercentWindow(window) {
+  return String(window?.unit ?? '').trim() === '%'
+}
+/**
+ * 说明性窗口：既没有剩余也没有上限、只有上游给的一句文本（典型是「套餐到期 2027-01-01」）。
+ * 它**不是额度**：不当主指标、不画余量条、文本原样呈现（不能套「已用 …」）。
+ */
+export function isNoteWindow(window) {
+  if (!window || isPercentWindow(window)) return false
+  if (windowRemainingAmount(window) !== null) return false
+  for (const key of ['limit', 'used', 'amount']) {
+    if (typeof window[key] === 'number' && Number.isFinite(window[key])) return false
+  }
+  return typeof window.display === 'string' && window.display.trim() !== ''
+}
+/**
+ * 纯余额窗口：既没有上限也没有已用，剩余恰好等于账号余额 —— 它只是把余额行又说了一遍
+ * （余额行已经在账号行上给出同一个数），不单独成条。
+ */
+export function isBalanceEchoWindow(window, balance) {
+  if (!window || typeof balance !== 'number' || !Number.isFinite(balance)) return false
+  if (typeof window.limit === 'number' && Number.isFinite(window.limit) && window.limit > 0) return false
+  if (Number.isFinite(window.used) || Number.isFinite(window.amount)) return false
+  return windowRemainingAmount(window) === balance
+}
 export function quotaWindow(window, caps = {}, showStandalone = false) {
   const style = caps.quotaWindow ?? caps
   const { limit, used, unit } = window
   const unitText = (style.creditUnit ? displayCreditUnit(unit) : unit) || (style.noFraction ? '积分' : '')
   const remaining = windowRemainingAmount(window)
-  const fraction = style.noFraction ? null : (remainingFraction(remaining, limit) ?? (used === null ? null : Math.min(1, Math.max(0, 1 - used / 100))))
+  const percent = isPercentWindow(window)
+  const note = isNoteWindow(window)
+  const fraction = style.noFraction || note ? null : (remainingFraction(remaining, limit) ?? (used === null ? null : Math.min(1, Math.max(0, 1 - used / 100))))
   const expiry = window.expiresAt || (style.noFraction ? window.resetsAt : '') || window.runsOutAt
+  // 说明性窗口的文本里已经写了日期时不再重复一遍「到期 …」。
+  const noteDated = note && /\d{4}-\d{2}-\d{2}/.test(window.display)
   const resetKind = style.resetKind ?? 'reset'
   const number = value => typeof value === 'number' && Number.isFinite(value) ? displayNumber(Math.round(value * 100) / 100) : displayNumber(value)
   let value
-  if (remaining !== null) {
+  if (note) {
+    value = window.display
+  } else if (percent) {
+    // 比例窗口只说比例：上游 `display`（如「剩余 100%」）优先，否则按比例现算。
+    value = window.display || (Number.isFinite(fraction) ? `剩余 ${quotaPercentText(fraction)}` : '')
+  } else if (remaining !== null) {
     value = `${number(remaining)}${limit > 0 ? ` / ${number(limit)}${unitText ? ` ${unitText}` : ''}` : unitText ? ` ${unitText}` : ''}`
     if (!style.noFraction && Number.isFinite(fraction) && limit > 0) value += ` · ${quotaPercentText(fraction)}`
   } else if (Number.isFinite(fraction)) {
@@ -154,14 +192,15 @@ export function quotaWindow(window, caps = {}, showStandalone = false) {
   } else if (showStandalone && !window.display && Number.isFinite(limit)) {
     value = `上限 ${quotaValue(limit, unitText)}`
   } else {
-    value = window.display ? `已用 ${window.display}` : ''
+    // 上游 `display` 是它的原话（可能已经是「0 / 500」这种完整读数），不替它加「已用」。
+    value = window.display || ''
   }
   return {
-    label: window.name, fraction, primary: !style.noFraction && !window.aside, meter: !style.noFraction && Number.isFinite(fraction),
+    label: window.name, fraction, primary: !style.noFraction && !window.aside && !note, meter: !style.noFraction && Number.isFinite(fraction),
     value,
     note: window.estimate ? '估算' : '',
     reset: resetKind === 'reset' ? window.resetsAt : '',
-    cycleEnd: resetKind === 'cycleEnd' ? window.resetsAt : '', expires: expiry,
+    cycleEnd: resetKind === 'cycleEnd' ? window.resetsAt : '', expires: noteDated ? '' : expiry,
     expiringAmount: expiry === window.runsOutAt && window.runsOut > 0 ? quotaValue(window.runsOut, unitText) : '',
   }
 }
@@ -556,7 +595,42 @@ export function taskEntry(state, providerId, mode, accountId) {
   // 「额度增长即确认」时把本次到账量写进标签，文案主体不变。
   const points = Number.isFinite(row.points) && row.points > 0 ? row.points : null
   const text = points === null ? label : `${label} +${points}`
-  return { tag: [text, ok ? 'success' : row.kind === 'empty' ? undefined : 'warn'], row, locked: ok || row.kind === 'pending' || row.kind === 'failed' && !row.retryable }
+  // 宿主只在「有退避票据（明确未提交）」时才会真正再提交：主记录一律不删（见 auto-tasks.js
+  // 的 runOnce），所以除票据外的一切已入账状态——含 empty / unsupported——手动点下去都不会
+  // 打上游。按钮必须如实锁住，否则用户点得动却什么都不会发生。
+  const once = state.automation?.tasks?.[providerId]?.doneScope === 'account'
+  return {
+    tag: [text, ok ? 'success' : row.kind === 'empty' ? undefined : 'warn'], row, kind: row.kind, done: ok, once,
+    locked: ok || row.retryable !== true,
+  }
+}
+
+/**
+ * 签到动作的三态：**已完成**（按钮不再出现，状态已在标签里）/ **今天不能重试**（留着并写明原因）/
+ * 可点。已完成仍给按钮只会留下一个永远点不动的灰按钮；不能重试却不写原因就是死路。
+ */
+export function checkinActionState(entry) {
+  if (!entry) return { hidden: false, disabled: false, reason: undefined, label: '签到' }
+  if (entry.kind === 'claimed' || entry.kind === 'already-claimed') return { hidden: true }
+  // 今天已有确定失败而宿主允许重试：按钮直接叫「重试签到」，不必让用户猜灰不灰。
+  // 被上游拒绝、或宿主今天不收重试时保持「签到」并写明原因——按钮名不能许诺做不到的事。
+  const failed = ['failed', 'inactive', 'ineligible'].includes(entry.kind)
+  if (entry.rejected) return { hidden: false, disabled: true, rejected: true, label: '签到', reason: '上游拒绝领取：重试无益，等下一个周期。' }
+  if (!entry.locked) return { hidden: false, disabled: false, reason: undefined, label: failed ? '重试签到' : '签到' }
+  return { hidden: false, disabled: true, label: '签到', reason: entry.kind === 'pending'
+    ? '今日提交结果未确认：用「查询状态」核实，不会重复提交。'
+    : '今天已有记录且不能重试，等下一个周期。' }
+}
+
+/** 奖励 / 任务动作的三态，语义同 `checkinActionState`；原因按账本作用域给。 */
+export function taskActionState(entry) {
+  if (!entry) return { hidden: false, disabled: false, reason: undefined }
+  if (entry.done) return { hidden: true }
+  if (!entry.locked) return { hidden: false, disabled: false, reason: undefined }
+  if (entry.kind === 'pending') return { hidden: false, disabled: true, reason: '已提交，结果未确认：用「查询状态」核实，不会重复提交。' }
+  return { hidden: false, disabled: true, reason: entry.once
+    ? '一次性事项已处理过，不会重复提交。'
+    : '今天已有记录，等下一个周期再试。' }
 }
 /**
  * 读渠道视图的能力声明（`providers/*.js` 里每个渠道自己声明的 `caps`）。
@@ -618,6 +692,10 @@ export function checkinEntry(state, provider, accountId) {
   return {
     tag: [text, kind === 'claimed' || kind === 'already-claimed' ? 'success' : 'warn'],
     locked: account.retryable !== true,
+    // 动作侧要区分「已完成」（按钮不该再出现）与「今天不能重试」（按钮留着但说明原因），
+    // 只看 `locked` 分不开这两种，所以把原始结论一并给出。
+    kind,
+    retryable: account.retryable === true,
     actionRequired,
     rejected,
   }
@@ -829,7 +907,7 @@ export function workbuddyAccountCredits(windows) {
       active: true,
     }))
     : []
-  return { amount, unit, fraction, packages }
+  return { amount, unit, fraction, packages, selected }
 }
 
 export function summarizePoolCredits(rows, providerId) {

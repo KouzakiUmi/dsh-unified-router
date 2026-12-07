@@ -21,24 +21,46 @@ export function createHostSync({
     hostCursor = null
   }
 
+  // 在途读取期间又有人要读（如写后重读）：那条在途读取可能早于刚才的写入，答不出写后的
+  // 状态。记下来，等它结束后补一次真正的新读——否则「操作成功但界面还是旧状态」要等下一轮
+  // 轮询才恢复，而用户以为没生效。
+  let staleWhileReading = false
+
+  function flushStale() {
+    if (!staleWhileReading || lightController || isDisposed()) return
+    staleWhileReading = false
+    void readHostSnapshots()
+  }
+
   function readHostSnapshots(quotaRefresh) {
+    // 轮询 / 可见性补读：在途就直接跳过（下一轮会再来），不排队。
     if (lightController || isDisposed()) return Promise.resolve(false)
     const read = readSnapshots(quotaRefresh).finally(() => {
       if (hostRead === read) hostRead = null
+      flushStale()
     })
     hostRead = read
     return read
   }
 
-  async function readRefreshedQuota(provider, method, scope) {
-    if (hostRead) await hostRead
-    return readHostSnapshots({ key: `${provider}/${method}`, scope })
+  // 写操作完成后的重读：在途读取可能早于这次写入，答不出写后的状态。必须补一次真正的新读，
+  // 否则「操作成功但界面还是旧状态」要等下一轮轮询才恢复，而用户以为没生效。
+  function readHostSnapshotsAfterWrite() {
+    if (isDisposed()) return
+    if (lightController) { staleWhileReading = true; return }
+    void readHostSnapshots()
   }
 
-  async function readRefreshedChannel(scope) {
-    if (hostRead) await hostRead
-    return readHostSnapshots({ scope })
+  // 强制重读（刷新额度 / 刷新渠道）：等已在途的读取全部结束（含等待期间新发起的轮询），
+  // 再排一次真正的新读。两个强制重读若同时等同一个旧轮询，醒来后只有一方能开始，另一方
+  // 会因为 lightController 非空直接被判失败——用户看到「刷新失败」，其实什么都没失败。
+  async function forcedRead(quotaRefresh) {
+    while (hostRead) await hostRead.catch(() => {})
+    return readHostSnapshots(quotaRefresh)
   }
+
+  const readRefreshedQuota = (provider, method, scope) => forcedRead({ key: `${provider}/${method}`, scope })
+  const readRefreshedChannel = scope => forcedRead({ scope })
 
   async function readSnapshots(quotaRefresh) {
     const controller = new AbortController()
@@ -139,12 +161,13 @@ export function createHostSync({
     markSnapshotProtocol,
     resetCursor,
     readHostSnapshots,
+    readHostSnapshotsAfterWrite,
     readRefreshedQuota,
     readRefreshedChannel,
     prefetchCards,
     abort,
     isReadingLight: () => !!lightController,
     setLightController(controller) { lightController?.abort(); lightController = controller },
-    clearLightController(controller) { if (lightController === controller) lightController = null },
+    clearLightController(controller) { if (lightController === controller) { lightController = null; flushStale() } },
   }
 }

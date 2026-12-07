@@ -93,6 +93,7 @@ export const workbuddy = {
         const credits = workbuddyAccountCredits(account.windows)
         const confirmation = state.pendingDelete?.accountId === account.id && state.pendingDelete.provider === 'workbuddy'
         const checkin = checkinEntry(state, workbuddy.id, account.id)
+        const checkinAction = checkinActionState(checkin)
         return {
           id: account.id, name, updatedAt: account.updatedAt,
           // 账号开关：停用账号不参与选号与 429 轮换。
@@ -112,10 +113,18 @@ export const workbuddy = {
           metric: credits
             ? { value: credits.amount, unit: credits.unit, ...(credits.fraction !== null ? { fraction: credits.fraction } : {}) }
             : (percentMetric(lowest) ?? { value: account.error || state.workbuddyStale ? '—' : '额度待更新' }),
-          groups: account.windows.length ? [{ title: '额度窗口', items: account.windows.map(window =>
-            quotaWindowItem(window, workbuddy.caps.quotaWindow)) }] : [],
+          // 参考窗口（`aside`）是 Total 的组成部分，不单独成条；非参考窗口照旧全列。
+          groups: account.windows.length ? [{ title: '额度窗口', items: (credits?.selected?.length
+            ? account.windows.filter(window => credits.selected.includes(window) || window.aside !== true) : account.windows)
+            .map(window => quotaWindowItem(window, workbuddy.caps.quotaWindow)) }] : [],
+          quick: [
+            account.signedIn && !checkinAction.hidden && {
+              label: checkinAction.label, accessible: `为 ${name} ${checkinAction.label}`, call: ['workbuddyCheckin', account.id], quick: true,
+              disabled: checkinAction.disabled || account.enabled === false,
+              title: account.enabled === false ? '账号已停用：先打开开关再签到。' : checkinAction.reason,
+            },
+          ],
           actions: [
-            account.signedIn && { label: '签到', accessible: `为 ${name} 签到`, call: ['workbuddyCheckin', account.id], disabled: checkin?.locked || account.enabled === false },
             { label: '退出登录', accessible: `退出 ${name}`, call: ['requestDelete', account.id], danger: true },
           ],
           form: { kind: 'account', account: { id: account.id, nickname: name, enabled: account.enabled !== false }, call: ['workbuddyUpdateAccount'] },

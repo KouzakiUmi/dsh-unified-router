@@ -78,6 +78,8 @@ export function Settings({ ctx }) {
   const [importOpen, setImportOpen] = React.useState('')
   const [smsOpen, setSmsOpen] = React.useState('')
   const [confirmKey, setConfirmKey] = React.useState('')
+  // 账号「调整顺序」模式：开启后每行直接给出置顶 / 上移 / 下移，不必逐行展开。
+  const [reorder, setReorder] = React.useState(false)
   const panels = panelsFor(state.provider)
   const panel = selection.provider === state.provider && panels.some(item => item.id === selection.panel) ? selection.panel : panels[0].id
   const setPanel = (tab, open) => {
@@ -142,6 +144,26 @@ export function Settings({ ctx }) {
     const timer = globalThis.setTimeout(() => setConfirmKey(''), 4000)
     return () => { globalThis.clearTimeout?.(timer) }
   }, [confirmKey])
+  // 选中渠道后把工作区带回视野：渠道网格在窄屏是 9 行卡片，选完还要手动长滚才能看到内容。
+  // 工作区已经在视野里（吸顶页头贴着顶部，或用户本来就在下面）时不动，避免点选时被拽走。
+  function revealWorkspace() {
+    if (typeof document === 'undefined' || typeof globalThis.setTimeout !== 'function') return
+    globalThis.setTimeout(() => {
+      const head = document.querySelector?.('.eac-workspace-head')
+      if (!head?.scrollIntoView) return
+      const top = head.getBoundingClientRect?.().top
+      const height = globalThis.innerHeight || 0
+      // 顶部在视口下半屏之外（还在网格里）才滚；吸顶时 top≈0，不动。
+      if (typeof top === 'number' && height > 0 && top > height * 0.6) head.scrollIntoView({ block: 'start' })
+    }, 0)
+  }
+  // 页头「切换渠道」：把渠道网格滚回视野并聚焦当前卡片（吸顶页头在任何位置都够得着）。
+  function revealProviders() {
+    if (typeof document === 'undefined') return
+    const grid = document.querySelector?.('.eac-provider-groups')
+    grid?.scrollIntoView?.({ block: 'start' })
+    document.getElementById?.(`eac-provider-${state.provider}`)?.focus?.({ preventScroll: true })
+  }
   function selectProvider(id) {
     try { globalThis.localStorage?.setItem(LAST_PROVIDER_KEY, id) } catch { /* Storage unavailable. */ }
     const next = panelsFor(id)
@@ -149,6 +171,7 @@ export function Settings({ ctx }) {
     setQuery(''); setPage(0); setEditParams(''); setImportOpen(''); setSmsOpen('')
     setSelection({ provider: id, panel: next.some(item => item.id === selection.panel) ? selection.panel : next[0].id })
     void invoke('load', id)
+    revealWorkspace()
   }
   const provider = providerById(state.provider)
   const status = provider.statusFrom(state)
@@ -161,7 +184,7 @@ export function Settings({ ctx }) {
   const ui = { providerId: provider.id, invoke, act, disabled, isPending, loading: state.loading,
     failed: state.loadFailed || provider.snapshot?.failed(state), importOpen, smsOpen,
     query, setQuery, page, setPage, enabledFirst, setEnabledFirst, more, drafts, setDrafts, editParams, setPanel,
-    accountDisplayOrder, setAccountDisplayOrder, confirmKey }
+    accountDisplayOrder, setAccountDisplayOrder, confirmKey, reorder, setReorder }
   const providerIds = PROVIDERS.map(item => item.id)
   return h('div', { className: 'eac-settings' },
     h('nav', { className: 'eac-provider-groups', role: 'tablist', 'aria-label': '选择渠道' },
@@ -186,25 +209,30 @@ export function Settings({ ctx }) {
                 h('span', { className: 'eac-provider-dot', 'data-tone': toneFor(value), 'aria-hidden': 'true' }),
                 metaText))
           }))))),
-    GlobalSettingsPanel(state, ui, settingsNotice(state.globalSettingsNotice, () => act('clearGlobalSettingsNotice'))),
     h('div', { className: 'eac-workspace', 'data-panel': panel, role: 'tabpanel', id: 'eac-provider-workspace', 'aria-labelledby': `eac-provider-${state.provider}` },
-      h('header', { className: 'eac-header' },
-        h('h2', { className: 'eac-title' }, provider.titleFor ? provider.titleFor(state) : provider.title),
-        h('div', { className: 'eac-header-actions' },
-          h('span', { className: 'eac-status-chip', 'data-tone': toneFor(status) }, statusLabel),
-          panel === 'models' ? null : button(
-            isPending('channel-refresh:' + provider.id) ? '刷新中…' : '刷新',
-            () => act('refreshChannel'), state.busy, { 'aria-label': channelSpec(provider.id)?.capabilities?.quota === false && provider.accountsOf ? '刷新渠道信息' : provider.panelIds ? '刷新渠道与用量' : '刷新账号与额度' }))),
-      h('div', { className: 'eac-panels', role: 'tablist', 'aria-label': '设置分区' },
-        ...panels.map((item, index) =>
-          h('button', { key: item.id, id: `eac-tab-${item.id}`, type: 'button', role: 'tab', className: 'eac-panel-tab',
-            'aria-selected': panel === item.id, tabIndex: panel === item.id ? 0 : -1, 'aria-controls': `eac-panel-${item.id}`,
-            onKeyDown: event => tabKeys(event, index, panels.map(value => value.id), setPanel),
-            onClick: () => setPanel(item.id) }, item.label))),
+      // 页头 + 分区 tab + 操作提示一起吸顶：滚到列表深处也能换分区、看提示、切渠道。
+      h('div', { className: 'eac-workspace-head' },
+        h('header', { className: 'eac-header' },
+          h('h2', { className: 'eac-title' }, provider.titleFor ? provider.titleFor(state) : provider.title),
+          h('div', { className: 'eac-header-actions' },
+            h('span', { className: 'eac-status-chip', 'data-tone': toneFor(status) }, statusLabel),
+            button('切换渠道', revealProviders, false, { 'aria-label': '切换渠道' }),
+            // 页头只负责「重新采集渠道信息」；额度与目录的刷新留在各自分区，同一屏不出现两个同名按钮。
+            panel === 'models' ? null : button(
+              isPending('channel-refresh:' + provider.id) ? '刷新中…' : '刷新渠道',
+              () => act('refreshChannel'), state.busy, { 'aria-label': isPending('channel-refresh:' + provider.id) ? '正在刷新渠道'
+                : channelSpec(provider.id)?.capabilities?.quota === false && provider.accountsOf ? '刷新渠道信息' : provider.panelIds ? '刷新渠道与用量' : '刷新渠道与账号' }))),
+        h('div', { className: 'eac-panels', role: 'tablist', 'aria-label': '设置分区' },
+          ...panels.map((item, index) =>
+            h('button', { key: item.id, id: `eac-tab-${item.id}`, type: 'button', role: 'tab', className: 'eac-panel-tab',
+              'aria-selected': panel === item.id, tabIndex: panel === item.id ? 0 : -1, 'aria-controls': `eac-panel-${item.id}`,
+              onKeyDown: event => tabKeys(event, index, panels.map(value => value.id), setPanel),
+              onClick: () => setPanel(item.id) }, item.label))),
+        settingsNotice(state.notice, () => act('message', ''))),
       h('div', { className: 'eac-panel-body', role: 'tabpanel', id: `eac-panel-${panel}`, 'aria-labelledby': `eac-tab-${panel}` },
-        settingsNotice(state.notice, () => act('message', '')),
-        renderSettingsPanel(panel, provider, state, ui)))
-  )
+        renderSettingsPanel(panel, provider, state, ui))),
+    // 全局设置放在工作区之后：它与渠道无关，夹在网格和工作区之间会把工作区整个挤出屏幕。
+    GlobalSettingsPanel(state, ui, settingsNotice(state.globalSettingsNotice, () => act('clearGlobalSettingsNotice'))))
 }
 
 export function apply(ctx) {

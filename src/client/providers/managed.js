@@ -242,12 +242,19 @@ export function managedChannel({
         ],
         rows: current.accounts.map(account => {
           const name = account.name || account.uid || account.id
-          const windows = account.windows.map(window => quotaWindow(window, extraCaps.quotaWindow, !canRefreshQuota))
+          // 纯余额窗口（无上限、剩余恰等于账号余额）只是把余额行又说一遍，不单独成条。
+          const shownWindows = account.windows.filter(window => !isBalanceEchoWindow(window, account.balance))
+          const windows = shownWindows.map(window => quotaWindow(window, extraCaps.quotaWindow, !canRefreshQuota))
           const remaining = windows.map(window => window.fraction).filter(Number.isFinite)
           const lowest = remaining.length ? Math.min(...remaining) : null
           const confirmation = state.pendingDelete?.accountId === account.id && state.pendingDelete.provider === id
           const ck = checkin ? checkinEntry(state, id, account.id) : null
           const rw = claimRewards ? taskEntry(state, id, 'claimRewards', account.id) : null
+          const tw = completeTasks ? taskEntry(state, id, 'completeTasks', account.id) : null
+          // 已完成的动作按钮不再出现（状态已在标签里）；今天不能重试的按钮留着并写明原因。
+          const checkinAction = checkinActionState(ck)
+          const rewardAction = taskActionState(rw)
+          const taskAction = taskActionState(tw)
           const routeRun = extraCaps.routeCheck && state.routeChecks?.[id]?.running ? state.routeChecks[id] : null
           const routeChecking = routeRun?.current === account.id
           const routeQueued = routeRun?.queued?.includes(account.id) === true
@@ -257,7 +264,8 @@ export function managedChannel({
           const backgroundRoutePhase = phase === 'ledger-pending'
           const routeObservation = currentAccountRoute(state, id, account)
           const routeLabel = routeObservation && ROUTE_STATUS_LABELS[routeObservation.status]
-          const routeTag = routeLabel ? [routeLabel[0] + (routeObservation.servedModel ? ` · ${routeObservation.servedModel}` : ''), routeLabel[1]] : null
+          // 标签只留结论（「路由正常」）；实际服务的模型名进副行，不和右侧额度数字抢位置。
+          const routeTag = routeLabel ? [routeLabel[0], routeLabel[1]] : null
           const quotaState = extraCaps.routeCheck ? state.quotaRefresh?.[id] : undefined
           const quotaRefreshing = quotaState?.running && account.enabled !== false
           // 不可主动查询不等于余额为零。已有快照读数优先，空态也不承诺稍后更新。
@@ -274,6 +282,7 @@ export function managedChannel({
             enabledLabel: !hasModels ? '启用账号' : undefined,
             toggle: [`${id}UpdateAccount`, account.id, name, account.enabled === false],
             updatedAt: account.updatedAt,
+            note: routeTag && routeObservation.servedModel ? `实际服务 ${routeObservation.servedModel}` : undefined,
             tags: [
                account.plan && [account.plan, 'info'],
                account.source && SOURCE_LABELS[account.source] && [SOURCE_LABELS[account.source]],
@@ -292,25 +301,43 @@ export function managedChannel({
               ...((!phaseLabel || backgroundRoutePhase) && !routeChecking && !routeQueued ? extraCaps.accountTags?.({ ...account, routeObservation }) ?? (routeTag ? [routeTag] : []) : []),
             ],
              metric,
-            groups: account.windows.length ? [{
+            groups: shownWindows.length ? [{
               title: isAStudio ? '额度包' : '额度窗口',
-              items: account.windows.map(window => quotaWindowItem(window, extraCaps.quotaWindow, !canRefreshQuota)),
+              items: shownWindows.map(window => quotaWindowItem(window, extraCaps.quotaWindow, !canRefreshQuota)),
             }] : [],
             form: { kind: 'account', account: { id: account.id, nickname: name, enabled: account.enabled !== false }, call: [`${id}UpdateAccount`] },
+            // 行内快捷：只放「这一刻最该点的一步」。已签到不再出现；结果未确认时换成只读核实
+            // （核实不会重放提交），不让用户对着一个灰按钮猜原因。
+            quick: [
+              checkin && account.signedIn && account.enabled !== false && !checkinAction.hidden && {
+                label: checkinAction.label, accessible: `为 ${name} ${checkinAction.label}`, call: [`${id}Checkin`, account.id],
+                disabled: checkinAction.disabled, title: checkinAction.reason, quick: true,
+              },
+              checkin && account.signedIn && account.enabled !== false && checkinAction.disabled && !checkinAction.rejected && {
+                label: '查询状态', accessible: `查询 ${name} 的签到状态`, quick: true,
+                call: ['queryAutomationTask', id, 'checkin', account.id], scope: taskScope(id, 'checkin'),
+              },
+            ],
             actions: [
                extraCaps.routeCheck && account.signedIn && account.enabled !== false && {
                  label: routeChecking ? '检测中…' : routeQueued ? '等待检测' : '检测路由',
                  call: [`${id}RouteCheck`, account.id],
                  disabled: routeRun !== null,
+                 title: routeRun !== null ? '正在检测其它账号，轮到这一行时自动开始。' : undefined,
                },
-              checkin && account.signedIn && account.enabled !== false && { label: '签到', accessible: `为 ${name} 签到`, call: [`${id}Checkin`, account.id], disabled: ck?.locked },
               // 上游要求人机验证（actionRequired）且渠道声明了官网领取地址：给出打开浏览器的入口。
               // 能力驱动、不按渠道名分支；用户在官网完成验证后回来手动「签到」即确认（不自动轮询）。
               checkin && ck?.actionRequired && extraCaps.checkinHelpUrl && account.signedIn && {
                 label: '去官网领取', href: extraCaps.checkinHelpUrl, accessible: `到官网为 ${name} 完成人机验证并领取每日积分`,
               },
-               claimRewards && account.signedIn && account.enabled !== false && { label: '领奖励', accessible: `为 ${name} 领取奖励`, call: [`${id}ClaimRewards`, account.id], disabled: rw?.locked },
-              completeTasks && account.signedIn && account.enabled !== false && { label: '执行任务', accessible: `为 ${name} 执行任务`, call: [`${id}CompleteTasks`, account.id] },
+               claimRewards && account.signedIn && account.enabled !== false && !rewardAction.hidden && {
+                 label: '领奖励', accessible: `为 ${name} 领取奖励`, call: [`${id}ClaimRewards`, account.id],
+                 disabled: rewardAction.disabled, title: rewardAction.reason,
+               },
+               completeTasks && account.signedIn && account.enabled !== false && !taskAction.hidden && {
+                 label: '执行任务', accessible: `为 ${name} 执行任务`, call: [`${id}CompleteTasks`, account.id],
+                 disabled: taskAction.disabled, title: taskAction.reason,
+               },
               { label: '移除账号', accessible: `移除 ${name}`, call: ['requestDelete', account.id], danger: true },
             ],
             confirmation: confirmation ? {

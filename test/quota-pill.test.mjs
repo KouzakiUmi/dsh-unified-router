@@ -250,7 +250,8 @@ test('WorkBuddy 窗口遵守模型范围，参考额度不主导摘要，数值�
   assert.equal(paid.metrics.length, 1)
   assert.equal(paid.metrics[0].label, '积分')
   assert.equal(paid.tone, 0.9)
-  assert.equal(paid.viewed.details.length, 2)
+  // 参考窗口（`aside`）是总 Credits 的组成部分，不再单独成条。
+  assert.equal(paid.viewed.details.length, 1)
   const free = modelData('workbuddy', 'free', snapshot)
   assert.equal(free.summary, '65%')
   assert.equal(free.metrics[0].label, '免费窗口')
@@ -538,7 +539,9 @@ test('多笔同名积分包聚合并统一 credits 单位为积分；多窗口 W
   assert.equal(wbPool.showPool, true)
   assert.equal(wbPool.accountMetrics.get(wbPool.rows[0]).summary, '4,125.3 积分')
   assert.equal(wbPool.accountMetrics.get(wbPool.rows[1]).summary, '1,000 积分')
-  assert.equal(wbPool.rows[0].details[2].value, '4,125.3 / 5,500 积分 · 75%')
+  // Credits / Extra credits 是 Total 的组成部分：详情只剩 Total 一条。
+  assert.equal(wbPool.rows[0].details.length, 1)
+  assert.equal(wbPool.rows[0].details[0].value, '4,125.3 / 5,500 积分 · 75%')
 })
 
 test('千问办公优先显示真实积分，多账号汇总并取最旧更新时间', () => {
@@ -567,13 +570,39 @@ test('MiniMax Code 账号：尚无读数不冒充免费，积分、零值与窗�
   assert.doesNotMatch(String(serving.summary), /免费/, '知道谁在推理不等于知道该账号余额，更不能冒充免费')
   const credits = sample({ balance: 1234, unit: '积分', windows: [{ name: '积分', balance: 1234, unit: '积分' }, { name: '5 小时额度', used: 30, balance: 70, limit: 100, unit: '%' }] })
   assert.equal(credits.summary, '70%', '有套餐窗口时摘要取最紧的窗口')
-  assert.ok(credits.viewed.details.some(item => /1,234/.test(item.value)), '积分作为明细展示')
+  // 纯余额窗口（无上限、剩余恰等于账号余额）不与余额行重复成条。
+  assert.equal(credits.viewed.amount, 1234)
+  assert.ok(!credits.viewed.details.some(item => /1,234/.test(item.value)), '余额窗口不重复成条')
+  assert.equal(credits.viewed.details[0].value, '剩余 70%', '比例窗口只说比例')
   const zero = sample({ balance: 0, unit: '积分' })
   assert.equal(zero.summary, '0 积分')
   assert.equal(zero.viewed.empty, '')
   const window = sample({ windows: [{ name: '测试窗口', balance: 2, limit: 5 }] })
   assert.equal(window.summary, '40%')
   assert.equal(window.viewed.empty, '')
+})
+
+test('比例窗口只说比例，说明性窗口不当额度', () => {
+  // 比例窗口的 `limit: 100` 是刻度不是额度：不能渲染成「100 / 100 %」。
+  const percent = plugin.quotaWindow({ name: '5 小时额度', used: 0, balance: 100, limit: 100, unit: '%', display: '剩余 100%', resetsAt: '2026-12-07T13:54:53.923Z' }, {})
+  assert.equal(percent.value, '剩余 100%')
+  assert.equal(percent.fraction, 1)
+  assert.equal(percent.primary, true)
+  const weekly = plugin.quotaWindow({ name: '每周额度', used: 31, balance: 69, limit: 100, unit: '%' }, {})
+  assert.equal(weekly.value, '剩余 69%')
+  assert.equal(weekly.fraction, 0.69)
+  // 上游没给 display 时按比例现算，仍不出现「69 / 100 %」。
+  assert.doesNotMatch(weekly.value, /100/)
+  // 说明性窗口：只有一句文本，既不是额度也不该套「已用 …」。
+  const note = plugin.quotaWindow({ name: '套餐到期', display: '2027-01-01', expiresAt: '2027-01-01T16:00:00.000Z' }, {})
+  assert.equal(note.value, '2027-01-01')
+  assert.equal(note.fraction, null)
+  assert.equal(note.meter, false)
+  assert.equal(note.primary, false, '说明性窗口不参与「最紧窗口」')
+  assert.equal(note.expires, '', '文本里已有日期时不再重复一遍到期时间')
+  // 上游 display 是完整读数时不替它加「已用」。
+  const display = plugin.quotaWindow({ name: 'Credits', display: '0 / 500' }, {})
+  assert.equal(display.value, '0 / 500')
 })
 
 test('WorkBuddy Token 窗口不冒充积分，估算与转付费状态完整透传', () => {
