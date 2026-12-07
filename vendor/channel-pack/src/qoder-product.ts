@@ -17,7 +17,7 @@
 export interface QoderFallbackModel {
   /** 模型目录 **key**（如 `qfmodel`）。
    * ⚠️ **必须走加密端点** `agent_chat_generation` —— 公开的
-   * `/model/v1/chat/completions` 不认这些 key（见 `src/qoder-wasm.ts`）。 */
+   * `/model/v1/chat/completions` 不认这些 key（见 `src/qoder-request.ts`）。 */
   id: string
   /** 展示名（取自目录 `display_name`）。 */
   name: string
@@ -167,7 +167,7 @@ export interface QoderProduct {
    * provider 标识：注册到 `ctx.llm` 的路由名，也是账号列表的 provider 字段值。
    *
    * ⚠️ 两个取值**共用同一套协议实现**（`qoder.ts` / `qoder-oauth.ts` /
-   * `qoder-credits.ts` / `qoder-adapter.ts` / `qoder-wasm.ts`）—— 中国版与国际版
+   * `qoder-credits.ts` / `qoder-adapter.ts` / `qoder-request.ts`）—— 中国版与国际版
    * 的差异全部是本配置里的字段值，不存在「CN 要另写一份协议」的情况。
    * 新增同族产品时只加本联合类型的值与一份配置，**不要**复制实现文件。
    */
@@ -195,7 +195,7 @@ export interface QoderProduct {
    *
    * ⚠️ 与 `inferBase` **不是同一个 host**：加密端点走 `api2.qoder.sh`
    * （即源码里的 `environments.prod.inferBaseUrl`），实测写错会 404。
-   * 请求体由 `src/qoder-wasm.ts` 加密，该端点**认模型目录 key**。
+   * 请求体由 `src/qoder-request.ts` 生成，该端点**认模型目录 key**。
    */
   encryptedInferBase: string
   /**
@@ -305,7 +305,7 @@ export interface QoderProduct {
  * {"code":"invalid_model_error","message":"Unsupported model \"qfmodel\""}
  * ```
  *
- * 客户端真实推理走**加密端点**（见 `src/qoder-wasm.ts`）：
+ * 客户端真实推理走**加密端点**（见 `src/qoder-request.ts`）：
  * ```
  * POST {host}/algo/api/v2/service/pro/sse/agent_chat_generation
  *      ?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1

@@ -20,7 +20,7 @@
 ## 常用命令
 
 ```console
-npm run build       # node scripts/build.mjs：构建后端、复制 WASM、拼接客户端
+npm run build       # node scripts/build.mjs：构建后端、拼接客户端
 npm test            # 先 node scripts/build.mjs，再跑全部测试
 npm run test:run    # 只跑测试，不构建
 npm run check:residue  # 静态核验：已删除的模块声明不得仍被引用
@@ -107,7 +107,6 @@ node --check lib/web-host.js
 |---|---|
 | `lib/backend.js` | esbuild 打包 `src/backend.ts` 与内置的 vendored 渠道源码，`format: esm`、`platform: node`、`target: node22`；`@deepseek-ai/*` 与 `node:*` 保持外部引用，`undici` 不在构建输入中 |
 | `lib/client.js` | `src/client/**/*.js` 按 `clientModules` 顺序拼接、剥掉行首 `export ` 前缀，再做构建期语法自检 |
-| `lib/qoder-auth-wasm.wasm` | 构建时从 `vendor/channel-pack/` 复制 |
 
 `lib/web-host.js`、`lib/rpc.js`、`lib/sensenova.js` 是手维护宿主模块，**不进构建**，直接由仓库提交。产物落后于源码时 `npm test` 会先构建再测试。
 

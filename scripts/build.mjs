@@ -29,7 +29,6 @@ const resolved = toolsCandidates.find(dir => {
 if (!resolved) throw new Error(`找不到 esbuild，已尝试：${toolsCandidates.join('、')}。可用 UNIFIED_ROUTER_BUILD_TOOLS 指定工具目录。`)
 const { build } = require(require.resolve('esbuild', { paths: [resolved] }))
 await build({ entryPoints: [path.join(root, 'src/backend.ts')], outfile: path.join(root, 'lib/backend.js'), bundle: true, format: 'esm', platform: 'node', target: 'node22', external: ['@deepseek-ai/*', 'node:*'], nodePaths: ['/opt/dsh/node_modules'], legalComments: 'inline', banner: { js: "// Generated from src/backend.ts and vendored channel sources. See NOTICE.md for origins and terms.\nimport { createRequire as __unifiedRouterRequire } from 'node:module'; const require = __unifiedRouterRequire(import.meta.url);" } })
-fs.copyFileSync(path.join(root, 'vendor/channel-pack/qoder-auth-wasm.wasm'), path.join(root, 'lib/qoder-auth-wasm.wasm'))
 
 // ===== 客户端：src/client/*.js 顺序拼接为单文件 lib/client.js =====
 //

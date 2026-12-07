@@ -8,7 +8,7 @@
  *
  * | 路径 | 端点 | 模型名 | 说明 |
  * |---|---|---|---|
- * | **加密（本适配器默认）** | `api2.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation?Encode=1` | **目录 key**（`qfmodel` / `dmodel`） | 客户端真实链路；body 由 `src/qoder-wasm.ts` 加密；能拿到 Qwen3.8 系列 |
+ * | **加密（本适配器默认）** | `api2.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation?Encode=1` | **目录 key**（`qfmodel` / `dmodel`） | 客户端真实链路；body 由 `src/qoder-request.ts` 生成；能拿到 Qwen3.8 系列 |
  * | 公开 | `api2-v2.qoder.sh/model/v1/chat/completions` | 通用名（`qwen-flash`） | 标准 OpenAI；但目录 key 一律 `Unsupported model` |
  *
  * **真实缺陷**（用户报障）：「向 qwen3.8-flash 发消息后没收到回复就终止」。
@@ -30,7 +30,7 @@ import { randomUUID } from 'node:crypto'
 import { AccountPool, accountCredentialContextOf, providerCatalogVisible, withAccountCredentialContext, FALLBACK_EXCLUDED_CODES, type AccountCredentialLease } from './account-pool.js'
 import { isModelDisabled } from './model-selection.js'
 import { isQoderExpired, type QoderCredential } from './qoder.js'
-import { QoderEncryptedInfer, type QoderInferMessage, type QoderInferRequest, type QoderInferTool, type QoderInferToolCall } from './qoder-wasm.js'
+import { QoderEncryptedInfer, type QoderInferMessage, type QoderInferRequest, type QoderInferTool, type QoderInferToolCall } from './qoder-request.js'
 import { unwrapQoderEnvelopeStream } from './qoder-envelope.js'
 import { QODER, type QoderFallbackModel, type QoderModelPromotion, type QoderProduct } from './qoder-product.js'
 import { defaultRunQoderCli, readQoderCatalog, refreshQoderCatalog, saveQoderCatalog, qoderCachedCapabilities, type QoderCliResult, type QoderCatalogIssue } from './qoder-cli.js'

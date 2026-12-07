@@ -38,9 +38,9 @@ flowchart TD
 | `src/client/image-tool-view.js` | 生图/编辑工具的会话卡片：状态徽标、规格行、灯箱与详情折叠 |
 | `src/backend/providers/` | 独立推理后端的渠道挂载模块：`context.ts` 定义 `ProviderContext`，`raccoon.ts`、`qodercn.ts`、`trae.ts` 各自返回适配器与账号维护函数 |
 | `src/backend.ts` | 独立后端入口 `mountBackend`：装配账号池、注入模型参数、包装图片偏好与模型选择器、注册渠道 RPC、启动后台维护定时器 |
-| `lib/` | 手维护宿主模块与构建产物。`web-host.js`（RPC 接口与公开投影）、`rpc.js`（从规格派生方法白名单与路由守卫）、`channel-specs.js`（渠道清单与方法集，唯一事实源）、`channel-contract.js`（账号行/模型行的 wire 形状）、`retired-channels.js`（退役渠道清扫）、`settings-snapshots.js`、`settings-providers.js`、`sensenova.js`、`workbuddy.js`、`apikey-channel.js`、`apikey-llm.js`、`apikey-models.js`、`apikey-providers.js`、`managed-providers/`、`catalog-cache.js`、`model-catalog.js`、`daily-checkin.js`、`sensenova-params.js`、`quota-priority.js`、`quota-call-account.js`、`unisound-tools.js`、`image-tools.js`、`browser-login.js`、`cot-loop-guard/`；`client.js`、`backend.js`、`qoder-auth-wasm.wasm` 由构建生成 |
+| `lib/` | 手维护宿主模块与构建产物。`web-host.js`（RPC 接口与公开投影）、`rpc.js`（从规格派生方法白名单与路由守卫）、`channel-specs.js`（渠道清单与方法集，唯一事实源）、`channel-contract.js`（账号行/模型行的 wire 形状）、`retired-channels.js`（退役渠道清扫）、`settings-snapshots.js`、`settings-providers.js`、`sensenova.js`、`workbuddy.js`、`apikey-channel.js`、`apikey-llm.js`、`apikey-models.js`、`apikey-providers.js`、`managed-providers/`、`catalog-cache.js`、`model-catalog.js`、`daily-checkin.js`、`sensenova-params.js`、`quota-priority.js`、`quota-call-account.js`、`unisound-tools.js`、`image-tools.js`、`browser-login.js`、`cot-loop-guard/`；`client.js`、`backend.js` 由构建生成 |
 | `vendor/` | 内置的第三方 MIT 实现。`channel-pack/src/`（账号池、qoder/qodercn/trae/raccoon 四个渠道的适配器与 RPC、目录与签到、Qoder CLI），`sensenova-token-plan/`（商汤认证、用量与适配器核心），`workbuddy/`（登录与用量原语） |
-| `scripts/` | `build.mjs` 构建后端、复制 WASM、拼接客户端并做语法自检；`render-preview.mjs` 离线渲染设置页预览；`cleanup-loomy.mjs` 只处理显式指定的旧版退役目录 |
+| `scripts/` | `build.mjs` 构建后端、拼接客户端并做语法自检；`render-preview.mjs` 离线渲染设置页预览；`cleanup-loomy.mjs` 只处理显式指定的旧版退役目录 |
 | `test/` | 离线回归用例 `*.test.mjs` 与宿主契约桩 `kernel.mjs` |
 | `docs/` | 设计规范、渠道契约、目录审计与本文档集 |
 
@@ -142,7 +142,7 @@ Raccoon 是**一张卡片 + 一个账号池 + 两个相互独立的模型 provid
 - `model.list` 不把「黑名单里有、目录里没有」的 id 补成裸行，避免把下架后残留的开关记录复活成幽灵模型行。
 - 目录来自远端真拉时（适配器的 `isRemoteCatalog()` 为真），`model.list` 调 `pool.pruneDisabledModels()` 清掉目录里已不存在的黑名单键并落盘；兜底目录不剪，因为它只是精选子集。
 - 已失效模型走独立的 dead 表路径（`dead: true` + `model.clearDead`）。
-- 硬编码兜底表只服务拉不到上游的情形，只放确认存在的 id，取最近一次真拉结果。Qoder 中国版是唯一例外——目录端点需要专有 WASM 签名，优先 spawn 本机官方 CLI（`vendor/channel-pack/src/qoder-cli.ts`），CLI 不可用时才回落策展表。
+- 硬编码兜底表只服务拉不到上游的情形，只放确认存在的 id，取最近一次真拉结果。Qoder 中国版是唯一例外——目录端点需要 COSY 签名（纯 JS 实现），优先 spawn 本机官方 CLI（`vendor/channel-pack/src/qoder-cli.ts`），CLI 不可用时才回落策展表。
 
 ## 设计教训
 

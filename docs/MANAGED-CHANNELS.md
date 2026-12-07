@@ -126,7 +126,7 @@
 
 - **登录**：与 Qoder 同族的设备码流程，但 `machine_id` 必填、`redirect_uri` 为 `qwenwork-cn://`。轮询响应不带昵称/身份类型，登录后用 `account-context` 补齐 uid、名称与套餐。续期只发 `refresh_token`（不带身份头、不带 `machine_id`）。
 - **版本**：个人版钱包、账号的现有实现取样于桌面 2.1.0-26111906，并非对当前安装版本的探测。当前国内桌面、内置办公工具和企业开放平台分别维护；见[发行依据与边界](AGENT-PROVIDER-PROTOCOL-AUDIT.md#国内客户端发行与接入版本)。
-- **推理**：请求体由 `qoder-auth-wasm` 生成（同族 WASM），身份参数为 `Cosy-ClientType: 6`、`business.product: qoder_work`、`session_type: qoder_work`、`Cosy-Version: 1.1.32`。`business` 必须带 `product/version/type/stage`，`parameters.context_length` 恒发，`tools` 恒发空数组（无工具时）。响应是 `data:{"headers":…,"body":"<OpenAI chunk JSON>","statusCodeValue":200}` 嵌套信封。
+- **推理**：请求体由纯 JS 的 `lib/managed-providers/qwenwork-request.js` 生成（2026-12 复现原 WASM 行为：body 只是 base64 三段倒序编码，不是加密），身份参数为 `Cosy-ClientType: 6`、`business.product: qoder_work`、`session_type: qoder_work`、`Cosy-Version: 1.1.32`。`business` 必须带 `product/version/type/stage`，`parameters.context_length` 恒发，`tools` 恒发空数组（无工具时）。响应是 `data:{"headers":…,"body":"<OpenAI chunk JSON>","statusCodeValue":200}` 嵌套信封。
 - **额度**：先核实本次账号上下文为同一账号且明确为个人；商务、企业、未知或身份信息矛盾时不查个人钱包。上下文只给 `remaining` 时不推导使用率；钱包分项单独被拒（403）时，保留登录与已读总额，不把未读到的分项当作零。
 - **目录**：动态解析 `qwork` 桶全部条目（`price_factor` 倍率、`thinking_config` 档位、`is_vl` 视觉、`max_input_tokens` 上下文）；空 `qwork` 是有效目录，`chat`/其他桶或错误载荷返回 `null`。无已核实的离线兜底表，拉不到目录时设置页显示空列表而不是编造模型。
 

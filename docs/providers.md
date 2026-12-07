@@ -87,7 +87,7 @@
 ## 千问办公（QwenWork）
 
 - 自管账号渠道，浏览器设备码授权（PKCE S256）登录，也可粘贴 `device_token` JSON；提供方默认关闭。
-- 模型目录走 `/algo/api/v2/model/list`（COSY 签名，`qwork` 桶）；推理走 `/algo/api/v2/service/pro/sse/agent_chat_generation`，请求体由 `qoder-auth-wasm` 加密，响应是嵌套信封 SSE。
+- 模型目录走 `/algo/api/v2/model/list`（COSY 签名，`qwork` 桶）；推理走 `/algo/api/v2/service/pro/sse/agent_chat_generation`，请求体由 `qwenwork-request.js` 编码生成（纯 JS；body 只是 base64 三段倒序 + 自定义字母表，不是加密），响应是嵌套信封 SSE。
 - 只对已确认的个人账号读取日 / 月 / 长期三档钱包，渠道没有签到入口。日钱包是现有余额，不是每日赠分承诺：[官方权益](https://docs.qwenwork.cn/benefits/personal)说明自 2026-11-01 18:00 起，新注册和付费个人用户没有每日登录赠分。
 - 无离线兜底目录：未做真实采样前不编造模型清单，登录后以远端目录为准。
 

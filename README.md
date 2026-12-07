@@ -157,6 +157,7 @@ dsh plugin --profile <profile> remove dsh-unified-router
 | [渠道接入架构](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/CHANNEL-ARCHITECTURE.md) | 声明式规格、统一契约与持久化中间层 |
 | [API Key 渠道契约](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/APIKEY-CHANNELS.md) | 商汤、Agnes、云知声、千帆、百炼、Step Plan 的接口契约、实测与官方文档事实、管理器与 RPC 投影 |
 | [自管多账号渠道契约](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/MANAGED-CHANNELS.md) | CodeArts、千问办公、MiniMax Code 的多账号框架与协议边界 |
+| [Qoder 加密推理请求协议](docs/QODER-REQUEST-PROTOCOL.md) | 纯 JS 复现的请求体编码、COSY 签名与鉴权字段（原官方客户端 WASM 已移除） |
 | [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md) | 各渠道的目录来源、思考档位方言、模型参数、额度 / 用量与限制 |
 | [凭据获取指引](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md) | 各渠道凭据的获取位置、设置页填写位置与引用名 |
 | [架构](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/architecture.md) | 模块分层、RPC 与数据流 |
@@ -172,4 +173,4 @@ dsh plugin --profile <profile> remove dsh-unified-router
 
 ## 来源与许可证
 
-本项目自身代码采用 [MIT](LICENSE)。随包复制或改编的第三方文件按各自的许可与署名处理；根许可证不替第三方二进制或数据授予权利。来源、原许可正文和仍待核实的材料见 [第三方声明](NOTICE.md)，包括 Qoder WASM 的独立再分发授权问题。
+本项目自身代码采用 [MIT](LICENSE)。随包复制或改编的第三方文件按各自的许可与署名处理；根许可证不替第三方二进制或数据授予权利。来源、原许可正文和仍待核实的材料见 [第三方声明](NOTICE.md)，包括云知声提示词资产的独立授权问题。

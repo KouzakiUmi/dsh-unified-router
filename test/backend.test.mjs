@@ -725,7 +725,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       const adapter = adapters.get(provider)
       const old = adapter.cliCatalog
       const oldOptions = { ...adapter.options }
-      const { buildQoderInferPayload } = await import('../vendor/channel-pack/src/qoder-wasm.ts')
+      const { buildQoderInferPayload } = await import('../vendor/channel-pack/src/qoder-request.ts')
       let captured
       const stop = new Error('fixture stops before network')
       adapter.cliCatalog = [

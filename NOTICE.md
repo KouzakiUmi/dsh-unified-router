@@ -1,12 +1,12 @@
 # 第三方来源与许可
 
-本项目自身代码使用根 [MIT 许可证](LICENSE)。下列声明区分复制、改编、生成数据和只用于对照的项目。根许可证不替第三方权利人授权；能从公开仓库下载、与上游字节相同，都不等于取得了再分发许可。三类不适用本项目 MIT 的材料在下方单独列示，保留其来源与上游条款说明。
+本项目自身代码使用根 [MIT 许可证](LICENSE)。下列声明区分复制、改编、生成数据和只用于对照的项目。根许可证不替第三方权利人授权；能从公开仓库下载、与上游字节相同，都不等于取得了再分发许可。两类不适用本项目 MIT 的材料在下方单独列示，保留其来源与上游条款说明。
 
 ## 随包代码与资产
 
 | 分发内容 | 固定来源与使用范围 | 随包许可或未决事项 |
 | --- | --- | --- |
-| channel-pack 及由其生成的后端 | [dsh-our-free-model 2.8.0 内的 channel-pack](https://github.com/Ebony-Vinyl/dsh-our-free-model/tree/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack)，为 Jet 渠道包的再构建；本仓保留、裁剪并修改其中的源码。千问办公的 `qwenwork-cosy.js`、`qwenwork-wasm.js` 也移植了本仓的 Qoder JS/TS 实现。 | [Jet MIT](vendor/channel-pack/LICENSE)、[OFM MIT](vendor/channel-pack/LICENSE.OFM)；其余来源及适用范围见 [channel-pack 声明](vendor/channel-pack/NOTICE.md)。这两份 MIT 不替其他上游授权。COSY 的直接 JS 对照有 MIT 许可，但更早来源的条款有冲突，不能据此断言整段移植均为 MIT；WASM 另见下文。 |
+| channel-pack 及由其生成的后端 | [dsh-our-free-model 2.8.0 内的 channel-pack](https://github.com/Ebony-Vinyl/dsh-our-free-model/tree/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack)，为 Jet 渠道包的再构建；本仓保留、裁剪并修改其中的源码。千问办公的 `qwenwork-cosy.js`、`qwenwork-request.js` 也移植了本仓的 Qoder JS/TS 实现。 | [Jet MIT](vendor/channel-pack/LICENSE)、[OFM MIT](vendor/channel-pack/LICENSE.OFM)；其余来源及适用范围见 [channel-pack 声明](vendor/channel-pack/NOTICE.md)。这两份 MIT 不替其他上游授权。COSY 的直接 JS 对照有 MIT 许可，但更早来源的条款有冲突，不能据此断言整段移植均为 MIT。 |
 | SenseNova Token Plan | [dsh-connect-sensenova-token-plan 0.8.5](https://github.com/eghrhegpe/dsh-connect-sensenova-token-plan/tree/c3d118bb72c7048f48ae4905ea76e0b048ed9db7) 的 JS 构建产物；部分原样复制，部分经本地适配。 | [eghrhegpe MIT](vendor/sensenova-token-plan/LICENSE)；文件对应关系见 [SenseNova 声明](vendor/sensenova-token-plan/THIRD_PARTY_NOTICES.md)。 |
 | WorkBuddy | [`@magpie-community/opencode-workbuddy-auth` 0.2.35](https://github.com/magpie-community/plugins/tree/a05a0ef85c8f3a14e3db676977490796fff734f1/packages/workbuddy) 基线，另自 [0.2.47](https://github.com/magpie-community/plugins/tree/ab94f172e15831e7f07ad175b35fe75e92655919/packages/workbuddy) 回移部分聊天兼容逻辑；非整个 Magpie 网关。 | [magpie-community contributors MIT](vendor/workbuddy/LICENSE) 与 [WorkBuddy 声明](vendor/workbuddy/NOTICE.md)。 |
 | Pi-AI 模型规格数据 | `lib/pi-ai-catalog.js` 的模型索引由宿主目录数据筛选生成，并非把 Pi-AI 运行时打进插件。能用 `@earendil-works/pi-ai` 1.3.0 目录复现同一份索引；不据此推定原始宿主版本。 | MIT 原文与生成数据核对方法见[随包许可索引](lib/third-party-licenses/README.md)。 |
@@ -16,13 +16,7 @@
 
 ## 不适用本项目 MIT 的第三方材料
 
-以下三项单独列示，**不受本项目 MIT 许可证覆盖**。相关版权归各自上游权利人所有；本项目仅调用或按固定来源引用，不声称对其拥有权利，也不以本项目 MIT 重新许可。各按其上游来源与条款使用。
-
-### Qoder WASM 二进制
-
-- 随包文件：`lib/qoder-auth-wasm.wasm`。
-- 固定来源：[`qoder-auth-wasm.wasm` 上游文件](https://github.com/Ebony-Vinyl/dsh-our-free-model/blob/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack/qoder-auth-wasm.wasm)，已确认其来源为 Qoder 官方客户端内嵌模块。
-- 本项目 MIT 不覆盖该二进制；[Qoder 产品服务协议](https://qoder.com/product-service)适用。该协议 §4.2 授予有限、不可转让、不可再许可的使用权，§3.2.8/3.2.9 禁止修改与逆向；本声明不构成额外授权。
+以下两项单独列示，**不受本项目 MIT 许可证覆盖**。相关版权归各自上游权利人所有；本项目仅调用或按固定来源引用，不声称对其拥有权利，也不以本项目 MIT 重新许可。各按其上游来源与条款使用。
 
 ### 云知声医疗文书分类提示词
 

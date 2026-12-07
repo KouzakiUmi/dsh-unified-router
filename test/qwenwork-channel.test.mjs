@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate as nextTick } from 'node:timers/promises'
 import { qwenworkSpec, __testing } from '../lib/managed-providers/qwenwork.js'
-import { buildQwenworkInferPayload } from '../lib/managed-providers/qwenwork-wasm.js'
+import { buildQwenworkInferPayload } from '../lib/managed-providers/qwenwork-request.js'
 
 const {
   buildAuthUrl, buildPollUrl, createDeviceSession, parseTokenPayload,

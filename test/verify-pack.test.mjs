@@ -20,7 +20,7 @@ test('当前发布清单通过 CI / Release 共用的校验', () => {
 test('scripts/ 只放行 files 显式列出的文件', () => {
   const base = { name: 'dsh-unified-router', version: pkg.version, filename: `dsh-unified-router-${pkg.version}.tgz` }
   const required = ['package.json', 'README.md', 'LICENSE', 'NOTICE.md', 'cordis.patch.yml', 'lib/web-host.js', 'lib/client.js', 'lib/backend.js',
-    'lib/qoder-auth-wasm.wasm', 'vendor/sensenova-token-plan/index.js', 'vendor/workbuddy/index.mjs', 'vendor/channel-pack/LICENSE']
+    'vendor/sensenova-token-plan/index.js', 'vendor/workbuddy/index.mjs', 'vendor/channel-pack/LICENSE']
   const pack = extra => [{ ...base, files: [...required, ...extra].map(path => ({ path })) }]
   const declared = { ...pkg, files: ['lib', 'scripts/check-client-releases.mjs'] }
   assert.doesNotThrow(() => verifyPack(pack(['scripts/check-client-releases.mjs']), declared))

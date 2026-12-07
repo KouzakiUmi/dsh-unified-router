@@ -2,6 +2,14 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.23（2026-12-07）
+
+- **移除 Qoder 官方客户端 WASM，加密推理改为纯 JS 实现**（298 KB 的 `qoder-auth-wasm.wasm` 来自 Qoder 官方客户端内嵌模块，再分发许可不明确，不再随包分发）：
+  - **逆向与验证**：请求体不是加密，而是「标准 base64 → 按 `n = floor(L/3)` 切三段倒序 → 自定义 64 字符字母表 → `=` 换 `$`」（14/14 样本与 WASM 输出逐字节一致，含中文、emoji、1KB JSON）；COSY 签名公式与既有 `qoder-cosy.ts` 同式（实测 WASM 签名 == JS 计算结果）。
+  - **运行时鉴权字段**：tempKey = UUID v4（随机 16 字节**倒序**后设版本/变体位）去横线前 16 字符；`key` = RSA PKCS#1 v1.5 加密 tempKey（128 字节，随机量 109 = PS 长度吻合）；`encrypt_user_info` = AES-128-CBC（key = IV = tempKey）+ PKCS7 加密身份 JSON 原字符串。已用受控随机源解密验证明文逐字节一致。
+  - **落地**：新增 `vendor/channel-pack/src/qoder-request.ts` 与 `lib/managed-providers/qwenwork-request.js`，替换原 `qoder-wasm.ts` / `qwenwork-wasm.js`；删除 3 份 wasm 文件、构建复制、pack 清单条目与再分发门禁条目；NOTICE 的「Qoder WASM 二进制」段随之移除（不适用 MIT 的第三方材料降为两类云知声提示词）。
+  - 回归：新增 `test/qoder-request.test.mjs`（body 编码样本 / 鉴权字段格式 / 两渠道请求形状），`npm test` 1147 项通过。
+
 ## 0.9.22（2026-12-07）
 
 - **「无权限领取」纯终态标记**：Loomy 领取返回 403 `FREE_REWARD_REJECTED`（账号风控或活动已结束，上游同一拒绝码）时，账号行标记「无权限领取」（原「上游拒绝领取」），**自动与手动都不重试**、不给官网入口——重试无益且徒增上游击打；跨业务日自动再核一次。与 GT4「需到官网领取」（可官网恢复）明确区分。回归 `test/checkin-policy.test.mjs` + `test/loomy-client.test.mjs`。

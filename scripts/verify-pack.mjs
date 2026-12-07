@@ -9,7 +9,7 @@ import { basename, join } from 'node:path'
 
 const REQUIRED = [
   'package.json', 'README.md', 'LICENSE', 'NOTICE.md', 'cordis.patch.yml',
-  'lib/web-host.js', 'lib/client.js', 'lib/backend.js', 'lib/qoder-auth-wasm.wasm',
+  'lib/web-host.js', 'lib/client.js', 'lib/backend.js',
   'vendor/sensenova-token-plan/index.js', 'vendor/workbuddy/index.mjs', 'vendor/channel-pack/LICENSE',
 ]
 

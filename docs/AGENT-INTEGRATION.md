@@ -8,7 +8,7 @@
 |---|---|
 | `lib/managed-providers/qwenwork.js` | 规格主体：设备码登录、凭据解析/续期、目录、额度、推理传输 |
 | `lib/managed-providers/qwenwork-cosy.js` | COSY 请求签名（clienttype 6、business `qoder_work`、版本 1.1.32） |
-| `lib/managed-providers/qwenwork-wasm.js` | 复用 `qoder-auth-wasm` 生成加密推理请求（与 Qoder 同族 WASM） |
+| `lib/managed-providers/qwenwork-request.js` | 生成千问办公加密推理请求（纯 JS，与 Qoder 侧同算法；不含 WASM） |
 | `lib/managed-providers/qwenwork-data.js` | `qwork` 目录与个人积分解析（空目录/错误载荷区分） |
 | `lib/managed-providers/qwenwork-stream.js` | 嵌套信封 SSE 解包，区分上游错误、取消与提前断流 |
 

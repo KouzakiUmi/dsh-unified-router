@@ -19,6 +19,6 @@ test('公开分发闸门：三类第三方材料单独列示且不覆盖 MIT 时
 
 test('公开分发闸门：缺少任一单独声明时拒绝', () => {
   assert.deepEqual(unresolvedRedistribution(separateNotice.replace('### 云知声通用 OCR 提示词', '')), ['unisound-ocr-prompt'])
-  assert.deepEqual(unresolvedRedistribution('本项目 MIT'), ['qoder-auth-wasm', 'unisound-medical-prompt', 'unisound-ocr-prompt'])
+  assert.deepEqual(unresolvedRedistribution('本项目 MIT'), ['unisound-medical-prompt', 'unisound-ocr-prompt'])
   assert.throws(() => assertRedistributionAllowed('本项目 MIT'), /未单独列示/)
 })

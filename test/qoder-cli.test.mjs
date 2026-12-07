@@ -235,7 +235,7 @@ test('QoderAdapter：CLI 部分目录即时展示但不剪枝/覆盖完整历史
 })
 
 test('Qoder 加密端点 parameters：思考档位带预算，关闭统一发 none（对齐官方 lma）', async () => {
-  const { buildQoderInferPayload, reasoningBudgetFor } = await import('../vendor/channel-pack/src/qoder-wasm.ts')
+  const { buildQoderInferPayload, reasoningBudgetFor } = await import('../vendor/channel-pack/src/qoder-request.ts')
   // 官方 effortFromBudget 的逆：<=1024 low | <=8192 medium | <=24576 high | <=49152 xhigh | else max
   assert.equal(reasoningBudgetFor('low'), 1024)
   assert.equal(reasoningBudgetFor('medium'), 8192)

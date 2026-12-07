@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const SEPARATE_NOTICES = [
-  { id: 'qoder-auth-wasm', pattern: /### Qoder WASM 二进制[\s\S]*?本项目 MIT 不覆盖该二进制/ },
   { id: 'unisound-medical-prompt', pattern: /### 云知声医疗文书分类提示词[\s\S]*?本项目 MIT 不覆盖该提示词/ },
   { id: 'unisound-ocr-prompt', pattern: /### 云知声通用 OCR 提示词[\s\S]*?本项目 MIT 不覆盖该提示词/ },
 ]

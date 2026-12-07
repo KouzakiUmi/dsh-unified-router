@@ -18,6 +18,6 @@
 
 ## Qoder WASM：文件来源已核对，再分发许可未核实
 
-`qoder-auth-wasm.wasm` 和 `src/qoder-auth-wasm.wasm` 都与[基线中的二进制](https://github.com/Ebony-Vinyl/dsh-our-free-model/blob/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack/qoder-auth-wasm.wasm)相同；构建时前者原样复制到 `lib/qoder-auth-wasm.wasm`。三份文件的 SHA-256 均为 `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d`。
+Qoder/千问办公的加密推理请求已改为纯 JS 实现（`src/qoder-request.ts`、`lib/managed-providers/qwenwork-request.js`），不再随包分发 `qoder-auth-wasm.wasm`；原二进制仍可从[基线](https://github.com/Ebony-Vinyl/dsh-our-free-model/blob/999e9f784ea3ea7a11cae383b142697b1ff2c42f/vendor/channel-pack/qoder-auth-wasm.wasm)获取。
 
 上游称其为 Qoder 客户端内嵌的模块；在所核对的渠道包提交中未找到针对该二进制的权利人许可或明确的再分发授权。哈希只证明文件相同，不证明有权分发。Jet、OFM、上述签名实现和本项目的 MIT 均不能代替对这个二进制的独立授权；再分发前须取得或核实相应许可，否则应排除该文件。此限制与调用它的 TypeScript / JavaScript 桥接代码分开。
