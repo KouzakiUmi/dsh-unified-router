@@ -85,11 +85,23 @@
 | 项 | 值 | 来源 |
 |---|---|---|
 | 端点 | OpenAI 兼容 `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`（`POST /compatible-mode/v1/chat/completions`），`sk-sp-` 专属 API Key Bearer 鉴权 | [Cursor 接入指南](https://help.aliyun.com/zh/model-studio/cursor) · [Token Plan FAQ](https://help.aliyun.com/zh/model-studio/token-plan-faq)（2026-11-21） |
-| 目录 | `GET /compatible-mode/v1/models`（2026-11-26 真实 Key 实测 HTTP 200 返回 22 条，仅 `id`/`object`/`created`/`owned_by`），过滤 `qwen-image*`/`qwen-audio*`/`wan*`/`happyhorse*`/`decision-model*` 等非聊天模型（保留 14 个聊天模型），空表回落官方兜底清单 | 2026-11-26 真实 Key 实测 + [个人版订阅与权益](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview) |
-| 模型 | `qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`、`qwen3.7-max`、`qwen3.7-plus`、`qwen3.6-flash`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1017`、`deepseek-v4-pro`、`deepseek-v4-pro-0813`、`deepseek-v4-flash-0731`、`glm-5.3`、`glm-5.2`、`auto`（`qwen4-max-preview` 已随预览期结束下线，`decision-model-preview` 在 chat 端点报 400 已过滤） | 2026-11-26 真实 Key 实测 + [个人版订阅与权益](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview) |
+| 目录 | `GET /compatible-mode/v1/models`（2026-11-26 真实 Key 实测 HTTP 200 返回 22 条，仅 `id`/`object`/`created`/`owned_by`，**无类型/参数字段**）。以下方官方支持模型名单为**白名单**：只发布名单内「文本生成」模型，名单外一律不发布（`happywan` 等视频/图片/语音模型即被过滤）；读磁盘缓存时同样过滤，旧缓存里的被过滤 id 不复活；空表回落官方兜底清单 | 2026-11-26 真实 Key 实测 + 2026-12-08 目录缓存 + [个人版订阅与权益](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview) |
+| 模型 | `auto`、`qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`、`qwen3.7-max`、`qwen3.7-plus`、`qwen3.6-flash`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1017`、`deepseek-v4-pro`、`deepseek-v4-pro-0813`、`deepseek-v4-flash-0731`、`glm-5.4`、`glm-5.3`、`glm-5.2`（`qwen4-max-preview` 已随预览期结束下线，`decision-model-preview` 在 chat 端点报 400 已过滤） | 2026-11-26 真实 Key 实测 + [个人版订阅与权益](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview) |
 | 思考 | `enable_thinking: true \| false`；Qwen4/Qwen3.8/DeepSeek V4 系列同时支持 `reasoning_effort`（`low`/`high`/`xhigh`，实测 `off`/`high`/`xhigh` 均正常）；**`glm-5.3` 实测发 `enable_thinking: false` 回 HTTP 400（`restricted to True`），仅提供开启档**；`auto` 不下发思考参数 | 2026-11-26 真实 Key 逐模型实测 + [OpenAI 兼容 Chat 文档](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions) |
 | 控制台额度 | 专属 `sk-sp-` Key 只授权推理；浏览器登录 `https://bailian.console.aliyun.com/cn-beijing?tab=plan`（或粘贴 Cookie，存 `UNIFIED_ROUTER_BAILIAN_CONSOLE`），两步取数：① GET 控制台页提取 `SEC_TOKEN`；② POST `BroadScopeAspnGateway` 调 `zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage`（**严禁硬编码 `switchAgent`**），按 `per5HourPercentage` / `per1WeekPercentage` / `per1MonthPercentage` 投影为百分比窗口（`window-percent` / `weekly-percent` / `monthly-percent`） | 控制台网关实测协议（参考 `can1357/oh-my-pi#12260`） |
 | 限流/耗尽 | `429 Requests rate limit exceeded` / `Throttling*` 记限速；`429 insufficient_quota` 为套餐额度耗尽不记短时限速 | [Token Plan FAQ](https://help.aliyun.com/zh/model-studio/token-plan-faq) |
+
+#### 官方支持模型名单（目录白名单）
+
+来源：[个人版订阅与权益 · 支持的模型](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview)（2026-12-08 抓取）。目录端点不返回模型类型，且会混入 Token Plan 不支持的模型，因此目录解析以这份名单为准：**只发布「文本生成」模型，名单外的 id 一律不发布**（读磁盘缓存时同样过滤）。官方新增模型时，同步更新 `lib/apikey-providers.js` 的 `BAILIAN_MODEL_TYPES` 与本表。
+
+| 类型 | 模型 ID |
+|---|---|
+| 文本生成（发布） | `auto`、`qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`、`qwen3.7-max`、`qwen3.7-plus`、`qwen3.6-flash`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1017`、`deepseek-v4-pro`、`deepseek-v4-pro-0813`、`deepseek-v4-flash-0731`、`glm-5.4`、`glm-5.3`、`glm-5.2` |
+| 图片生成（过滤） | `qwen-image-3.0-pro`、`wan2.7-image`、`wan2.7-image-pro` |
+| 视频生成（过滤） | `wan3.0-video`、`happyhorse-1.1-i2v`、`happyhorse-1.1-t2v`、`happyhorse-1.1-r2v`、`happywan` |
+| 语音（过滤） | `qwen-audio-3.0-tts-plus`、`qwen-audio-3.0-realtime-plus`、`qwen-audio-3.0-asr-flash` |
+| 决策（过滤） | `decision-model`、`decision-model-preview`（走独立端点，chat 端点实测报 400） |
 
 ### 阶跃星辰 Step Plan（`stepfun`）
 

@@ -662,12 +662,22 @@ test('阿里云百炼 Token Plan：静态字段、过滤非聊天模型与思考
     data: [
       { id: 'qwen4-max' }, { id: 'qwen3.8-flash' }, { id: 'qwen-image-3.0-pro' },
       { id: 'qwen-audio-3.0-tts-plus' }, { id: 'wan2.7-image-pro' }, { id: 'happyhorse-1.1-t2v' },
-      { id: 'glm-5.3' }, { id: 'decision-model-preview' },
+      { id: 'happywan' }, { id: 'glm-5.4' }, { id: 'glm-5.3' },
+      { id: 'decision-model-preview' }, { id: 'qwen-image-4.0-hypothetical' }, { id: 'future-chat-model' },
     ],
   })
-  assert.deepEqual(parsed.map(r => r.id), ['qwen4-max', 'qwen3.8-flash', 'glm-5.3'])
+  // 官方支持模型名单是白名单：只有名单内「文本生成」模型发布，名单外一律丢弃
+  // （图片/视频/语音/决策模型，以及上游误暴露的未知 id）。
+  assert.deepEqual(parsed.map(r => r.id), ['qwen4-max', 'qwen3.8-flash', 'glm-5.4', 'glm-5.3'])
   assert.equal(parsed[0].attachment, true)
   assert.equal(parsed[2].attachment, false)
+  // `happywan` 是视频生成模型（官方支持模型表；2026-12-08 目录缓存真拉），不在名单 → 过滤；
+  // 读磁盘缓存时也过一遍，旧缓存里的被过滤行不得复活。
+  assert.equal(bailian.catalog.restore({ id: 'happywan', name: 'happywan' }), null)
+  assert.equal(bailian.catalog.restore({ id: 'happyhorse-1.1-t2v', name: 'x' }), null)
+  assert.equal(bailian.catalog.restore({ id: 'future-chat-model', name: 'Future' }), null)
+  assert.deepEqual(bailian.catalog.restore({ id: 'qwen4-max', name: 'Qwen4 Max' }),
+    { id: 'qwen4-max', name: 'Qwen4 Max' })
   // 思考方言：Qwen4/3.8/DS-V4 带 enable_thinking + reasoning_effort；GLM-5.3 仅开启；GLM-5.2/Qwen3.7 两态；auto 不发。
   const qwen4 = bailian.fallback.find(r => r.id === 'qwen4-max')
   assert.deepEqual(bailian.effortBody('off', qwen4), { enable_thinking: false })

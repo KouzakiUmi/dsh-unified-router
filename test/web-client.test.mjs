@@ -126,7 +126,8 @@ function fixtureImageToolView() {
 
 test('四个图片工具共用 keyed 会话视图并读取持久化的图片块', () => {
   const { registrations } = fixtureImageToolView()
-  assert.deepEqual([...registrations.keys()], ['agnes_image_generate', 'sensenova_image_generate', 'bailian_image_generate', 'image_read'])
+  // 统一生图工具 image_generate 必须在键表里（宿主只注册它 + image_read）；旧三渠道名留给历史会话。
+  assert.deepEqual([...registrations.keys()], ['image_generate', 'agnes_image_generate', 'sensenova_image_generate', 'bailian_image_generate', 'image_read'])
   assert.equal(new Set([...registrations.values()].map(item => item.component)).size, 1)
   const { component: Tool, spec } = registrations.get('image_read')
   const props = spec.inject()

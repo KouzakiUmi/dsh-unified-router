@@ -150,7 +150,7 @@
 来源为 [APIKEY-CHANNELS.md](APIKEY-CHANNELS.md) 与 `lib/apikey-providers.js`。
 
 - **端点**：OpenAI 兼容 `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`（`POST /compatible-mode/v1/chat/completions`），`sk-sp-` 专属 API Key Bearer 鉴权。
-- **模型目录来源**：`GET /compatible-mode/v1/models`（真实 Key 实测返回 22 条，仅 `id`/`object`/`created`/`owned_by`），过滤 `qwen-image*`、`qwen-audio*`、`wan*`、`happyhorse*`、`decision-model*` 等非聊天模型（保留 14 个聊天模型），空表回落官方兜底清单。
+- **模型目录来源**：`GET /compatible-mode/v1/models`（真实 Key 实测返回 22 条，仅 `id`/`object`/`created`/`owned_by`，无类型/参数字段）。以官方「支持的模型」名单为**白名单**：只发布名单内「文本生成」模型，名单外一律不发布（`happywan` 为视频生成，即被过滤）；读磁盘缓存时同样过滤，空表回落官方兜底清单。完整名单见 [APIKEY-CHANNELS.md](APIKEY-CHANNELS.md#官方支持模型名单目录白名单)。
 - **模型**：`qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`、`qwen3.7-max`、`qwen3.7-plus`、`qwen3.6-flash`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1017`、`deepseek-v4-pro`、`deepseek-v4-pro-0813`、`deepseek-v4-flash-0731`、`glm-5.3`、`glm-5.2`、`auto`。
 - **思考档位**：`enable_thinking: true | false`；Qwen4 / Qwen3.8 / DeepSeek V4 系列同时支持 `reasoning_effort`（`low`/`high`/`xhigh`）；**`glm-5.3` 实测发 `enable_thinking: false` 回 HTTP 400（`restricted to True`），仅提供开启档**；`auto` 不下发思考参数。
 - **额度 / 用量**：专属 `sk-sp-` Key 只授权推理；浏览器登录 `https://bailian.console.aliyun.com/cn-beijing?tab=plan`（或粘贴 Cookie，存 `UNIFIED_ROUTER_BAILIAN_CONSOLE`），两步取数后按 `per5HourPercentage` / `per1WeekPercentage` / `per1MonthPercentage` 投影为百分比窗口。

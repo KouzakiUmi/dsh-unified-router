@@ -1,6 +1,6 @@
 {
   "name": "dsh-unified-router",
-  "version": "0.9.25",
+  "version": "0.9.26",
   "type": "module",
   "main": "lib/web-host.js",
   "license": "MIT",

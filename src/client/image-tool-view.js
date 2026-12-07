@@ -12,6 +12,10 @@
 // 直接渲染，交互按钮各自独立。
 const IMAGE_TOOL_SLOT = 'tool.call.toolview'
 const IMAGE_TOOLS = {
+  // 统一生图工具（lib/image-tools.js 的 IMAGE_GENERATE_TOOL_NAME）：宿主只注册这一个
+  // 生图工具，键表漏了它会让结果卡落回通用卡（2026-12-08 全 UI 审计发现）。
+  // 旧三渠道工具名保留：历史会话的工具块仍叫旧名，卡片不能退化成通用卡。
+  image_generate: { title: '生成图片', kind: 'generate' },
   agnes_image_generate: { title: 'Agnes 图片', kind: 'generate' },
   sensenova_image_generate: { title: '商汤 Token Plan 图片', kind: 'generate' },
   bailian_image_generate: { title: '阿里云百炼图片', kind: 'generate' },

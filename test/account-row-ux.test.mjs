@@ -206,6 +206,9 @@ test('骨架：页头与分区 tab 一起吸顶，全局设置在工作区之后
   const headRule = styles.match(/\.eac-workspace-head\{([^}]*)\}/)?.[1] ?? ''
   assert.match(headRule, /background:var\(--eac-surface\)/, '吸顶页头必须不透明')
   assert.doesNotMatch(headRule, /background:var\(--eac-subtle\)/)
+  // 页头与灰底工作区里的其他白框同形：边框 + 圆角。裸白矩形在灰底上突兀（2026-12-08 用户截图反馈）。
+  assert.match(headRule, /border:1px solid var\(--eac-border\)/, '页头卡片要有边框')
+  assert.match(headRule, /border-radius:var\(--eac-r\)/, '页头卡片要有圆角')
   // 窄屏压紧：页头一行不换行、标题可省略；极窄屏隐藏状态灯，保证吸顶区只占一行 + 分区 tab。
   assert.match(styles, /max-width:640px\)\{[\s\S]*?\.eac-header\{[^}]*flex-wrap:nowrap/)
   assert.match(styles, /max-width:470px\)\{[\s\S]*?\.eac-header-actions \.eac-status-chip\{display:none\}/)
