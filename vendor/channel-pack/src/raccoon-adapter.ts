@@ -547,7 +547,13 @@ export class RaccoonAdapter extends LlmAdapter {
       resolved.context = { contextWindow }
     }
     // ⚠️ 远端非法值必须过滤（见 positiveMaxTokens）：不声明就让 DSH 用默认值。
-    resolved.defaultMaxTokens = defaultModelOutputTokens(positiveMaxTokens(entry?.maxTokens) ?? fallback?.maxTokens, contextWindow)
+    const outputCeiling = positiveMaxTokens(entry?.maxTokens) ?? fallback?.maxTokens
+    const savedOutput = this.options.accountPool?.modelParamsFor?.(provider, model)?.maxTokens
+    resolved.defaultMaxTokens = Math.min(
+      savedOutput ?? defaultModelOutputTokens(outputCeiling, contextWindow),
+      outputCeiling ?? Infinity,
+      contextWindow !== undefined && contextWindow > 1 ? contextWindow - 1 : Infinity,
+    )
     // 思考档位：**逐模型**（有托管档位时按上游目录，否则旧方言两态）。
     // 实测与方言说明见 `raccoon-product.ts` 文件头。
     resolved.reasoning = raccoonReasoningInfo(entry?.thinking ?? fallback?.thinking)
@@ -668,8 +674,13 @@ export class RaccoonAdapter extends LlmAdapter {
     const thinking = thinkingInfo === undefined
       ? raccoonThinkingExtraBody(options.reasoningEffort)
       : undefined
-    const maxTokens = options.maxTokens ?? defaultModelOutputTokens(positiveMaxTokens(entry?.maxTokens)
-      ?? this.fallbackIndex.get(options.model)?.maxTokens, entry?.contextWindow)
+    const outputCeiling = positiveMaxTokens(entry?.maxTokens) ?? this.fallbackIndex.get(options.model)?.maxTokens
+    const contextWindow = entry?.contextWindow ?? this.fallbackIndex.get(options.model)?.contextWindow
+    const requested = typeof options.maxTokens === 'number' && Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0
+      ? options.maxTokens
+      : defaultModelOutputTokens(outputCeiling, contextWindow)
+    const maxTokens = Math.min(requested, outputCeiling ?? Infinity,
+      contextWindow !== undefined && contextWindow > 1 ? contextWindow - 1 : Infinity)
 
     /** 构造请求体。 */
     const buildBody = (): string => JSON.stringify({

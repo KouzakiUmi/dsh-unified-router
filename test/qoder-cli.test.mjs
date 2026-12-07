@@ -296,6 +296,16 @@ test('Qoder alternate context fields: accept advertised choices only, prefer ric
   }
 })
 
+test('Qoder 目录不发布 enable:false，禁用首条也不遮蔽同 key 的启用行', async () => {
+  const { parseQoderModelList } = await import('../vendor/channel-pack/src/qoder-model-list.ts')
+  const rows = parseQoderModelList({ assistant: [
+    { key: 'same', display_name: 'Disabled', enable: false },
+    { key: 'same', display_name: 'Enabled', enable: true },
+    { key: 'off', enable: false },
+  ] })
+  assert.deepEqual(rows.map(row => [row.id, row.name]), [['same', 'Enabled']])
+})
+
 test('rich Qoder context options survive a restart without inventing legacy tiers', async () => {
   const root = await mkdtemp(join(tmpdir(), 'qoder-context-'))
   const file = join(root, 'catalog.json')

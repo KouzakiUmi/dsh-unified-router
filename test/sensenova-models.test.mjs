@@ -135,6 +135,14 @@ test('覆盖输出上限可读写、重启恢复、清除、真实进入 descrip
   } finally { f.cleanup() }
 })
 
+test('商汤未列入 probe 表的聊天模型仍发布平台通用的 low/medium/high', () => {
+  const descriptor = buildDescriptors([row('glm-5.3')])[0]
+  assert.equal(descriptor.thinkingLevelMap.off, 'none')
+  assert.equal(descriptor.thinkingLevelMap.low, 'low')
+  assert.equal(descriptor.thinkingLevelMap.medium, 'medium')
+  assert.equal(descriptor.thinkingLevelMap.high, 'high')
+})
+
 test('真实 publisher 构建 descriptor：即时发布、重启恢复、清除覆盖', async () => {
   const f = fixture()
   const builds = []

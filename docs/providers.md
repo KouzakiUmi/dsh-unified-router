@@ -162,6 +162,6 @@
 
 - **端点**：OpenAI 兼容 `https://api.stepfun.com/step_plan/v1`（`POST /step_plan/v1/chat/completions`），Step Plan API Key Bearer 鉴权。
 - **模型目录来源**：`GET /step_plan/v1/models`，过滤 `stepaudio*`、`step-tts*`、`step-asr*`、`step-1x*`、`step-video*`，空表回落官方兜底清单。
-- **模型**：`step-5-preview`（1M / 65536，多模态）、`step-3.7-flash`（256K，多模态）、`step-3.5-flash-2603`（256K）、`step-3.5-flash`（256K）、`step-router-v1`。
+- **模型**：`step-5-preview`（1,024,000 / 64,000，多模态）、`step-3.7-flash`（256K，多模态）、`step-3.5-flash-2603`（256K）、`step-3.5-flash`（256K）、`step-router-v1`。
 - **思考档位**：OpenAI 协议三档 `reasoning_effort: 'low' | 'medium' | 'high'`（默认 `medium`，无 `off` 档）；`step-router-v1` 不下发。
 - **额度 / 用量**：浏览器登录直达 `https://platform.stepfun.com/step-plan`（或粘贴 Cookie / 裸 `Oasis-Token`，存 `UNIFIED_ROUTER_STEPFUN_CONSOLE`），调 `POST /api/step.openapi.devcenter.Dashboard/QueryStepPlanRateLimit`，按 `*_left_rate` 投影为周 / 月度百分比窗口。

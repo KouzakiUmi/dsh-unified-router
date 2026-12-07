@@ -636,6 +636,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       const old = adapter.remoteMeta
       const originalCredential = adapter.options.resolveCredential
       const originalSend = adapter.send
+      const originalReadImage = adapter.options.readImage
       let capture
       adapter.options.resolveCredential = async () => ({ access_token: 'fixture' })
       adapter.send = (_credential, body) => { capture = JSON.parse(body); throw new Error('offline capture') }
@@ -654,11 +655,33 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
           meta('trae-equal', { maxContextWindow: 256_000, maxModeOutputTokens: 32_000 }),
           meta('trae-wider', { maxContextWindow: 400_000, maxModeOutputTokens: 64_000 }),
           meta('trae-flag-off', { maxMode: false, maxContextWindow: 1_000_000 }),
+          meta('trae-regular-large', { maxOutputTokens: 128_000 }),
+          meta('trae-tool-images', { multimodal: true, toolResponseMultimodal: false }),
         ])
         assert.equal(await context('trae-confirmed'), 1_000_000)
         assert.equal(await context('trae-missing'), 256_000)
         assert.equal(await context('trae-equal'), 256_000)
         assert.equal(await context('trae-flag-off'), 256_000)
+        assert.equal((await adapter.resolveModel('trae', 'trae-regular-large')).defaultMaxTokens, 64_000, 'regular 发布值服从实际出站安全上限')
+        assert.equal((await request('trae-regular-large', 128_000)).max_tokens, 64_000)
+        adapter.options.readImage = async () => ({ data: Uint8Array.of(1, 2, 3), mediaType: 'image/png' })
+        const requestMessages = async (model, messages) => {
+          await assert.rejects(async () => {
+            for await (const _ of adapter.stream({ provider: 'trae', model, messages })) {}
+          }, /offline capture/)
+          return capture
+        }
+        const toolBody = await requestMessages('trae-tool-images', [
+          { role: 'assistant', content: [{ type: 'tool-call', id: 'call_1', name: 'read_image', arguments: '{}' }] },
+          { role: 'user', content: [{ type: 'tool-result', toolCallId: 'call_1', content: [
+            { type: 'image', attachment: { attachmentId: 'tool-img' } },
+          ] }] },
+        ])
+        assert.doesNotMatch(JSON.stringify(toolBody), /data:image/, 'tool_response_multimodal:false 不发工具结果图片')
+        const userBody = await requestMessages('trae-tool-images', [
+          { role: 'user', content: [{ type: 'image', attachment: { attachmentId: 'user-img' } }] },
+        ])
+        assert.match(JSON.stringify(userBody), /data:image/, 'multimodal:true 仍允许用户贴图')
         assert.equal((await request('trae-equal')).model_auto_selection?.strategy, undefined)
         assert.equal((await request('trae-missing', 64_000)).max_tokens, 32_000)
         const wider = await request('trae-wider', 32_000)
@@ -717,6 +740,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         adapter.remoteMeta = old
         adapter.options.resolveCredential = originalCredential
         adapter.send = originalSend
+        adapter.options.readImage = originalReadImage
       }
     })
 
@@ -731,6 +755,8 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       adapter.cliCatalog = [
         { id: modelId, name: 'Fixture', contextWindow: 200_000, contextOptions: [200_000, 400_000, 1_000_000] },
         { id: 'single', name: 'Single', contextWindow: 256_000 },
+        { id: 'disabled-only', name: 'Disabled only', contextWindow: 200_000, supportsDisable: true, efforts: [] },
+        { id: 'qmodel_latest', name: 'Qwen4 Max', contextWindow: 200_000, contextOptions: [200_000] },
       ]
       adapter.options.resolveCredential = async () => ({ uid: 'fixture', access_token: 'fixture', expires_at: Date.now() + 600000 })
       adapter.options.createEncryptedInfer = async () => ({
@@ -752,6 +778,12 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         assert.equal(exposed.contextWindow, 1_000_000, '默认取声明的最大档，不再是目录 is_default 的 200K')
         assert.deepEqual(exposed.contextOptions, [200_000, 400_000, 1_000_000])
         assert.equal(exposed.maxTokens, 65_536, '没有输出规格时也给出可调的输出上限')
+        const disabledOnly = await adapter.resolveModel(provider, 'disabled-only')
+        assert.deepEqual(disabledOnly.reasoning?.efforts.map(effort => effort.id), ['off'])
+        assert.equal(disabledOnly.reasoning?.defaultEffort, undefined, '仅关闭模型不补默认档')
+        assert.equal((await adapter.resolveModel(provider, 'qmodel_latest')).inputModalities.includes('image'), true, '远端缺图片字段时沿用同 ID 策展证据')
+        adapter.cliCatalog.find(model => model.id === 'qmodel_latest').supportsImage = false
+        assert.equal((await adapter.resolveModel(provider, 'qmodel_latest')).inputModalities.includes('image'), false, '远端明确 false 不被策展覆盖')
         const options = (contextWindow, quick = true) => rpc('model.setParams', {
           provider, modelId, ...(quick ? { contextOnly: true } : { field: 'contextWindow' }), params: { contextWindow },
         })
@@ -776,12 +808,12 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         assert.equal(await resolve(), 1_000_000, 'old unadvertised override does not become the host budget')
         await request(1_000_000)
         await pool.setModelParams(provider, modelId, { contextWindow: 1_000_000, maxTokens: 800_000 })
-        assert.equal(await budget(), 800_000)
+        assert.equal(await budget(), 65_536, 'requested output is clamped to the catalog ceiling')
         adapter.cliCatalog[0] = { ...adapter.cliCatalog[0], maxTokens: 393_216, contextOptions: [200_000, 400_000] }
         assert.equal(await resolve(), 400_000)
-        assert.equal(await budget(), 32_768, 'stale output override and raw catalog max must fit the new default')
+        assert.equal(await budget(), 393_216, 'stale output override is clamped to the new catalog ceiling')
         await request(400_000)
-        assert.equal(captured.parameters.max_tokens, 32_768)
+        assert.equal(captured.parameters.max_tokens, 393_216)
         assert.equal(pool.modelParamsFor(provider, modelId).maxTokens, 800_000, 'runtime fallback does not rewrite preferences')
       } finally {
         await pool.setModelParams(provider, modelId, undefined)
@@ -799,6 +831,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       const contextWindow = reference - 1_000
       try {
         assert.equal((await rpc('model.setParams', { provider, modelId, params: { supportsImage: false, maxTokens: 8_192 } })).ok, true)
+        assert.equal((await rpc('model.setParams', { provider, modelId, field: 'maxTokens', params: { maxTokens: 1_000_000 } })).ok, false, '不能保存超过目录输出上限的值')
         const write = contextWindow => rpc('model.setParams', { provider, modelId, contextOnly: true, params: { contextWindow } })
         assert.equal((await write(reference + 1)).ok, false, '不能超过渠道原生容量')
         assert.equal((await write(8_192)).ok, false, '必须为输入留下空间')
@@ -809,6 +842,10 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         assert.equal((await adapter.resolveModel(provider, modelId)).defaultMaxTokens, 4_096)
         assert.equal((await adapter.prepareCall(provider, modelId)).model.defaultMaxTokens, 4_096)
         assert.deepEqual(pool.modelParamsFor(provider, modelId), { contextWindow, supportsImage: false, maxTokens: 4_096 })
+        await pool.setModelParams(provider, modelId, { contextWindow, supportsImage: false, maxTokens: 1_000_000 })
+        const ceiling = (await catalog(provider)).find(row => row.id === modelId).maxTokens
+        assert.equal((await adapter.resolveModel(provider, modelId)).defaultMaxTokens, ceiling, '旧存超限覆盖在宿主解析前被钳到目录上限')
+        await pool.setModelParams(provider, modelId, { contextWindow, supportsImage: false, maxTokens: 4_096 })
         assert.equal((await write(null)).ok, true)
         assert.deepEqual(pool.modelParamsFor(provider, modelId), { supportsImage: false, maxTokens: 4_096 })
       } finally {

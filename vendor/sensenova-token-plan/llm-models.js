@@ -1427,8 +1427,8 @@ function thinkingLevelMapFor(entry) {
 	return {
 		off: "none",
 		minimal: null,
-		low: probed?.low === true ? "low" : null,
-		medium: probed?.medium === true ? "medium" : null,
+		low: probed === undefined ? "low" : probed.low === true ? "low" : null,
+		medium: probed === undefined ? "medium" : probed.medium === true ? "medium" : null,
 		high: "high",
 		xhigh: probed?.xhigh === true ? "xhigh" : null,
 		max: probed?.max === true ? "max" : null

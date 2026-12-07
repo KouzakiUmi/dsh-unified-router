@@ -1958,8 +1958,11 @@ function registerChannelPackEndpoints(
           // `UNSUPPORTED_REASONING_EFFORT`。目录行拿不到时按原样放行（不猜）。
           const params = req.contextOnly === true ? undefined : req.params
           const next = field === undefined ? params : { ...current, [field]: params?.[field] }
+          const row = modelAdapters?.[req.provider]?.listAllModels().find(model => model.id === req.modelId)
+          if (next?.maxTokens != null && row?.maxTokens != null && next.maxTokens > row.maxTokens) {
+            return failure('输出上限超出目录容量范围')
+          }
           if (['qodercn', 'trae'].includes(req.provider) && (field === undefined || field === 'maxTokens')) {
-            const row = modelAdapters?.[req.provider]?.listAllModels().find(model => model.id === req.modelId)
             const requestedContext = next?.contextWindow
             const explicitlyWritten = field === undefined && requestedContext !== undefined
             const supported = requestedContext !== undefined && row?.contextOptions?.includes(requestedContext)

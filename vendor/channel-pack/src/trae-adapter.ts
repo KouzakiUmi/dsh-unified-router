@@ -342,6 +342,30 @@ function collectImages(content: readonly unknown[], refs: Map<string, unknown>):
   }
 }
 
+/** 工具结果图片与用户贴图是两项独立能力；关闭前者时只替换工具结果内的图片块。 */
+function withoutToolResultImages(messages: readonly { role: string; content: unknown }[]): Array<{ role: string; content: unknown }> {
+  const strip = (content: readonly unknown[]): unknown[] => content.map((raw) => {
+    if (typeof raw !== 'object' || raw === null) return raw
+    const block = raw as { type?: unknown; content?: unknown }
+    if (block.type === 'image') return { type: 'text', text: '[image unavailable]' }
+    if (block.type === 'tool-result' && Array.isArray(block.content)) return { ...block, content: strip(block.content) }
+    return raw
+  })
+  return messages.map((message) => {
+    if (!Array.isArray(message.content)) return message
+    return {
+      ...message,
+      content: message.role === 'tool' ? strip(message.content) : message.content.map((raw) => {
+        if (typeof raw !== 'object' || raw === null) return raw
+        const block = raw as { type?: unknown; content?: unknown }
+        return block.type === 'tool-result' && Array.isArray(block.content)
+          ? { ...block, content: strip(block.content) }
+          : raw
+      }),
+    }
+  })
+}
+
 /**
  * 将 harness 的 **DSH 原生消息块**序列化为 OpenAI 传输格式。
  *
@@ -821,8 +845,9 @@ export class TraeAdapter extends LlmAdapter {
     if (this.maxModeContextFor(model) !== undefined && meta?.maxModeOutputTokens !== undefined) {
       return meta.maxModeOutputTokens
     }
-    return meta?.maxOutputTokens
-      ?? this.product.fallbackMaxOutputTokens
+    const regular = meta?.maxOutputTokens ?? this.product.fallbackMaxOutputTokens
+    // regular 通道的实际出站仍受 64K 安全上限约束；目录与宿主预算必须引用同一值。
+    return clampTraeMaxTokens(regular)
   }
 
   /**
@@ -1075,8 +1100,10 @@ export class TraeAdapter extends LlmAdapter {
     // `multimodal === true` 的模型读字节并转成 data URL 随请求发出。
     //
     // 宁可显式报错（DSH 会据此把图片投影成文本占位符），也不要静默吞掉。
+    const toolResponseMultimodal = this.remoteMeta.get(options.model)?.toolResponseMultimodal
+    const messages = toolResponseMultimodal === false ? withoutToolResultImages(options.messages) : options.messages
     const imageRefs = new Map<string, unknown>()
-    for (const message of options.messages) {
+    for (const message of messages) {
       if (Array.isArray(message.content)) collectImages(message.content, imageRefs)
     }
     // `imageUrls` 为 undefined 表示「本请求没有图片」；非 undefined（含空 Map）
@@ -1116,7 +1143,7 @@ export class TraeAdapter extends LlmAdapter {
     // 传输格式（tool_calls / role:'tool' / 纯文本 content）。DSH 的
     // 原生 content 块（tool-call / tool-result / reasoning）不是 SOLO 认识的
     // 结构，原样下发会让模型看不到工具调用与工具结果（详见该函数注释）。
-    const wireMessages = serializeTraeMessages(options.messages, imageUrls)
+    const wireMessages = serializeTraeMessages(messages, imageUrls)
 
     const openaiBody: Record<string, unknown> = {
       model: options.model,

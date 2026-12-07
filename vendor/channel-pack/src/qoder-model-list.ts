@@ -65,7 +65,7 @@ const nonEmptyString = (value: unknown): value is string =>
 
 /** 把一条目录行转成本插件的模型条目；缺 id 的行返回 `null`。 */
 export function toQoderModelRow(entry: unknown): QoderFallbackModel | null {
-  if (!object(entry) || !nonEmptyString(entry.key)) return null
+  if (!object(entry) || !nonEmptyString(entry.key) || entry.enable === false) return null
   const row = entry as QoderModelListRow
   const efforts = object(row.thinking_config?.enabled?.efforts)
     ? Object.keys(row.thinking_config.enabled.efforts)
@@ -107,7 +107,7 @@ export function toQoderModelRow(entry: unknown): QoderFallbackModel | null {
     // `0` 是「未知窗口」哨兵（宿主投影按 `> 0` 过滤），不编造。
     contextWindow: Number.isSafeInteger(contextWindow) && contextWindow > 0 && contextWindow <= 10_000_000 ? contextWindow : 0,
     ...(contextOptions.length ? { contextOptions } : {}),
-    supportsImage: row.is_vl === true,
+    ...(typeof row.is_vl === 'boolean' ? { supportsImage: row.is_vl } : {}),
     // ⚠️ 上游 `is_reasoning` 与「是否产出 reasoning_content」不完全一致：
     // `dfmodel` 报 `is_reasoning:false` 但实测 50/57 帧有思考，且目录给了
     // 三个档位。有档位即可思考 —— 不要用 `is_reasoning:false` 把档位选择器关掉。

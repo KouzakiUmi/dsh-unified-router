@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { setImmediate as nextTick } from 'node:timers/promises'
 import { qwenworkSpec, __testing } from '../lib/managed-providers/qwenwork.js'
 import { buildQwenworkInferPayload } from '../lib/managed-providers/qwenwork-request.js'
+import { createManagedModelSettings } from '../lib/managed-models.js'
+import { createManagedAdapter } from '../lib/managed-llm.js'
 
 const {
   buildAuthUrl, buildPollUrl, createDeviceSession, parseTokenPayload,
@@ -364,6 +366,41 @@ test('千问办公：声明默认档进入实际请求体（auto 的 wire 值，
   assert.equal(picked.parameters.reasoning_effort, 'xhigh')
   assert.equal(picked.parameters.reasoning_budget_tokens, 49_152)
 })
+
+test('千问办公：上游声明 low 默认时，设置层与实际出站都保持 low', async () => {
+  assert.equal(qwenworkSpec.preserveDeclaredEffort, true)
+  const manager = createManagedModelSettings(null, 'qwenwork', { preserveDeclaredEffort: true })
+  const [row] = await manager.list([{
+    id: 'minimax-m4', context: 500_000, reasoning: true,
+    efforts: ['low', 'high'], defaultEffort: 'low',
+  }])
+  assert.equal(row.effectiveEffort, 'low')
+  const payload = buildQwenworkInferPayload(buildInferAsk(
+    { model: row.id, messages: [] }, row, { reasoningEffort: row.effectiveEffort },
+  ))
+  assert.equal(payload.parameters.reasoning_effort, 'low')
+  assert.equal(payload.parameters.reasoning_budget_tokens, 1024)
+  assert.equal(payload.parameters.enable_thinking, true)
+})
+test('千问办公：生产适配器把声明 low 默认注入宿主，缺省 dispatch 不会升高', async () => {
+  const manager = createManagedModelSettings(null, 'qwenwork', { preserveDeclaredEffort: true })
+  const [row] = await manager.list([{
+    id: 'minimax-m4', context: 500_000, reasoning: true, enabled: true,
+    efforts: ['low', 'high'], defaultEffort: 'low',
+  }])
+  let assembled
+  await createManagedAdapter({
+    spec: qwenworkSpec, rows: [row], providerId: 'qwenwork',
+    selectTransport: () => assert.fail('本用例不发送请求'),
+  }, {
+    assemblePiAiAdapter(options) { assembled = options; return { adapter: {}, providerIds: ['qwenwork'] } },
+    openAICompletionsApi: () => ({}), anthropicMessagesApi: () => ({}),
+  })
+  assert.equal(assembled.modelEfforts.get('minimax-m4'), 'low')
+  assert.equal(assembled.models[0].thinkingLevelMap.low, 'low')
+  assert.equal(assembled.models[0].thinkingLevelMap.high, 'high')
+})
+
 const chunk = (delta, finish_reason = null) => JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta, finish_reason }] })
 const envelope = body => JSON.stringify({ statusCodeValue: 200, body })
 const sse = body => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })

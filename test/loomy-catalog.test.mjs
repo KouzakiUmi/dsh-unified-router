@@ -63,6 +63,22 @@ test('Loomy：2.0 会话按目录发布 OpenAI 与 Anthropic 模型，渠道已�
   assert.equal(channelSpec('loomy').card, true)
 })
 
+test('Loomy 兜底与 2026-12-08 四账号目录并集一致', () => {
+  const rows = loomySpec.fallbackModels
+  assert.deepEqual(rows.map(row => row.id), [
+    'spark-x2.6', 'deepseek-v4.1-flash-1017', 'DeepSeek-V4.1-Flash',
+    'Hy4-Flash', 'GLM-5.3-Flash', 'qwen3.8-flash', 'auto',
+  ])
+  for (const row of rows.filter(row => row.id !== 'auto')) {
+    assert.deepEqual(row.efforts, ['off', 'low', 'medium', 'high', 'xhigh'])
+    assert.equal(row.defaultEffort, 'low')
+  }
+  assert.equal(rows.find(row => row.id === 'spark-x2.6').attachment, false)
+  assert.equal(rows.find(row => row.id === 'Hy4-Flash').attachment, true)
+  assert.equal(rows.find(row => row.id === 'deepseek-v4.1-flash-1017').output, 384_000)
+  assert.equal(rows.find(row => row.id === 'qwen3.8-flash').rate, 1)
+})
+
 test('Loomy 思考档：DSH off 出站映射官方 none，并由 pi-ai 发送 reasoning_effort', () => {
   const descriptor = toManagedModelDescriptor({ id: 'chat', efforts: ['off', 'high'], context: 128_000 }, 'loomy', loomySpec)
   assert.equal(descriptor.thinkingLevelMap.off, 'none')

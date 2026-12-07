@@ -1310,6 +1310,9 @@ test('CodeArts：按模型发布思考档位并应用输出硬上限', async () 
   assert.equal(caModels[0].maxOutputLength, 65_536, '默认输出按 CodeArts v2 网关硬上限 65,536 夹取（64K）')
   const zxModels = await createManagedModelSettings(null, 'codearts').list([codeartsSpec.fallbackModels[1]])
   assert.equal(zxModels[0].defaultMaxOutputLength, 65_536, 'GLM-5.2-ZX 兜底命中官方规格并收口到 64K')
+  const glm52 = codeartsSpec.fallbackModels.find(row => row.id === 'GLM-5.2')
+  assert.deepEqual([glm52.context, glm52.output, glm52.rate, glm52.efforts, glm52.defaultEffort], [202_752, 65_536, 0.7, ['high', 'max'], 'high'])
+  assert.equal(codeartsSpec.fallbackModels.find(row => row.id === 'GLM-5.1').context, 202_745)
 })
 
 test('CodeArts：共用账号会话并保持模型档位；最后一条流取消后空闲释放', async () => {

@@ -2,6 +2,10 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.28（2026-12-08）
+
+- **全渠道模型参数审计**：修复千问办公声明低默认被共享策略提升、Raccoon/Qoder 输出上限未钳制、Qoder 禁用行过滤与图片能力回退、TRAE 工具结果图片能力与 regular 输出发布/出站不一致、WorkBuddy Claude Messages 思考档丢失、StepFun 按量档位裁剪、千帆 Flash 强度档缺失、商汤通用低/中档缺失、千帆字符串端点误判等问题。Loomy/CodeArts/StepFun 兜底参数按最近目录重采，StepFun 旧缓存通过修订号失效。
+
 ## 0.9.27（2026-12-08）
 
 - **千问办公思考档位按桌面声明全量发布**（用户报障「档位比官方少、默认不对」）：桌面 `chat-modes` 的 `thinking_policy.levels` 每个 level（**含 `auto`**）都带自己的 wire effort；旧实现只取 low/high 两档经 controls/automatic 间接映射，auto 对应的 wire 档（Qwen3.8 系 medium、Qwen4 Max / GLM / DeepSeek / Kimi high、Step5 / M3.1-Flash medium）不可手动选择，默认「自动」还省略 `reasoning_effort` / `reasoning_budget_tokens` / `enable_thinking`。现发布全部声明 wire 档（DSH 规范名），默认 = `default_level` 的声明值；目录缓存修订 `thinking-policy-2` 强制旧缓存重采。活体探针实证（8 变体、`max_tokens=200`）：`low/medium/high/xhigh/max` 与 `none+enable_thinking=false` 在旧推理入口均被接受；省略 effort 时上游自行兜底≈auto，但那不是声明。

@@ -305,6 +305,10 @@ test('托管档位模型只发顶层 raccoon_thinking_level，旧模型只发 ex
       messages: [{ role: 'user', content: 'hi' }] })) { /* 捕获请求体 */ }
     assert.equal(chatBodies[0].max_tokens, 7_500)
     assert.equal(chatBodies[0].raccoon_thinking_level, 'level_5')
+    chatBodies.length = 0
+    for await (const _chunk of adapter.stream({ provider: 'raccoon', model: 'sn-managed',
+      maxTokens: 200_000, messages: [{ role: 'user', content: 'hi' }] })) { /* 捕获请求体 */ }
+    assert.equal(chatBodies[0].max_tokens, 100_000, '显式输出也不能越过目录上限')
 
     // ---- 老模型：旧方言，绝不发托管字段 ----
     const legacyOff = await bodyFor('sn-legacy', 'off')

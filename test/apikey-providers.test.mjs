@@ -64,10 +64,11 @@ test('按量目录：可选字段缺失不得丢行，字符串分页不得拼�
     { id: 'chat-no-slash', type: 'chat', endpoints: ['chat/completions'] },
     { id: 'responses-only', type: 'chat', endpoints: ['/v2/responses'] },
     { id: 'responses-only-string', type: 'chat', endpoints: '/v2/responses' },
+    { id: 'chat-string', type: 'chat', endpoints: '/v2/chat/completions' },
     { id: 'embedding', type: 'embedding' },
   ] })
   assert.deepEqual(rows.map(row => row.id),
-    ['no-type', 'no-endpoints', 'empty-endpoints', 'chat-no-slash', 'responses-only-string'])
+    ['no-type', 'no-endpoints', 'empty-endpoints', 'chat-no-slash', 'chat-string'])
   // StepFun 目录只有 id：自家规格表给了 `step-3.7-flash` 的上下文，而 pi-ai 索引
   // 不覆盖上游/规格表已有的值；完全未知的 id 保持 0，不编造。
   const [known, unknown] = step.catalog.parse({ data: [{ id: 'step-3.7-flash' }, { id: 'step-router-v9' }] })
@@ -473,6 +474,7 @@ test('云知声 u2 系列思考档位', () => {
     assert.deepEqual(row.efforts, UNISOUND_EFFORTS, id)
     assert.equal(row.defaultEffort, 'high', id)
     assert.equal(row.reasoning, true, id)
+    assert.equal(unisound.normalizeEffort(row, 'max'), 'xhigh', id + ' 旧 max 偏好迁移到 xhigh')
   }
   // u2-radimed 默认关闭且不支持开启。
   const radimed = catalog.find(row => row.id === 'u2-radimed')

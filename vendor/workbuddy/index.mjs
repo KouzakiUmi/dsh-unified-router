@@ -51,6 +51,8 @@ const CN_MODELS = [
   ["deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", 1000000, ["none", "low", "high", "max"], 128000],
   ["glm-5.3", "GLM-5.3", 1000000, ["low", "high", "max"], 64000],
   ["glm-5.3-flash", "GLM-5.3-Flash", 1000000, ["low", "high", "max"], 131072],
+  ["glm-5.4", "GLM-5.4", 1000000, ["low", "high", "max"], 32768],
+  ["minimax-m4", "MiniMax-M4", 1000000, ["low", "medium", "high", "xhigh", "max"], 128000],
   // 同族已有 GLM-5.3，旧版默认不选（第 6 位 = 旧版标记）。
   ["glm-5.2", "GLM-5.2", 1000000, ["none", "high", "xhigh"], 64000, true],
   ["space-bunny", "Space-Bunny", 1000000, ["low", "medium", "high", "xhigh", "max"], 128000],

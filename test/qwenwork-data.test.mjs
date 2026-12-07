@@ -71,6 +71,19 @@ test('千问办公：auto 的声明值进可选档且成为默认（2026-12-08 �
   assert.equal(m4.defaultEffort, 'low')
 })
 
+test('千问办公：声明默认低档穿过共享设置层，不再被提升成高档', async () => {
+  const old = parseQwenWorkCatalog({ qwork: [
+    { key: 'minimax-m4', is_reasoning: true, max_input_tokens: 500_000 },
+  ] })
+  const [row] = enrichQwenWorkCatalog(old, { schema_version: 2, catalog: [
+    { key: 'minimax-m4', thinking_policy: { default_level: 'auto', levels: { low: { effort: 'low' }, auto: { effort: 'low' }, high: { effort: 'high' } } } },
+  ] })
+  assert.equal(row.defaultEffort, 'low')
+  const manager = createManagedModelSettings(null, 'qwenwork', { preserveDeclaredEffort: true })
+  const [described] = await manager.list([row])
+  assert.equal(described.effectiveEffort, 'low')
+})
+
 test('千问办公目录不把活动中的零值前置倍率当成免费', () => {
   const [row] = parseQwenWorkCatalog({ qwork: [{ key: 'flash', price_factor: 0,
     promotion: { active: true, before_promotion_price_factor: 0.8 } }] })

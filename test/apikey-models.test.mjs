@@ -32,7 +32,8 @@ async function fixture() {
   return {
     dir,
     file: join(dir, 'model-settings.json'),
-    create(file, id = provider) { return createApiKeyModelSettings(file ?? join(dir, 'model-settings.json'), id) },
+    create(file, id = provider) { return createApiKeyModelSettings(file ?? join(dir, 'model-settings.json'), id,
+      { preserveDeclaredEffort: id === 'agnes' }) },
     async saved(file) { return await readFile(file ?? join(dir, 'model-settings.json'), 'utf8').then(JSON.parse).catch(() => null) },
     async cleanup() { await rm(dir, { recursive: true, force: true }) },
   }
@@ -72,10 +73,9 @@ test('list 推导默认值：开关全开、能力默认值与 reasoning 标记'
     assert.equal(flash.contextWindow, 524_288)
     assert.equal(flash.maxOutputLength, 65_536)
     assert.equal(flash.vision, true)
-    // 上游声明的默认档是 `off`（Agnes 实测默认不思考），但默认档策略把
-    // 「关闭/低档」提到该模型支持的中档：默认不得落在 off/low/minimal。
-    assert.equal(flash.effectiveEffort, 'medium')
-    assert.equal(flash.defaultEffort, 'medium')
+    // Agnes 官方/实测默认明确为不思考；渠道选择保留该声明，不被共享策略提升。
+    assert.equal(flash.effectiveEffort, 'off')
+    assert.equal(flash.defaultEffort, 'off')
     assert.equal(flash.reasoning, true)
     assert.deepEqual(flash.params, {})
     // context/output 为 0 的行：上下文回退 128K、输出回退 32K，无思考档位

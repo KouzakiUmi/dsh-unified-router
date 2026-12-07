@@ -242,6 +242,7 @@ export function qoderEffortsFor(model: QoderFallbackModel): string[] {
 }
 
 function qoderDefaultEffort(model: QoderFallbackModel, efforts = qoderEffortsFor(model)) {
+  if (efforts.length === 1 && efforts[0] === 'off') return undefined
   return defaultModelEffort(efforts, model.defaultEffort === undefined ? undefined : canonicalEffortId(model.defaultEffort))
 }
 
@@ -636,7 +637,8 @@ export class QoderAdapter extends LlmAdapter {
    */
   private inputModalitiesFor(model: string): readonly ('text' | 'image')[] {
     const override = this.options.accountPool?.modelParamsFor?.(this.product.id, model)?.supportsImage
-    return (override ?? this.modelEntry(model)?.supportsImage) === true ? ['text', 'image'] : ['text']
+    const curated = this.fallbackIndex.get(model)?.supportsImage
+    return (override ?? this.modelEntry(model)?.supportsImage ?? curated) === true ? ['text', 'image'] : ['text']
   }
 
   /**
@@ -653,7 +655,8 @@ export class QoderAdapter extends LlmAdapter {
   }
 
   private outputBudget(entry: QoderFallbackModel | undefined, contextWindow: number | undefined, requested?: number) {
-    const budget = requested ?? defaultModelOutputTokens(Math.min(this.outputCeiling(entry), QODER_DEFAULT_OUTPUT_TOKENS), contextWindow)
+    const ceiling = this.outputCeiling(entry)
+    const budget = Math.min(requested ?? defaultModelOutputTokens(Math.min(ceiling, QODER_DEFAULT_OUTPUT_TOKENS), contextWindow), ceiling)
     if (contextWindow === undefined || budget < contextWindow) return budget
     return Math.max(1, Math.min(32_768, contextWindow - 1))
   }
@@ -726,7 +729,8 @@ export class QoderAdapter extends LlmAdapter {
         maxTokens: this.outputCeiling(model),
         efforts: qoderEffortsFor(model),
         defaultEffort: qoderDefaultEffort(model),
-        ...(typeof (model as any).supportsImage === 'boolean' ? { supportsImage: (model as any).supportsImage } : {}),
+        ...(typeof ((model as any).supportsImage ?? fallback?.supportsImage) === 'boolean'
+          ? { supportsImage: (model as any).supportsImage ?? fallback?.supportsImage } : {}),
         ...(typeof fallback?.stale === 'boolean' ? { stale: fallback.stale } : {}),
         ...(typeof fallback?.staleReason === 'string' ? { staleReason: fallback.staleReason } : {}),
       }

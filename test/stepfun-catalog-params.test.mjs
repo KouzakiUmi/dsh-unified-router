@@ -49,6 +49,24 @@ test('StepFun 按量：reasoning_effort_support_list 决定档位', () => {
   assert.equal(flash.defaultEffort, 'medium')
 })
 
+test('StepFun 按量：完整发布上游 xhigh/max，并无档位表时保留会思考能力', () => {
+  const [step5, gui] = parse([
+    { id: 'step-5', model_type: '大语言模型', max_input_tokens: 1024000, max_output_tokens: 64000, enable_reason: true, supported_protocols: ['chat'], reasoning_effort_support_list: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { id: 'step-gui', model_type: '大语言模型', enable_reason: true, supported_protocols: ['chat'] },
+  ])
+  assert.deepEqual(step5.efforts, ['low', 'medium', 'high', 'xhigh', 'max'])
+  assert.equal(step5.reasoning, true)
+  assert.deepEqual(gui.efforts, [])
+  assert.equal(gui.reasoning, true)
+})
+
+test('Step Plan 兜底沿用已采样的 step-5-preview 真实规格', () => {
+  const plan = apikeyProvider('stepfun')
+  const preview = plan.fallback.find(row => row.id === 'step-5-preview')
+  assert.equal(preview.context, 1024000)
+  assert.equal(preview.output, 64000)
+})
+
 test('StepFun 按量：无 model_type 的搜索类条目仍被挡', () => {
   for (const id of ['dr-search-api', 'search-image']) {
     assert.equal(parse([{ id }]).length, 0, `${id} 不应进入 chat 目录`)

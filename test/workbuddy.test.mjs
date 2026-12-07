@@ -1960,6 +1960,22 @@ test('WorkBuddy：目录明确不支持工具时，在适配器消费输入前�
   }
 })
 
+test('WorkBuddy Claude Messages 描述符强制 adaptive thinking，确保 effort 进入 output_config', async () => {
+  const peers = new URL('./rate-badge-peers.mjs', import.meta.url).href
+  const external = new Set(['@earendil-works/pi-ai', '@earendil-works/pi-ai/api/openai-completions.lazy',
+    '@earendil-works/pi-ai/api/anthropic-messages.lazy', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-llm-pi-ai'])
+  const hooks = registerHooks({ resolve: (id, ctx, next) => external.has(id) ? { url: peers, shortCircuit: true } : next(id, ctx) })
+  let workBuddyModelDescriptor
+  try { ({ workBuddyModelDescriptor } = await import('../lib/workbuddy-llm.js')) } finally { hooks.deregister() }
+  const catalog = [
+    { id: 'claude-fixture', name: 'Claude', enabled: true, api: { npm: '@ai-sdk/anthropic' }, efforts: ['low', 'high'], effectiveEffort: 'high' },
+    { id: 'chat-fixture', name: 'Chat', enabled: true, api: { npm: '@ai-sdk/openai-compatible' }, efforts: ['low', 'high'], effectiveEffort: 'high' },
+  ]
+  const models = catalog.map(row => workBuddyModelDescriptor(row, 'workbuddy', 'https://example.invalid'))
+  assert.equal(models.find(model => model.id === 'claude-fixture').compat.forceAdaptiveThinking, true)
+  assert.equal(models.find(model => model.id === 'chat-fixture').compat.forceAdaptiveThinking, undefined)
+})
+
 test('WorkBuddy 负载按本次目录和账号刷新，失败/漏报不沿用，恢复后重新显示', { timeout: 5000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'workbuddy-busy-'))
   const creds = credentialsFixture()

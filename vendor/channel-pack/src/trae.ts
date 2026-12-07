@@ -775,10 +775,8 @@ export interface TraeRemoteModel {
    * `deepseek-v4.1-flash` 为 `multimodal: true` 而 `tool_response_multimodal: false`
    * （即「用户能贴图，但工具读到的图回传不了」），Doubao / Kimi 系列则两者皆 `true`。
    *
-   * 当前实现**只消费 `multimodal`**：`multimodal` 为 true 的模型会把工具结果里的
-   * 图片也一并发出（本插件自身不发 `read_image` 的工具图，实际影响面有限）。
-   * 单独保存该字段是为了保留远端权威信息、便于将来细化，**不要**用它去否决
-   * 用户贴图。
+    * 出站按两项能力分别处理：`multimodal` 管用户贴图；本字段为 false 时只把
+    * 工具结果内的图片替换成占位文本，**不要**用它去否决用户贴图。
    */
   toolResponseMultimodal?: boolean
   /**

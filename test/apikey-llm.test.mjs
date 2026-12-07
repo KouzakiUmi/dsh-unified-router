@@ -160,17 +160,17 @@ test('createApiKeyFetch 合并 spec.effortBody 返回对象到请求体', async 
   })
 })
 
-test('千帆 Flash 的目录与旧缓存只提供思考开关，不发送强度参数', async () => {
+test('千帆 Flash 的目录与旧缓存发布完整强度档，low/medium 实际出站保留', async () => {
   const spec = apikeyProvider('qianfan')
   const id = 'ernie-5.5-flash-preview'
   const [fresh] = spec.catalog.parse({ data: [{ id }] })
   const cached = spec.catalog.restore({ ...fresh, efforts: ['off', 'low', 'medium', 'high'] })
   for (const row of [fresh, cached, spec.fallback.find(model => model.id === id)]) {
-    assert.deepEqual(row.efforts, ['off', 'high'])
+    assert.deepEqual(row.efforts, ['off', 'low', 'medium', 'high'])
     assert.equal(row.defaultEffort, 'high')
     const { thinkingLevelMap } = toModelDescriptor(row, spec.id, spec.baseUrl)
-    assert.equal(thinkingLevelMap.low, null)
-    assert.equal(thinkingLevelMap.medium, null)
+    assert.equal(thinkingLevelMap.low, 'low')
+    assert.equal(thinkingLevelMap.medium, 'medium')
     const sent = []
     const { run } = fetchFor(spec, { rows: [row], upstream: async (_, init) => {
       sent.push(JSON.parse(init.body))
@@ -184,6 +184,7 @@ test('千帆 Flash 的目录与旧缓存只提供思考开关，不发送强度�
     assert.deepEqual(sent, row.efforts.map(effort => ({
       model: id, max_tokens: 16384,
       thinking: { type: effort === 'off' ? 'disabled' : 'enabled' },
+      ...(effort === 'low' || effort === 'medium' ? { reasoning_effort: effort } : {}),
     })))
   }
 })
@@ -204,7 +205,9 @@ test('千帆所有已知模型的发包只保留协议支持的档位，并封�
       const body = wire.pop()
       assert.equal(body.max_tokens, row.output || 2_000_000)
       assert.equal(body.thinking.type, effort === 'off' ? 'disabled' : 'enabled')
-      assert.equal(body.reasoning_effort, effort === 'off' || /^(glm-|qianfan-code|ernie-5\.5-flash-preview$)/.test(row.id) ? undefined : effort)
+      const noStrength = effort === 'off' || /^(glm-|qianfan-code)/.test(row.id)
+        || row.id === 'ernie-5.5-flash-preview' && effort === 'high'
+      assert.equal(body.reasoning_effort, noStrength ? undefined : effort)
     }
   }
 })
@@ -225,7 +228,8 @@ test('千帆 ERNIE Flash 续会话掉档时回退到模型配置，覆盖冲突�
     await run(url, { body: JSON.stringify(resumeBody) }, { reasoningEffort })
     assert.deepEqual(wire.pop(), { model: id, messages: resumeBody.messages,
       ...reasoningEffort === 'off' ? { thinking: { type: 'disabled' } }
-        : { thinking: { type: 'enabled' } },
+        : { thinking: { type: 'enabled' },
+          ...(reasoningEffort === 'low' || reasoningEffort === 'medium' ? { reasoning_effort: reasoningEffort } : {}) },
     })
   }
   const defaultFetch = fetchFor(spec, { rows: spec.fallback, upstream: capture })
@@ -235,8 +239,8 @@ test('千帆 ERNIE Flash 续会话掉档时回退到模型配置，覆盖冲突�
   await offFetch.run(url, { body: JSON.stringify({ model: id }) })
   assert.deepEqual(wire.pop(), { model: id, thinking: { type: 'disabled' } })
   await offFetch.run(url, { body: JSON.stringify({ model: id }) }, { reasoningEffort: 'medium' })
-  assert.deepEqual(wire.pop(), { model: id, thinking: { type: 'enabled' } })
-  assert.equal(spec.normalizeEffort(id, 'medium'), 'high')
+  assert.deepEqual(wire.pop(), { model: id, thinking: { type: 'enabled' }, reasoning_effort: 'medium' })
+  assert.equal(spec.normalizeEffort(id, 'medium'), 'medium')
   assert.equal(spec.normalizeEffort('ernie-light-dt-1.0', 'low'), 'low')
   const generic = { model: 'ernie-light-dt-1.0', reasoning_effort: 'high' }
   await run(spec.endpoint + spec.chatPath, { body: JSON.stringify(generic) })
