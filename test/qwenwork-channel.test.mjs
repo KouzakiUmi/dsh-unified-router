@@ -291,7 +291,7 @@ test('千问办公用同源可选桌面目录补能力，401 不撤下有效旧�
       },
     }, {})
     assert.equal(calls.length, 2)
-    assert.deepEqual(rows[0].efforts, desktopCode === 200 ? ['low', 'high'] : ['off', 'medium'])
+    assert.deepEqual(rows[0].efforts, desktopCode === 200 ? ['low', 'xhigh'] : ['off', 'medium'])
   }
 })
 
@@ -351,6 +351,18 @@ test('千问办公：当前会话的上下文与思考选择进入实际请求�
   const auto = buildQwenworkInferPayload(buildInferAsk({}, { ...base, thinkingPolicy: { controls: { low: 'low', high: 'xhigh' }, automatic: true } }, {}))
   assert.equal(auto.model_config.is_reasoning, true)
   assert.equal('reasoningEffort' in auto, false)
+})
+
+test('千问办公：声明默认档进入实际请求体（auto 的 wire 值，不再省略 effort）', () => {
+  const row = { id: 'qwen3.8-max-preview', context: 1_000_000, contextWindow: 200_000, reasoning: true, efforts: ['low', 'medium', 'xhigh'], defaultEffort: 'medium' }
+  const payload = buildQwenworkInferPayload(buildInferAsk({ model: row.id, messages: [] }, row, { reasoningEffort: 'medium' }))
+  assert.equal(payload.parameters.reasoning_effort, 'medium')
+  assert.equal(payload.parameters.reasoning_budget_tokens, 8192)
+  assert.equal(payload.parameters.enable_thinking, true)
+  assert.equal(payload.parameters.context_length, 200_000)
+  const picked = buildQwenworkInferPayload(buildInferAsk({ model: row.id, messages: [] }, row, { reasoningEffort: 'xhigh' }))
+  assert.equal(picked.parameters.reasoning_effort, 'xhigh')
+  assert.equal(picked.parameters.reasoning_budget_tokens, 49_152)
 })
 const chunk = (delta, finish_reason = null) => JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta, finish_reason }] })
 const envelope = body => JSON.stringify({ statusCodeValue: 200, body })

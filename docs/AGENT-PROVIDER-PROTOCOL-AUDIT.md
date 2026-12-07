@@ -4,7 +4,7 @@
 
 | 渠道 | 对照资料 | 核查结论 |
 | --- | --- | --- |
-| 千问办公 | [Buddy2api 协议说明](https://github.com/wicm84266964/Buddy2api/blob/main/README_EN.md#reasoning-effort)、本机官方桌面 2.3.3 目录实现 | 旧推理接口的二态能力与桌面目录的分档政策分开。只给旧目录宣称能思考的模型提供开关；仅当同源桌面目录为同一 ID 声明不同的有效 wire 档位才补低/高，默认自动不翻译成关闭。有效上下文、图片能力进实际请求。工具参数按调用收集；只合并可证明是完整重复或累计快照的参数，冲突时整批拒绝。 |
+| 千问办公 | [Buddy2api 协议说明](https://github.com/wicm84266964/Buddy2api/blob/main/README_EN.md#reasoning-effort)、本机官方桌面 2.3.3 目录实现、2026-12-08 目录与推理活体探针 | 旧推理接口的二态能力与桌面目录的分档政策分开。只给旧目录宣称能思考且桌面无分档政策的模型提供开关；桌面 `levels`（含 `auto`）声明的全部 wire 档位发布为可选档，默认取 `default_level` 的声明值（探针：各档与 off 均被旧入口接受；省略 effort 上游自行兜底≈auto）。有效上下文、图片能力进实际请求。工具参数按调用收集；只合并可证明是完整重复或累计快照的参数，冲突时整批拒绝。 |
 | TRAE | [trae-cn-provider 协议](https://github.com/JsonLing/trae-cn-provider/blob/main/PROTOCOL.md) | 仅声明真实常规/Max 档，切换同时影响宿主预算和实际请求。保留显式 partial_arguments，识别累计 arguments，遇到不一致的调用标识或独立参数对象不重组执行。 |
 | Qoder 中国版 | [官方 SDK 样例](https://github.com/QoderAI/qoder-agent-sdk-samples/blob/main/python/model-selection/main.py)、[同类 DSH 插件](https://github.com/chilianxiao/dsh-qoder-connect) | 已按目录提供真实窗口和档位；显式值进入请求，并行工具与工具结果保留 ID。另一实现改走 CLI，非等价传输，不据此更换。 |
 | 小浣熊 | [Pi 同类实现](https://pi.dev/packages/pi-provider-xhx) | 对照实现的请求字段来自另一条路由；当前直接路由有独立的档位声明与映射，不移植不同端点的字段。 |
@@ -13,7 +13,7 @@
 | CodeArts | [同类 DSH 插件](https://github.com/ipfans/dsh-connect-codearts)、[公开协议说明](https://github.com/2951461586/CodeArts2API/blob/main/docs/RECON.md) | 保留 thinking-variants 的 none 档，在请求里使用原 wire 值。上游仍可能回传思考，不能把这个档当作所有模型都无思考输出的保证。 |
 | Loomy | [桌面链路协议说明](https://github.com/Patrick130306/loomy2api/blob/main/docs/PROTOCOL.md)（1.x 基线，仅作历史对照）、本机官方 2.0.0 运行时代码 | 2.0 改为官网浏览器 / 官方 Workspace 短信登录换短期模型会话 + `X-Loomy-Client`/`X-Loomy-Kernel` 身份头，目录按 `protocol` 分流 OpenAI / Anthropic；每日积分改走 Workspace 主动领取。旧版 1.x 会话/出站形态已移除。 |
 
-验证边界：静态对照、目录样本、合成 SSE/参数与设置读写不等于生产账号实测。尤其千问办公桌面目录的权限以及低/高档在旧推理入口的实际响应，还需要用具备对应权限的账号单独验证。
+验证边界：静态对照、目录样本、合成 SSE/参数与设置读写不等于生产账号实测。千问办公各 wire 档与 off 在旧推理入口的实际响应已于 2026-12-08 用最小探针（`max_tokens=200`、8 变体）实测接受；仍未核对：flash/pro 等无桌面政策模型的官方默认开关态、官方 UI 的档位命名与默认显示。
 
 ## 国内客户端发行与接入版本
 

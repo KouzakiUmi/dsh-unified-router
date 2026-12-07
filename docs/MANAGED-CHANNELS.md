@@ -129,6 +129,7 @@
 - **推理**：请求体由纯 JS 的 `lib/managed-providers/qwenwork-request.js` 生成（2026-12 复现原 WASM 行为：body 只是 base64 三段倒序编码，不是加密），身份参数为 `Cosy-ClientType: 6`、`business.product: qoder_work`、`session_type: qoder_work`、`Cosy-Version: 1.1.32`。`business` 必须带 `product/version/type/stage`，`parameters.context_length` 恒发，`tools` 恒发空数组（无工具时）。响应是 `data:{"headers":…,"body":"<OpenAI chunk JSON>","statusCodeValue":200}` 嵌套信封。
 - **额度**：先核实本次账号上下文为同一账号且明确为个人；商务、企业、未知或身份信息矛盾时不查个人钱包。上下文只给 `remaining` 时不推导使用率；钱包分项单独被拒（403）时，保留登录与已读总额，不把未读到的分项当作零。
 - **目录**：动态解析 `qwork` 桶全部条目（`price_factor` 倍率、`thinking_config` 档位、`is_vl` 视觉、`max_input_tokens` 上下文）；空 `qwork` 是有效目录，`chat`/其他桶或错误载荷返回 `null`。无已核实的离线兜底表，拉不到目录时设置页显示空列表而不是编造模型。
+- **思考档位（2026-12-08 活体探针后修正）**：桌面 `chat-modes` 的 `thinking_policy.levels` 每个 level（**含 `auto`**）都带自己的 wire effort；把全部声明值发布为可选档位（DSH 规范名），默认 = `default_level` 的声明值，不再只取 low/high 经 controls/automatic 间接映射（旧实现丢掉 auto 对应的中档，且默认省略 effort）。探针实证：`low/medium/high/xhigh/max` 与 `none+enable_thinking=false` 在旧推理入口均被接受；省略 effort 时上游自行兜底（≈auto），但那不是声明。上下文档位与默认取 `context_config` 的 `token_count` / `is_default`（上游标签如 `20k`/`50K` 是笔误，不采信）；出站 `context_length` / `max_input_tokens` 跟随 DSH 所选档。回归 `test/qwenwork-data.test.mjs` + `test/qwenwork-channel.test.mjs`。
 
 ## 6. MiniMax Code（国内版）
 

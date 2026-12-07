@@ -2,6 +2,12 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.27（2026-12-08）
+
+- **千问办公思考档位按桌面声明全量发布**（用户报障「档位比官方少、默认不对」）：桌面 `chat-modes` 的 `thinking_policy.levels` 每个 level（**含 `auto`**）都带自己的 wire effort；旧实现只取 low/high 两档经 controls/automatic 间接映射，auto 对应的 wire 档（Qwen3.8 系 medium、Qwen4 Max / GLM / DeepSeek / Kimi high、Step5 / M3.1-Flash medium）不可手动选择，默认「自动」还省略 `reasoning_effort` / `reasoning_budget_tokens` / `enable_thinking`。现发布全部声明 wire 档（DSH 规范名），默认 = `default_level` 的声明值；目录缓存修订 `thinking-policy-2` 强制旧缓存重采。活体探针实证（8 变体、`max_tokens=200`）：`low/medium/high/xhigh/max` 与 `none+enable_thinking=false` 在旧推理入口均被接受；省略 effort 时上游自行兜底≈auto，但那不是声明。
+- **上下文凭据核对无缺陷**：发布档位与默认与上游 `context_config` 一致（取 `token_count` / `is_default`；上游标签 `20k` / `50K` 是笔误，不采信）；出站 `context_length` / `max_input_tokens` 跟随 DSH 所选档。核对过程与探针边界写入 [MANAGED-CHANNELS §5](MANAGED-CHANNELS.md#5-千问办公协议要点) 与[发行对照](AGENT-PROVIDER-PROTOCOL-AUDIT.md)。
+- 回归：`test/qwenwork-data.test.mjs` 新增 auto 声明值进可选档 / 成为默认 / 同值去重用例，设置用例改锁「恢复声明默认」；`test/qwenwork-channel.test.mjs` 锁声明默认档进入实际请求体（medium→budget 8192、xhigh→49152）。
+
 ## 0.9.26（2026-12-08）
 
 - **百炼目录按官方支持模型名单做白名单**：兼容模式目录端点只回 `id`（无类型/参数字段），视频生成模型 `happywan`（2026-12-08 目录缓存真拉）命名又不以 `wan*` / `happyhorse*` 开头，曾被当成聊天模型发布。现在内置官方「支持的模型」名单：**只发布名单内「文本生成」模型，名单外一律不发布**（图像/视频/语音/决策模型及上游误暴露的未知 id 都被过滤）；**读磁盘缓存时也过一遍**（`catalog.restore` 返回 `null` 即丢弃），旧缓存里的被过滤行不会复活。完整名单已写入 `docs/APIKEY-CHANNELS.md`。

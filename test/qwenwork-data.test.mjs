@@ -45,10 +45,30 @@ test('千问办公：旧目录区分不可调与开关；桌面策略补充经�
   ] }
   const rows = enrichQwenWorkCatalog(old, desktop)
   assert.deepEqual(rows.map(row => row.id), ['flash', 'plain'])
-  assert.deepEqual(rows[0].efforts, ['low', 'high'])
-  assert.deepEqual(rows[0].thinkingPolicy, { controls: { low: 'low', high: 'xhigh' }, automatic: true })
+  // auto 未声明 effort 时不进可选档；low 的 minimal 归一成 low。
+  assert.deepEqual(rows[0].efforts, ['low', 'xhigh'])
+  assert.equal(rows[0].thinkingPolicy, undefined)
+  assert.equal(rows[0].defaultEffort, undefined)
   assert.equal(rows[0].context, 250_000)
   assert.deepEqual(rows[0].contextOptions, [250_000, 1_000_000])
+})
+
+test('千问办公：auto 的声明值进可选档且成为默认（2026-12-08 探针后修缺陷）', () => {
+  const old = parseQwenWorkCatalog({ qwork: [
+    { key: 'qwen3.8-max-preview', is_reasoning: true, max_input_tokens: 1_000_000 },
+    { key: 'minimax-m4', is_reasoning: true, max_input_tokens: 500_000 },
+  ] })
+  const desktop = { schema_version: 2, catalog: [
+    { key: 'qwen3.8-max-preview', thinking_policy: { default_level: 'auto', levels: { low: { effort: 'low' }, auto: { effort: 'medium' }, high: { effort: 'xhigh' } } } },
+    { key: 'minimax-m4', thinking_policy: { default_level: 'auto', levels: { low: { effort: 'low' }, auto: { effort: 'low' }, high: { effort: 'high' } } } },
+  ] }
+  const [preview, m4] = enrichQwenWorkCatalog(old, desktop)
+  assert.deepEqual(preview.efforts, ['low', 'medium', 'xhigh'])
+  assert.equal(preview.defaultEffort, 'medium')
+  assert.equal(preview.thinkingPolicy, undefined)
+  // auto 与 low 同值时去重，默认仍落在声明值上。
+  assert.deepEqual(m4.efforts, ['low', 'high'])
+  assert.equal(m4.defaultEffort, 'low')
 })
 
 test('千问办公目录不把活动中的零值前置倍率当成免费', () => {
@@ -69,25 +89,25 @@ test('千问办公只展示上游实际声明的上下文选项，不把上限�
   ])
 })
 
-test('千问办公设置能保存、读取、拒绝未知档并恢复自动', async () => {
+test('千问办公设置能保存、读取、拒绝未知档并恢复声明默认', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'router-qw-policy-'))
   try {
     const file = join(dir, 'params.json')
     const catalog = [{ id: 'flash', context: 256_000, contextOptions: [256_000, 1_000_000],
-      output: 64_000, efforts: ['low', 'high'], thinkingPolicy: { controls: { low: 'low', high: 'xhigh' }, automatic: true } }]
+      output: 64_000, efforts: ['low', 'medium', 'xhigh'], defaultEffort: 'medium' }]
     const open = () => createManagedModelSettings(file, 'qwenwork')
     const update = (manager, params) => manager.change('managed.setModelParams', { modelId: 'flash', params }, () => catalog)
     let manager = open()
-    assert.equal((await manager.list(catalog))[0].effectiveEffort, undefined)
+    assert.equal((await manager.list(catalog))[0].effectiveEffort, 'medium')
     await assert.rejects(update(manager, { contextWindow: 500_000 }), /不支持此上下文/)
-    await update(manager, { contextWindow: 1_000_000, reasoningEffort: 'high' })
+    await update(manager, { contextWindow: 1_000_000, reasoningEffort: 'xhigh' })
     manager = open()
     let [row] = await manager.list(catalog)
     assert.equal(row.contextWindow, 1_000_000)
-    assert.equal(row.effectiveEffort, 'high')
+    assert.equal(row.effectiveEffort, 'xhigh')
     ;[row] = await update(manager, { contextWindow: null, reasoningEffort: null })
     assert.equal(row.contextWindow, 256_000)
-    assert.equal(row.effectiveEffort, undefined)
+    assert.equal(row.effectiveEffort, 'medium')
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
