@@ -201,6 +201,13 @@ test('骨架：页头与分区 tab 一起吸顶，全局设置在工作区之后
   assert.ok(!headerButtons().includes('刷新额度'))
   const styles = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
   assert.match(styles, /\.eac-workspace-head\{[^}]*position:sticky/, '页头吸顶')
-  assert.match(styles, /\.eac-workspace-head\{[^}]*background:var\(--eac-subtle\)/, '吸顶页头必须不透明')
+  // 吸顶页头必须用不透明底色：--eac-subtle 只是 4% 色调，拿它当底色会让整行内容从页头后面透出来
+  // （2026-12-07 实机截图：标题、按钮、分区 tab 全压在展开区内容上）。
+  const headRule = styles.match(/\.eac-workspace-head\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(headRule, /background:var\(--eac-surface\)/, '吸顶页头必须不透明')
+  assert.doesNotMatch(headRule, /background:var\(--eac-subtle\)/)
+  // 窄屏压紧：页头一行不换行、标题可省略；极窄屏隐藏状态灯，保证吸顶区只占一行 + 分区 tab。
+  assert.match(styles, /max-width:640px\)\{[\s\S]*?\.eac-header\{[^}]*flex-wrap:nowrap/)
+  assert.match(styles, /max-width:470px\)\{[\s\S]*?\.eac-header-actions \.eac-status-chip\{display:none\}/)
   react.dispose()
 })
