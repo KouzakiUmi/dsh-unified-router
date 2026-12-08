@@ -425,12 +425,20 @@ export function workbuddySnapshotFrom(value, previous) {
 
 // 自管多账号渠道快照收编（与 WorkBuddy 同构，额外支持 balance / source / authMethods / enabled / registered）。
 export const MANAGED_ERROR_CODES = new Set(['not_configured', 'credential_error', 'auth_expired', 'auth_error', 'upstream_error', 'checkin_error', 'task_error', 'import_error', 'unsupported', 'no_web_session'])
-export function managedAccountFrom(value) {
+// 浏览器缓存、宿主快照、直播与写回走同一检查：旧探测口径的结论不能在另一条路径复活。
+function managedRouteFrom(value, provider) {
+  const route = projectRouteObservation(value)
+  if (!route) return undefined
+  const current = typeof provider === 'string' && providerCaps(provider)?.routeDiagnostics?.current
+  return current ? current(route) : route
+}
+
+export function managedAccountFrom(value, provider) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const id = text(value.id, 64)
   if (!id) return null
   const rawError = text(value.error, 40)
-  const route = projectRouteObservation(value.routeObservation)
+  const route = managedRouteFrom(value.routeObservation, provider)
   return {
     id, name: textPoints(value.name, 80) || id, uid: text(value.uid, 120),
     enabled: value.enabled !== false,
@@ -443,17 +451,18 @@ export function managedAccountFrom(value) {
     ...(route ? { routeObservation: route } : {}),
   }
 }
-export function managedSnapshotFrom(value, previous) {
+export function managedSnapshotFrom(value, previous, provider = value?.provider) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
   const accounts = (Array.isArray(source.accounts) ? source.accounts : []).slice(0, 8)
-    .map(managedAccountFrom).filter(Boolean)
+    .map(raw => managedAccountFrom(raw, provider)).filter(Boolean)
   const models = Array.isArray(source.models) ? workbuddyModelsFrom(source.models) : (previous?.models ?? [])
   let stale = false
   const merged = accounts.map(account => {
     const softFailed = account.error === 'upstream_error' || account.error === 'auth_error'
     const old = (previous?.accounts ?? []).find(row => row.id === account.id)
-    if (account.signedIn && old?.routeObservation && old.routeObservation.checkedAt >= (account.routeObservation?.checkedAt ?? 0)) {
-      account = { ...account, routeObservation: old.routeObservation }
+    const previousRoute = managedRouteFrom(old?.routeObservation, provider)
+    if (account.signedIn && previousRoute && previousRoute.checkedAt >= (account.routeObservation?.checkedAt ?? 0)) {
+      account = { ...account, routeObservation: previousRoute }
     }
     if (softFailed && old?.signedIn && account.signedIn && (old.windows.length || old.balance !== null)) {
       stale = true
@@ -487,7 +496,7 @@ export function managedSnapshotsFrom(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
   return Object.fromEntries(Object.entries(value)
     .filter(([id, entry]) => allowed(id) && providerById(id)?.rpcMethods === MANAGED_METHODS && entry && typeof entry === 'object' && !Array.isArray(entry))
-    .map(([id, entry]) => [id, managedSnapshotFrom({ ...entry, loginUrl: '' }).managed]))
+    .map(([id, entry]) => [id, managedSnapshotFrom({ ...entry, loginUrl: '' }, undefined, id).managed]))
 }
 
 // 自动化配置与任务状态收编

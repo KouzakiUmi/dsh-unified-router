@@ -557,6 +557,9 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
         const failed = active.length - ok
         writeRevision++
         publish(routed.snapshot.fromRead([value, undefined], state))
+        // 官网已领回执由宿主在本次额度响应前确认；只读本地签到快照，不再次领奖或查询上游。
+        // 强制重读等待任何已有游标读取结束，不能用一个检查额度之前就发出的旧快照交差。
+        if (routed.caps.quotaRefreshCheckin) await sync.readRefreshedQuota('daily', 'checkin.status', scope)
         progress({ running: false, total: active.length, ok, failed })
         cache.persistCards(state)
         return failed === 0
@@ -623,7 +626,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       const entries = value.accounts.slice(0, 16).flatMap(row => {
         if (typeof row?.accountId !== 'string' || !row.accountId) return []
         const phase = projectRoutePhase(row.phase)
-        const routeObservation = projectRouteObservation(row.routeObservation)
+        const routeObservation = managedRouteFrom(row.routeObservation, provider)
         return [[row.accountId, { phase, routeObservation }]]
       })
       const next = Object.fromEntries(entries)
@@ -640,13 +643,16 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     publish({ routeChecks: { ...state.routeChecks, [provider]: { ...current, ...patch } } })
   }
 
-  function patchManagedAccount(provider, accountId, patch) {
+  function patchManagedRoute(provider, accountId, route, diagnostics) {
     const current = state.managed?.[provider]
     if (!current || disposed) return
-    publish({ managed: { ...state.managed, [provider]: {
-      ...current,
-      accounts: (current.accounts ?? []).map(row => row.id === accountId ? { ...row, ...patch } : row),
-    } } })
+    const accounts = current.accounts.map(row => row.id === accountId ? { ...row, routeObservation: route } : row)
+    const live = { ...state.liveRoutes?.[provider], [accountId]: { routeObservation: route } }
+    publish({
+      managed: { ...state.managed, [provider]: { ...current, accounts } },
+      // 此次结果立即取代先前直播（甚至是空行或在途相位），不必等下一轮轮询。
+      ...(diagnostics ? { liveRoutes: { ...state.liveRoutes, [provider]: live } } : {}),
+    })
   }
 
   async function runRouteChecks(provider, accountIds) {
@@ -658,6 +664,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     const release = pending.enterNonBlocking(`route:${provider}`)
     let done = 0, failed = 0, cancelled = false
     const results = []
+    const diagnostics = providerCaps(provider)?.routeDiagnostics
     routeProgress(provider, { running: true, total: list.length, done: 0, failed: 0, current: list[0], queued: list.slice(1), startedAt: Date.now() })
     try {
       for (const [index, accountId] of list.entries()) {
@@ -665,10 +672,10 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
         routeProgress(provider, { current: accountId, queued: list.slice(index + 1) })
         try {
           const value = await request('managed.routeCheck', { provider, accountId }, controller.signal)
-          const route = projectRouteObservation(value?.routeObservation)
+          const route = managedRouteFrom(value?.routeObservation, provider)
           if (route) {
             writeRevision++
-            patchManagedAccount(provider, accountId, { routeObservation: route })
+            patchManagedRoute(provider, accountId, route, diagnostics)
             results.push(route.status)
           }
           else failed += 1
@@ -690,8 +697,9 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       const normal = results.filter(status => status === 'ready').length
       const unknown = results.filter(status => status === 'unknown').length
       const bad = results.length - normal - unknown
+      const summary = diagnostics?.summary(results) ?? `${results.length} 个账号已检测，${normal} 个正常${bad ? `，${bad} 个异常` : ''}${unknown ? `，${unknown} 个台账未能核实` : ''}`
       publish({ notice: cancelled ? `已取消，完成 ${done}/${list.length}。`
-        : `路由检测完成：${results.length} 个账号已检测，${normal} 个正常${bad ? `，${bad} 个异常` : ''}${unknown ? `，${unknown} 个台账未能核实` : ''}${failed ? `，${failed} 个未完成` : ''}。` })
+        : `路由检测完成：${summary}${failed ? `，${failed} 个未完成` : ''}。` })
     }
     return !cancelled && failed === 0
   }

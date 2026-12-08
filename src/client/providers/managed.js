@@ -30,13 +30,13 @@ const ROUTE_PHASE_LABELS = Object.freeze({
   preflight: '核对目录与会话…',
   response: '等待上游响应…',
   ledger: '等待入账…',
-  'ledger-pending': '台账延迟 · 后台复核中',
 })
 
 const ROUTE_STATUS_LABELS = Object.freeze({
   ready: ['路由正常 · 台账已核对', 'info'],
   'catalog-missing': ['目录缺少探测模型', 'warn'],
   restricted: ['上游改路由或限制调用', 'warn'],
+  forbidden: ['请求被拒', 'warn'],
   exhausted: ['积分已用尽', 'warn'],
   'rate-limited': ['上游限流', 'warn'],
   expired: ['会话已过期', 'warn'],
@@ -46,26 +46,30 @@ const ROUTE_STATUS_LABELS = Object.freeze({
 
 function currentAccountRoute(state, id, account) {
   const live = state.liveRoutes?.[id]?.[account.id]
-  const snapshot = account.routeObservation
-  // 直播行存在即权威（含「成功读到空」）：TTL/hold 到期后不得退回旧快照让受限标签幽灵复活。
-  // 例外：更新的手测结论（非 unknown、checkedAt 更新）优先于在途旧读；
-  // 快照是 unknown 时直播结论优先（hold 中的旧受限结论仍要展示）。
-  // 无直播行 = 未读或旧宿主，才回填快照。
+  const snapshot = managedRouteFrom(account.routeObservation, id)
+  // 直播空行权威。按次报告的诊断连 unknown 也是新结论，不可拿旧受限代替；
+  // 未声明该语义的自管渠道沿用原有的 unknown 合并规则。
   if (live) {
-    const liveObservation = live.routeObservation
-    if (liveObservation && snapshot && snapshot.status !== 'unknown' && snapshot.checkedAt > liveObservation.checkedAt) return snapshot
+    const liveObservation = managedRouteFrom(live.routeObservation, id)
+    if (liveObservation && snapshot && snapshot.checkedAt > liveObservation.checkedAt &&
+      (providerCaps(id)?.routeDiagnostics || snapshot.status !== 'unknown')) return snapshot
     return liveObservation
   }
   return snapshot
 }
 
-const PROBLEM_ROUTE_STATUSES = new Set(['restricted', 'expired', 'exhausted', 'rate-limited', 'catalog-missing'])
+const PROBLEM_ROUTE_STATUSES = new Set(['restricted', 'forbidden', 'expired', 'exhausted', 'rate-limited', 'catalog-missing'])
+
+function needsRouteRecheck(state, id, account) {
+  const route = currentAccountRoute(state, id, account)
+  return PROBLEM_ROUTE_STATUSES.has(route?.status) || providerCaps(id)?.routeDiagnostics?.needsRecheck?.(route) === true
+}
 
 /** 路由检测视图：可检测账号、批量进度与「有问题」账号数（共享层只读，不写渠道名）。 */
 function routeCheckView(state, id, current) {
   const run = state.routeChecks?.[id] ?? null
   const checkable = current.accounts.filter(account => account.signedIn && account.enabled !== false && !account.error)
-  const problems = checkable.filter(account => PROBLEM_ROUTE_STATUSES.has(currentAccountRoute(state, id, account)?.status))
+  const problems = checkable.filter(account => needsRouteRecheck(state, id, account))
   const running = run?.running === true
   return {
     running,
@@ -75,6 +79,8 @@ function routeCheckView(state, id, current) {
     current: running ? run?.current ?? null : null,
     checkable: checkable.map(account => account.id),
     problemCount: problems.length,
+    ...(providerCaps(id)?.routeDiagnostics ? { problemSummary: `${problems.length} 个账号待重测`,
+      problemAction: `重测待查账号 ${problems.length}`, checkedLabel: '已检查' } : {}),
     // 正在检测的账号：行内显示「检测中…」，避免界面看起来卡住。
     checking: running && run?.current ? run.current : null,
   }
@@ -139,7 +145,7 @@ export function managedChannel({
       readFailed: state => withEntry(state, { ...(entry(state) ?? EMPTY_MANAGED), ready: entry(state)?.ready === true, stale: true, error: true }),
       fromRead([snapshot, models], state) {
         const previous = entry(state) ?? EMPTY_MANAGED
-        const { managed, stale } = managedSnapshotFrom({ ...snapshot, models: models?.models, modelSource: models?.source }, previous)
+        const { managed, stale } = managedSnapshotFrom({ ...snapshot, models: models?.models, modelSource: models?.source }, previous, id)
         return withEntry(state, { ...managed, loginUrl: ephemeralLoginUrl ? '' : previous.loginUrl || managed.loginUrl, ready: true, stale: stale || snapshot?.snapshot?.stale === true, usageStale: snapshot?.snapshot?.stale === true, error: false, liveAt: Date.now() })
       },
       apply(get, state) {
@@ -157,7 +163,7 @@ export function managedChannel({
           models: freshModels?.value?.models,
           modelSource: freshModels?.value?.source,
           loginUrl: ephemeralLoginUrl ? '' : previous.loginUrl,
-        }, previous)
+        }, previous, id)
         return {
           ...withEntry(state, {
             ...managed,
@@ -260,12 +266,12 @@ export function managedChannel({
           const routeQueued = routeRun?.queued?.includes(account.id) === true
           const phase = extraCaps.routeCheck && account.enabled !== false && state.liveRoutes?.[id]?.[account.id]?.phase
           const phaseLabel = ROUTE_PHASE_LABELS[phase]
-          // 后台补判是背景态：不压制路由结论标签（受限/正常与「复核中」并存）。
-          const backgroundRoutePhase = phase === 'ledger-pending'
           const routeObservation = currentAccountRoute(state, id, account)
-          const routeLabel = routeObservation && ROUTE_STATUS_LABELS[routeObservation.status]
-          // 标签只留结论（「路由正常」）；实际服务的模型名进副行，不和右侧额度数字抢位置。
-          const routeTag = routeLabel ? [routeLabel[0], routeLabel[1]] : null
+          const diagnostic = routeObservation && extraCaps.routeDiagnostics?.view(routeObservation, state, id)
+          const routeTag = diagnostic?.tag ?? (routeObservation && ROUTE_STATUS_LABELS[routeObservation.status])
+          const routeNote = diagnostic ? diagnostic.note : routeObservation?.servedModel && `实际服务 ${routeObservation.servedModel}`
+          // 标签只留结论。来源和请求型号来自同一次观察，检测中不拿上轮副行充当本轮证据。
+          const showRoute = !phaseLabel && !routeChecking && !routeQueued
           const quotaState = extraCaps.routeCheck ? state.quotaRefresh?.[id] : undefined
           const quotaRefreshing = quotaState?.running && account.enabled !== false
           // 不可主动查询不等于余额为零。已有快照读数优先，空态也不承诺稍后更新。
@@ -279,10 +285,12 @@ export function managedChannel({
             id: account.id,
             name,
             enabled: account.enabled !== false,
-            enabledLabel: !hasModels ? '启用账号' : undefined,
-            toggle: [`${id}UpdateAccount`, account.id, name, account.enabled === false],
-            updatedAt: account.updatedAt,
-            note: routeTag && routeObservation.servedModel ? `实际服务 ${routeObservation.servedModel}` : undefined,
+              enabledLabel: !hasModels ? '启用账号' : undefined,
+              toggle: [`${id}UpdateAccount`, account.id, name, account.enabled === false],
+              updatedAt: account.updatedAt,
+              updatedLabel: extraCaps.accountUpdatedLabel,
+              ...(showRoute && diagnostic ? { checkedAt: routeObservation.checkedAt } : {}),
+              note: showRoute && routeTag ? routeNote : undefined,
             tags: [
                account.plan && [account.plan, 'info'],
                account.source && SOURCE_LABELS[account.source] && [SOURCE_LABELS[account.source]],
@@ -298,7 +306,7 @@ export function managedChannel({
               quotaRefreshing && ['正在读取额度…', 'info'],
               (phaseLabel || routeChecking) && !routeQueued && [phaseLabel ?? '核对目录与会话…', 'info'],
               routeQueued && ['等待检测', 'info'],
-              ...((!phaseLabel || backgroundRoutePhase) && !routeChecking && !routeQueued ? extraCaps.accountTags?.({ ...account, routeObservation }) ?? (routeTag ? [routeTag] : []) : []),
+              ...(showRoute ? extraCaps.accountTags?.({ ...account, routeObservation }) ?? (routeTag ? [routeTag] : []) : []),
             ],
              metric,
             groups: shownWindows.length ? [{
@@ -326,7 +334,7 @@ export function managedChannel({
                  title: routeRun !== null ? '正在检测其它账号，轮到这一行时自动开始。' : undefined,
                },
               // 上游要求人机验证（actionRequired）且渠道声明了官网领取地址：给出打开浏览器的入口。
-              // 能力驱动、不按渠道名分支；用户在官网完成验证后回来手动「签到」即确认（不自动轮询）。
+               // 能力驱动、不按渠道名分支；有官网回执的渠道可在刷新额度时只读确认，不再领取。
               checkin && ck?.actionRequired && extraCaps.checkinHelpUrl && account.signedIn && {
                 label: '去官网领取', href: extraCaps.checkinHelpUrl, accessible: `到官网为 ${name} 完成人机验证并领取每日积分`,
               },
@@ -625,13 +633,13 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       if (!ids.length) { publish({ notice: '没有可检测的账号。' }); return Promise.resolve(false) }
       return runRouteChecks(id, ids)
     },
-    // 只重测「有问题」的账号（路由判定不是 ready 的那些）。
+    // 只重测已标明值得再查的账号，和批量工具条显示的数量使用同一谓词。
     [`${id}RouteCheckProblems`]() {
       const run = getState().routeChecks?.[id]
       if (run?.running) { publish({ notice: '检测正在进行。' }); return Promise.resolve(false) }
       const ids = (entry(getState())?.accounts ?? [])
         .filter(account => account.signedIn && account.enabled !== false && !account.error
-          && PROBLEM_ROUTE_STATUSES.has(currentAccountRoute(getState(), id, account)?.status))
+          && needsRouteRecheck(getState(), id, account))
         .map(account => account.id)
       if (!ids.length) { publish({ notice: '没有需要重测的账号。' }); return Promise.resolve(false) }
       return runRouteChecks(id, ids)

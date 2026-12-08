@@ -135,7 +135,7 @@ function AccountsPanel(view, ui) {
   const route = view.routeCheck
   const routeRunning = route?.running === true
   if (routeRunning) summary.push(tag(`检测 ${route.done}/${route.total}`))
-  else if (route && route.problemCount) summary.push(tag(`${route.problemCount} 个账号路由异常`, 'warn'))
+  else if (route && route.problemCount) summary.push(tag(route.problemSummary || `${route.problemCount} 个账号路由异常`, 'warn'))
   const showImport = view.importForm && ui.importOpen === ui.providerId
   const showSms = view.smsForm && ui.smsOpen === ui.providerId
   const refreshScope = `refresh:${ui.providerId}`
@@ -151,15 +151,15 @@ function AccountsPanel(view, ui) {
   const routeBar = !route ? null : h('div', { className: 'eac-route-check' },
     h('div', { className: 'eac-route-check-copy' },
       h('span', { role: 'status', 'aria-live': 'polite' }, routeRunning ? `正在检测 ${Math.min(route.done + 1, route.total)}/${route.total}`
-        : route.done ? `已检测 ${route.done}/${route.total}` : '路由检测'),
+        : route.done ? `${route.checkedLabel || '已检测'} ${route.done}/${route.total}` : '路由检测'),
       h('span', { className: 'eac-muted' }, routeRunning ? '每个账号依次发最小探测，可能消耗积分。' : '仅手动检测会发最小探测，可能消耗积分。'),
       route.failed ? h('span', null, `${route.failed} 个未完成`) : null,
       h('div', { className: 'eac-route-check-actions' },
         routeRunning
           ? button('停止检测', () => ui.act(`${ui.providerId}RouteCheckCancel`), false, { key: 'routeStop', 'aria-label': '停止路由检测' })
           : button('检测全部', () => ui.act(`${ui.providerId}RouteCheckAll`), !route.checkable.length, { key: 'routeAll', 'aria-label': '检测全部账号的路由' }),
-        !routeRunning && route.problemCount ? button(`重测异常 ${route.problemCount}`, () => ui.act(`${ui.providerId}RouteCheckProblems`), false, {
-          key: 'routeProblems', 'aria-label': `重新检测 ${route.problemCount} 个有问题账号的路由`,
+        !routeRunning && route.problemCount ? button(route.problemAction || `重测异常 ${route.problemCount}`, () => ui.act(`${ui.providerId}RouteCheckProblems`), false, {
+          key: 'routeProblems', 'aria-label': route.problemAction || `重新检测 ${route.problemCount} 个有问题账号的路由`,
         }) : null)),
     routeRunning ? h('progress', { className: 'eac-route-check-bar', max: Math.max(1, route.total), value: route.done,
       'aria-label': '路由检测进度' }) : null)
@@ -236,10 +236,19 @@ function AccountsPanel(view, ui) {
           { key: label, 'aria-label': `${label}第 ${index + 1} 个账号：${row.name}`, title: '仅调整显示顺序' })
         const reorderControls = !ui.reorder || !sortable ? []
           : [orderButton('置顶', 0, index === 0), orderButton('上移', index - 1, index === 0), orderButton('下移', index + 1, index === rows.length - 1)]
+        // 同日只占 HH:mm；跨日保留上海本地日期，23 小时前的探测不会被误认成刚刷新的额度。
+        const todayPrefix = row.updatedLabel ? displayTime(Date.now()).replace(/\d{2}:\d{2}$/, '') : ''
+        const stamp = value => {
+          const full = displayTime(value)
+          return todayPrefix && full.startsWith(todayPrefix) ? full.slice(todayPrefix.length) : full
+        }
+        const updated = row.updatedAt ? `${row.updatedLabel || '更新于'} ${stamp(row.updatedAt)}` : undefined
+        // 次要时间仍用 row-meta；读者用来判断结果的证据单独用主题前景，避免叠加两层低对比色。
+        const checked = row.checkedAt ? `检测于 ${stamp(row.checkedAt)}` : undefined
+        const note = (row.note || checked) && h('span', { key: 'note', className: 'eac-muted', style: { color: 'var(--eac-text)' } }, [checked, row.note].filter(Boolean).join(' · '))
         return Row({
           key, name: row.name, avatar: avatarText(row.name), tags: renderTags(row.tags),
-          // 副行 = 更新时间 + 渠道补充的事实（如路由实际服务的模型）：放不进标签、又值得一眼看到的。
-          meta: [row.updatedAt ? `更新于 ${displayTime(row.updatedAt)}` : '', row.note].filter(Boolean).join(' · ') || undefined,
+          meta: updated && note ? [updated, note] : note || updated,
           metric: row.metric ? Metric({ ...row.metric, label: row.name }) : undefined,
           tone: row.enabled === false ? 'off' : undefined,
           switchControl: row.toggle ? Switch({ checked: row.enabled, disabled: rowDisabled,

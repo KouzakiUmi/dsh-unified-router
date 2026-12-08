@@ -80,8 +80,8 @@
 - **登录与模型凭据**：官方 2.0 把网站登录与模型凭据分成两层——官网会话（Cookie `loomy_web_session`）经 `POST /api/workspace/auth/model-session` 换短期模型会话，到期自动再换。浏览器登录、官方 Workspace 短信登录与 Cookie 粘贴都收敛到这一形态；旧版 1.x 会话已移除（实测换票返回 401，且旧出站形态风控足迹更高）。
 - **模型目录与协议**：2.0 会话读 `GET {modelBaseUrl}/desktop/models`，逐条目按 `protocol` 分流——OpenAI `/chat/completions`、Anthropic `/messages`（`anthropic-version: 2023-06-01`）。旧版会话读 `GET /models`，只发布 OpenAI 模型。
 - **出站形态**：2.0 会话带 `X-Loomy-Client: loomy-desktop/2.0.0`，执行类 POST 另带 `X-Loomy-Kernel: pi/1.4.0`、`traceparent`、`ChatId`/`MsgId`/`TurnId` 与设备 ID；普通聊天不额外注入请求用途或自定义 UA。旧版 `loomy-version` / `X-Session-Affinity` / `$comment` 不出站。
-- **额度与领取**：钱包只读官网 summary（字段 `permanent` / `daily` / `dailyCheckIn`）。2.0 **不再自动发放每日积分**，要主动领取——官方 Workspace `POST /api/workspace/points/daily-check-in`，回执 `dailyCheckIn{status,amount,businessDate,resetsAt}` 的 `status === 'claimed'` 且业务日为当天才算成功（业务日按 UTC+8 换日）。插件把它接进统一的每日签到：账号行有「签到」按钮，自动签到默认开启；只认上游回执（`checkinBalanceEvidence: false`，余额增长不算证据）。需要 GT4 安全验证时明确提示到官网领取，不假装成功。
-- **路由检测**：发一条 `max_tokens=1` 的最小探测，再用官网 `GET /api/workspace/points/by-turn?turnId=` 返回的 `modelName` 与请求模型族比较。2.0 的 `by-turn` 实测会投影实际模型名（包括 `spark-x2.6-low`），响应体回显不作证据；检测结果落盘，设置页可批量检测，`avoidRestrictedRoutes` 默认开启并跳过已知受限账号。
+- **额度与领取**：插件只显示官网钱包的永久积分和**官网签到剩余**。官网签到须主动领取；手机端的**每日登录赠送**则在登录后刷新，不是同一指标。插件未取得移动钱包读数，不代报零，也不计入官网合计。账号行有「签到」，自动签到默认开启。已在官网领取后，回设置页点**「刷新额度」**：同一账号当天（UTC+8）有 `dailyCheckIn.status === 'claimed'` 就同步显示「已签到」，无需再提交。`available` 不是「已领」，余额变化也不是证据。需要验证时到官网完成，上游拒绝不重试。见[积分口径与手机对账](MANAGED-CHANNELS.md#43-额度与每日积分)。
+- **路由检测**：只用本账号目录中的 DeepSeek Flash 1017；没有就不发探测。在独立新会话中关闭思考，只问模型身份，不发送用户对话历史。完整可见回答以 Spark / 星火 / X2.6 表明自身身份即可按规则判降级，不限固定句式；明确自报其他身份（例如 DeepSeek、GPT、Claude）只表示本次未检出 low。两类结果均标明「模型自报」，不查账、不采信版本。Lite、仅否定或引用、矛盾、空白或截断等无法判断的回答才当场查一次本轮台账：精确的 `spark-x2.6-low` 是降级目标，其他明确型号不代表就是 1017。没有证据则未核实。设置页可批量检测；历史受限证据在有效期内可供自动避开，不代替本次结果。详见[检测判据与对照样本](MANAGED-CHANNELS.md#44-路由检测)。
 - **限制**：设备取证头 `X-Loomy-Device-Token` 需要官方桌面端的第三方取证窗口并留存同意，插件不伪造；**账号级降级是服务端判定**，客户端形态只保证「像官方客户端一样做事」，不保证解除限制。
 
 ## 千问办公（QwenWork）

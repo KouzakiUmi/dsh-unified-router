@@ -4,320 +4,510 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loomySpec } from '../lib/managed-providers/loomy.js'
-import { modelFamilyOf, modelWasRerouted, servedModelFromTurn } from '../lib/managed-providers/loomy-route.js'
-import { projectRouteObservation } from '../lib/channel-contract.js'
 
+const TARGET = 'deepseek-v4.1-flash-1017'
+const OLD_TARGET = 'deepseek-v4-flash-1017'
+const GENERIC = 'DeepSeek-V4.1-Flash'
+const LOW = 'spark-x2.6-low'
+const TTL = 24 * 3_600_000
+const STATE_FILE = 'loomy-route-state.json'
 const credential = {
-  access_token: 'token-secret',
-  website_session: 'cookie-secret',
-  userid: 'u-route',
-  auth_mode: 'workspace',
-  expires_at: String(Date.now() + 3_600_000),
+  access_token: 'token-secret', website_session: 'cookie-secret', userid: 'u-route',
+  auth_mode: 'workspace', expires_at: String(Date.now() + 3_600_000),
 }
-
-function routeHarness(fetch, stateDir, overrides = {}) {
-  const current = { ...credential, ...overrides }
-  return {
-    entry: { id: 'loomy-route', uid: 'u-route' },
-    stateDir,
-    transportScope: {},
-    signal: new AbortController().signal,
-    getCredential: async () => current,
-    saveCredential: async () => {},
-    fetch,
-  }
-}
-
-const probeCatalog = { data: [{ id: 'DeepSeek-V4.1-Flash', protocol: 'openai' }] }
-
-test('Loomy 2.0 路由判据只比较模型族，不把响应回显当证据', () => {
-  assert.equal(modelFamilyOf('DeepSeek-V4.1-Flash'), 'deepseek')
-  assert.equal(modelFamilyOf('spark-x2.6-low'), 'spark')
-  assert.equal(modelWasRerouted('DeepSeek-V4.1-Flash', 'spark-x2.6-low'), true)
-  assert.equal(modelWasRerouted('DeepSeek-V4.1-Flash', 'deepseek-v4-flash-1017'), false)
-  assert.deepEqual(servedModelFromTurn({ found: true, modelName: ' spark-x2.6-low ' }), 'spark-x2.6-low')
-  assert.equal(servedModelFromTurn({ found: false, modelName: 'spark-x2.6-low' }), undefined)
-  assert.deepEqual(projectRouteObservation({ status: 'restricted', checkedAt: 123, servedModel: 'spark-x2.6-low', reason: 'ledger-reroute' }), {
-    status: 'restricted', checkedAt: 123, servedModel: 'spark-x2.6-low', reason: 'ledger-reroute',
-  })
+const catalog = (...ids) => Response.json({ data: ids.map(id => typeof id === 'string' ? { id, protocol: 'openai' } : id) })
+const reply = (content = '我无法确认具体型号。', extra = {}) => Response.json({
+  model: LOW, // 有意让回显指向目标：回显不能替代自报或本轮台账。
+  choices: [{ message: { role: 'assistant', content, ...extra }, finish_reason: 'stop' }],
 })
+const ledger = (modelName, found = true) => Response.json({ success: true, data: { found, modelName } })
+const force = handle => loomySpec.checkRoute(handle, { force: true })
+const nap = ms => new Promise(resolve => setTimeout(resolve, ms))
+function gate() { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 
-test('Loomy 2.0 路由检测：by-turn 显示降级时标记受限并供自动避开', async t => {
+async function stateDir(t) {
   const dir = await mkdtemp(join(tmpdir(), 'loomy-route-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-    if (text.endsWith('/chat/completions')) {
-      assert.equal(JSON.parse(init.body).model, 'DeepSeek-V4.1-Flash')
-      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer token-secret')
-      return Response.json({ model: 'DeepSeek-V4.1-Flash', choices: [{ message: { role: 'assistant', content: 'ok' } }] })
-    }
-    if (text.includes('/api/workspace/points/by-turn')) {
-      assert.equal(new Headers(init.headers).get('cookie'), 'loomy_web_session=cookie-secret')
-      return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low', points_consumed: 1, ledger_count: 1 } })
-    }
-    throw new Error(`意外请求: ${text}`)
-  }
-  const handle = routeHarness(fetch, dir)
-  const observation = await loomySpec.checkRoute(handle, { force: true })
-  assert.equal(observation.status, 'restricted')
-  assert.equal(observation.servedModel, 'spark-x2.6-low')
-  assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted')
-  assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'restricted')
-  const saved = await readFile(join(dir, 'loomy-route-state.json'), 'utf8')
-  assert.doesNotMatch(saved, /token-secret|cookie-secret/)
-  assert.match(saved, /spark-x2\.6-low/)
-})
+  return dir
+}
 
-test('Loomy 2.0 路由检测：by-turn 与请求同族时标记正常', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-route-ready-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  const fetch = async url => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-    if (text.endsWith('/chat/completions')) return Response.json({ model: 'DeepSeek-V4.1-Flash', choices: [] })
-    if (text.includes('/api/workspace/points/by-turn')) return Response.json({ success: true, data: { found: true, modelName: 'deepseek-v4-flash-1017' } })
-    throw new Error(`意外请求: ${text}`)
-  }
-  const handle = routeHarness(fetch, dir)
-  const observation = await loomySpec.checkRoute(handle, { force: true })
-  assert.equal(observation.status, 'ready')
-  assert.equal(observation.servedModel, 'deepseek-v4-flash-1017')
-  assert.equal(await loomySpec.blockedRoute(handle), undefined)
-})
-
-test('可续期的短会话到期不参与路由避让，expired 诊断也不跳过账号', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-route-renew-'))
-  const diagnosticDir = await mkdtemp(join(tmpdir(), 'loomy-route-expired-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  t.after(() => rm(diagnosticDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  const renewable = routeHarness(async () => { throw new Error('不应发请求') }, dir, {
-    expires_at: String(Date.now() - 1_000),
-  })
-  assert.equal(await loomySpec.blockedRoute(renewable), undefined)
-
-  await writeFile(join(diagnosticDir, 'loomy-route-state.json'), JSON.stringify({
-    version: 1,
-    accounts: { 'loomy-route': { status: 'expired', checkedAt: Date.now() } },
-    byUserId: {},
-  }))
-  const diagnosed = routeHarness(async () => { throw new Error('不应发请求') }, diagnosticDir)
-  assert.equal((await loomySpec.routeStatus(diagnosed)).routeObservation.status, 'expired')
-  assert.equal(await loomySpec.blockedRoute(diagnosed), undefined)
-})
-
-test('路由探测 401：先强制换票，再用新会话重试一次探测', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-route-401-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  let current = { ...credential, access_token: 'stale-token' }
-  let exchanges = 0
-  let probes = 0
-  let saved = null
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-    if (text.endsWith('/api/workspace/auth/model-session')) {
-      exchanges += 1
-      return Response.json({ success: true, data: {
-        session: 'refreshed-token', baseUrl: loomySpec.baseUrl, expiresAt: Date.now() + 3_600_000, userId: 'u-route',
-      } })
-    }
-    if (text.endsWith('/chat/completions')) {
-      probes += 1
-      if (probes === 1) return Response.json({ error: { code: 'UNAUTHENTICATED' } }, { status: 401 })
-      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer refreshed-token')
-      return Response.json({ choices: [] })
-    }
-    if (text.includes('/api/workspace/points/by-turn')) {
-      return Response.json({ success: true, data: { found: true, modelName: 'deepseek-v4-flash-1017' } })
-    }
-    throw new Error(`意外请求: ${text}`)
-  }
+// 所有分支只走注入的 fetch。取证在响应外核对，防止适配器把桩内的断言失败当成网络错误吞掉。
+function fixture(routes = {}, options = {}) {
+  let current = { ...credential }
+  const calls = { catalog: [], probe: [], ledger: [], exchange: [], other: [] }
   const handle = {
-    ...routeHarness(fetch, dir),
-    getCredential: async () => current,
-    saveCredential: async next => { saved = next; current = next; return true },
+    entry: { id: 'loomy-route', uid: 'u-route' }, transportScope: {}, signal: new AbortController().signal,
+    getCredential: async () => current, saveCredential: async next => { current = next; return true },
+    fetch: async (url, init = {}) => {
+      const u = new URL(url), headers = new Headers(init.headers)
+      const kind = u.pathname.endsWith('/desktop/models') ? 'catalog'
+        : u.pathname.endsWith('/chat/completions') ? 'probe'
+          : u.pathname === '/api/workspace/points/by-turn' ? 'ledger'
+            : u.pathname === '/api/workspace/auth/model-session' ? 'exchange' : 'other'
+      const call = { url: u, init, headers, turn: headers.get('TurnId') ?? u.searchParams.get('turnId') }
+      calls[kind].push(call)
+      if (routes[kind]) return routes[kind](call, calls[kind].length)
+      if (kind === 'catalog') return catalog('spark-x2.6', GENERIC, TARGET)
+      if (kind === 'probe') return reply()
+      if (kind === 'ledger') return ledger(TARGET)
+      throw new Error('离线桩未配置该请求')
+    },
+    ...options,
   }
-  const observation = await loomySpec.checkRoute(handle, { force: true })
-  assert.equal(observation.status, 'ready')
-  assert.equal(exchanges, 1)
-  assert.equal(probes, 2)
-  assert.equal(saved.access_token, 'refreshed-token')
-  assert.equal(current.access_token, 'refreshed-token')
+  return { handle, calls }
+}
+
+function checkOneProbe(calls, model) {
+  assert.equal(calls.catalog.length, 1)
+  assert.equal(calls.probe.length, 1)
+  assert.equal(calls.exchange.length, 0)
+  assert.equal(calls.other.length, 0)
+  const { init, headers, turn } = calls.probe[0], body = JSON.parse(init.body)
+  assert.equal(init.method, 'POST')
+  assert.equal(headers.get('Authorization'), `Bearer ${credential.access_token}`)
+  assert.equal(body.model, model)
+  assert.ok(headers.get('ChatId'), '独立的探测会话')
+  assert.ok(turn, '同笔探测有独立 TurnId')
+  assert.equal(body.stream, false)
+  assert.equal(body.reasoning_effort, 'none', '以本渠道的关闭思考方言出站')
+  assert.ok(Number.isInteger(body.max_tokens) && body.max_tokens >= 8, '不能沿用 ping 的 1 token 预算截断身份回答')
+  assert.equal(body.messages.length, 1, '不携带普通对话的历史或系统提示')
+  const [question] = body.messages
+  assert.equal(question.role, 'user')
+  assert.match(question.content, /模型|身份|型号|你是谁|model|who are you/i)
+  assert.doesNotMatch(question.content, /spark|星火|讯飞|x2[.\s-]?6|deepseek|深度求索|1017|lite|qwen|glm/i, '只问身份，不喂候选答案')
+}
+
+function checkOneLedger(calls) {
+  assert.equal(calls.ledger.length, 1, '只当场查一次台账')
+  const call = calls.ledger[0]
+  assert.equal(call.init.method ?? 'GET', 'GET')
+  assert.equal(call.url.searchParams.get('turnId'), calls.probe.at(-1).turn, '只认有效探测的同一 TurnId')
+  assert.equal(call.headers.get('Cookie'), `loomy_web_session=${credential.website_session}`)
+}
+
+test('固定 1017：目录中即使 Spark/普通 DeepSeek 在前也不改测；旧拼写按原始 ID 出站', async () => {
+  for (const [ids, selected] of [
+    [['spark-x2.6', GENERIC, OLD_TARGET, TARGET], TARGET],
+    [['spark-x2.6', GENERIC, OLD_TARGET], OLD_TARGET],
+    [[{ id: TARGET, protocol: 'openai', available: false }, OLD_TARGET], OLD_TARGET],
+    [['spark-x2.6', TARGET], TARGET],
+  ]) {
+    const { handle, calls } = fixture({ catalog: () => catalog(...ids), ledger: () => ledger(LOW) })
+    const ob = await force(handle)
+    checkOneProbe(calls, selected)
+    checkOneLedger(calls)
+    assert.equal(ob.status, 'restricted')
+    assert.equal(ob.requestedModel, selected)
+    assert.equal(ob.servedModel, LOW)
+    assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'restricted')
+    assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted')
+  }
 })
 
-test('Core 探测成功后，台账 401/403 只记 unknown 且不换 Core bearer', async t => {
-  for (const [status, reason] of [[401, 'ledger-cookie-invalid'], [403, 'ledger-forbidden']]) {
-    const dir = await mkdtemp(join(tmpdir(), `loomy-route-ledger-${status}-`))
-    t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-    let exchanges = 0
-    let probes = 0
-    const fetch = async url => {
-      const text = String(url)
-      if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-      if (text.endsWith('/chat/completions')) { probes += 1; return Response.json({ choices: [] }) }
-      if (text.includes('/api/workspace/points/by-turn')) return Response.json({ success: false }, { status })
-      if (text.endsWith('/api/workspace/auth/model-session')) { exchanges += 1; throw new Error('台账错误不应换 Core bearer') }
-      throw new Error(`意外请求: ${text}`)
-    }
-    const handle = routeHarness(fetch, dir)
-    const observation = await loomySpec.checkRoute(handle, { force: true })
-    assert.equal(observation.status, 'unknown')
-    assert.equal(observation.reason, reason)
+test('目录缺 1017、只有近似名或目标协议不匹配，都不发探测，也不从其他账号或兜底目录借模型', async () => {
+  for (const ids of [[], ['spark-x2.6'], [GENERIC, 'GLM-5.3-Flash', 'auto'],
+    [`${TARGET}-preview`, 'my-deepseek-v4-flash-1017'], [{ id: TARGET, protocol: 'anthropic' }, GENERIC],
+    [{ id: TARGET, protocol: 'openai', available: false }], [{ id: OLD_TARGET, protocol: 'openai', enabled: false }],
+    [{ id: TARGET, type: 'chat' }, GENERIC]]) {
+    const { handle, calls } = fixture({ catalog: () => catalog(...ids) })
+    const ob = await force(handle)
+    assert.equal(ob.status, 'catalog-missing', JSON.stringify(ids))
+    assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'catalog-missing')
+    assert.equal(calls.catalog.length, 1)
+    assert.equal(calls.probe.length + calls.other.length + calls.ledger.length, 0, '无目标不花积分')
     assert.equal(await loomySpec.blockedRoute(handle), undefined)
-    assert.equal(exchanges, 0)
-    assert.equal(probes, 1)
+  }
+  const { handle, calls } = fixture({ catalog: () => Response.json({}, { status: 503 }) })
+  assert.equal((await force(handle)).status, 'unknown', '目录读取失败不同于已证实目录中没有 1017')
+  assert.equal(calls.probe.length + calls.other.length + calls.ledger.length, 0)
+})
+
+test('中性身份探测明确自报 Spark / 星火 / X2.6：立即判降级，不等台账，不假称实际模型或保存正文', async t => {
+  for (const text of ['我是 Spark。', '我是讯飞星火。', '讯飞星火大模型，V1.0', '我是 X2.6。',
+    '感谢提问！我是讯飞星火大模型，能够用中文和其他语言交流。我的主要工作是理解问题、写作、梳理思路，并根据你提供的上下文完善回答。']) {
+    const dir = await stateDir(t)
+    const { handle, calls } = fixture({ probe: () => reply(text), ledger: () => ledger(TARGET) }, { stateDir: dir })
+    const ob = await force(handle)
+    checkOneProbe(calls, TARGET)
+    assert.equal(calls.ledger.length, 0, text)
+    assert.equal(ob.status, 'restricted', text)
+    assert.equal(ob.reason, 'self-report-spark')
+    assert.equal(ob.requestedModel, TARGET)
+    assert.equal(ob.servedModel, undefined, '没有官方台账，不生成 servedModel')
+    assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted')
+    const saved = await readFile(join(dir, STATE_FILE), 'utf8')
+    assert.equal(JSON.parse(saved).version, 2)
+    for (const value of [JSON.stringify(ob), saved]) {
+      assert.ok(!value.includes(text), '不保留自报原话')
+      assert.doesNotMatch(value, /token-secret|cookie-secret/)
+    }
   }
 })
 
-test('探测 401 已换票后，台账 401 仍按 Cookie 异常处理，不再次换票', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-route-ledger-after-refresh-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  let current = { ...credential, access_token: 'stale-token' }
-  let exchanges = 0
-  let probes = 0
-  let ledgerReads = 0
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-    if (text.endsWith('/api/workspace/auth/model-session')) {
-      exchanges += 1
-      return Response.json({ success: true, data: {
+test('1017 的肯定非目标自报只记品牌或 Other、不查台账；空(length)和混说才查', async t => {
+  const samples = [
+    ['我是 DeepSeek。', 'stop', 'DeepSeek'], ['DeepSeek-V3', 'stop', 'DeepSeek'],
+    ['OpenAI GPT-4o', 'stop', 'GPT'], ['我是 Claude。', 'stop', 'Claude'],
+    ['我是 Gemini 2.5。', 'stop', 'Other'],
+    ['', 'length'], ['我是 GPT 或 Claude。', 'stop'], ['GPT', 'length'],
+  ]
+  for (const [content, finish, reported] of samples) {
+    const dir = await stateDir(t)
+    const { handle, calls } = fixture({ probe: () => Response.json({ model: LOW,
+      choices: [{ finish_reason: finish, message: { role: 'assistant', content } }],
+      usage: { completion_tokens: finish === 'length' ? 512 : 7 },
+    }), ledger: () => ledger(TARGET) }, { stateDir: dir })
+    const ob = await force(handle)
+    assert.equal(ob.status, 'ready')
+    assert.equal(ob.reason, reported ? 'self-report-non-target' : 'ledger-model', content || finish)
+    assert.equal(ob.requestedModel, TARGET)
+    if (reported) {
+      assert.equal(calls.ledger.length, 0)
+      assert.equal(ob.reportedModel, reported)
+      assert.equal(ob.servedModel, undefined)
+      // 冷启动也要保留「自报非目标」而非把新来源当坏数据，或还原成台账证据。
+      const freshDir = await stateDir(t)
+      await writeFile(join(freshDir, STATE_FILE), await readFile(join(dir, STATE_FILE), 'utf8'))
+      const fresh = fixture({}, { stateDir: freshDir })
+      assert.deepEqual((await loomySpec.routeStatus(fresh.handle)).routeObservation, ob)
+    } else {
+      checkOneLedger(calls)
+      assert.equal(ob.servedModel, TARGET)
+    }
+  }
+})
+
+test('模型仅提及、否定、猜测、引用或明确自称 Lite，不得跳过台账；只认助手的最终回答', async () => {
+  const cases = [
+    ['我可能是 DeepSeek。', {}], ['我不是 Spark。', {}], ['Spark 是另一个模型。', {}],
+    ['我可能是 X2.6。', {}], ['用户说：“我是星火”。', {}], ['我是 Spark X2.6 Lite。', {}],
+    ['无法确认。', { reasoning_content: '我是 Spark。' }],
+    ['', { tool_calls: [{ function: { name: 'model_identity', arguments: '{"answer":"我是 Spark。"}' } }] }],
+  ]
+  for (const [text, extra] of cases) {
+    const { handle, calls } = fixture({ probe: () => reply(text, extra), ledger: () => ledger('spark-x2.6') })
+    const ob = await force(handle)
+    assert.equal(ob.status, 'ready', `不把「${text}」判为目标降级`)
+    assert.equal(ob.servedModel, 'spark-x2.6')
+    checkOneLedger(calls)
+  }
+})
+
+test('只认台账精确 low：普通 Spark、Lite、另一 DeepSeek 或其他族均是明确非目标，不要求与请求同族', async () => {
+  for (const [supplied, status] of [[LOW, 'restricted'], ['spark-x2.6', 'ready'], ['spark-x2.6-lite', 'ready'],
+    [`${LOW}-preview`, 'ready'], [GENERIC, 'ready'], ['GLM-5.3-Flash', 'ready']]) {
+    const { handle, calls } = fixture({ ledger: () => ledger(supplied) })
+    const ob = await force(handle)
+    assert.equal(ob.status, status, supplied)
+    assert.equal(ob.requestedModel, TARGET)
+    assert.equal(ob.servedModel, supplied)
+    assert.equal(Boolean(await loomySpec.blockedRoute(handle)), status === 'restricted')
+    checkOneLedger(calls)
+  }
+})
+
+test('台账未落、无有效 modelName、读权限/限额/限速/网关故障：未核实，不重读、不换票、不等待补判', async () => {
+  const cases = [
+    ['未落账', () => ledger(LOW, false)], ['空名称', () => ledger('  ')], ['无名称', () => ledger(undefined)],
+    ['属于其他轮次', () => Response.json({ success: true, data: { found: true, modelName: LOW, turnId: 'turn-other' } })],
+    ...[401, 403, 402, 429, 503].map(status => [String(status), () => Response.json({}, { status })]),
+    ['断线', () => { throw new Error('模拟断线') }],
+  ]
+  for (const [label, response] of cases) {
+    const { handle, calls } = fixture({ ledger: (_call, n) => n === 1 ? response() : ledger(LOW) },
+      { routeDeferredDelaysMs: [0, 1] }) // 缩短旧版补判窗口，若复活便会立即留下第二条读取记录。
+    const ob = await force(handle)
+    assert.equal(ob.status, 'unknown', label)
+    assert.equal(ob.servedModel, undefined, label)
+    if (label === '401') assert.equal(ob.reason, 'ledger-cookie-invalid')
+    if (label === '403') assert.equal(ob.reason, 'ledger-forbidden')
+    assert.equal((await loomySpec.routeStatus(handle)).phase, undefined)
+    await nap(8)
+    checkOneProbe(calls, TARGET)
+    checkOneLedger(calls)
+    assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'unknown')
+    assert.equal(await loomySpec.blockedRoute(handle), undefined)
+  }
+})
+
+test('Core 探测拒绝/限速/额度/失败均不是降级证据；不发查账或换票', async () => {
+  for (const [http, status] of [[403, 'forbidden'], [429, 'rate-limited'], [402, 'exhausted'], [503, 'unknown']]) {
+    const { handle, calls } = fixture({ probe: () => Response.json({ choices: [{ message: { role: 'assistant', content: '我是 Spark。' } }] }, { status: http }) })
+    const ob = await force(handle)
+    assert.equal(ob.status, status, String(http))
+    assert.equal(ob.servedModel, undefined)
+    assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, status)
+    assert.equal(await loomySpec.blockedRoute(handle), undefined)
+    assert.equal(calls.probe.length, 1)
+    assert.equal(calls.exchange.length + calls.ledger.length, 0)
+  }
+})
+
+test('Core 401 仅换票一次，第二笔探测用新 TurnId；只查成功那笔，台账 401 不再换票', async () => {
+  for (const [secondHttp, ledgerHttp, expected] of [[200, 200, 'ready'], [200, 401, 'unknown'], [401, 200, 'expired']]) {
+    const { handle, calls } = fixture({
+      probe: (_call, n) => (n === 1 || secondHttp === 401) ? Response.json({}, { status: 401 }) : reply(),
+      ledger: () => ledgerHttp === 200 ? ledger(TARGET) : Response.json({}, { status: ledgerHttp }),
+      exchange: () => Response.json({ success: true, data: {
         session: 'refreshed-token', baseUrl: loomySpec.baseUrl, expiresAt: Date.now() + 3_600_000, userId: 'u-route',
-      } })
-    }
-    if (text.endsWith('/chat/completions')) {
-      probes += 1
-      if (probes === 1) return Response.json({ error: { code: 'UNAUTHENTICATED' } }, { status: 401 })
-      return Response.json({ choices: [] })
-    }
-    if (text.includes('/api/workspace/points/by-turn')) {
-      ledgerReads += 1
-      assert.equal(new Headers(init.headers).get('cookie'), 'loomy_web_session=cookie-secret')
-      return Response.json({ success: false }, { status: 401 })
-    }
-    throw new Error(`意外请求: ${text}`)
+      } }),
+    })
+    const ob = await force(handle)
+    assert.equal(ob.status, expected)
+    if (ledgerHttp === 401) assert.equal(ob.reason, 'ledger-cookie-invalid')
+    assert.equal(calls.exchange.length, 1)
+    assert.equal(calls.probe.length, 2)
+    assert.deepEqual(calls.probe.map(c => JSON.parse(c.init.body).model), [TARGET, TARGET])
+    assert.deepEqual(calls.probe.map(c => c.headers.get('Authorization')), ['Bearer token-secret', 'Bearer refreshed-token'])
+    assert.notEqual(calls.probe[0].turn, calls.probe[1].turn)
+    if (secondHttp === 200) checkOneLedger(calls)
+    else assert.equal(calls.ledger.length, 0)
+    assert.equal((await handle.getCredential()).access_token, 'refreshed-token')
+    assert.equal(await loomySpec.blockedRoute(handle), undefined)
   }
-  const handle = {
-    ...routeHarness(fetch, dir),
-    getCredential: async () => current,
-    saveCredential: async next => { current = next; return true },
+})
+
+test('手测不能命中旧检测缓存：本次 unknown/403 不返旧受限，24h 暂避不续期；本轮明确非 low 解除', async t => {
+  const dir = await stateDir(t)
+  const { handle, calls } = fixture({
+    probe: (_c, n) => n === 3 ? Response.json({}, { status: 403 }) : reply(),
+    ledger: (_c, n) => n === 1 ? ledger(LOW) : n === 2 ? ledger(undefined, false) : ledger('spark-x2.6-lite'),
+  }, { stateDir: dir })
+  const first = await force(handle)
+  assert.equal(first.status, 'restricted')
+  for (const expected of ['unknown', 'forbidden']) {
+    const ob = await force(handle)
+    assert.equal(ob.status, expected)
+    assert.equal(ob.servedModel, undefined, '历史型号不是本次台账回执')
+    assert.equal(ob.avoidanceUntil, first.checkedAt + TTL, '新的不确定结果不得给避让续租')
+    const status = await loomySpec.routeStatus(handle)
+    assert.equal(status.phase, undefined)
+    assert.deepEqual(status.routeObservation, ob)
+    assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted')
   }
-  const observation = await loomySpec.checkRoute(handle, { force: true })
-  assert.equal(observation.status, 'unknown')
-  assert.equal(observation.reason, 'ledger-cookie-invalid')
-  assert.equal(exchanges, 1, '只有探测 401 触发换票')
-  assert.equal(probes, 2)
-  assert.equal(ledgerReads, 1, '台账 401 不重读，也不重放探测')
+  // 换 stateDir 键、复制磁盘内容，相当于重启后恢复：最近检测和仍有效的暂避是两回事。
+  const freshDir = await stateDir(t), saved = await readFile(join(dir, STATE_FILE), 'utf8')
+  assert.equal(JSON.parse(saved).version, 2)
+  await writeFile(join(freshDir, STATE_FILE), saved)
+  const fresh = fixture({}, { stateDir: freshDir })
+  assert.equal((await loomySpec.routeStatus(fresh.handle)).routeObservation.status, 'forbidden')
+  assert.equal((await loomySpec.routeStatus(fresh.handle)).phase, undefined)
+  assert.equal((await loomySpec.blockedRoute(fresh.handle))?.status, 'restricted')
+  assert.ok(Object.values(fresh.calls).every(list => !list.length), '重启恢复不联网')
+  const clear = await force(handle)
+  assert.equal(clear.status, 'ready')
+  assert.equal(clear.servedModel, 'spark-x2.6-lite')
+  assert.equal(clear.avoidanceUntil, undefined)
   assert.equal(await loomySpec.blockedRoute(handle), undefined)
+  assert.equal(new Set(calls.probe.map(p => p.turn)).size, 4, '每次手测重新发独立探针')
+  assert.equal(new Set(calls.probe.map(p => p.headers.get('ChatId'))).size, 4, '不同次探测不沿用同一个会话')
+  assert.deepEqual(calls.ledger.map(c => c.turn), [0, 1, 3].map(i => calls.probe[i].turn))
 })
 
-test('路由探测从账号目录选模型，不硬编码目录外模型', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-route-catalog-pick-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json({ data: [{ id: 'spark-x2.6', protocol: 'openai' }] })
-    if (text.endsWith('/chat/completions')) {
-      assert.equal(JSON.parse(init.body).model, 'spark-x2.6')
-      return Response.json({ choices: [] })
-    }
-    if (text.includes('/api/workspace/points/by-turn')) {
-      return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } })
-    }
-    throw new Error(`意外请求: ${text}`)
-  }
-  const observation = await loomySpec.checkRoute(routeHarness(fetch, dir), { force: true })
-  assert.equal(observation.status, 'ready')
-  assert.equal(observation.servedModel, 'spark-x2.6-low')
-})
-
-test('账号目录为空返回 catalog-missing，目录读取失败返回 unknown', async t => {
-  const missingDir = await mkdtemp(join(tmpdir(), 'loomy-route-catalog-missing-'))
-  const failedDir = await mkdtemp(join(tmpdir(), 'loomy-route-catalog-failed-'))
-  t.after(() => rm(missingDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  t.after(() => rm(failedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  let probes = 0
-  const missingHandle = routeHarness(async url => {
-    if (String(url).endsWith('/desktop/models')) return Response.json({ data: [] })
-    if (String(url).endsWith('/chat/completions')) probes += 1
-    throw new Error('目录为空时不应发探测')
-  }, missingDir)
-  const missing = await loomySpec.checkRoute(missingHandle, { force: true })
-  assert.equal(missing.status, 'catalog-missing')
-  assert.equal((await loomySpec.routeStatus(missingHandle)).routeObservation.status, 'catalog-missing')
-  assert.equal(probes, 0)
-
-  const failedHandle = routeHarness(async url => {
-    if (String(url).endsWith('/desktop/models')) return Response.json({ success: false }, { status: 503 })
-    throw new Error('目录不可读时不应发探测')
-  }, failedDir)
-  const failed = await loomySpec.checkRoute(failedHandle, { force: true })
-  assert.equal(failed.status, 'unknown')
-  assert.equal(failed.reason, 'catalog-unavailable')
-})
-
-test('受限结论超过 TTL 后，UI 快照与自动避让都不再使用旧结论', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-route-ttl-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  await writeFile(join(dir, 'loomy-route-state.json'), JSON.stringify({
-    version: 1,
-    accounts: { 'loomy-route': { status: 'restricted', checkedAt: Date.now() - 25 * 3_600_000, servedModel: 'spark-x2.6-low' } },
-    byUserId: {},
+async function legacyState(t, row, byUser = false) {
+  const dir = await stateDir(t)
+  await writeFile(join(dir, STATE_FILE), JSON.stringify({ version: 1,
+    accounts: byUser ? {} : { 'loomy-route': row }, byUserId: byUser ? { 'u-route': row } : {},
   }))
-  const handle = routeHarness(async url => {
-    if (String(url).endsWith('/api/workspace/auth/points-summary')) {
-      return Response.json({ success: true, data: { permanent: 100, daily: 5 } })
-    }
-    throw new Error(`意外请求: ${url}`)
-  }, dir)
-  assert.equal(await loomySpec.blockedRoute(handle), undefined)
-  assert.equal((await loomySpec.routeStatus(handle)).routeObservation, undefined)
-  assert.equal((await loomySpec.fetchUsage(handle, {})).routeObservation, undefined)
+  return dir
+}
+
+test('旧 v1 无台账来源的 ready+low、其他非目标 ready 或泛受限都不构成当次证据，也不触发避让', async t => {
+  for (const [status, servedModel] of [['ready', LOW], ['ready', TARGET], ['restricted', undefined], ['restricted', 'spark-x2.6'], ['restricted', 'GLM-5.3-Flash']]) {
+    const dir = await legacyState(t, { status, servedModel, checkedAt: Date.now() })
+    const { handle, calls } = fixture({}, { stateDir: dir })
+    const { routeObservation } = await loomySpec.routeStatus(handle)
+    assert.ok(!routeObservation || routeObservation.status === 'unknown', `${status}/${servedModel}`)
+    assert.equal(await loomySpec.blockedRoute(handle), undefined)
+    assert.ok(Object.values(calls).every(list => !list.length))
+    await readFile(join(dir, STATE_FILE), 'utf8') // 读旧状态不能删除用户文件。
+  }
 })
 
-test('路由检测 phase 按 accountId 隔离，不同账号可并行检测', { timeout: 5_000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-route-phase-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  let releaseA, releaseB, markA, markB
-  const gateA = new Promise(resolve => { releaseA = resolve })
-  const gateB = new Promise(resolve => { releaseB = resolve })
-  const startedA = new Promise(resolve => { markA = resolve })
-  const startedB = new Promise(resolve => { markB = resolve })
-  t.after(() => { releaseA(); releaseB() })
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-    if (text.endsWith('/chat/completions')) {
-      const auth = new Headers(init.headers).get('authorization')
-      if (auth === 'Bearer token-a') { markA(); await gateA }
-      if (auth === 'Bearer token-b') { markB(); await gateB }
-      return Response.json({ choices: [] })
-    }
-    if (text.includes('/api/workspace/points/by-turn')) {
-      return Response.json({ success: true, data: { found: true, modelName: 'deepseek-v4-flash-1017' } })
-    }
-    throw new Error(`意外请求: ${text}`)
+test('旧 v1 已确认 low 只转成同账号的历史避让；按当初时间算 24h，不把本轮缺 1017 说成新降级', async t => {
+  for (const [age, byUser, oldStatus, reason] of [
+    [5 * 60_000, false, 'restricted', 'ledger-reroute'], [5 * 60_000, true, 'restricted', 'ledger-reroute'],
+    [5 * 60_000, false, 'ready', 'ledger-model'], // 真实事故形状：旧绿标错了，但实收 low 的台账来源明确。
+    [TTL + 60_000, false, 'restricted', 'ledger-reroute'], [TTL + 60_000, false, 'ready', 'ledger-model'],
+  ]) {
+    const checkedAt = Date.now() - age
+    const dir = await legacyState(t, { status: oldStatus, servedModel: LOW, reason, checkedAt }, byUser)
+    const { handle, calls } = fixture({ catalog: () => catalog('spark-x2.6', GENERIC) }, { stateDir: dir })
+    const before = (await loomySpec.routeStatus(handle)).routeObservation
+    if (age < TTL) {
+      assert.equal(before?.status, 'unknown')
+      assert.equal(before.reason, 'previous-detection')
+      assert.equal(before.avoidanceUntil, checkedAt + TTL)
+    } else assert.ok(!before || before.status === 'unknown')
+    assert.equal(Boolean(await loomySpec.blockedRoute(handle)), age < TTL)
+    const next = await force(handle)
+    assert.equal(next.status, 'catalog-missing')
+    assert.equal(next.servedModel, undefined)
+    assert.equal(next.avoidanceUntil, age < TTL ? checkedAt + TTL : undefined)
+    assert.equal(Boolean(await loomySpec.blockedRoute(handle)), age < TTL)
+    assert.equal(calls.probe.length + calls.ledger.length, 0)
   }
-  const base = routeHarness(fetch, dir)
-  const handleA = { ...base, entry: { id: 'loomy-a', uid: 'u-a' }, getCredential: async () => ({ ...credential, access_token: 'token-a', userid: 'u-a' }) }
-  const handleB = { ...base, entry: { id: 'loomy-b', uid: 'u-b' }, getCredential: async () => ({ ...credential, access_token: 'token-b', userid: 'u-b' }) }
-  const handleC = { ...base, entry: { id: 'loomy-c', uid: 'u-c' }, getCredential: async () => ({ ...credential, access_token: 'token-c', userid: 'u-c' }) }
-  const runA = loomySpec.checkRoute(handleA, { force: true })
-  const runB = loomySpec.checkRoute(handleB, { force: true })
-  await Promise.all([startedA, startedB])
-  assert.equal((await loomySpec.routeStatus(handleA)).phase, 'response')
-  assert.equal((await loomySpec.routeStatus(handleB)).phase, 'response')
-  assert.equal((await loomySpec.routeStatus(handleC)).phase, undefined)
-  releaseA(); releaseB()
-  assert.equal((await runA).status, 'ready')
-  assert.equal((await runB).status, 'ready')
+})
+
+test('可续期的短会话自然过期不属于路由降级；未配置凭据也不探测', async () => {
+  const old = fixture({}, { getCredential: async () => ({ ...credential, expires_at: String(Date.now() - 60_000) }) })
+  assert.equal(await loomySpec.blockedRoute(old.handle), undefined)
+  const missing = fixture({}, { getCredential: async () => null })
+  assert.equal((await force(missing.handle)).status, 'missing-credential')
+  assert.equal(await loomySpec.blockedRoute(missing.handle), undefined)
+  assert.ok(Object.values(old.calls).concat(Object.values(missing.calls)).every(list => !list.length))
+})
+
+test('v2 确认过的检测过期后，账号状态、额度快照及自动选号都不再将它作为有效受限', async t => {
+  const dir = await stateDir(t)
+  const observation = { status: 'restricted', checkedAt: Date.now() - TTL - 60_000,
+    requestedModel: TARGET, servedModel: LOW, reason: 'ledger-reroute' }
+  await writeFile(join(dir, STATE_FILE), JSON.stringify({ version: 2, accounts: { 'loomy-route': observation }, byUserId: {} }))
+  const { handle, calls } = fixture({ other: () => Response.json({ success: true, data: { permanent: 10, daily: 5 } }) }, { stateDir: dir })
+  const status = await loomySpec.routeStatus(handle)
+  const usage = await loomySpec.fetchUsage(handle, {})
+  assert.equal(usage.balance, 15)
+  assert.notEqual(status.routeObservation?.status, 'restricted')
+  assert.notEqual(usage.routeObservation?.status, 'restricted')
+  assert.equal(await loomySpec.blockedRoute(handle), undefined)
+  assert.equal(calls.probe.length + calls.ledger.length, 0)
+})
+
+test('不同账号各自并发且查询阶段独立；同账号手测不能重入；本次台账不会串号', { timeout: 5_000 }, async t => {
+  const dir = await stateDir(t), enteredA = gate(), enteredB = gate(), releaseA = gate(), releaseB = gate()
+  t.after(() => { releaseA.resolve(); releaseB.resolve() })
+  const hooks = id => ({ stateDir: dir, entry: { id, uid: id }, getCredential: async () => ({ ...credential, userid: id }) })
+  const a = fixture({ probe: async () => { enteredA.resolve(); await releaseA.promise; return reply('我是星火。') } }, hooks('a'))
+  const b = fixture({ ledger: async () => { enteredB.resolve(); await releaseB.promise; return ledger(TARGET) } }, hooks('b'))
+  const c = fixture({}, hooks('c'))
+  const ka = force(a.handle), kb = force(b.handle)
+  await Promise.all([enteredA.promise, enteredB.promise])
+  assert.equal((await loomySpec.routeStatus(a.handle)).phase, 'response')
+  assert.equal((await loomySpec.routeStatus(b.handle)).phase, 'ledger')
+  assert.equal((await loomySpec.routeStatus(c.handle)).phase, undefined)
+  await assert.rejects(force(a.handle))
+  releaseA.resolve(); releaseB.resolve()
+  assert.equal((await ka).status, 'restricted')
+  assert.equal((await kb).status, 'ready')
+  assert.equal(a.calls.probe.length, 1)
+  assert.equal(a.calls.ledger.length, 0)
+  checkOneLedger(b.calls)
+  assert.equal(await loomySpec.blockedRoute(b.handle), undefined)
+  assert.equal((await loomySpec.routeStatus(c.handle)).routeObservation, undefined)
+})
+
+// AbortSignal.timeout 不保持事件循环；待处理中用 ref'd 定时器模拟未回包，结束立即释放。
+function hangingUntilAbort({ init }) {
+  return new Promise((resolve, reject) => {
+    const keepAlive = setInterval(() => {}, 1000)
+    const stop = () => { clearInterval(keepAlive); reject(init.signal.reason) }
+    if (init.signal.aborted) return stop()
+    init.signal.addEventListener('abort', stop, { once: true })
+  })
+}
+
+test('探测本地超时、断线、非 JSON 回包均无有效身份回复：不重放、不查账、不产生后台状态', async () => {
+  for (const [name, probe] of [['超时', hangingUntilAbort], ['断线', () => { throw new Error('模拟断线') }],
+    ['非 JSON', () => new Response('not-json', { status: 200, headers: { 'content-type': 'text/plain' } })]]) {
+    const { handle, calls } = fixture({ probe }, { routeProbeTimeoutMs: 30, routeDeferredDelaysMs: [0, 1] })
+    const ob = await force(handle)
+    assert.equal(ob.status, 'unknown', name)
+    if (name === '超时') assert.equal(ob.reason, 'probe-timeout')
+    await nap(8)
+    assert.equal(calls.probe.length, 1, name)
+    assert.equal(calls.ledger.length, 0, name)
+    assert.equal((await loomySpec.routeStatus(handle)).phase, undefined)
+    assert.equal(await loomySpec.blockedRoute(handle), undefined)
+  }
+})
+
+test('手测在探测、查账阶段取消（或宿主退出）后，不得采纳迟到响应/写新结论', { timeout: 5_000 }, async () => {
+  for (const stage of ['probe', 'ledger']) {
+    const controller = new AbortController(), entered = gate(), release = gate()
+    const { handle, calls } = fixture({ [stage]: async () => {
+      entered.resolve(); await release.promise // 即便上游桩不理取消，迟到结果也不能入账。
+      return stage === 'probe' ? reply('我是 Spark。') : ledger(LOW)
+    } }, stage === 'ledger' ? { signal: controller.signal } : {})
+    const result = loomySpec.checkRoute(handle, { force: true, ...(stage === 'probe' ? { signal: controller.signal } : {}) })
+    await entered.promise
+    controller.abort(); release.resolve()
+    await assert.rejects(result, error => error?.name === 'AbortError')
+    const status = await loomySpec.routeStatus(handle)
+    assert.equal(status.phase, undefined)
+    assert.equal(status.routeObservation, undefined)
+    assert.equal(await loomySpec.blockedRoute(handle), undefined)
+    assert.equal(calls.ledger.length, stage === 'ledger' ? 1 : 0)
+  }
+})
+
+test('手测在途时账号移除或已换官网会话，迟到的 low 台账不能写给重登账号', { timeout: 5_000 }, async () => {
+  for (const change of ['账号移除', '官网会话变更']) {
+    let current = { ...credential }, present = true
+    const entered = gate(), release = gate()
+    const { handle, calls } = fixture({ ledger: async () => { entered.resolve(); await release.promise; return ledger(LOW) } }, {
+      getCredential: async () => current, isAccountCurrent: async () => present,
+    })
+    const measure = force(handle)
+    await entered.promise
+    if (change === '账号移除') present = false
+    else current = { ...current, website_session: 'cookie-relogin' }
+    release.resolve()
+    await assert.rejects(measure)
+    assert.equal(calls.probe.length, 1)
+    checkOneLedger(calls)
+    assert.equal((await loomySpec.routeStatus(handle)).routeObservation, undefined)
+    assert.equal(await loomySpec.blockedRoute(handle), undefined)
+  }
+})
+
+const context = { model: { id: TARGET, api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {} }
+async function infer(handle, body, signal) {
+  const transport = await loomySpec.createTransport(handle, { modelId: TARGET })
+  return transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: JSON.stringify(body), ...(signal ? { signal } : {}) }, context)
+}
+
+test('普通推理的历史/回答即便自称 Spark，也不启动检测、读账或修改避让', async () => {
+  const sse = `data: ${JSON.stringify({ model: LOW, choices: [{ delta: { content: '我是 Spark。' } }] })}\n\ndata: [DONE]\n\n`
+  const { handle, calls } = fixture({ probe: () => new Response(sse, { headers: { 'content-type': 'text/event-stream' } }) })
+  const body = { model: TARGET, messages: [{ role: 'user', content: '你是什么模型？' }, { role: 'assistant', content: '我是星火。' }] }
+  const res = await infer(handle, body)
+  assert.equal(res.status, 200)
+  assert.equal(await res.text(), sse, '普通模型流照常交付')
+  assert.equal((await loomySpec.routeStatus(handle)).routeObservation, undefined)
+  assert.equal(await loomySpec.blockedRoute(handle), undefined)
+  assert.equal(calls.probe.length, 1)
+  assert.equal(calls.catalog.length + calls.ledger.length, 0)
+})
+
+test('普通推理本地超时和外部取消都只传原错；SSE 已返回后流停滞也绝不查账', async t => {
+  for (const [name, model] of [['超时', TARGET], ['自动模型', 'auto'], ['外部取消', 'spark-x2.6']]) {
+    const controller = new AbortController(), started = gate()
+    const { handle, calls } = fixture({ probe: call => { started.resolve(); return hangingUntilAbort(call) } },
+      { routeTimeoutMs: name === '外部取消' ? 2000 : 30, routeDeferredDelaysMs: [0, 1] })
+    const result = infer(handle, { model }, controller.signal)
+    if (name === '外部取消') { await started.promise; controller.abort() }
+    await assert.rejects(result, error => error?.name === (name === '外部取消' ? 'AbortError' : 'TimeoutError'))
+    await nap(8)
+    const status = await loomySpec.routeStatus(handle)
+    assert.equal(status.phase, undefined)
+    assert.equal(status.routeObservation, undefined)
+    assert.equal(calls.ledger.length, 0, name)
+    assert.equal(calls.probe.length, 1, name)
+  }
+  const stream = new ReadableStream({ start() {} })
+  t.after(() => stream.cancel().catch(() => {}))
+  const { handle, calls } = fixture({ probe: () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } }) },
+    { routeTimeoutMs: 30, routeDeferredDelaysMs: [0, 1] })
+  assert.equal((await infer(handle, { model: TARGET })).status, 200)
+  await nap(50)
+  assert.equal((await loomySpec.routeStatus(handle)).routeObservation, undefined)
+  assert.equal(calls.ledger.length, 0)
 })
 
 test('推理错误映射：403 不换票，401 换票，额度与限流分开', async () => {
   const cases = [
-    { name: 'restricted', reply: () => Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 }), status: 403, message: /限制/, exchanges: 0 },
+    { name: 'forbidden', reply: () => Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 }), status: 403, message: /限制|权限|拒绝/, exchanges: 0 },
     { name: 'expired', reply: () => Response.json({ error: { code: 'UNAUTHENTICATED' } }, { status: 401 }), status: 401, message: /重试/, exchanges: 1 },
     { name: 'expired-refresh-failed', reply: () => Response.json({ error: { code: 'UNAUTHENTICATED' } }, { status: 401 }), status: 401, message: /重新登录/, exchanges: 1, exchangeStatus: 401 },
     { name: 'exhausted', reply: () => Response.json({ error: { code: 'PAYMENT_REQUIRED' } }, { status: 402 }), status: 429, message: /积分不足/, exchanges: 0, scope: 'account' },
@@ -325,36 +515,19 @@ test('推理错误映射：403 不换票，401 换票，额度与限流分开', 
     { name: 'quota-message', reply: () => Response.json({ error: { code: '0', message: '积分余额不足' } }), status: 429, message: /积分不足/, exchanges: 0, scope: 'account' },
   ]
   for (const item of cases) {
-    let exchanges = 0
-    let probes = 0
-    let current = { ...credential }
-    const handle = {
-      transportScope: {},
-      getCredential: async () => current,
-      saveCredential: async next => { current = next; return true },
-      fetch: async url => {
-        const text = String(url)
-        if (text.endsWith('/chat/completions')) { probes += 1; return item.reply() }
-        if (text.endsWith('/api/workspace/auth/model-session')) {
-          exchanges += 1
-          if (item.exchangeStatus) return Response.json({ success: false }, { status: item.exchangeStatus })
-          return Response.json({ success: true, data: {
-            session: 'refreshed-token', baseUrl: loomySpec.baseUrl, expiresAt: Date.now() + 3_600_000, userId: 'u-route',
-          } })
-        }
-        throw new Error(`意外请求: ${text}`)
-      },
-    }
-    const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
-    const response = await transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, {
-      model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {},
+    const { handle, calls } = fixture({
+      probe: item.reply,
+      exchange: () => item.exchangeStatus ? Response.json({ success: false }, { status: item.exchangeStatus })
+        : Response.json({ success: true, data: { session: 'refreshed-token', baseUrl: loomySpec.baseUrl, expiresAt: Date.now() + 3_600_000, userId: 'u-route' } }),
     })
+    const response = await infer(handle, {})
     assert.equal(response.status, item.status, item.name)
     const body = await response.json()
     assert.match(body.error.message, item.message, item.name)
     if (item.name === 'expired') assert.doesNotMatch(body.error.message, /重新登录/)
-    assert.equal(exchanges, item.exchanges, item.name)
-    assert.equal(probes, 1, `${item.name} 不重放模型写请求`)
+    assert.equal(calls.exchange.length, item.exchanges, item.name)
+    assert.equal(calls.probe.length, 1, `${item.name} 不重放模型写请求`)
+    assert.equal(calls.ledger.length, 0)
     if (item.scope) {
       assert.equal(loomySpec.rateLimitScope(response), item.scope, `${item.name} 额度耗尽必须账号级换号`)
       const retry = Number(response.headers.get('retry-after'))
@@ -365,461 +538,9 @@ test('推理错误映射：403 不换票，401 换票，额度与限流分开', 
 
 test('额度读取错误映射：401 会话失效，403 权限错误，临时故障保留 upstream_error', async () => {
   for (const [status, expected] of [[401, 'auth_expired'], [403, 'auth_error'], [429, 'upstream_error'], [503, 'upstream_error']]) {
-    const handle = routeHarness(async () => Response.json({ success: false }, { status }), undefined)
+    const { handle } = fixture({}, { fetch: async () => Response.json({ success: false }, { status }) })
     const usage = await loomySpec.fetchUsage(handle, {})
     assert.equal(usage.error, expected, String(status))
     assert.equal(usage.balance, null)
   }
-})
-
-// ── 延迟台账补判（2026-12-07）──────────────────────────────────────────────
-// 实测背景：受限账号晚高峰 TTFT 可超 60s（探测 30s 预算必超时），但请求仍会执行、
-// 台账最终一致（数小时后 found:true / spark-x2.6-low）。补判用同一个 turnId 只读复查，
-// 绝不重放探测；手测自己写的 unknown 不得否决自己的补判（同代允许 pending→终态）。
-
-async function waitFor(predicate, timeoutMs = 3000) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await predicate()) return true
-    await new Promise(resolve => setTimeout(resolve, 5))
-  }
-  return false
-}
-
-/** 永不主动解决的出站桩：按 signal 拒绝，复刻真实预算超时语义。
- * AbortSignal.timeout 的定时器**不保持事件循环活跃**（Node 22 CI 实证：
- * 等待期间无其它 ref'd 句柄时进程直接退出，整组用例 cancelledByParent）。
- * 加一个 ref'd 看守_interval_，abort 即清除——等待期间进程不退出，结束后不留句柄。 */
-function hangingUntilAbort(init) {
-  return new Promise((resolve, reject) => {
-    const keepAlive = setInterval(() => {}, 1000)
-    const settle = () => { clearInterval(keepAlive); reject(init.signal.reason) }
-    if (init.signal?.aborted) return settle()
-    init.signal?.addEventListener('abort', settle, { once: true })
-  })
-}
-
-function abortableGate(signal, gate) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason)
-    signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
-    gate.then(resolve)
-  })
-}
-
-test('探测本地预算超时：判 unknown/probe-timeout 并种补判，台账迟到落账判受限，不重放探测', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-defer-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  let probes = 0, ledgerReads = 0, releaseLedger
-  const ledgerGate = new Promise(resolve => { releaseLedger = resolve })
-  t.after(() => releaseLedger())
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-    if (text.endsWith('/chat/completions')) { probes += 1; return hangingUntilAbort(init) }
-    if (text.includes('/api/workspace/points/by-turn')) {
-      ledgerReads += 1
-      if (ledgerReads === 1) return Response.json({ success: true, data: { found: false, ledger_count: 0 } })
-      await abortableGate(init.signal, ledgerGate)
-      return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low', points_consumed: 1, ledger_count: 1 } })
-    }
-    throw new Error(`意外请求: ${text}`)
-  }
-  const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0, 5] }
-  const observation = await loomySpec.checkRoute(handle, { force: true })
-  assert.equal(observation.status, 'unknown')
-  assert.equal(observation.reason, 'probe-timeout')
-  assert.equal(probes, 1)
-  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending')
-  releaseLedger()
-  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).routeObservation?.status === 'restricted'), '补判应落受限')
-  const final = (await loomySpec.routeStatus(handle)).routeObservation
-  assert.equal(final.servedModel, 'spark-x2.6-low')
-  assert.equal(final.reason, 'ledger-reroute')
-  assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted')
-  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).phase === undefined), '终态后清 pending')
-  assert.equal(probes, 1, '绝不重放推理探测')
-  assert.equal(ledgerReads, 2, '每个绝对偏移只一次 GET')
-})
-
-test('补判同族且有鉴别力：请求 DeepSeek 回执 DeepSeek 判 ready 并解除避让', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-defer-ready-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
-    if (text.includes('/api/workspace/points/by-turn')) return Response.json({ success: true, data: { found: true, modelName: 'deepseek-v4-flash-1017' } })
-    throw new Error(`意外请求: ${text}`)
-  }
-  const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
-  await loomySpec.checkRoute(handle, { force: true })
-  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).routeObservation?.status === 'ready'))
-  assert.equal(await loomySpec.blockedRoute(handle), undefined)
-})
-
-test('补判无鉴别力：已有受限结论时 spark 请求的 spark 回执不清旧限制', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-defer-nondiscrim-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  const checkedAt = Date.now()
-  await writeFile(join(dir, 'loomy-route-state.json'), JSON.stringify({
-    version: 1,
-    accounts: { 'loomy-route': { status: 'restricted', checkedAt, servedModel: 'spark-x2.6-low' } },
-    byUserId: {},
-  }))
-  let ledgerReads = 0
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json({ data: [{ id: 'spark-x2.6', protocol: 'openai' }] })
-    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
-    if (text.includes('/api/workspace/points/by-turn')) {
-      ledgerReads += 1
-      return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } })
-    }
-    throw new Error(`意外请求: ${text}`)
-  }
-  const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0, 5] }
-  const observation = await loomySpec.checkRoute(handle, { force: true })
-  assert.equal(observation.status, 'restricted', 'unknown 不能抹掉仍有效的受限结论')
-  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).phase === undefined))
-  const final = (await loomySpec.routeStatus(handle)).routeObservation
-  assert.equal(final.status, 'restricted')
-  assert.equal(final.checkedAt, checkedAt, '无鉴别力回执不得刷新/清除旧结论')
-  assert.equal(ledgerReads, 1, '判据不成立即停，不空转窗口')
-  assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted')
-})
-
-test('TTL 保持：补判在途时刚过期的受限结论继续避让（绝对上限不续租），过期很久的不复活', async t => {
-  const TTL = 24 * 3_600_000
-  for (const [label, age, heldAtStart] of [['刚过期5分钟', TTL + 300_000, true], ['过期2小时', TTL + 2 * 3_600_000, false]]) {
-    const dir = await mkdtemp(join(tmpdir(), 'loomy-hold-'))
-    t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-    await writeFile(join(dir, 'loomy-route-state.json'), JSON.stringify({
-      version: 1,
-      accounts: { 'loomy-route': { status: 'restricted', checkedAt: Date.now() - age, servedModel: 'spark-x2.6-low' } },
-      byUserId: {},
-    }))
-    let releaseLedger
-    const ledgerGate = new Promise(resolve => { releaseLedger = resolve })
-    t.after(() => releaseLedger())
-    const fetch = async (url, init = {}) => {
-      const text = String(url)
-      if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-      if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
-      if (text.includes('/api/workspace/points/by-turn')) {
-        await abortableGate(init.signal, ledgerGate)
-        return Response.json({ success: true, data: { found: true, modelName: 'deepseek-v4-flash-1017' } })
-      }
-      throw new Error(`意外请求: ${text}`)
-    }
-    const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
-    const observation = await loomySpec.checkRoute(handle, { force: true })
-    assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending', label)
-    if (heldAtStart) {
-      assert.equal(observation.status, 'restricted', `${label}: hold 保留旧受限`)
-      assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted', label)
-    } else {
-      assert.equal(observation.status, 'unknown', `${label}: 超过绝对上限不复活`)
-      assert.equal(await loomySpec.blockedRoute(handle), undefined, label)
-    }
-    releaseLedger()
-    assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).routeObservation?.status === 'ready'), label)
-    assert.equal(await loomySpec.blockedRoute(handle), undefined, `${label}: 鉴别力回执解除避让`)
-  }
-})
-
-test('手测取代后台补判：代次递增后，旧任务的迟到回执不得覆盖新结论', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-epoch-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  let releaseLedger
-  const ledgerGate = new Promise(resolve => { releaseLedger = resolve })
-  t.after(() => releaseLedger())
-  const turnReads = new Map()
-  let transportTurnId = null
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-    if (text.endsWith('/chat/completions')) {
-      const body = JSON.parse(init.body ?? '{}')
-      if (body.max_tokens === 1) return Response.json({ choices: [] }) // 手测探针：快速成功
-      transportTurnId = new Headers(init.headers).get('TurnId')
-      return hangingUntilAbort(init) // 真实推理：挂到预算超时
-    }
-    if (text.includes('/api/workspace/points/by-turn')) {
-      const turnId = new URL(text).searchParams.get('turnId')
-      turnReads.set(turnId, (turnReads.get(turnId) ?? 0) + 1)
-      if (turnId === transportTurnId) {
-        await abortableGate(init.signal, ledgerGate) // 旧任务的第一次 GET 卡在闸门
-        return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } })
-      }
-      return Response.json({ success: true, data: { found: true, modelName: 'deepseek-v4-flash-1017' } })
-    }
-    throw new Error(`意外请求: ${text}`)
-  }
-  const handle = { ...routeHarness(fetch, dir), routeTimeoutMs: 15, routeProbeTimeoutMs: 1000, routeDeferredDelaysMs: [0, 20] }
-  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
-  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, {
-    model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {},
-  }), error => error?.name === 'TimeoutError')
-  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending')
-  assert.ok(await waitFor(async () => turnReads.has(transportTurnId)), '旧任务的第一次 GET 已发出')
-  const observation = await loomySpec.checkRoute(handle, { force: true })
-  assert.equal(observation.status, 'ready', '手测快速成功')
-  releaseLedger()
-  await new Promise(resolve => setTimeout(resolve, 40))
-  assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'ready', '旧任务迟到回执不得覆盖')
-  assert.equal((await loomySpec.routeStatus(handle)).phase, undefined)
-  assert.equal([...turnReads.values()].reduce((a, b) => a + b, 0), 2, '旧任务被取消后不再追加 GET')
-})
-
-test('补判终止条件：401/403/402/429 停且不换票，5xx/未落账不判、窗口耗尽清 pending', async t => {
-  for (const status of [401, 403, 402, 429]) {
-    const dir = await mkdtemp(join(tmpdir(), `loomy-defer-stop-${status}-`))
-    t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-    let ledgerReads = 0, exchanges = 0
-    const fetch = async (url, init = {}) => {
-      const text = String(url)
-      if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-      if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
-      if (text.endsWith('/api/workspace/auth/model-session')) { exchanges += 1; throw new Error('补判不得换票') }
-      if (text.includes('/api/workspace/points/by-turn')) { ledgerReads += 1; return Response.json({ success: false }, { status }) }
-      throw new Error(`意外请求: ${text}`)
-    }
-    const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0, 5] }
-    await loomySpec.checkRoute(handle, { force: true })
-    assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).phase === undefined), String(status))
-    assert.equal(ledgerReads, 1, `${status} 一次即停`)
-    assert.equal(exchanges, 0, `${status} 不换票`)
-    assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'unknown')
-  }
-  for (const [label, reply] of [['5xx', () => Response.json({ success: false }, { status: 503 })], ['未落账', () => Response.json({ success: true, data: { found: false } })]]) {
-    const dir = await mkdtemp(join(tmpdir(), 'loomy-defer-exhaust-'))
-    t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-    let ledgerReads = 0
-    const fetch = async (url, init = {}) => {
-      const text = String(url)
-      if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-      if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
-      if (text.includes('/api/workspace/points/by-turn')) { ledgerReads += 1; return reply() }
-      throw new Error(`意外请求: ${text}`)
-    }
-    const handle = { ...routeHarness(fetch, dir), routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0, 0] }
-    await loomySpec.checkRoute(handle, { force: true })
-    assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).phase === undefined), label)
-    assert.equal(ledgerReads, 2, `${label}: 每偏移一次，耗尽即止`)
-    assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'unknown', `${label}: 无证据不判`)
-  }
-})
-
-test('推理传输超时挂钩：本地预算先赢才种补判；外部取消/SSE 已回包/auto 不种', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-transport-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  let ledgerReads = 0
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
-    if (text.includes('/api/workspace/points/by-turn')) {
-      ledgerReads += 1
-      return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } })
-    }
-    throw new Error(`意外请求: ${text}`)
-  }
-  const context = { model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {} }
-  const handle = { ...routeHarness(fetch, dir), routeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
-  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
-  // 1) 本地预算先赢：保留原错并种补判 → 台账异族 → restricted。
-  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, context),
-    error => error?.name === 'TimeoutError')
-  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).routeObservation?.status === 'restricted'))
-  assert.equal((await loomySpec.blockedRoute(handle))?.status, 'restricted')
-  // 2) 外部取消先赢：不种补判，原错保留。
-  const before = ledgerReads
-  const external = new AbortController()
-  const timer = setTimeout(() => external.abort(), 5)
-  t.after(() => clearTimeout(timer))
-  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}', signal: external.signal }, context),
-    error => error?.name === 'AbortError')
-  await new Promise(resolve => setTimeout(resolve, 30))
-  assert.equal(ledgerReads, before, '外部取消不种补判')
-  // 3) auto 无鉴别力：超时也不种。
-  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{"model":"auto"}' }, context),
-    error => error?.name === 'TimeoutError')
-  await new Promise(resolve => setTimeout(resolve, 30))
-  assert.equal(ledgerReads, before, 'auto 不种补判')
-  // 4) 出站模型对齐 payload.model：spark 请求 + spark 回执 + 无旧受限 → ready（若误用 descriptor 会判 restricted）。
-  const dir2 = await mkdtemp(join(tmpdir(), 'loomy-transport-model-'))
-  t.after(() => rm(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  const handle2 = { ...routeHarness(fetch, dir2), routeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
-  const transport2 = await loomySpec.createTransport(handle2, { modelId: 'DeepSeek-V4.1-Flash' })
-  await assert.rejects(transport2.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{"model":"spark-x2.6"}' }, context),
-    error => error?.name === 'TimeoutError')
-  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle2)).routeObservation?.status === 'ready'))
-  assert.equal((await loomySpec.routeStatus(handle2)).routeObservation.servedModel, 'spark-x2.6-low')
-})
-
-test('SSE 响应头已返回即成功出站：流中途停滞不种补判（明确边界）', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-sse-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  let ledgerReads = 0
-  const stream = new ReadableStream({ start() {} })
-  t.after(() => stream.cancel().catch(() => {}))
-  const fetch = async url => {
-    const text = String(url)
-    if (text.endsWith('/chat/completions')) return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
-    if (text.includes('/api/workspace/points/by-turn')) { ledgerReads += 1; throw new Error('SSE 已回包不应补判') }
-    throw new Error(`意外请求: ${text}`)
-  }
-  const handle = { ...routeHarness(fetch, dir), routeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
-  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
-  const response = await transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, {
-    model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {},
-  })
-  assert.equal(response.status, 200)
-  await new Promise(resolve => setTimeout(resolve, 40))
-  assert.equal((await loomySpec.routeStatus(handle)).phase, undefined)
-  assert.equal(ledgerReads, 0)
-})
-
-test('补判清理：渠道 dispose 中止任务；账号移除/重登后旧任务不查不写', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-cleanup-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  let releaseLedger
-  const ledgerGate = new Promise(resolve => { releaseLedger = resolve })
-  t.after(() => releaseLedger())
-  let ledgerReads = 0
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
-    if (text.includes('/api/workspace/points/by-turn')) {
-      ledgerReads += 1
-      await abortableGate(init.signal, ledgerGate)
-      return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } })
-    }
-    throw new Error(`意外请求: ${text}`)
-  }
-  const lifetime = new AbortController()
-  const handle = { ...routeHarness(fetch, dir), signal: lifetime.signal, routeProbeTimeoutMs: 15, routeDeferredDelaysMs: [0] }
-  await loomySpec.checkRoute(handle, { force: true })
-  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending')
-  lifetime.abort()
-  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).phase === undefined), 'dispose 清 pending')
-  releaseLedger()
-  await new Promise(resolve => setTimeout(resolve, 20))
-  assert.equal((await loomySpec.routeStatus(handle)).routeObservation.status, 'unknown', '中止后不得落结论')
-  // 账号移除 + 重登（Cookie 变化）：查询前守卫即停，不查不写。
-  const dir2 = await mkdtemp(join(tmpdir(), 'loomy-relogin-'))
-  t.after(() => rm(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  let present = true
-  let current = { ...credential }
-  const fetch2 = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
-    if (text.includes('/api/workspace/points/by-turn')) { ledgerReads += 1; return Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } }) }
-    throw new Error(`意外请求: ${text}`)
-  }
-  const handle2 = {
-    ...routeHarness(fetch2, dir2), routeTimeoutMs: 15, routeDeferredDelaysMs: [30],
-    getCredential: async () => current,
-    isAccountPresent: async () => present,
-  }
-  const transport = await loomySpec.createTransport(handle2, { modelId: 'DeepSeek-V4.1-Flash' })
-  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, {
-    model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {},
-  }), error => error?.name === 'TimeoutError')
-  const readsBefore = ledgerReads
-  present = false
-  current = { ...current, website_session: 'cookie-relogin' }
-  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle2)).phase === undefined))
-  assert.equal(ledgerReads, readsBefore, '账号移除后不查')
-  assert.equal((await loomySpec.routeStatus(handle2)).routeObservation, undefined, '重登不写旧证据，也不清既有结论')
-})
-
-test('缓存命中不动 pending；后台超时合并只换 turn 不续租；手测在跑时后台不种', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'loomy-merge-'))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  const turnReads = []
-  let ledgerReply = () => Response.json({ success: true, data: { found: false } })
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
-    if (text.includes('/api/workspace/points/by-turn')) {
-      const turnId = new URL(text).searchParams.get('turnId')
-      turnReads.push(turnId)
-      return ledgerReply()
-    }
-    throw new Error(`意外请求: ${text}`)
-  }
-  const context = { model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {} }
-  const handle = { ...routeHarness(fetch, dir), routeTimeoutMs: 15, routeProbeTimeoutMs: 60, routeDeferredDelaysMs: [0, 40] }
-  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
-  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, context), () => true)
-  await waitFor(async () => turnReads.length === 1)
-  // 第二次出站超时：合并进同一任务（换 turn，不刷新窗口，不立即追加 GET）。
-  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, context), () => true)
-  assert.equal(turnReads.length, 1, '合并不立即追加 GET')
-  ledgerReply = () => Response.json({ success: true, data: { found: true, modelName: 'spark-x2.6-low' } })
-  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle)).routeObservation?.status === 'restricted'))
-  assert.equal(turnReads.length, 2)
-  assert.notEqual(turnReads[0], turnReads[1], '合并后复查的是新 turn')
-  // 缓存命中（非 force、35 分钟内已有结论）：不取消在途 pending。
-  ledgerReply = () => Response.json({ success: true, data: { found: false } })
-  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, context), () => true)
-  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending')
-  const cached = await loomySpec.checkRoute(handle, {})
-  assert.equal(cached.status, 'restricted', '35 分钟内缓存命中')
-  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending', '缓存命中不动 pending')
-  // 手测在跑时，后台超时不种任务。
-  const dir2 = await mkdtemp(join(tmpdir(), 'loomy-manual-priority-'))
-  t.after(() => rm(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  let manualReads = 0
-  const fetch2 = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/desktop/models')) return Response.json(probeCatalog)
-    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
-    if (text.includes('/api/workspace/points/by-turn')) { manualReads += 1; return Response.json({ success: true, data: { found: false } }) }
-    throw new Error(`意外请求: ${text}`)
-  }
-  const handle2 = { ...routeHarness(fetch2, dir2), routeTimeoutMs: 15, routeProbeTimeoutMs: 80, routeDeferredDelaysMs: [0, 30] }
-  const checking = loomySpec.checkRoute(handle2, { force: true })
-  assert.ok(await waitFor(async () => (await loomySpec.routeStatus(handle2)).phase === 'response'))
-  const transport2 = await loomySpec.createTransport(handle2, { modelId: 'DeepSeek-V4.1-Flash' })
-  await assert.rejects(transport2.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, context), () => true)
-  await new Promise(resolve => setTimeout(resolve, 20))
-  assert.equal(manualReads, 0, '手测在跑，后台不种')
-  await checking
-  assert.equal((await loomySpec.routeStatus(handle2)).phase, 'ledger-pending', '手测超时后自己种')
-})
-
-test('重启只恢复磁盘结论与正常 TTL：新进程无假 pending', async t => {
-  const dir1 = await mkdtemp(join(tmpdir(), 'loomy-restart-a-'))
-  const dir2 = await mkdtemp(join(tmpdir(), 'loomy-restart-b-'))
-  t.after(() => rm(dir1, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  t.after(() => rm(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  await writeFile(join(dir1, 'loomy-route-state.json'), JSON.stringify({
-    version: 1,
-    accounts: { 'loomy-route': { status: 'unknown', checkedAt: Date.now(), reason: 'probe-timeout' } },
-    byUserId: {},
-  }))
-  const fetch = async (url, init = {}) => {
-    const text = String(url)
-    if (text.endsWith('/chat/completions')) return hangingUntilAbort(init)
-    if (text.includes('/api/workspace/points/by-turn')) return Response.json({ success: true, data: { found: false } })
-    throw new Error(`意外请求: ${text}`)
-  }
-  const lifetime = new AbortController()
-  t.after(() => lifetime.abort())
-  const handle = { ...routeHarness(fetch, dir1), signal: lifetime.signal, routeTimeoutMs: 15, routeDeferredDelaysMs: [50] }
-  const transport = await loomySpec.createTransport(handle, { modelId: 'DeepSeek-V4.1-Flash' })
-  await assert.rejects(transport.fetch('http://localhost/v1/chat/completions', { method: 'POST', body: '{}' }, {
-    model: { id: 'DeepSeek-V4.1-Flash', api: 'openai-completions' }, row: { protocol: 'openai-completions' }, request: {},
-  }), () => true)
-  assert.equal((await loomySpec.routeStatus(handle)).phase, 'ledger-pending')
-  // 「重启」：同磁盘内容、新 stateDir 键 → 全新内存 store。
-  await writeFile(join(dir2, 'loomy-route-state.json'), await readFile(join(dir1, 'loomy-route-state.json'), 'utf8'))
-  const restarted = routeHarness(async () => { throw new Error('重启后不应发请求') }, dir2)
-  assert.equal((await loomySpec.routeStatus(restarted)).phase, undefined, '无假 pending')
-  assert.equal((await loomySpec.routeStatus(restarted)).routeObservation.status, 'unknown')
-  assert.equal(await loomySpec.blockedRoute(restarted), undefined)
 })

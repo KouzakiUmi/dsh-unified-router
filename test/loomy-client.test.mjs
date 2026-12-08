@@ -328,19 +328,73 @@ test('Loomy 2.0 暴露路由检测与自动避开能力', () => {
   react.dispose()
 })
 
-test('Loomy 账号行显示路由结论与实际服务模型', () => {
+test('Loomy 账号行分开显示本次降级、模型自报、台账非目标型号与历史避让', () => {
   const react = reactHarness()
   const module = loadClient(react, { document: { hidden: false }, localStorage: { getItem: () => null, setItem() {} } })
+  const requestedModel = 'DeepSeek-V4.1-Flash-1017'
   const account = {
     id: 'loomy-1', name: '测试账号', uid: 'u-1', enabled: true, signedIn: true, source: 'sms',
     balance: 100, unit: '积分', windows: [], updatedAt: Date.now(), error: '',
-    routeObservation: { status: 'restricted', checkedAt: Date.now(), servedModel: 'spark-x2.6-low' },
   }
-  const view = module.providerById('loomy').accounts({ managed: { loomy: { accounts: [account], enabled: true, registered: true } } })
-  // 结论留在标签里；实际服务的模型名进副行，不和右侧额度数字抢位置。
-  assert.ok(view.rows[0].tags.some(tag => Array.isArray(tag) && tag[0] === '上游改路由或限制调用'))
-  assert.match(view.rows[0].note, /spark-x2\.6-low/)
-  react.dispose()
+  function row(extra, avoid = true) {
+    const routeObservation = { checkedAt: Date.now(), ...extra }
+    return module.providerById('loomy').accounts({ managed: { loomy: { accounts: [{ ...account, routeObservation }] } },
+      automation: { config: { avoidRestrictedRoutes: avoid } } }).rows[0]
+  }
+  const tags = result => result.tags.filter(Array.isArray).map(tag => tag[0]).join(' ')
+  try {
+    const checkedAt = Date.now() - 23 * 3_600_000
+    const ledger = row({ status: 'restricted', reason: 'ledger-reroute', requestedModel, servedModel: 'spark-x2.6-low', checkedAt })
+    assert.match(tags(ledger), /本次检出降级/)
+    assert.equal(ledger.note, `请求 ${requestedModel} · 台账型号 spark-x2.6-low`)
+    const panel = module.AccountsPanel({ ready: true, rows: [ledger] }, { providerId: 'loomy', isPending: () => false, act() {}, more: {} })
+    const meta = treeNodes(panel).find(node => node.props?.className === 'eac-row-meta')
+    const clock = time => new Date(time).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, hour: '2-digit', minute: '2-digit' })
+    assert.ok(meta.children.some(text => typeof text === 'string' && text === `额度更新 ${clock(ledger.updatedAt)}`))
+    const evidence = meta.children.find(node => node?.props?.style?.color === 'var(--eac-text)').children[0]
+    assert.match(evidence, /^检测于 /)
+    assert.ok(evidence.includes(clock(checkedAt)) && evidence.endsWith(ledger.note), '检测时间取自身 checkedAt，不取额度更新时间')
+    for (const reportedModel of ['X2.6', 'Spark', 'Spark-X2.6-low']) {
+      const report = row({ status: 'restricted', reason: 'self-report-spark', requestedModel, reportedModel, servedModel: 'spark-x2.6-low' })
+      assert.match(tags(report), /本次检出降级/)
+      assert.equal(report.note, `请求 ${requestedModel} · 模型自报 ${reportedModel}`)
+      assert.doesNotMatch(tags(report) + report.note, /台账|实际服务|原文/)
+    }
+    const plain = row({ status: 'ready', reason: 'ledger-model', requestedModel, servedModel: 'spark-x2.6' })
+    assert.match(tags(plain), /本次未检出 Spark-X2\.6-low/)
+    assert.equal(plain.note, `请求 ${requestedModel} · 台账型号 spark-x2.6`)
+    assert.doesNotMatch(tags(plain), /路由正常|真实模型|请求一致/)
+    for (const reportedModel of ['DeepSeek', 'GPT', 'Claude']) {
+      const reply = row({ status: 'ready', reason: 'self-report-non-target', requestedModel, reportedModel, servedModel: requestedModel })
+      assert.match(tags(reply), /本次未检出 Spark-X2\.6-low/)
+      assert.equal(reply.note, `请求 ${requestedModel} · 模型自报 ${reportedModel}`)
+      assert.doesNotMatch(reply.note, /台账|实际服务|DeepSeek-V3|GPT-4o/)
+    }
+    const other = row({ status: 'ready', reason: 'self-report-non-target', requestedModel, reportedModel: 'Other' })
+    assert.match(tags(other), /本次未检出 Spark-X2\.6-low/)
+    assert.equal(other.note, `请求 ${requestedModel} · 回答未出现星火身份特征`)
+    assert.doesNotMatch(other.note, /Other|台账|实际服务/)
+    const same = row({ status: 'ready', reason: 'ledger-model', requestedModel, servedModel: requestedModel })
+    assert.equal(same.note, `请求与台账同为 ${requestedModel}`, '同名时不重复长 ID')
+    const unknown = { status: 'unknown', reason: 'ledger-not-ready', requestedModel, avoidanceUntil: Date.now() + 60_000 }
+    assert.match(tags(row(unknown)), /本次未核实/)
+    assert.match(row(unknown).note, /台账尚无本次记录 · 此前检出降级，仍暂避/)
+    assert.doesNotMatch(row({ ...unknown, servedModel: 'spark-x2.6-low' }).note, /台账型号|spark-x2\.6-low/)
+    assert.doesNotMatch(row(unknown, false).note, /仍暂避/)
+    assert.doesNotMatch(row({ ...unknown, avoidanceUntil: 1 }).note, /此前检出降级/)
+    const expired = row({ status: 'ready', reason: 'ledger-model', requestedModel, servedModel: requestedModel, checkedAt: Date.now() - 24 * 3_600_000 })
+    assert.doesNotMatch(tags(expired), /本次未检出/, '首屏离线缓存和直播一样遵守 TTL')
+    assert.equal(expired.note, undefined)
+    assert.match(tags(row({ status: 'forbidden' })), /请求被拒/)
+    assert.doesNotMatch(tags(row({ status: 'forbidden' })), /降级/)
+    assert.match(tags(row({ status: 'catalog-missing' })), /目录无 1017，未探测/)
+    assert.equal(row({ status: 'catalog-missing' }).note, undefined)
+    for (const legacy of [{ status: 'ready', servedModel: 'spark-x2.6-low', reason: 'ledger-model' },
+      { status: 'restricted', requestedModel: 'spark-x2.6', reason: 'ledger-reroute' }]) {
+      assert.doesNotMatch(tags(row(legacy)), /路由正常|本次检出|本次未检出/)
+      assert.equal(row(legacy).note, undefined)
+    }
+  } finally { react.dispose() }
 })
 
 test('Loomy 账号行：上游拒绝领取与需官网验证分别显示专门文案', () => {
@@ -407,4 +461,70 @@ test('Loomy 账号行：无权限领取（rejected）不给官网入口——风
   assert.ok(!actions.some(action => action.label === '去官网领取'), 'rejected 不给官网入口')
   assert.ok(!view.rows[0].quick.some(action => action.label === '查询状态'), '被拒后核实也无意义，不给入口')
   react.dispose()
+})
+
+test('Loomy 刷新额度当场读回官网已领状态：旧验证、拒绝和待确认收敛，不以余额代替签到', async () => {
+  const react = reactHarness(), module = loadClient(react, { document: { hidden: false } })
+  const date = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
+  const old = [
+    { accountId: 'verify', kind: 'failed', actionRequired: true, retryable: true },
+    { accountId: 'rejected', kind: 'failed', rejected: true },
+    { accountId: 'pending', kind: 'pending' },
+    { accountId: 'unverified', kind: 'failed', actionRequired: true, retryable: true },
+  ]
+  const confirmed = old.map((row, i) => i < 3 ? { accountId: row.accountId, kind: 'already-claimed' } : row)
+  const rows = (balance) => old.map(({ accountId }) => ({ id: accountId, signedIn: true, enabled: true, balance, windows: [] }))
+  const calls = [], oldGate = deferred(), gotLive = deferred()
+  let reads = 0
+  function ledger(accounts) {
+    return { ok: true, value: { cursor: `cursor-${reads}`, entries: {
+      'daily/checkin.status': { value: { enabled: true, providers: { loomy: { date, resetHour: 0, accounts } } } },
+      // 全量回读还可带上一次旧的额度快照；不能覆盖刚拿到的实时额度。
+      'loomy/managed.snapshot': { at: 1, value: { accounts: rows(100) } },
+    } } }
+  }
+  const rpc = async (method, payload) => {
+    calls.push({ method, payload })
+    if (method === 'managed.snapshot') {
+      if (!payload.snapshot) gotLive.resolve()
+      return { ok: true, value: { accounts: rows(payload.snapshot ? 100 : 9999) } }
+    }
+    if (method === 'managed.models') return { ok: true, value: { models: [] } }
+    if (method === 'settings.snapshot') {
+      const n = ++reads
+      if (n === 2) await oldGate.promise
+      return ledger(n <= 2 ? old : confirmed)
+    }
+    return { ok: true, value: {} }
+  }
+  const store = module.createRouterStore(rpc, 'loomy')
+  const view = () => module.providerById('loomy').accounts(store.getSnapshot())
+  const tags = row => row.tags.filter(Array.isArray).map(([label]) => label).join(' ')
+  try {
+    await store.load('loomy')
+    await store.readHostSnapshots()
+    assert.match(tags(view().rows[0]), /需到官网领取/)
+    assert.match(tags(view().rows[1]), /无权限领取/)
+    const priorRead = store.readHostSnapshots() // 未完成的旧游标读不能覆盖官网新回执。
+    const from = calls.length
+    const updating = store.refreshQuota('loomy')
+    await gotLive.promise
+    assert.equal(store.getSnapshot().quotaRefresh.loomy.running, true)
+    oldGate.resolve(); await priorRead
+    assert.equal(await updating, true)
+    const current = view()
+    assert.match(current.notice, /只显示官网钱包，尚未接入手机登录赠分/)
+    assert.match(current.notice, /刷新额度会同步官网已领状态，不会再次领取/)
+    for (const row of current.rows.slice(0, 3)) {
+      assert.match(tags(row), /已签到/)
+      assert.doesNotMatch(tags(row), /需到官网领取|无权限领取|待确认|未核实/)
+      assert.ok(!row.quick.filter(Boolean).some(action => action.label === '签到' || action.label === '重试签到'))
+      assert.ok(!row.actions.filter(Boolean).some(action => action.label === '去官网领取'))
+    }
+    assert.match(tags(current.rows[3]), /需到官网领取/)
+    assert.doesNotMatch(tags(current.rows[3]), /已签到/, '余额同样增长却没有本账号回执时不补签')
+    assert.ok(store.getSnapshot().managed.loomy.accounts.every(row => row.balance === 9999), '本地签到回读不撤销实时额度')
+    assert.deepEqual(calls.slice(from).map(call => call.method), ['managed.snapshot', 'settings.snapshot'], '只取一次官网 summary 后读本地快照，不重放领取或强制补采')
+    assert.equal(calls.at(-1).payload.cursor, null, '读回必须是新一轮全量快照')
+  } finally { oldGate.resolve(); store.dispose(); react.dispose() }
 })

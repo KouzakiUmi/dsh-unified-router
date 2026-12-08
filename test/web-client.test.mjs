@@ -2652,7 +2652,7 @@ test('离线路由状态：跨越手测写操作的在途旧读作废，不盖�
   } finally { releaseOld(); store.dispose() }
 })
 
-test('离线路由视图：后台复核相位与受限标签并存，前台相位仍压制结论', async () => {
+test('离线路由视图：旧后台复核相位丢弃，不影响已有结论与前台相位', async () => {
   const timers = new Map()
   const { module, react } = loadRouteFixture(reactHarness(), {
     localStorage: { getItem: key => key === 'eac-unified-router-last-provider' ? 'qwenwork' : null, setItem() {} },
@@ -2674,13 +2674,107 @@ test('离线路由视图：后台复核相位与受限标签并存，前台相�
     render(); await tick()
     treeNodes(render()).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
     render(); await tick()
-    assert.match(labels(), /台账延迟 · 后台复核中/)
-    assert.match(labels(), /上游改路由或限制调用/, '背景复核不压制受限结论')
+    assert.doesNotMatch(labels(), /台账延迟 · 后台复核中/)
+    assert.match(labels(), /上游改路由或限制调用/, '脏相位不压制结论')
     route = { phase: 'response' }
     timers.get(1500)(); await tick()
     assert.match(labels(), /等待上游响应/)
     assert.doesNotMatch(labels(), /上游改路由或限制调用/, '前台检测相位仍按既有语义压制结论标签')
   } finally { react.dispose() }
+})
+
+test('Loomy 批量按此次证据分三组；权限拒绝、无台账和缺少 1017 不算降级', async () => {
+  const { module, providerById } = loadClient(); const host = routeHost()
+  const requestedModel = 'deepseek-v4.1-flash-1017', checkedAt = Date.now()
+  const outcomes = {
+    ledger: { status: 'ready', requestedModel, servedModel: 'spark-x2.6', reason: 'ledger-model' },
+    report: { status: 'ready', requestedModel, reportedModel: 'GPT', reason: 'self-report-non-target' },
+    hit: { status: 'restricted', requestedModel, reportedModel: 'Spark', reason: 'self-report-spark' },
+    denied: { status: 'forbidden', requestedModel }, missing: { status: 'catalog-missing' },
+    pending: { status: 'unknown', requestedModel, reason: 'ledger-not-ready', avoidanceUntil: checkedAt + 60_000 },
+  }
+  const accounts = Object.keys(outcomes).map(id => ({ id, enabled: true, signedIn: true, balance: 1, windows: [] }))
+  host.overrides.set('managed.snapshot', async () => ({ ok: true, value: { enabled: true, registered: true, accounts } }))
+  host.overrides.set('managed.routeCheck', async ({ accountId }) => ({ ok: true, value: { accountId, routeObservation: { checkedAt, ...outcomes[accountId] } } }))
+  const store = module.createRouterStore(host.call, 'loomy')
+  try {
+    await store.load('loomy')
+    assert.equal(await store.loomyRouteCheckAll(), true)
+    const state = store.getSnapshot(), report = providerById('loomy').accounts(state).routeCheck
+    assert.match(state.notice, /已检查 6 个账号，2 个未检出目标降级，1 个检出降级，3 个未核实/)
+    assert.doesNotMatch(state.notice, /已检测|个正常|个异常|后台/)
+    assert.equal(report.problemCount, 3) // 命中、403、缺少指定型号，可重测不等于已降级
+    assert.equal(report.problemSummary, '3 个账号待重测')
+  } finally { store.dispose() }
+})
+
+test('Loomy 待重测摘要、批量按钮和实际目标一致；普通未知、新号、过期历史不入批', async () => {
+  const { module, providerById } = loadClient(); const host = routeHost(), checkedAt = Date.now()
+  const requestedModel = 'deepseek-v4.1-flash-1017'
+  const previous = { status: 'unknown', reason: 'previous-detection', checkedAt, avoidanceUntil: checkedAt + 60_000 }
+  const rows = Object.entries({ historical: previous,
+    expired: { ...previous, avoidanceUntil: checkedAt - 1 }, unknown: { status: 'unknown', reason: 'ledger-not-ready', checkedAt },
+    fresh: undefined, legit: { status: 'ready', reason: 'ledger-model', requestedModel, servedModel: requestedModel, checkedAt },
+  }).map(([id, routeObservation]) => ({ id, routeObservation, signedIn: true, enabled: true, balance: 1, windows: [] }))
+  host.overrides.set('managed.snapshot', async () => ({ ok: true, value: { accounts: rows } }))
+  host.overrides.set('managed.routeCheck', async ({ accountId }) => ({ ok: true, value: { accountId,
+    routeObservation: { status: 'ready', requestedModel, servedModel: requestedModel, reason: 'ledger-model', checkedAt: checkedAt + 1 } } }))
+  const store = module.createRouterStore(host.call, 'loomy')
+  const view = () => providerById('loomy').accounts(store.getSnapshot())
+  try {
+    await store.load('loomy')
+    assert.equal(view().routeCheck.problemCount, 1)
+    assert.equal(view().routeCheck.problemAction, '重测待查账号 1')
+    assert.equal(view().routeCheck.problemSummary, '1 个账号待重测')
+    assert.match(JSON.stringify(view().rows[0].tags), /待重测/)
+    assert.equal(await store.loomyRouteCheckProblems(), true)
+    assert.deepEqual(host.calls.filter(c => c.method === 'managed.routeCheck').map(c => c.payload.accountId), ['historical'])
+    assert.equal(view().routeCheck.problemCount, 0)
+  } finally { store.dispose() }
+})
+
+test('Loomy 旧浏览器缓存和迟到的宿主快照不能复活无 1017 证据的假绿', async () => {
+  const requestedModel = 'deepseek-v4-flash-1017', checkedAt = Date.now()
+  const legacy = { status: 'ready', servedModel: 'spark-x2.6-low', reason: 'ledger-model', checkedAt: checkedAt + 1000 }
+  const base = { id: 'b', enabled: true, signedIn: true, balance: 1, windows: [] }
+  const managed = { enabled: true, registered: true, accounts: [{ ...base, routeObservation: legacy }] }
+  const cache = JSON.stringify({ managed: { loomy: managed } })
+  const { module, providerById } = loadClient(reactHarness(), { localStorage: {
+    getItem: key => key === 'eac-unified-router-cache-v1' ? cache : null, setItem() {},
+  } })
+  const host = routeHost(), gate = deferred(); let reads = 0
+  const prior = { status: 'restricted', requestedModel, reportedModel: 'Spark', reason: 'self-report-spark', checkedAt: checkedAt - 1000 }
+  const now = { status: 'unknown', requestedModel, reason: 'ledger-not-ready', checkedAt }
+  host.overrides.set('managed.snapshot', async () => ({ ok: true, value: managed }))
+  host.overrides.set('managed.routeStatus', async () => {
+    const n = ++reads
+    if (n === 2) await gate.promise
+    return { ok: true, value: { accounts: [{ accountId: 'b', ...(n === 2 ? {} : { routeObservation: prior }) }] } }
+  })
+  host.overrides.set('managed.routeCheck', async ({ accountId }) => ({ ok: true, value: { accountId, routeObservation: now } }))
+  const store = module.createRouterStore(host.call, 'loomy')
+  const stateRow = () => store.getSnapshot().managed.loomy.accounts[0]
+  const rendered = () => JSON.stringify(providerById('loomy').accounts(store.getSnapshot()).rows[0].tags)
+  try {
+    assert.equal(stateRow().routeObservation, undefined, '浏览器缓存收编时丢弃旧口径')
+    await store.load('loomy')
+    assert.equal(stateRow().routeObservation, undefined, '无 1017 请求 ID 的宿主快照也要过滤')
+    await store.refreshRouteStatus('loomy')
+    assert.match(rendered(), /本次检出降级/)
+    const race = store.refreshRouteStatus('loomy')
+    await store.loomyRouteCheck('b')
+    assert.match(rendered(), /本次未核实/)
+    gate.resolve(); await race
+    assert.match(rendered(), /本次未核实/, '跨越写的旧空行不能盖掉刚完成的手测')
+    await store.refreshRouteStatus('loomy')
+    assert.match(rendered(), /本次未核实/, '时间更旧的受限结果不能假装成本次的结果')
+    host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: 'legacy', entries: {
+      'loomy/managed.snapshot': { at: checkedAt + 5000, value: managed },
+    } } }))
+    await store.readHostSnapshots()
+    assert.equal(stateRow().routeObservation.status, 'unknown', '再晚送到、甚至 checkedAt 更新的旧口径也不能覆盖')
+    assert.doesNotMatch(rendered(), /路由正常|本次检出降级|本次未检出/)
+  } finally { gate.resolve(); store.dispose() }
 })
 
 test('刷新额度与刷新渠道同时进行：都等同一个在途读取时，两条都成功（不会有一方误报失败）', async () => {

@@ -361,7 +361,7 @@ test('额度：认官网 summary 的 permanent/daily，也认 Core 流水形状'
   assert.deepEqual(__testing.wallet({ data: { permanent: 1000, daily: 200 } }), {
     balance: 1200,
     windows: [
-      { name: '每日赠送', balance: 200, unit: '积分' },
+      { name: '官网签到剩余', balance: 200, unit: '积分' },
       { name: '永久积分', balance: 1000, unit: '积分' },
     ],
   })

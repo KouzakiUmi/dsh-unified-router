@@ -11,7 +11,7 @@
 //      载荷验证 —— 内层投影本身不会产出，故这里直接验函数形状与净化契约）。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { accountView, accountWire, modelView, modelWire, wireJson, projectRoutePhase } from '../lib/channel-contract.js'
+import { accountView, accountWire, modelView, modelWire, wireJson, acceptsLoomyRouteObservation, currentLoomyRouteObservation, LOOMY_ROUTE_TTL_MS, isLoomyReportedModel, isLoomyRouteProbeModel, projectRouteObservation, projectRoutePhase } from '../lib/channel-contract.js'
 
 /** 断言对象里没有任何「值为 undefined」的自有键。 */
 function assertNoUndefinedKeys(value, path = '$') {
@@ -129,11 +129,45 @@ test('publicResult 出口确实过 wireJson：净化对「含 NaN 的额度」�
   assert.equal(/NaN|Infinity/.test(text), false, '出口不得残留 NaN / Infinity')
 })
 
-test('路由相位白名单：前台三相位与后台补判相位放行，脏值不透出', () => {
-  for (const phase of ['preflight', 'response', 'ledger', 'ledger-pending']) {
+test('路由相位白名单：只放行当场探测的三个阶段，旧后台相位不再发布', () => {
+  for (const phase of ['preflight', 'response', 'ledger']) {
     assert.equal(projectRoutePhase(phase), phase)
   }
-  for (const dirty of ['', 'LEDGER', 'pending', 'ledger_pending', null, undefined, {}, 0]) {
+  for (const dirty of ['', 'LEDGER', 'pending', 'ledger-pending', 'ledger_pending', null, undefined, {}, 0]) {
     assert.equal(projectRoutePhase(dirty), undefined)
   }
+})
+
+test('路由公开观测：请求只认实际 1017，台账、自报与历史避让互不冒充，其他内容不透出', () => {
+  const requestedModel = 'DeepSeek-V4.1-Flash-1017', checkedAt = 100, avoidanceUntil = 200
+  assert.equal(isLoomyRouteProbeModel(requestedModel), true)
+  assert.equal(isLoomyRouteProbeModel('deepseek-v4-flash-1017'), true)
+  for (const wrong of ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017-preview', 'Qwen-1017', null]) assert.equal(isLoomyRouteProbeModel(wrong), false)
+  for (const reportedModel of ['Spark', 'X2.6', 'Spark-X2.6-low']) {
+    assert.ok(isLoomyReportedModel(reportedModel))
+    const clean = { status: 'restricted', checkedAt, requestedModel, reason: 'self-report-spark', reportedModel }
+    assert.deepEqual(projectRouteObservation({ ...clean, servedModel: 'spark-x2.6-low', content: '不公开', turnId: '不公开' }), clean)
+  }
+  const nonTarget = { status: 'ready', checkedAt, requestedModel, reason: 'self-report-non-target' }
+  for (const reportedModel of ['DeepSeek', 'GPT', 'Claude', 'Other']) {
+    assert.ok(isLoomyReportedModel(reportedModel))
+    assert.deepEqual(projectRouteObservation({ ...nonTarget, reportedModel, servedModel: requestedModel, content: '不公开' }), { ...nonTarget, reportedModel })
+  }
+  for (const wrong of ['DeepSeek-V3', 'DeepSeek-V4.1-Flash-1017', 'GPT-4o', 'Spark']) {
+    assert.equal(projectRouteObservation({ ...nonTarget, reportedModel: wrong }).reportedModel, undefined)
+  }
+  const ledger = { status: 'restricted', checkedAt, requestedModel, servedModel: 'spark-x2.6-low', reason: 'ledger-reroute' }
+  assert.deepEqual(projectRouteObservation({ ...ledger, reportedModel: 'Spark' }), ledger)
+  const denied = { status: 'forbidden', checkedAt, avoidanceUntil }
+  assert.deepEqual(projectRouteObservation({ ...denied, requestedModel: 'unknown', reportedModel: '一段回答' }), denied)
+  const dirty = projectRouteObservation({ ...ledger, reportedModel: '不应回显原文', servedModel: 'model\nwas Spark', requestedModel: '错误', reason: 'bad data', avoidanceUntil: NaN })
+  assert.deepEqual(dirty, { status: 'restricted', checkedAt })
+  assertNoUndefinedKeys(dirty)
+  assert.equal(projectRouteObservation({ status: 'success', checkedAt }), undefined)
+  assert.equal(acceptsLoomyRouteObservation(projectRouteObservation({ ...ledger, status: 'ready', reason: 'ledger-model' })), false)
+  const current = { status: 'unknown', requestedModel, checkedAt }
+  assert.deepEqual(currentLoomyRouteObservation({ ...current, avoidanceUntil }, avoidanceUntil), current)
+  assert.equal(currentLoomyRouteObservation({ ...current, avoidanceUntil, reason: 'previous-detection' }, avoidanceUntil), undefined)
+  assert.equal(currentLoomyRouteObservation(ledger, checkedAt + LOOMY_ROUTE_TTL_MS), undefined)
+  assert.deepEqual(currentLoomyRouteObservation(ledger, checkedAt + LOOMY_ROUTE_TTL_MS - 1), ledger)
 })
