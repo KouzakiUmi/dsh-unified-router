@@ -130,7 +130,7 @@ function QuotaPillEntry({ directory, storeFor, sessionId, call }) {
   const subscribe = React.useCallback(notify => directory.subscribe(notify), [directory])
   const read = React.useCallback(() => directory.getSnapshot(), [directory])
   const state = React.useSyncExternalStore(subscribe, read, read)
-  const provider = state?.current?.provider
+  const provider = settingsChannelForRoute(state?.current?.provider)
   const model = state?.current?.model
   const route = model ? quotaRoute(provider) : null
   return route ? h(QuotaPill, { key: `${sessionId}:${provider}:${model}`, sessionId, model, call, provider, route, store: storeFor(route) }) : null
