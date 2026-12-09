@@ -212,7 +212,7 @@ function ContextTierPill({ directory, call, sessionId }) {
   const subscribe = React.useCallback(listener => directory.subscribe(listener), [directory])
   const getSnapshot = React.useCallback(() => directory.getSnapshot(), [directory])
   const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  const provider = state?.current?.provider
+  const provider = settingsChannelForRoute(state?.current?.provider)
   const modelId = state?.current?.model
   const kind = pillKindFor(provider)
   if (!kind || typeof modelId !== 'string' || !modelId) return null

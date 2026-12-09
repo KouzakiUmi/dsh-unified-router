@@ -3,11 +3,21 @@ import assert from 'node:assert/strict'
 import { APIKEY_PROVIDERS, APIKEY_PROVIDER_IDS, apikeyProvider, parseAliyunAccessKey } from '../lib/apikey-providers.js'
 import { detectApiKeyRateLimit, readApiKeyQuota } from '../lib/apikey-quota.js'
 import { projectApiKeyQuota } from '../lib/apikey-quota-projection.js'
+import { settingsChannelForRoute } from '../lib/channel-specs.js'
 import { normalizeConsoleCookieInput, extractAliyunAccessKeyPair } from '../lib/apikey-channel.js'
 
 // 规格对象就是额度执行器的入参：渠道差异全在规格里，执行器不含渠道名。
 const SPEC_UNISOUND = apikeyProvider('unisound')
 const SPEC_AGNES = apikeyProvider('agnes')
+
+test('白鹿使用独立路由，仅剥离协议块缓存提示', () => {
+  const spec = apikeyProvider('bailu'), mark = { type: 'ephemeral' }, data = { cache_control: '用户字段' }
+  assert.equal(spec.providerId, 'unified-router-bailu')
+  assert.equal(settingsChannelForRoute(spec.providerId), 'bailu'); assert.equal(settingsChannelForRoute('bailu'), undefined)
+  const block = { type: 'text', text: 'ok', cache_control: mark }
+  const out = spec.requestBody({ system: [block], tools: [{ cache_control: mark, eager_input_streaming: true, input_schema: data }], messages: [{ role: 'user', content: [block, { type: 'tool_result', content: [block] }, { type: 'tool_use', input: data }] }] })
+  assert.deepEqual(out.system, [{ type: 'text', text: 'ok' }]); assert.deepEqual(out.tools, [{ input_schema: data }]); assert.deepEqual(out.messages[0].content, [out.system[0], { type: 'tool_result', content: out.system }, { type: 'tool_use', input: data }]); assert.equal(block.cache_control, mark)
+})
 
 test('普通 API 目录与 Plan 密钥隔离，按各家合同解析', () => {
   const step = apikeyProvider('stepfun-api')
