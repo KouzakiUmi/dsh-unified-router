@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, publicResult } from '../lib/web-host.js'
 import { APIKEY_METHODS, APIKEY_PROVIDER_IDS } from '../lib/rpc.js'
+import { settingsResources, updateSettingsSnapshots } from '../lib/settings-providers.js'
+import { createSettingsSnapshots } from '../lib/settings-snapshots.js'
 
 // lib/apikey-providers.js / lib/apikey-channel.js 由另一分支实现，本文件一律不
 // 静态引用：渠道规格与工厂经 testDeps.apiKeyProviders / testDeps.createApiKeyManager
@@ -341,6 +343,44 @@ test('写操作后 apikey 快照随 autoCollect 更新', async t => {
     assert.doesNotMatch(JSON.stringify(saved), /NEVER_DISPLAY|hasKey|rawError/)
   } finally { f.dispose() }
 })
+
+for (const [method, configured] of [['setConsoleSession', true], ['clearConsoleSession', false], ['consoleLogin', true]]) {
+  test(`宿主 ${method} 乐观投影立即清旧 quota；新会话采集失败并重启仍保留独立 Key 账单`, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'apikey-console-host-')), file = join(dir, 'settings.json')
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const provider = 'unisound', key = 'unisound/apikey.snapshot'
+    const balance = { used: 1, limit: 10, unit: 'USD', updatedAt: 5, unlimited: false }
+    const old = { provider, hasKey: true, models: [], hasConsoleSession: true, balance,
+      quota: { status: 'ready', windows: [], plan: 'Old', balance: 37, updatedAt: 5 } }
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(); let calls = 0
+    const resources = settingsResources(async () => {
+      if (++calls === 1) return old
+      if (calls === 2) { entered.resolve(); await release.promise; return old }
+      throw new Error('offline')
+    }, publicResult)
+    let snapshots = createSettingsSnapshots(file, resources)
+    try {
+      await snapshots.refresh([key])
+      await updateSettingsSnapshots(snapshots, 'apikey.consoleLogin', { provider }, { signedIn: false, manual: true })
+      assert.equal(snapshots.peek(key).value.quota.balance, 37, '未完成登录不能清空当前会话')
+      const collecting = snapshots.refresh([key]); await entered.promise
+      await updateSettingsSnapshots(snapshots, `apikey.${method}`, { provider }, { hasConsoleSession: configured, signedIn: true })
+      const check = entry => {
+        assert.equal(entry.value.hasConsoleSession, configured)
+        assert.equal(entry.value.quota, null)
+        assert.deepEqual(entry.value.balance, balance)
+      }
+      check(snapshots.peek(key)) // 新采集尚未开始
+      release.resolve(); await collecting
+      check(snapshots.peek(key)) // 旧采集虽成功但失效，新采集失败只能留下已打补丁的值
+      assert.equal(snapshots.peek(key).stale, true)
+      assert.equal(calls, 3)
+      assert.equal(await snapshots.flushed(), true)
+      snapshots.dispose(); snapshots = createSettingsSnapshots(file, resources)
+      check(await snapshots.read(key))
+    } finally { release.resolve(); snapshots.dispose() }
+  })
+}
 
 test('dispose 释放全部 apikey 管理器，仅一次', async () => {
   const f = fixture()

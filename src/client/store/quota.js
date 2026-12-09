@@ -96,7 +96,7 @@ function createQuotaSnapshotStore(call, visible = globalThis.document, focus = g
 
 function quotaShortWindowLabel(label) {
   const tail = String(label || '').split(' · ').at(-1).trim()
-  if (/^(?:周积分|周额度|每周请求数|本周)$/.test(tail)) return '周'
+  if (/^(?:周积分|周额度|每周额度|每周请求数|本周)$/.test(tail)) return '周'
   if (/^7\s*天积分$/.test(tail)) return '7 天'
   if (/^5\s*小时(?:积分|\s*Credits|请求数|额度)?$/i.test(tail)) return '5 小时'
   if (/^(?:月度\s*Credits|月度\s*Token|月度额度|月额度|本月)$/i.test(tail)) return '月度'
@@ -111,7 +111,7 @@ function quotaAccountSummary(row) {
   const amount = Number.isFinite(row?.amount)
     ? row.money ? apikeyMoney(row.amount, 'CNY') : quotaValue(row.amount, row.unit)
     : ''
-  const summary = amountMode && amount ? amount : tight !== null ? quotaPercent(tight) : amount || row?.windowReading || row?.empty || row?.plan || ''
+  const summary = row?.scopedSummary || (amountMode && amount ? amount : tight !== null ? quotaPercent(tight) : amount || row?.windowReading || row?.empty || row?.plan || '')
   const metrics = amountMode
     ? Number.isFinite(row?.toneFraction) ? [{ label: '积分', fraction: row.toneFraction }] : []
     : primaryMetrics.slice(0, 3)
@@ -200,7 +200,10 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
     const gateByModel = accountStyle.gateWindowsByModelFree === true
     const gatedModel = gateByModel && Array.isArray(catalog) ? catalog.find(row => row?.id === model) : null
     const modelUnknown = gateByModel && model && typeof gatedModel?.free !== 'boolean'
-    rows = raw.slice(0, 8).map(project).filter(account => account?.signedIn && account.enabled !== false).map(account => {
+    rows = raw.slice(0, 8).map(row => project(row, id)).filter(account => account?.signedIn && account.enabled !== false).map(account => {
+      const scoped = caps?.accountQuotaView?.(account, model)
+      if (scoped) return { id: account.id, label: account.name, plan: account.plan, at: account.updatedAt, stale: Boolean(account.error),
+        amount: null, scopedSummary: scoped.summary, details: scoped.details }
       const windows = (modelUnknown ? [] : account.windows).filter(window => !model || (!window.models.length || window.models.includes(model)) && !window.notModels.includes(model))
         .filter(window => !gatedModel || (window.name === '免费日额度') === (gatedModel.free === true))
       const wbCredits = type === 'buddy' ? workbuddyAccountCredits(windows) : null

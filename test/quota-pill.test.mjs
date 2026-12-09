@@ -6,7 +6,7 @@ import { createQuotaCallAccounts } from '../lib/quota-call-account.js'
 import { publicResult } from '../lib/web-host.js'
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  .replace('return { name: \'dsh-unified-router\'', 'return { quotaPillData, quotaRoute, quotaWindow, astudio, createQuotaSnapshotStore, displayCreditPackages, balancesFrom, workbuddyAccountFrom, name: \'dsh-unified-router\'')
+  .replace('return { name: \'dsh-unified-router\'', 'return { quotaPillData, quotaRoute, quotaWindow, astudio, minimaxCode, managedSnapshotFrom, createQuotaSnapshotStore, displayCreditPackages, balancesFrom, workbuddyAccountFrom, name: \'dsh-unified-router\'')
 let plugin
 const React = { createElement: (type, props, ...children) => ({ type, props, children }),
   useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useCallback: fn => fn,
@@ -558,28 +558,51 @@ test('千问办公优先显示真实积分，多账号汇总并取最旧更新�
   assert.equal(pool.at, 100)
 })
 
-test('MiniMax Code 账号：尚无读数不冒充免费，积分、零值与窗口读数照实展示', () => {
-  const sample = values => data('minimax-code', { value: { accounts: [{ id: 'cn', name: '测试账号', signedIn: true, ...values }] } })
-  const missing = sample({ plan: 'M Plan', balance: null, windows: [] })
-  assert.notEqual(missing.summary, '不提供额度查询', '已支持额度读取')
-  assert.doesNotMatch(String(missing.summary), /免费|0 积分/)
+test('MiniMax Code 药丸与设置：旧快照按模型并列套餐窗；辅助积分绝不顶替缺窗', () => {
+  const id = 'minimax-code', flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4'
+  const base = { id: 'cn', name: '测试账号', signedIn: true, enabled: true }
+  const sample = (model, values) => modelData(id, model, { value: { accounts: [{ ...base, ...values }] } })
+  const missing = sample(m4, { plan: 'M Plan', balance: 400, windows: [] })
+  assert.equal(missing.summary, '套餐额度未读到')
+  assert.equal(missing.metrics.length, 0)
+  assert.equal(missing.viewed.details.find(d => d.label === '积分合计').note, '适用范围未核实')
   const serving = quotaPillData('minimax-code', 'managed', { entries: [{ value: { accounts: [
     { id: 'a', name: '默认账号', signedIn: true }, { id: 'b', name: '实际调用账号', signedIn: true },
   ] } }] }, { accountId: 'b', live: true }, '', 'MiniMax-M4')
   assert.equal(serving.serving.label, '实际调用账号')
   assert.doesNotMatch(String(serving.summary), /免费/, '知道谁在推理不等于知道该账号余额，更不能冒充免费')
-  const credits = sample({ balance: 1234, unit: '积分', windows: [{ name: '积分', balance: 1234, unit: '积分' }, { name: '5 小时额度', used: 30, balance: 70, limit: 100, unit: '%' }] })
-  assert.equal(credits.summary, '70%', '有套餐窗口时摘要取最紧的窗口')
-  // 纯余额窗口（无上限、剩余恰等于账号余额）不与余额行重复成条。
-  assert.equal(credits.viewed.amount, 1234)
-  assert.ok(!credits.viewed.details.some(item => /1,234/.test(item.value)), '余额窗口不重复成条')
-  assert.equal(credits.viewed.details[0].value, '剩余 70%', '比例窗口只说比例')
-  const zero = sample({ balance: 0, unit: '积分' })
-  assert.equal(zero.summary, '0 积分')
-  assert.equal(zero.viewed.empty, '')
-  const window = sample({ windows: [{ name: '测试窗口', balance: 2, limit: 5 }] })
-  assert.equal(window.summary, '40%')
-  assert.equal(window.viewed.empty, '')
+  const old = { ...base, plan: 'M Plan Build', balance: 400, unit: '积分', windows: [
+    { name: '积分', balance: 400, unit: '积分', display: '赠送 400' },
+    { name: '5 小时额度', used: 100, balance: 0, limit: 100, unit: '%' },
+    { name: '每周额度', used: 20, balance: 80, limit: 100, unit: '%' },
+  ] }
+  const both = sample(flash, old), weekly = sample(m4, old)
+  assert.equal(both.summary, '5 小时 0% · 周 80%')
+  assert.deepEqual(Array.from(both.metrics, d => d.fraction), [0, .8])
+  assert.equal(weekly.summary, '周 80%')
+  assert.deepEqual(Array.from(weekly.metrics, d => d.fraction), [.8])
+  assert.equal(weekly.viewed.amount, null)
+  assert.equal(weekly.viewed.details.some(d => d.label === '5 小时额度' || d.label === '签到赠分'), false)
+  assert.equal(weekly.viewed.details.filter(d => d.value === '400 积分').length, 1)
+  assert.equal(sample(flash, { ...old, plan: 'M Plan Scale' }).summary, '周 80%')
+  const elapsed = sample(m4, { ...old, windows: [{ ...old.windows[2], balance: 0, used: 100, resetsAt: new Date(Date.now() - 60_000).toISOString() }] })
+  assert.deepEqual([elapsed.summary, elapsed.tight, elapsed.metrics.length], ['套餐额度未读到', null, 0], '上周期已用尽不能染红当前模型')
+  assert.equal(sample(m4, { ...old, plan: '未订阅套餐', balance: 0, windows: [] }).summary, '未订阅套餐')
+  const zero = sample(flash, { balance: 0, unit: '积分' })
+  assert.equal(zero.summary, '额度待更新')
+  assert.equal(zero.viewed.details.find(d => d.label === '积分合计').value, '0 积分')
+  const state = plugin.managedSnapshotFrom({ provider: id, accounts: [old, { ...old, id: 'cn-2' }] }).managed
+  const view = plugin.minimaxCode.accounts({ managed: { [id]: state } })
+  assert.equal(view.poolSummary, '', '不把百分比与辅助积分相加或推导临时、永久额度')
+  assert.equal(view.rows[0].metric.value, '5 小时 0% · 周 80%')
+  const [main, info] = view.rows[0].groups
+  assert.equal(main.items[0].notes[0], flash)
+  assert.equal(main.items[1].notes[0], `${flash} / ${m4}`)
+  assert.equal(info.items[0].value, '400 积分')
+  assert.equal(info.items[0].notes[0], '适用范围未核实')
+  const scope = { name: '签到赠分', creditKind: 'checkin', quotaRole: 'reference', models: [flash], balance: 52, unit: '积分' }
+  assert.ok(sample(flash, { ...old, windows: [scope] }).viewed.details.some(d => d.label === '签到赠分' && d.value === '52 积分'))
+  assert.ok(!sample(m4, { ...old, windows: [scope] }).viewed.details.some(d => d.label === '签到赠分'))
 })
 
 test('比例窗口只说比例，说明性窗口不当额度', () => {

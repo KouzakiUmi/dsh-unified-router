@@ -63,6 +63,50 @@ test('Step Plan 快照：套餐额度用推理 Key 读，控制台登录已移�
   } finally { manager.dispose() }
 })
 
+for (const id of ['stepfun', 'stepfun-api']) {
+  test(`${id}：真实目录携带 revision 并发布；换 Key 后旧目录、凭据和限流隔离`, async t => {
+    const spec = apikeyProvider(id), files = await tempPaths(t), llm = llmStub()
+    const builds = [], requests = []
+    let offline = false
+    const manager = createApiKeyManager(context(credentialsFixture(), { llm }), spec, {
+      ...files, env: {},
+      fetch: async (url, init) => {
+        const old = init.headers.authorization === 'Bearer ' + KEY_A
+        const path = new URL(url).pathname
+        requests.push(path)
+        if (path === '/step_plan/v1/usage') return Response.json({ plan: { name: 'Plan' } })
+        if (offline) return new Response(null, { status: 503 })
+        return Response.json({ data: [{ id: old ? 'step-5' : 'step-3.7-flash', supported_protocols: ['chat'] }] })
+      },
+      loadLlmAdapter: async () => options => {
+        builds.push(options)
+        return { providerIds: [id], adapter: { listModels: () => options.rows.map(row => row.id) } }
+      },
+    })
+    t.after(() => manager.dispose())
+    const call = (method, payload) => manager.call('apikey.' + method, { provider: id, ...payload })
+    await call('setKey', { apiKey: KEY_A })
+    assert.equal((await call('setEnabled', { enabled: true })).providerRegistered, true)
+    assert.deepEqual(llm.registrations[0].adapter.listModels(), ['step-5'])
+    assert.equal(JSON.parse(readFileSync(files.catalogFile, 'utf8')).scope, `${scopeOf(KEY_A)}:${spec.catalogRevision}`)
+    const hit = { until: Date.now() + 60_000, reason: 'rpm', estimated: false }
+    await builds[0].onRateLimit(hit)
+    manager.invalidate(); offline = true
+    const cached = await manager.collectSnapshot()
+    assert.equal(cached.catalogSource, 'cached')
+    assert.equal(cached.registered, true)
+    assert.deepEqual(cached.models.map(row => row.id), ['step-5'])
+    assert.deepEqual(cached.rateLimit, hit, '目录 revision 不能混入按 Key 生效的限流 scope')
+    offline = false
+    assert.equal((await call('setKey', { apiKey: KEY_B })).published, true)
+    assert.equal(await builds[0].resolveKey(), null)
+    await builds[0].onRateLimit({ ...hit, until: hit.until + 2000 })
+    assert.deepEqual(llm.registrations.filter(r => !r.released).map(r => r.adapter.listModels()), [['step-3.7-flash']])
+    assert.equal((await manager.collectSnapshot()).rateLimit, null)
+    assert.deepEqual([...new Set(requests)].sort(), id === 'stepfun' ? ['/step_plan/v1/models', '/step_plan/v1/usage'] : ['/v1/models'])
+  })
+}
+
 test('无浏览器环境控制台登录返回官方登录页与手工提示', async t => {
   const spec = apikeyProvider('unisound')
   const { manager } = await makeManager(t, { spec, browserLogin: async options => {
@@ -843,6 +887,44 @@ test('控制台会话清除使在途浏览器登录失效，迟到 Cookie 不得
   await assert.rejects(pending, error => error?.name === 'AbortError' || /请求已结束/.test(error?.message ?? ''))
   assert.equal(creds.values.has(spec.consoleCredentialRef), false, '清除后迟到登录不得重建会话')
 })
+
+for (const method of ['setConsoleSession', 'clearConsoleSession', 'consoleLogin']) {
+  test(`云知声 ${method} 的提交使旧控制台额度失效，包括写入开始后才发出的查询`, async t => {
+    const spec = apikeyProvider('unisound')
+    const oldCookie = 'session=old-fixture', newCookie = 'session=new-fixture'
+    const creds = credentialsFixture(new Map([[spec.credentialRef, KEY_A], [spec.consoleCredentialRef, oldCookie]]))
+    const readingOld = Promise.withResolvers(), finishOld = Promise.withResolvers()
+    const writing = Promise.withResolvers(), finishWrite = Promise.withResolvers()
+    const write = method === 'clearConsoleSession' ? 'unset' : 'set', original = creds[write]
+    creds[write] = async (...args) => { writing.resolve(); await finishWrite.promise; return original(...args) }
+    const manager = createApiKeyManager(context(creds), spec, {
+      ...await tempPaths(t), env: {}, browserLogin: async () => newCookie,
+      fetch: async (url, init) => {
+        const path = new URL(url).pathname
+        if (path.endsWith('/models')) return Response.json({ data: [{ id: 'u2' }] })
+        if (path === '/manager/account/info') return Response.json({ errorCode: '0', result: {} })
+        if (path !== '/manager/u-plan/subscription/current') throw new Error('unexpected request')
+        const old = init.headers.cookie === oldCookie
+        if (old) { readingOld.resolve(); await finishOld.promise }
+        return Response.json({ errorCode: '0', result: { weeklyPointsRemain: old ? 37 : 0 } })
+      },
+    })
+    t.after(() => manager.dispose())
+    const action = manager.call('apikey.' + method, { provider: spec.id, ...(method === 'setConsoleSession' ? { cookie: newCookie } : {}) })
+    await writing.promise
+    const oldRead = manager.collectSnapshot()
+    try {
+      await readingOld.promise
+      finishWrite.resolve(); await action
+      const current = await manager.collectSnapshot()
+      assert.equal(current.hasConsoleSession, method !== 'clearConsoleSession')
+      if (current.hasConsoleSession) assert.equal(current.quota.windows.find(w => w.id === 'weekly-points').remaining, 0)
+      else assert.deepEqual(current.quota, { status: 'needs-console' })
+      finishOld.resolve()
+      await assert.rejects(oldRead, /控制台会话已变化/)
+    } finally { finishWrite.resolve(); finishOld.resolve() }
+  })
+}
 
 // ---- 余额 -------------------------------------------------------------------
 test('余额：成功 → 字段加 updatedAt；parse 为 null → balance 为 null', async t => {

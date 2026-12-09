@@ -168,6 +168,7 @@ export const FALLBACK_COOLDOWN_MS = 5 * 60_000
 export const FALLBACK_EXCLUDED_CODES: ReadonlySet<string> = new Set([
   'RATE_LIMIT', 'QUOTA_EXCEEDED', 'AUTH', 'PERMISSION_DENIED',
   'MISSING_CREDENTIAL', 'QUEUE', 'UNSUPPORTED_CONTENT',
+  'TRAE_STREAM_INTERRUPTED', // 已见模型进度（可能是消费器暂存的工具分片），禁止兜底重放。
 ])
 
 /**

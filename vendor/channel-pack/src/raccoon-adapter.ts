@@ -240,8 +240,8 @@ export interface RaccoonRemoteModel {
   billingDiscounts?: readonly RaccoonBillingDiscount[]
   /** 逐模型托管思考档位；缺失 = 走旧方言两态。 */
   thinking?: RaccoonThinkingInfo
-  /** 统一目录中的已知套餐路由；缺失的 proId 表示未核实。 */
-  unifiedAvailability?: { freeExcluded?: true; proId?: string | null }
+  /** 两侧各自的目录证据；缺字段表示未核实，不等于可用或明确缺席。 */
+  unifiedAvailability?: { freeExcluded?: boolean; proId?: string | null }
 }
 
 /**
@@ -296,7 +296,7 @@ export interface RaccoonAdapterOptions {
     tried: ReadonlySet<string>,
   ) => Promise<{ accountId: string; credential: RaccoonCredential } | undefined>
   /** complete 表示本次读取覆盖了整个模型面；统一模式的单侧结果仍可展示。 */
-  fetchRemoteModels?: () => Promise<{ models: RaccoonRemoteModel[]; complete: boolean }>
+  fetchRemoteModels?: (previous?: readonly RaccoonRemoteModel[]) => Promise<{ models: RaccoonRemoteModel[]; complete: boolean }>
   catalogFile?: string
   catalogScope?: () => string
   /** 模型已并入另一组时，隐藏此模型分组并保留既有会话的调用路由。 */
@@ -391,7 +391,14 @@ export class RaccoonAdapter extends LlmAdapter {
 
   unifiedAvailability(modelId: string): RaccoonRemoteModel['unifiedAvailability'] {
     this.syncCatalogScope()
-    return this.remoteModels?.find(model => model.id === modelId)?.unifiedAvailability
+    const models = this.remoteModels
+    const available = models?.find(model => model.id === modelId)?.unifiedAvailability
+    if (available?.freeExcluded === undefined && available && (available.proId === undefined
+      || models?.some(row => row.unifiedAvailability?.freeExcluded === true || row.unifiedAvailability?.proId === null))) {
+      // v1 的完整缓存省略了“免费可用”；有任一侧差集作证时仍可识别。
+      return { ...available, freeExcluded: false }
+    }
+    return available
   }
 
   /**
@@ -445,7 +452,7 @@ export class RaccoonAdapter extends LlmAdapter {
   }
 
   private async acceptCatalog(scope: string, fetchRemote: NonNullable<RaccoonAdapterOptions['fetchRemoteModels']>): Promise<boolean> {
-    const { models, complete } = await fetchRemote()
+    const { models, complete } = await fetchRemote(this.remoteModels)
     if (this.syncCatalogScope() !== scope || !models.length) return false
     this.remoteModels = models
     this.catalogSource = 'remote'

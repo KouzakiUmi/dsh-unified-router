@@ -47,7 +47,7 @@ export const loomy = managedChannel({
   id: 'loomy', title: 'Loomy', authMethods: ['browser', 'sms', 'credential'],
   credentialHint: 'Loomy 官网会话 Cookie（loomy_web_session 的值），或 {"website_session":"…"}',
   checkin: true,
-  accountNotice: '这里只显示官网钱包，尚未接入手机登录赠分。官网每日积分需主动领取（自动签到默认开启）。刷新额度会同步官网已领状态，不会再次领取。',
+  accountNotice: '显示桌面端官网钱包。桌面领取后可计入手机已显示的同一笔每日积分，两端不重复相加。刷新额度只同步官网当天的已领回执，不会再次领取。若领取开始要求人机验证，建议在本插件停用该账号。',
   accountLinks: [{ label: '签到与领取指引', href: 'https://loomy.xunfei.cn/docs/user-guide/credits#daily-check-in' }],
   extraCaps: {
     quotaAccount: { summaryMode: 'amount', poolMode: 'sumAmounts' },
@@ -58,5 +58,6 @@ export const loomy = managedChannel({
     // 上游要求 GT4 人机验证时，账号行给出「去官网领取」：App 调起手机浏览器打开官网，
     // 用户在官网完成验证并领取（官网自带 GT4），插件不代做验证码；刷新额度读回已领状态。
     checkinHelpUrl: 'https://loomy.xunfei.cn/',
+    checkinVerificationNotice: '官网领取已要求人机验证，建议在本插件停用该账号；领取请使用官网。',
   },
 })

@@ -21,19 +21,36 @@ import type { ProviderContext } from './context.js'
 export function mergeUnifiedRaccoonCatalogs(
   freeModels: readonly RaccoonRemoteModel[],
   proModels: readonly RaccoonRemoteModel[],
+  previous: readonly RaccoonRemoteModel[] = [],
 ): RaccoonRemoteModel[] {
+  // 空数组是上游未确认本侧（无凭据/暂不可读），不是确认下架。只沿用本侧
+  // 最近有证据的行；订阅原始 ID 必须取自该侧目录，绝不从统一 ID 拼接。
+  const oldProId = (model: RaccoonRemoteModel) => model.unifiedAvailability?.proId
+  const hadFree = previous.some(model => model.unifiedAvailability?.freeExcluded !== undefined
+    || oldProId(model) === null)
+  const knownFree = freeModels.length > 0 || hadFree
+  const knownPro = proModels.length > 0 || previous.some(model => oldProId(model) !== undefined)
+  const free = freeModels.length ? freeModels : previous.filter(model => {
+    const available = model.unifiedAvailability
+    // v1 缓存：只有订阅侧时，缺 freeExcluded 的条目不能证明免费侧也支持。
+    return available && available.freeExcluded !== true && (hadFree || available.proId === undefined)
+  })
+  const paid = proModels.length ? proModels : previous.flatMap(model => {
+    const id = oldProId(model)
+    return typeof id === 'string' && id ? [{ ...model, id }] : []
+  })
   const proById = new Map<string, RaccoonRemoteModel>()
-  for (const model of proModels) {
+  for (const model of paid) {
     const id = model.id.endsWith('-p') ? model.id.slice(0, -2) : model.id
     if (!proById.has(id)) proById.set(id, model)
   }
-  const free = freeModels.map(model => {
+  const rows = free.map(model => {
     const pro = proById.get(model.id)
     proById.delete(model.id)
-    return { ...model, unifiedAvailability: pro ? { proId: pro.id } : proModels.length ? { proId: null } : {} }
+    return { ...model, unifiedAvailability: { freeExcluded: false, ...(pro ? { proId: pro.id } : knownPro ? { proId: null } : {}) } }
   })
-  return [...free, ...[...proById].map(([id, model]) => ({
-    ...model, id, unifiedAvailability: { ...(freeModels.length ? { freeExcluded: true as const } : {}), proId: model.id },
+  return [...rows, ...[...proById].map(([id, model]) => ({
+    ...model, id, unifiedAvailability: { ...(knownFree ? { freeExcluded: true } : {}), proId: model.id },
   }))]
 }
 
@@ -191,11 +208,16 @@ export function mountRaccoon(
    * 统一模式选号：**免费侧优先**（沿用「宁可用免费模型也不误扣付费额度」），
    * 仅挑模型目录允许的侧；限流键按该侧真实 id，与出站翻译一致。
    */
+  const fallbackRoutes = new Map(mergeUnifiedRaccoonCatalogs(RACCOON.fallbackModels, RACCOON_PRO.fallbackModels)
+    .map(model => [model.id, model.unifiedAvailability!]))
   const unifiedRoute = (modelId: string): { free: boolean; proId: string | null } => {
     const available = raccoonAdapter.unifiedAvailability(modelId)
+    const fallback = fallbackRoutes.get(modelId)
+    // 有远端目录却找不到该行：旧会话也不能把已下架/无证据的型号猜到另一侧。
+    if (!available && raccoonAdapter.catalogStatus().source !== 'fallback') return { free: false, proId: null }
     return {
-      free: available?.freeExcluded !== true,
-      proId: available?.proId === null ? null : (available?.proId ?? (modelId ? `${modelId}-p` : null)),
+      free: (available?.freeExcluded ?? fallback?.freeExcluded) === false,
+      proId: available?.proId === undefined ? fallback?.proId ?? null : available.proId,
     }
   }
   const raccoonPick = async (side: RaccoonSide, modelId: string, exclude: ReadonlySet<string> = new Set()) => {
@@ -223,7 +245,7 @@ export function mountRaccoon(
   const raccoonSideCredential = async (side: RaccoonSide): Promise<RaccoonCredential | undefined> => {
     try {
       const available = await pool.getAvailableAccount(RACCOON.id, '', raccoonOtherSideIds(side))
-      if (available === null || available === undefined) return undefined
+      if (!available || raccoonSideOf(available.entry) !== side) return undefined
       return available.credential as unknown as RaccoonCredential
     } catch {
       return undefined
@@ -268,6 +290,7 @@ export function mountRaccoon(
         // 合并所有允许的套餐再判断「全部」；限流取每个账号真实的出站键，消息仍用统一 ID。
         const model = modelId ?? ''
         const route = unifiedRoute(model)
+        if (!route.free && !route.proId) throw new LlmError('raccoon: 没有此模型的可用套餐目录证据', 'MISSING_CREDENTIAL')
         const candidates = pool.listAccountsByProvider(RACCOON.id).flatMap(entry => {
           const key = raccoonSideOf(entry) === 'pro' ? route.proId : route.free ? model : null
           return key === null ? [] : [{ enabled: entry.enabled, accountRateLimitResetAtMs: entry.accountRateLimitResetAtMs,
@@ -344,20 +367,14 @@ export function mountRaccoon(
     // 判据，按它劈目录会让免费账号看得到的计费模型整条消失。
     // 远端返回空（无本侧账号 / 失败）时，适配器回退到本产品自己的兜底表；
     // 两侧目录的独立性来自「用不同账号拉」，而不是来自过滤。
-    fetchRemoteModels: async () => {
+    fetchRemoteModels: async previous => {
       const credential = await raccoonSideCredential(side)
       const own = credential === undefined ? [] : await auth.fetchModelsWithCredential(credential)
       if (side !== 'free' || !unified() || proRemoteFetch === undefined) return { models: own, complete: own.length > 0 }
-      // 免费侧仍有启用账号时，读取不到目录不等于模型已下架。
-      // 保留上次完整目录；没有缓存则走免费侧兜底，避免把共有模型误转到订阅额度。
-      if (own.length === 0 && raccoonAccountsOf('free').some(account => account.enabled !== false)) return { models: [], complete: false }
-      // 统一模式：订阅侧目录去 `-p` 后并入（免费侧条目优先 —— 免费面是
-      // 默认服务面，徽标/思考档以它为准；订阅独有模型补进差集）。
-      // 订阅侧拉取失败只损失「订阅独有」的条目，不影响免费侧目录。
       let proModels: RaccoonRemoteModel[] = []
       try { proModels = await proRemoteFetch() } catch { proModels = [] }
-      // 单侧有结果照常展示，但不能由这一侧的目录推断另一侧的模型已下架。
-      return { models: mergeUnifiedRaccoonCatalogs(own, proModels), complete: own.length > 0 && proModels.length > 0 }
+      if (!own.length && !proModels.length) return { models: [], complete: false }
+      return { models: mergeUnifiedRaccoonCatalogs(own, proModels, previous), complete: own.length > 0 && proModels.length > 0 }
     },
     // 图片字节桥接：按模型能力判定（远端 tags 含 vision）。
     readImage: readImage,
@@ -366,13 +383,16 @@ export function mountRaccoon(
     readImageRequest: readImageRequest,
     // 两侧按套餐读取账号，模型偏好和写入仍由真实账号池管理。
     accountPool: raccoonSidePool(side),
-    // 统一模式出站翻译：订阅账号使用原始订阅 ID（目录未知时回退 `<id>-p`），
+    // 统一模式出站翻译：订阅账号只使用本侧目录或策展表里确认的真实 ID，
     // 免费账号原样。适配器据此构造请求体与限流标记，选号/账本仍记统一 id。
     ...(side === 'free' ? {
       outboundModelId: (modelId: string, accountId: string | undefined): string => {
-        if (!unified() || accountId === undefined) return modelId
-        const entry = pool.listAccountsByProvider(RACCOON.id).find(account => account.id === accountId)
-        return raccoonSideOf(entry ?? {}) === 'pro' ? unifiedRoute(modelId).proId ?? modelId : modelId
+        if (!unified()) return modelId
+        const entry = accountId === undefined ? undefined : pool.findAccount(accountId)
+        const route = unifiedRoute(modelId)
+        const actual = entry?.plan === 'pro' ? route.proId : route.free ? modelId : null
+        if (!actual || (accountId !== undefined && !entry?.enabled)) throw new LlmError('raccoon: 当前账号或模型套餐不可用', 'MISSING_CREDENTIAL')
+        return actual
       },
     } : {}),
     product,

@@ -363,8 +363,7 @@ export function workbuddyWindowFrom(value) {
     limit: number(value.limit), balance: number(value.balance), display: text(value.display, 120),
     unit: text(value.unit, 40), resetsAt: text(value.resetsAt, 40), span: number(value.span),
     expiresAt: text(value.expiresAt, 48), aside: value.aside === true,
-    models: Array.isArray(value.models) ? value.models.slice(0, 256).map(id => text(id, 256)).filter(Boolean) : [],
-    notModels: Array.isArray(value.notModels) ? value.notModels.slice(0, 256).map(id => text(id, 256)).filter(Boolean) : [],
+    models: [], notModels: [], ...managedWindowScope(value),
     runsOutAt: text(value.runsOutAt, 40), runsOut: number(value.runsOut),
     estimate: value.estimate === true,
   }
@@ -524,6 +523,7 @@ export function automationFrom(value) {
       if (!entry || typeof entry !== 'object') continue
       tasks[id] = {
         date: text(entry.date, 16),
+        ...(entry.doneScope === 'account' || entry.doneScope === 'cycle' ? { doneScope: entry.doneScope } : {}),
         capabilities: {
           claimRewards: entry.capabilities?.claimRewards === true,
           completeTasks: entry.capabilities?.completeTasks === true,
@@ -535,6 +535,7 @@ export function automationFrom(value) {
   }
   return {
     config: {
+      ...(cfg.readError === true ? { readError: true } : {}),
       autoCheckin: cfg.autoCheckin !== false,
       autoClaimRewards: cfg.autoClaimRewards !== false,
       autoCompleteTasks: cfg.autoCompleteTasks === true,

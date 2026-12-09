@@ -474,7 +474,7 @@ test('临时签到失败：网络/408/5xx/畸形 200 记 pending，只有 429 �
     outcome: 'failed', retryable: true, unsubmitted: true,
   })
   assert.deepEqual(await loomySpec.checkin(handle(async () => Response.json({ success: false }, { status: 400 })), {}), {
-    outcome: 'failed',
+    outcome: 'pending', pendingReason: 'response-unconfirmed',
   })
   await assert.rejects(() => loomySpec.checkin(handle(async () => Response.json({ success: false }, { status: 401 })), {}), /登录已失效/)
 })

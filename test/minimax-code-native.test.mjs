@@ -327,6 +327,7 @@ test('规格：原生 OAuth 与 Anthropic 网关，不再依赖本机 CLI', () =
 })
 
 import { fetchMiniMaxUsage, membershipOf, planWindows } from '../lib/managed-providers/minimax-code-usage.js'
+import { miniMaxQuotaView } from '../lib/channel-contract.js'
 
 test('额度：个人工作区 + 会员合并 + 套餐窗口，按官方字段读取', async () => {
   const calls = []
@@ -359,12 +360,13 @@ test('额度：个人工作区 + 会员合并 + 套餐窗口，按官方字段�
   }, credential({ realUserID: '42' }))
   const usage = await fetchMiniMaxUsage(h)
   assert.equal(usage.plan, 'M Plan Build')
-  assert.equal(usage.balance, 1234.5, '积分取 op_credit_summary，不被 opcredit_balance 的 0 覆盖')
-  assert.equal(usage.windows[0].display, '赠送 1,200 · 购买 34.5')
-  assert.deepEqual(usage.windows.map(w => w.name), ['积分', '5 小时额度', '每周额度', '套餐到期'])
-  assert.deepEqual([usage.windows[1].used, usage.windows[1].resetsAt], [38, new Date(reset).toISOString()])
-  assert.deepEqual([usage.windows[2].used, usage.windows[2].balance], [75, 25])
-  assert.equal(usage.windows[3].display, '2027-01-01')
+  assert.equal(usage.balance, null, '账号辅助积分不进入通用余额字段')
+  assert.deepEqual(miniMaxQuotaView(usage).credits, { total: 1234.5, free: 1200, purchased: 34.5, checkin: null }, '详情摘要优先，赠送未必来自签到')
+  assert.deepEqual(usage.windows.map(w => w.name), ['5 小时额度', '每周额度', '积分合计', '赠送积分', '已购积分', '套餐到期'])
+  assert.deepEqual([usage.windows[0].used, usage.windows[0].resetsAt], [38, new Date(reset).toISOString()])
+  assert.deepEqual([usage.windows[1].used, usage.windows[1].balance], [75, 25])
+  assert.equal(miniMaxQuotaView(usage, 'MiniMax-M4', reset - 1).summary, '周 25%')
+  assert.equal(miniMaxQuotaView(usage).expiresAt, new Date(expires).toISOString())
   assert.equal(calls.find(c => c[1].endsWith('/remains'))[3], '9001')
   assert.doesNotMatch(JSON.stringify(usage), /refresh|eyJ/)
 })
@@ -378,13 +380,35 @@ test('额度：未订阅只给积分不查窗口；读不到工作区如实报�
     return Response.json({ data: {} })
   }, credential({ realUserID: '42' }))
   const usage = await fetchMiniMaxUsage(free)
-  assert.deepEqual([usage.plan, usage.balance, remains], ['未订阅套餐', 300, 0])
+  assert.deepEqual([usage.plan, usage.balance, remains], ['未订阅套餐', null, 0])
+  assert.deepEqual(miniMaxQuotaView(usage).credits, { total: 300, free: null, purchased: null, checkin: null })
   const broken = handle(async () => new Response('x', { status: 500 }), credential({ realUserID: '42' }))
   assert.deepEqual(await fetchMiniMaxUsage(broken), { signedIn: true, error: 'upstream_error', balance: null, windows: [] })
   const expired = handle(async () => Response.json({ statusInfo: { code: 1000048 } }), credential({ realUserID: '42' }))
   assert.equal((await fetchMiniMaxUsage(expired)).error, 'auth_expired')
   assert.equal(membershipOf({ has_token_plan: true }).credits, undefined)
   assert.equal(planWindows({ model_remains: [{ model_name: 'general', current_interval_status: 3 }] }).fiveHour.unlimited, true)
+})
+
+test('额度：Scale 忽略通用五小时行；分项零、没有总额、缺窗和不限量在采集层不互相覆盖', async () => {
+  const sample = async (tier, summary, row) => fetchMiniMaxUsage(handle(async url => {
+    const path = new URL(url).pathname
+    if (path.endsWith('get_user_extra_info')) return Response.json({ data: { workspaces: [{ workspace_type: 0,
+      workspace_id: 7, has_token_plan: true, token_plan_tier: tier, op_group_id: 'fixture' }] } })
+    if (path.endsWith('get_membership_info')) return Response.json({ op_credit_summary: summary })
+    return Response.json({ model_remains: [{ model_name: 'general', ...row }] })
+  }, credential({ realUserID: '42' })))
+  const scale = await sample('Scale', { free_remaining_amount: 400, purchased_remaining_amount: '0' },
+    { current_interval_remaining_percent: 0, current_weekly_status: 3, current_weekly_remaining_percent: 0 })
+  assert.equal(scale.windows.some(w => w.period === '5h'), false)
+  assert.equal(miniMaxQuotaView(scale).summary, '周 不限量')
+  assert.deepEqual(miniMaxQuotaView(scale).credits, { total: null, free: 400, purchased: 0, checkin: null })
+  const partial = await sample('Go', {}, { current_interval_remaining_percent: 99.999 })
+  assert.equal(miniMaxQuotaView(partial).summary, '5 小时 99.9% · 周 未读到')
+  assert.equal(miniMaxQuotaView(partial, 'MiniMax-M4').summary, '套餐额度未读到')
+  assert.equal(partial.windows.find(w => w.period === '7d').balance, undefined)
+  const tiny = await sample('Explore', {}, { current_weekly_total_count: 10000, current_weekly_usage_count: 1 })
+  assert.equal(miniMaxQuotaView(tiny, 'MiniMax-M4').summary, '周 <0.1%')
 })
 
 import { createManagedModelSettings } from '../lib/managed-models.js'

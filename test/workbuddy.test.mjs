@@ -180,6 +180,214 @@ function seed(creds, rows) {
 
 const accountIdPattern = /^workbuddy-[0-9a-f]{8}$/
 
+test('WorkBuddy：实际出站前复核；已发续期可保存，旧尝试不能跨越启停或重登', async t => {
+  const provider = 'workbuddy', site = _internal.SITES.workbuddy, target = { provider, accountId: SEED.a.id }
+  const invoke = (manager, method, extra = {}) => manager.call('workbuddy.' + method, { ...target, ...extra })
+  const cases = [
+    ['推理等续期期间停用', 'inference', 'renew', 'disable'],
+    ['推理等目录期间先停用再启用', 'inference', 'catalog', 'toggle'],
+    ['提供方关再开不能恢复旧推理', 'inference', 'renew', 'provider'],
+    ['401 后续期期间重登，不重放旧推理', 'inference', 'retry', 'relogin'],
+    ['签到等状态期间停用', 'checkin', 'status', 'disable'],
+    ['签到等状态期间先停用再启用', 'checkin', 'status', 'toggle'],
+    ['签到等续期期间取消', 'checkin', 'renew', 'abort'],
+  ]
+  for (const [label, kind, stage, change] of cases) await t.test(label, { timeout: 4000 }, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-dispatch-')), creds = credentialsFixture()
+    seed(creds, [{ entry: SEED.a, auth: authJson('fixture-old', 'fixture-refresh') }])
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers(), cancel = new AbortController()
+    let built, armed = false, posts = 0, claims = 0, renewals = 0
+    // 用本地显示目录建适配器，保留真实 vendor loader（其内部 effort 目录须真经 fetch 桩）。
+    const manager = createWorkBuddyManager(context(creds, { llm: { registerAdapter() { return () => {} } } }),
+      { stateFile: join(dir, 'state.json') }, {
+        authorize: async () => ({ url: 'https://example.invalid/login', callback: async () => ({
+          type: 'success', access: 'fixture-login', refresh: 'fixture-login-refresh', uid: SEED.a.uid,
+        }) }),
+        async plugin(_id, options) {
+          const plugin = await WorkBuddyAuthPlugin(options)
+          return { ...plugin, provider: { models: () => ({ 'wb-model': { name: '测试模型' } }) } }
+        },
+        loadLlmAdapter: () => ({ createWorkBuddyAdapter(options) {
+          built = options; return { adapter: {}, providerIds: [provider] }
+        } }),
+      })
+    try {
+      await withFetch(async call => {
+        if (call.path.endsWith('/busy')) return env([])
+        if (call.refresh) {
+          renewals++
+          if (armed && (stage === 'renew' || stage === 'retry')) { entered.resolve(); await resume.promise }
+          return env({ accessToken: 'fixture-rotated', refreshToken: 'fixture-next', expiresIn: 3600 })
+        }
+        if (call.path === '/v3/config') {
+          if (armed && stage === 'catalog') { entered.resolve(); await resume.promise }
+          return env({ models: [], agents: [] })
+        }
+        if (call.path.endsWith('/checkin-activity-status')) {
+          if (stage === 'status') { entered.resolve(); await resume.promise }
+          return env({ active: true, today_checked_in: false })
+        }
+        if (call.path.endsWith('/daily-checkin')) { claims++; return env({ credit: 2 }) }
+        if (call.path.endsWith('/chat/completions')) {
+          posts++
+          if (stage === 'retry' && posts === 1) return new Response(null, { status: 401 })
+          return env({})
+        }
+      }, async () => {
+        if (kind === 'inference') await invoke(manager, 'setEnabled', { enabled: true })
+        if (stage === 'renew') creds.values.set(SEED.a.credentialRef, authJson('fixture-old', 'fixture-refresh', { expires: 1 }))
+        armed = true
+        const request = kind === 'inference'
+          ? (await built.getFetch())(site.endpoint + '/v2/chat/completions', { method: 'POST', signal: cancel.signal,
+            body: JSON.stringify({ model: 'wb-model', messages: [{ role: 'user', content: '离线测试' }], ...(stage !== 'catalog' ? { reasoning_effort: 'high' } : {}) }) })
+          : manager.call('workbuddy.checkin', target, cancel.signal)
+        // 取消可立即向调用方返回，接住错误，再准许已发出的续期完成安全写回。
+        const finished = request.then(() => null, error => error)
+        await entered.promise
+        if (change === 'abort') cancel.abort()
+        else if (change === 'provider') {
+          await invoke(manager, 'setEnabled', { enabled: false }); await invoke(manager, 'setEnabled', { enabled: true })
+        } else if (change === 'relogin') await invoke(manager, 'login')
+        else {
+          await invoke(manager, 'setAccountEnabled', { enabled: false })
+          if (change === 'toggle') await invoke(manager, 'setAccountEnabled', { enabled: true })
+        }
+        resume.resolve()
+        assert.ok(await finished instanceof Error, '取消、停用或重登不能当作成功')
+        await new Promise(resolve => setImmediate(resolve))
+        assert.equal(posts, stage === 'retry' ? 1 : 0, '只能计入停用前已经发出的推理')
+        assert.equal(claims, 0, '未发的领取不能穿过闸门')
+        if (stage === 'renew' || stage === 'retry') {
+          assert.equal(renewals, 1)
+          assert.equal(JSON.parse(creds.values.get(SEED.a.credentialRef)).refresh, change === 'relogin' ? 'fixture-login-refresh' : 'fixture-next')
+        }
+      })
+    } finally { resume.resolve(); manager.dispose(); await rm(dir, { recursive: true, force: true }) }
+  })
+})
+
+test('WorkBuddy：写后即重选目录来源；改名与未变开关不拉新目录', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-reselect-')), creds = credentialsFixture(), reads = [], builds = []
+  const provider = 'workbuddy'
+  seed(creds, [SEED.a, SEED.b].map(entry => ({ entry, auth: authJson('fixture', 'fixture', { uid: entry.uid }) })))
+  let delegate
+  const manager = createWorkBuddyManager(context(creds, { llm: { registerAdapter(_ids, adapter) { delegate = adapter; return () => { delegate = null } } } }),
+    { stateFile: join(dir, 'state.json') }, {
+      plugin: { provider: { models(_provider, { auth }) { reads.push(auth?.uid); return auth ? { ['only-' + auth.uid]: {} } : {} } },
+        auth: { loader: () => ({ fetch: () => Response.json({ data: [] }) }) } },
+      loadLlmAdapter: () => ({ createWorkBuddyAdapter({ catalog }) {
+        const ids = catalog.map(row => row.id); builds.push(ids); return { adapter: { listModels: () => ids }, providerIds: [provider] }
+      } }),
+    })
+  const act = (method, extra) => manager.call('workbuddy.' + method, { provider, accountId: SEED.a.id, ...extra })
+  try {
+    await act('setEnabled', { enabled: true })
+    assert.deepEqual(delegate.listModels(), ['only-u-1'])
+    await act('updateAccount', { patch: { nickname: '新备注', enabled: true } })
+    assert.deepEqual(reads, ['u-1']); assert.equal(builds.length, 1)
+    await act('setAccountEnabled', { enabled: false })
+    assert.deepEqual(delegate.listModels(), ['only-u-2'])
+    await act('updateAccount', { patch: { enabled: true } })
+    assert.deepEqual(delegate.listModels(), ['only-u-1'])
+    await act('logout')
+    assert.deepEqual(delegate.listModels(), ['only-u-2'])
+    await act('logout', { accountId: SEED.b.id })
+    assert.deepEqual(delegate?.listModels() ?? [], [])
+  } finally { manager.dispose(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('WorkBuddy：首轮选号或目录仍未返回，停用首选时不等待它，迟到也不能复活旧目录', async t => {
+  for (const stage of ['选取凭据', '获取目录']) await t.test(stage, { timeout: 3000 }, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-first-catalog-')), creds = credentialsFixture()
+    seed(creds, [SEED.a, SEED.b].map(entry => ({ entry, auth: authJson('fixture', 'fixture', { uid: entry.uid }) })))
+    // 模拟重启后已开启但未收集过目录；每个账号只有一个独有模型。
+    const file = join(dir, 'state.json'); await writeFile(file, '{"enabled":true}')
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers(), published = []
+    let intercepted = false
+    const pause = async () => { if (!intercepted) { intercepted = true; entered.resolve(); await resume.promise } }
+    const resolve = creds.resolve
+    creds.resolve = async ref => { if (ref === SEED.a.credentialRef && stage === '选取凭据') await pause(); return resolve(ref) }
+    const manager = createWorkBuddyManager(context(creds, { llm: { registerAdapter() { return () => {} } } }), { stateFile: file }, {
+      plugin: { provider: { async models(_provider, { auth }) {
+        if (auth.uid === SEED.a.uid && stage === '获取目录') await pause()
+        return { ['only-' + auth.uid]: {} }
+      } }, auth: { loader: () => ({ fetch: () => Response.json({ data: [] }) }) } },
+      loadLlmAdapter: () => ({ createWorkBuddyAdapter({ catalog }) {
+        published.push(catalog.map(row => row.id)); return { adapter: {}, providerIds: ['workbuddy'] }
+      } }),
+    })
+    try {
+      const pending = manager.call('workbuddy.models', { provider: 'workbuddy' })
+      await entered.promise
+      await manager.call('workbuddy.setAccountEnabled', { provider: 'workbuddy', accountId: SEED.a.id, enabled: false })
+      assert.deepEqual(published.at(-1), ['only-u-2'])
+      resume.resolve()
+      assert.deepEqual((await pending).models.map(row => row.id), ['only-u-2'])
+      assert.ok(published.every(ids => !ids.includes('only-u-1')))
+    } finally { resume.resolve(); manager.dispose(); await rm(dir, { recursive: true, force: true }) }
+  })
+})
+
+test('WorkBuddy：索引瞬断保留上次额度与采集时间，只有确认空表可以清除', async () => {
+  const { settingsResources } = await import('../lib/settings-providers.js')
+  const { createSettingsSnapshots } = await import('../lib/settings-snapshots.js')
+  const dir = await mkdtemp(join(tmpdir(), 'wb-uncertain-')), creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: authJson('fixture', 'fixture') }])
+  const resolve = creds.resolve; let unavailable = false
+  creds.resolve = async ref => {
+    if (unavailable && ref === WORKBUDDY_ACCOUNTS_REF) throw new Error('fixture unavailable')
+    return resolve(ref)
+  }
+  const manager = createWorkBuddyManager(context(creds), {}, { plugin: { auth: { usage: () => ({ windows: [{ name: 'Credits', balance: 12 }] }) } } })
+  const key = 'workbuddy/workbuddy.snapshot'
+  const resource = settingsResources((...args) => manager.call(...args), (_, value) => value).get(key)
+  const snapshots = createSettingsSnapshots(join(dir, 'snap.json'), new Map([[key, resource]]))
+  try {
+    await snapshots.refresh([key]); const previous = await snapshots.read(key)
+    assert.equal(previous.value.accounts[0].windows[0].balance, 12)
+    unavailable = true
+    await snapshots.refreshFresh([key])
+    assert.deepEqual(await snapshots.read(key), { ...previous, stale: true })
+    unavailable = false; creds.values.set(WORKBUDDY_ACCOUNTS_REF, '[{"id":"damaged"}]')
+    await snapshots.refresh([key]); assert.deepEqual(await snapshots.read(key), { ...previous, stale: true })
+    creds.values.set(WORKBUDDY_ACCOUNTS_REF, '[]')
+    await snapshots.refresh([key]); const confirmed = await snapshots.read(key)
+    assert.equal(confirmed.stale, false); assert.equal(confirmed.value.accountsEmptyConfirmed, true)
+    assert.deepEqual(confirmed.value.accounts, [])
+  } finally { await snapshots.flushed?.(); manager.dispose(); snapshots.dispose(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('WorkBuddy：只有已选择新目录来源的账号写才刷新模型资源', async () => {
+  const { updateSettingsSnapshots } = await import('../lib/settings-providers.js')
+  const { publicResult } = await import('../lib/web-host.js')
+  const id = SEED.a.id, payload = { provider: 'workbuddy', accountId: id }
+  for (const method of ['workbuddy.setAccountEnabled', 'workbuddy.updateAccount']) {
+    for (const marker of [true, false, undefined, 'true']) {
+      const keys = [], saved = publicResult(method, { id, enabled: false, catalogChanged: marker, privateData: 'fixture' })
+      await updateSettingsSnapshots({ changed: key => { keys.push(key) } }, method, payload, saved)
+      assert.deepEqual(keys, ['workbuddy/workbuddy.snapshot', ...(marker === true ? ['workbuddy/workbuddy.models'] : [])])
+      assert.equal(Object.hasOwn(saved, 'catalogChanged'), marker === true)
+      assert.equal(Object.hasOwn(saved, 'privateData'), false)
+    }
+  }
+})
+
+test('WorkBuddy：本地出站拒绝的 code/status 不按上游签到回执归类', async () => {
+  const auth = JSON.parse(authJson('fixture', 'fixture')), site = _internal.SITES.workbuddy
+  for (const at of [1, 2]) {
+    let requests = 0
+    const error = Object.assign(new Error('fixture closed'), { code: 1001, status: 401 })
+    await withFetch(() => env({ active: true, today_checked_in: false }), async calls => {
+      await assert.rejects(_internal.checkinOf(site, auth, { dispatchRequest(send) {
+        if (++requests === at) throw error
+        return send()
+      } }), result => result === error)
+      assert.equal(calls.length, at - 1)
+      assert.ok(!calls.some(call => call.path.endsWith('/daily-checkin')))
+    })
+  }
+})
+
 test('WorkBuddy 提供方默认关闭、重启保留开关，且独立保留账号和单模型设置', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'workbuddy-settings-'))
   const creds = credentialsFixture()
@@ -549,6 +757,15 @@ test('WorkBuddy 登录 state、poll 和企业补查在取消/总时限后均不�
       } finally { release.resolve(); manager.dispose() }
     }
   } finally { Object.assign(_internal.SIGN_IN, limits) }
+})
+
+test('WorkBuddy：企业资料为可选，但其独立超时/取消不能降成成功登录', async () => {
+  const lookup = error => _internal.enterpriseOf(_internal.SITES.workbuddy, { access: 'fixture' }, { uid: 'fixture', type: 'team' }, async () => { throw error })
+  for (const name of ['TimeoutError', 'AbortError']) {
+    const error = new DOMException('fixture', name)
+    await assert.rejects(lookup(error), result => result === error)
+  }
+  assert.deepEqual(await lookup(new Error('fixture unavailable')), { id: '', name: '' })
 })
 
 test('重复登录只按可验证 uid+enterpriseId 合并，保留原账号开关与备注', async () => {

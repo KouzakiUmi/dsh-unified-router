@@ -24,6 +24,7 @@ function fixture(replies, { registered = false, pinned = 'present' } = {}) {
   const options = { resolveCredential: async () => credential('a'),
     refreshAccount: async id => { assert.equal(id, 'a'); return credential(id) },
     accountPool: { updateModelRateLimit: async (...args) => rates.push(args), isAccountCredentialLeaseCurrent: () => true,
+      noteInferenceFailure: async () => true, // 模拟已到五次失败兜底阈值
       isProviderEnabled: () => true, listAccountsByProvider: () => ['a', 'b'].map(id => ({ id, enabled: true })),
       async getAvailableAccount(_provider, _model, excluded) {
         chosen.push([...excluded])
@@ -71,9 +72,50 @@ test('TRAE 仅在首次模型进度前依账号级拒单换号，HTTP/SSE 使用
   }
   for (const progress of [frame('output', { reasoning_content: 'thinking' }), frame('output', { response: 'text' }),
     frame('output', { tool_calls: [{ index: 0, function: { partial_arguments: '{' } }] }), frame('token_usage', { prompt_tokens: 2 })]) {
-    const t = fixture([() => new Response(progress + frame('error', { code: 4017, scope: 'account', message: marker }))])
+    const t = fixture([() => new Response(progress + frame('error', { code: 4017, scope: 'account', message: marker }))], { registered: true })
     await assert.rejects(t.run(), safeRejection('TRAE_STREAM_INTERRUPTED'))
     assert.deepEqual(t.users, ['a']); assert.deepEqual(t.chosen, []); assert.deepEqual(t.rates, [])
+  }
+})
+
+test('TRAE 每个选中账号均可先续过期票、再对 401 按本租约有限续期', async () => {
+  for (const mode of ['过期', '401', '过期后401', '第二次401', '错号', '换代', '错引用', '续期中失效']) {
+    const sends = [], renewals = [], picks = []
+    const bind = (id, token, expired, overrides = {}) => ({ uid: id, access_token: token, machine_id: 'fixture', device_id: 'fixture',
+      expires_at: String(Date.now() + (expired ? -60_000 : 300_000)),
+      [Symbol.for('dsh-unified-router/account-credential-context')]: { accountId: id, credentialRef: `REF_${id}`, generation: id === 'a' ? 1 : 2, ...overrides } })
+    let current = true
+    const adapter = registerTraeLlm({ llm: { registerAdapter() {} } }, {
+      resolveCredential: async () => bind('a', 'old-a', false),
+      refresh: () => assert.fail('不能重新选号、刷新默认凭据'),
+      refreshAccount: async (...args) => {
+        renewals.push(args)
+        if (mode === '续期中失效') current = false
+        return bind(mode === '错号' ? 'c' : 'b', args[3] === 'auth' ? 'renewed-b' : 'fresh-b', false,
+          mode === '换代' ? { generation: 3 } : mode === '错引用' ? { credentialRef: 'OTHER' } : {})
+      },
+      accountPool: {
+        isProviderEnabled: () => true, listAccountsByProvider: () => ['a', 'b', 'c'].map(id => ({ id, enabled: true })),
+        isAccountCredentialLeaseCurrent: () => current, updateModelRateLimit: async () => {},
+        getAvailableAccount: async (_p, _m, excluded) => {
+          picks.push([...excluded]); return { entry: { id: 'b', credentialRef: 'REF_b' }, credential: bind('b', 'old-b', mode !== '401' && mode !== '第二次401') }
+        },
+      },
+      fetchImpl: async (_url, init) => {
+        const token = init.headers.get('X-Cloudide-Token'); sends.push(token)
+        if (token === 'old-a') return Response.json({ code: 4008 }, { status: 429 })
+        if (token === 'old-b' || (token === 'fresh-b' && mode === '过期后401') || mode === '第二次401') return new Response('', { status: 401 })
+        return ok()
+      },
+    })
+    const run = () => Array.fromAsync(adapter.stream(request))
+    if (['第二次401', '错号', '换代', '错引用', '续期中失效'].includes(mode)) await assert.rejects(run())
+    else assert.equal((await run()).at(-1).reason.kind, 'stop')
+    const expected = { '过期': ['fresh-b'], '401': ['old-b', 'renewed-b'], '过期后401': ['fresh-b', 'renewed-b'], '第二次401': ['old-b', 'renewed-b'] }
+    assert.deepEqual(sends, ['old-a', ...(expected[mode] ?? [])], mode)
+    assert.deepEqual(picks, [['a']], mode)
+    const reasons = mode === '过期后401' ? [undefined, 'auth'] : [mode === '401' || mode === '第二次401' ? 'auth' : undefined]
+    assert.deepEqual(renewals.map(([id, ref, generation, reason]) => [id, ref, generation, reason]), reasons.map(r => ['b', 'REF_b', 2, r]), mode)
   }
 })
 

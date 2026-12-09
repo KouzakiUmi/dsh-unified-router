@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { CHANNEL_SPECS } from '../lib/channel-specs.js'
 import { channelFor, isUnifiedRaccoon, timeText } from '../lib/go-quota/channels.js'
+import { buildQuotaData } from '../lib/go-quota/panel.js'
 
 // 所有样本均为内存中的公开快照，没有文件、RPC 或凭据依赖。
 const doc = values => ({ version: 1, entries: Object.fromEntries(Object.entries(values).map(([k, value]) => [k, { at: 9000, value }])) })
@@ -43,6 +44,50 @@ test('Raccoon 独立模式按套餐取账号；统一免费面合计，旧订阅
   assert.equal(channelFor(snapshot, 'raccoon-pro').summary, '20 积分')
   snapshot.entries['automation/automation.status'].value.unifiedModelProviders = []
   assert.equal(isUnifiedRaccoon(snapshot), false)
+})
+
+test('Raccoon 共用账号池不共用开关，旧订阅会话不能看已经关闭的面', () => {
+  const values = { 'provider.status': { statuses: { raccoon: { closed: true }, 'raccoon-pro': { closed: false } } },
+    'raccoon/account.list': { accounts: [{ id: 'f', plan: 'free' }, { id: 'p', plan: 'pro' }] },
+    'raccoon/credits.balances': { accounts: [{ accountId: 'f', total: 877 }, { accountId: 'p', total: 33 }] } }
+  const overview = () => buildQuotaData(doc(values)), statuses = values['provider.status'].statuses
+  assert.deepEqual(overview().rows.map(r => [r.action.args.provider, r.trailing]), [['raccoon-pro', '33 积分']])
+  statuses.raccoon.closed = false; statuses['raccoon-pro'].closed = true
+  assert.equal(buildQuotaData(doc(values), { provider: 'raccoon-pro', model: '旧订阅模型' }).id, 'all')
+  assert.equal(channelFor(doc(values), 'raccoon-pro').hasReading, false)
+  assert.deepEqual(overview().rows.map(r => [r.action.args.provider, r.trailing]), [['raccoon', '877 积分']])
+  values['automation/automation.status'] = { config: { raccoonUnifiedModels: true }, unifiedModelProviders: ['raccoon'] }
+  assert.deepEqual(overview().rows.map(r => [r.action.args.provider, r.trailing]), [['raccoon', '910 积分']])
+})
+
+test('MiniMax 按型号及档位展示真实主窗；旧钱包、新赠分与购买均不替代主额度', () => {
+  const id = 'minimax-code', flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4', reset = new Date(Date.now() + 3_600_000).toISOString()
+  const windows = [
+    { name: '5 小时额度', unit: '%', balance: 0, limit: 100, resetsAt: reset },
+    { name: '每周额度', unit: '%', balance: 80, limit: 100 },
+    { name: '积分', balance: 400, unit: '积分', display: '赠送 400' },
+  ]
+  const channel = (model, ws = windows, plan = 'M Plan Build') => channelFor(managed(id, [acc('one', { plan, windows: ws, balance: 400, unit: '积分', updatedAt: 1234 })]), id, model)
+  const week = channel(m4), both = channel(flash), all = channel('')
+  assert.deepEqual([week.summary, week.percent, both.summary, both.percent], ['周 80%', 80, '5 小时 0% · 周 80%', 0])
+  assert.doesNotMatch(JSON.stringify(week.details), /5 小时|签到赠/)
+  assert.match(JSON.stringify(all.details), /MiniMax-M3\.1-Flash/); assert.match(JSON.stringify(all.details), /MiniMax-M4/)
+  assert.match(JSON.stringify(all.details), /适用范围未核实/); assert.doesNotMatch(JSON.stringify(all.details), /签到赠/)
+  assert.ok(both.details.some(([k, v]) => k.endsWith('重置') && v === timeText(reset))); assert.equal(both.at, 1234)
+  const expired = channel(m4, [windows[0], { ...windows[1], balance: 0, resetsAt: '2000-01-01T12:00:00Z' }, windows[2]])
+  assert.deepEqual([expired.hasReading, expired.percent, expired.summary], [false, null, '套餐额度未读到'])
+  assert.doesNotMatch(JSON.stringify(expired.details), /0%/); assert.match(JSON.stringify(expired.details), /400 积分/)
+  assert.equal(channel(flash, windows, 'M Plan Scale').summary, '周 80%')
+  assert.equal(channel(m4, []).summary, '套餐额度未读到')
+  assert.equal(channel(m4, []).hasReading, false); assert.match(JSON.stringify(channel(m4, []).details), /400 积分/)
+  assert.equal(channel('', windows, '未订阅套餐').summary, '未订阅套餐')
+  const unlimited = channel(m4, [{ name: '每周额度', unit: '%', display: '不限量' }])
+  assert.deepEqual([unlimited.summary, unlimited.percent, unlimited.hasReading], ['周 不限量', null, true])
+  const reference = (creditKind, balance) => ({ name: creditKind, unit: '积分', quotaRole: 'reference', creditKind, balance })
+  const scoped = [...windows.slice(0, 2), reference('free', 400), reference('purchased', 0), reference('checkin', 35)]
+  assert.match(JSON.stringify(channel(flash, scoped).details), /签到赠分.*35 积分/)
+  assert.doesNotMatch(JSON.stringify(channel(m4, scoped).details), /签到赠分/)
+  assert.match(JSON.stringify(channel(m4, scoped).details), /已购积分.*0 积分/)
 })
 
 test('ID 优先：重名异号、重名的无 ID 行、停用的重名账号均不得顶替', () => {

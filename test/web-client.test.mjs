@@ -934,7 +934,7 @@ test('商汤 Plan 额度请求在切换或卸载时会被取消，旧响应不�
 })
 
 // WorkBuddy 多账号的呈现形状：snapshot 给 accounts，models 全局。
-const workbuddySnapshot = accounts => ({ ok: true, value: { accounts, loginUrl: '', enabled: true } })
+const workbuddySnapshot = accounts => ({ ok: true, value: { accounts, ...(accounts.length ? {} : { accountsEmptyConfirmed: true }), loginUrl: '', enabled: true } })
 const accountRow = (id, half, overrides = {}) => ({
   id, name: `账号${half}`, uid: 'u-1', signedIn: true, plan: 'Pro', signIn: 'kept', updatedAt: 1, error: '',
   windows: [{ name: 'Credits', used: 20, amount: 100, display: '400 / 500', resetsAt: '2026-12-01T00:00:00Z' }],

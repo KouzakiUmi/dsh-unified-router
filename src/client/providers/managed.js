@@ -210,7 +210,8 @@ export function managedChannel({
       // 非临时 URL（CodeArts / 千问办公）只写 entry.loginUrl，按本渠道登录 pending
       // 也能暴露取消；动作层只终止当前渠道的 activeLogin controller。
       const loginCancellable = deviceLogin || state.pending?.[`login:${id}`] === true
-      const pool = summarizePoolCredits(
+      // 套餐百分比不能与辅助积分相加，也不能算成临时/永久积分包。
+      const pool = extraCaps.accountQuotaView ? null : summarizePoolCredits(
         current.accounts
           .filter(account => account.enabled !== false && account.signedIn && (isAStudio || account.balance !== null))
           .map(account => ({
@@ -228,7 +229,7 @@ export function managedChannel({
         canRefreshQuota,
         notice: accountNotice,
         emptyText: accountSetup,
-        poolSummary: pool.known ? `总计 ${pool.summary}` : '',
+        poolSummary: pool?.known ? `总计 ${pool.summary}` : '',
         autoCheckin: checkin ? automationEffective(state, id, 'autoCheckin') : undefined,
         // 路由检测（只有声明 `routeCheck` 的渠道会用到）：批量入口 + 实时进度。
         routeCheck: extraCaps.routeCheck ? routeCheckView(state, id, current) : undefined,
@@ -249,8 +250,9 @@ export function managedChannel({
         rows: current.accounts.map(account => {
           const name = account.name || account.uid || account.id
           // 纯余额窗口（无上限、剩余恰等于账号余额）只是把余额行又说一遍，不单独成条。
-          const shownWindows = account.windows.filter(window => !isBalanceEchoWindow(window, account.balance))
-          const windows = shownWindows.map(window => quotaWindow(window, extraCaps.quotaWindow, !canRefreshQuota))
+          const scoped = extraCaps.accountQuotaView?.(account)
+          const shownWindows = scoped ? [] : account.windows.filter(window => !isBalanceEchoWindow(window, account.balance))
+          const windows = scoped?.details ?? shownWindows.map(window => quotaWindow(window, extraCaps.quotaWindow, !canRefreshQuota))
           const remaining = windows.map(window => window.fraction).filter(Number.isFinite)
           const lowest = remaining.length ? Math.min(...remaining) : null
           const confirmation = state.pendingDelete?.accountId === account.id && state.pendingDelete.provider === id
@@ -277,7 +279,7 @@ export function managedChannel({
           // 不可主动查询不等于余额为零。已有快照读数优先，空态也不承诺稍后更新。
           const windowValue = windows.find(window => window.value)?.value
           const noQuotaReading = !canRefreshQuota && account.balance === null && !windowValue
-          const metric = account.balance !== null
+          const metric = scoped ? { value: scoped.summary, ...(lowest !== null ? { fraction: lowest } : {}) } : account.balance !== null
             ? { value: account.balance, unit: account.unit || '积分' }
             : percentMetric(lowest)
               ?? { value: canRefreshQuota ? (account.error ? '—' : '额度待更新') : (windowValue || '不提供额度查询') }
@@ -309,7 +311,10 @@ export function managedChannel({
               ...(showRoute ? extraCaps.accountTags?.({ ...account, routeObservation }) ?? (routeTag ? [routeTag] : []) : []),
             ],
              metric,
-            groups: shownWindows.length ? [{
+            groups: scoped ? ['套餐额度', '账号辅助信息'].map((title, index) => ({ title,
+              items: scoped.details.filter(d => (d.primary === false) === (index === 1)).map(d => ({ ...d,
+                notes: [d.note, d.reset && `重置 ${displayTime(d.reset)}`].filter(Boolean) })),
+            })).filter(g => g.items.length) : shownWindows.length ? [{
               title: isAStudio ? '额度包' : '额度窗口',
               items: shownWindows.map(window => quotaWindowItem(window, extraCaps.quotaWindow, !canRefreshQuota)),
             }] : [],
@@ -335,7 +340,7 @@ export function managedChannel({
                },
               // 上游要求人机验证（actionRequired）且渠道声明了官网领取地址：给出打开浏览器的入口。
                // 能力驱动、不按渠道名分支；有官网回执的渠道可在刷新额度时只读确认，不再领取。
-              checkin && ck?.actionRequired && extraCaps.checkinHelpUrl && account.signedIn && {
+              checkin && ck?.actionRequired && extraCaps.checkinHelpUrl && account.signedIn && account.enabled !== false && {
                 label: '去官网领取', href: extraCaps.checkinHelpUrl, accessible: `到官网为 ${name} 完成人机验证并领取每日积分`,
               },
                claimRewards && account.signedIn && account.enabled !== false && !rewardAction.hidden && {
@@ -440,10 +445,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         ready: true,
         enabled: typeof value.enabled === 'boolean' ? value.enabled : cur.enabled,
         registered: typeof value.registered === 'boolean' ? value.registered : cur.registered,
-        accounts: [
-          ...(cur.accounts ?? []).filter(a => a.id !== value.id),
-          { id: value.id, name: value.name || value.id, uid: value.uid || '', enabled: true, source: value.source === 'sms' ? 'sms' : source, signedIn: true, plan: '', balance: null, unit: '', windows: [], updatedAt: Date.now(), error: '' },
-        ],
+        accounts: managedLoginAccounts(cur.accounts, value, value.source === 'sms' ? 'sms' : source),
       }))
     }
   }
@@ -556,20 +558,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         scope: `login:${id}`,
         progress: `正在读取本机 ${title} 登录态…`,
         message: value => value?.signedIn ? `已导入本机 ${title} 账号。` : `未检测到本机 ${title} 登录态。`,
-        result(value) {
-          if (value?.signedIn === true && value.id) {
-            patchEntry(cur => ({
-              ...cur,
-              ready: true,
-              enabled: typeof value.enabled === 'boolean' ? value.enabled : cur.enabled,
-              registered: typeof value.registered === 'boolean' ? value.registered : cur.registered,
-              accounts: [
-                ...(cur.accounts ?? []).filter(a => a.id !== value.id),
-                { id: value.id, name: value.name || value.id, uid: value.uid || '', enabled: true, source: 'local', signedIn: true, plan: '', balance: null, unit: '', windows: [], updatedAt: Date.now(), error: '' },
-              ],
-            }))
-          }
-        },
+        result: value => applyLoginResult(value, 'local'),
       })
     },
     [`${id}ImportCredential`](credential) {
@@ -581,20 +570,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         scope: `login:${id}`,
         progress: `正在验证 ${title} 凭据…`,
         message: `已导入 ${title} 账号。`,
-        result(value) {
-          if (value?.signedIn === true && value.id) {
-            patchEntry(cur => ({
-              ...cur,
-              ready: true,
-              enabled: typeof value.enabled === 'boolean' ? value.enabled : cur.enabled,
-              registered: typeof value.registered === 'boolean' ? value.registered : cur.registered,
-              accounts: [
-                ...(cur.accounts ?? []).filter(a => a.id !== value.id),
-                { id: value.id, name: value.name || value.id, uid: value.uid || '', enabled: true, source: 'credential', signedIn: true, plan: '', balance: null, unit: '', windows: [], updatedAt: Date.now(), error: '' },
-              ],
-            }))
-          }
-        },
+        result: value => applyLoginResult(value, 'credential'),
       })
     },
     [`${id}UpdateAccount`](accountId, nickname, enabled) {
@@ -655,7 +631,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
           const outcome = text(value?.outcome, 40)
           const evidence = checkinEvidenceLabel(value?.pendingReason, outcome)
           if (evidence) return `${evidence}。`
-          if (value?.actionRequired === true) return '每日积分需要到官网完成安全验证后领取。'
+          if (value?.actionRequired === true) return provider.caps?.checkinVerificationNotice ?? '每日积分需要到官网完成安全验证后领取。'
           if (value?.rejected === true) return '该账号无权限领取每日积分（账号风控或活动已结束），无需重试。'
           if (outcome === 'claimed') return `签到成功${typeof value?.credit === 'number' ? `，领取 ${value.credit} 积分` : ''}。`
           if (outcome === 'done' || outcome === 'already-claimed') return '今日已签到。'

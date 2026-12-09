@@ -110,6 +110,7 @@
 - **官网领取入口**：账号行显示 `actionRequired`（GT4）时，「去官网领取」打开 [Loomy 官网](https://loomy.xunfei.cn/)。用户在官方页面完成验证和领取，插件不代做验证码。返回设置页点「刷新额度」，只读核对上述回执即可，不必再次提交签到。
 - **无权限领取（2026-12-07 实测）**：HTTP 403 `FREE_REWARD_REJECTED` 可能表示账号被限制，也可能是活动已结束。插件显示「无权限领取」（`failed + rejected`），不同于「需人机验证」（`actionRequired`）；当天自动和手动都不重试，跨业务日再核对。单次领取被拒不能判定模型路由也已受限。
 - **入口**：账号行「签到」按钮 + `automation.json` 的 `autoCheckin`（默认开）。2.0 之前的账号没有这个入口，请重新登录为 2.0 会话。
+- **停用账号与关闭模型提供方不同**：在插件里停用该 Loomy 账号后，它不再参加推理、手动探测、签到或后台钱包和目录采集；账号行保留，便于管理。只关闭渠道的「模型提供方」不是关闭账号自动签到。正在上游处理的请求无法撤回。
 
 #### 注意事项：桌面端风控的三个渐进阶段
 
@@ -192,5 +193,6 @@ GPT-4o 自报与同笔 1017 台账并存，说明这类回答不宜直接判为�
 - **上下文是运行选项**：[国内正式目录](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)用 `limit.context` 给出默认值，`context_window_options` 列出可选值。两个型号的 1M 档均标 `higher_usage`（用量较高），未给出精确倍率。只采用可以实际传给运行时的档位，不补任意长度，也不把 1M 另列为模型。目录里还有 `MiniMax-M3`，不在本插件发布范围。
 - **签到赠分**：[国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)写明自到账日起 **30 天**有效，正文列出 H3、H3 Image 不适用；[国内网页版](https://agent.minimax.cn/)的 `free_credit_excluded_models_signin` 还列出 **M4**。在本插件的两个型号中，仅 **M3.1-Flash** 适用签到赠分；这不是「免费模型」标记。
 - **M Plan 订阅额度**：[国内套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md)按档位和模型规定上表的时间窗口；双窗口分别刷新。该页的「先用套餐、超出再扣」针对**已购积分包**，不说明签到赠分与套餐之间的扣除顺序。插件只展示账号当前的积分与窗口剩余，不判断某次调用实际扣了哪项。
+- **如何读面板**：先看当前型号适用的套餐额度，再看积分明细。Build 的 5 小时已用尽、周剩 80% 时，不能把 M4 也标为用尽；套餐读数缺失不能用签到积分填补。只有总积分的旧快照显示为未拆分的积分，赠送余额也不一律当成签到所得。Go、Web 和额度推送只消费同一份宿主数据，不单独查询 MiniMax。
 
 **实测范围（2026-12-04）**：请求形态逐项对照官方 `@minimax-ai/code@0.8.2` 发布包源码（`chunk-KFDJUZHD` OAuth 核心、`chunk-NKM4MNXZ` 模型解析与签到、`chunk-ZD3UUY6A` 账号身份）并由离线测试锁定（`test/minimax-code-native.test.mjs`）。本次改动未用真实账号重新联调登录、推理与签到。

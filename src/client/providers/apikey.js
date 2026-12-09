@@ -133,6 +133,7 @@ export function apiKeyChannel({
     snapshot: {
       methods: ['apikey.snapshot'],
       keep: ['apikeys'],
+      entryOf: entry,
       ready: state => entry(state)?.ready === true,
       failed: state => entry(state)?.error === true,
       readFailed: state => withEntry(state, { ...(entry(state) ?? EMPTY_APIKEY), ready: entry(state)?.ready === true, stale: true, error: true }),
@@ -245,9 +246,15 @@ export function apiKeyChannel({
   return provider
 }
 
-function createApiKeyActions(provider, { getState, publish, mutate, request }) {
+function createApiKeyActions(provider, { getState, publish, mutate, request, persistCards }) {
   const id = provider.id, title = provider.title
   const consoleLoginControllers = new Map()
+  const applyConsoleSession = value => {
+    const state = getState(), current = state.apikeys?.[id]
+    if (!current || typeof value?.hasConsoleSession !== 'boolean') return
+    publish({ apikeys: { ...state.apikeys, [id]: { ...current, hasConsoleSession: value.hasConsoleSession, consoleLoginUrl: '', quota: null } } })
+    persistCards?.() // 未采回新额度前重新打开设置页，也不能恢复旧账号的读数。
+  }
   const patchModels = update => {
     const state = getState(), current = state.apikeys?.[id]
     if (state.provider !== id || !current) return
@@ -304,10 +311,10 @@ function createApiKeyActions(provider, { getState, publish, mutate, request }) {
     },
     [id + 'SetConsole'](cookie) {
       if (typeof cookie !== 'string' || !cookie.trim()) { publish({ notice: '请粘贴控制台 Cookie。' }); return Promise.resolve(false) }
-      return mutate('apikey.setConsoleSession', { cookie }, { progress: '正在验证控制台会话…', message: `${title} 控制台会话已保存。` })
+      return mutate('apikey.setConsoleSession', { cookie }, { progress: '正在验证控制台会话…', message: `${title} 控制台会话已保存。`, result: applyConsoleSession })
     },
     [id + 'ClearConsole']() {
-      return mutate('apikey.clearConsoleSession', {}, { progress: '正在清除控制台会话…', message: `${title} 控制台会话已清除。` })
+      return mutate('apikey.clearConsoleSession', {}, { progress: '正在清除控制台会话…', message: `${title} 控制台会话已清除。`, result: applyConsoleSession })
     },
     [id + 'ConsoleLogin']() {
       if (consoleLoginControllers.has(id)) return false
@@ -320,8 +327,7 @@ function createApiKeyActions(provider, { getState, publish, mutate, request }) {
           : value?.manual === true ? `${title} 当前环境无法自动打开浏览器，请打开登录页后粘贴 Cookie。` : `${title} 登录未完成，请重试。`,
         result(value) {
           if (value?.signedIn === true) {
-            const state = getState(), current = state.apikeys?.[id]
-            if (current) publish({ apikeys: { ...state.apikeys, [id]: { ...current, hasConsoleSession: true, consoleLoginUrl: '' } } })
+            applyConsoleSession(value)
           } else if (value?.manual === true && typeof value.consoleLoginUrl === 'string') {
             const state = getState(), current = state.apikeys?.[id]
             if (current) publish({ apikeys: { ...state.apikeys, [id]: { ...current, consoleLoginUrl: value.consoleLoginUrl } } })

@@ -153,6 +153,39 @@ test('仅明确拒单可重放；伪装业务码的 503、200 SSE、网络中断
   assert.deepEqual(p.sends, [0, 0, 0, 0, 1].map(i => ({ i, model: chat })), '一次性输入没降级成空请求')
 })
 
+test('已到兜底阈值也不重放本次 5xx 或含执行结果的非 SSE，包括夹带积分不足的响应', async t => {
+  for (const make of [() => limit('account', '120', 503),
+    () => Response.json({ choices: [{ message: { role: 'assistant', content: '私有输出' } }], usage: { total_tokens: 1 } }),
+    () => Response.json({ message: '积分不足', usage: { total_tokens: 0 } }),
+    () => Response.json({ error: { code: 'PAYMENT_REQUIRED' }, content: [{ type: 'tool_use' }] }, { status: 402 }),
+    () => Response.json({ error: { message: '积分不足', data: { tool_calls: [] } } }),
+  ]) {
+    const p = await pool(t, i => i === 0 ? make() : sse())
+    for (let n = 1; n <= 5; n++) {
+      const response = await p.request()
+      assert.equal(response.status, 502)
+      assert.doesNotMatch(await response.text(), /私有输出|PAYMENT_REQUIRED|tool_use/)
+      assert.deepEqual(p.sends.map(s => s.i), Array(n).fill(0), '第五次也只发一次，不换号补发')
+    }
+    assert.equal((await p.request()).status, 200)
+    assert.deepEqual(p.sends.map(s => s.i), [0, 0, 0, 0, 0, 1], '冷却仅影响下一独立请求')
+  }
+})
+
+test('明确的纯额度拒单仍可换号，不把它和已含执行结果的非 SSE 混为一谈', async t => {
+  for (const make of [() => new Response(null, { status: 402 }),
+    () => Response.json({ error: { code: 'PAYMENT_REQUIRED' } }, { status: 402 }),
+    () => Response.json({ error: { code: '0', message: '积分余额不足' } })]) {
+    const p = await pool(t, i => i === 0 ? make() : sse())
+    assert.equal((await p.request()).status, 200)
+    assert.deepEqual(p.sends.map(s => s.i), [0, 1])
+  }
+  const shared = await pool(t, () => Response.json({ error: { code: '0', message: '积分不足', scope: 'workspace' } }, { headers: { 'retry-after': '60' } }))
+  assert.equal((await shared.request()).status, 429)
+  assert.equal((await shared.request(messages)).status, 429)
+  assert.deepEqual(shared.sends.map(s => s.i), [0], '明示共享原因不能被积分文字提升为账号自己的拒单')
+})
+
 test('401 后换票 429 不重放模型，也不绕过 Workspace 限流；只交出合法等待值', async t => {
   for (const [value, expected] of [['60', '60'], ['0', '0'], ['not-a-time', null]]) {
     const p = await pool(t, () => new Response(null, { status: 401 }), { exchange: () => limit('account', value, 200) })

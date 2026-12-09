@@ -18,6 +18,12 @@ function workbuddyPoolSummary(accounts) {
   return pool.known ? `总计 ${pool.summary}` : ''
 }
 
+// 一次正常的额度读取必须给出账号行，或者明确核实了索引与迁移记录均无账号。
+// 未确认的空表（含旧宿主缓存）也不能盖掉浏览器已有的行。
+function workbuddyAccountsKnown(value) {
+  return Array.isArray(value?.accounts) && (value.accounts.length > 0 || value.accountsEmptyConfirmed === true)
+}
+
 export const workbuddy = {
   id: 'workbuddy',
   title: 'WorkBuddy',
@@ -41,27 +47,32 @@ export const workbuddy = {
     keep: ['workbuddy', 'workbuddyReady', 'workbuddyStale', 'workbuddyError'],
     ready: state => state.workbuddyReady,
     failed: state => state.workbuddyError,
+    accountsKnown: workbuddyAccountsKnown,
     readFailed: () => ({ workbuddyStale: true, workbuddyError: true }),
     fromRead([snapshot, models], state) {
-      const { workbuddy, stale } = workbuddySnapshotFrom({ ...snapshot, models: models?.models, modelSource: models?.source }, state.workbuddy)
-      return { workbuddy, workbuddyReady: true, workbuddyStale: stale || snapshot?.snapshot?.stale === true, workbuddyError: false }
+      const known = workbuddyAccountsKnown(snapshot)
+      const { workbuddy, stale } = workbuddySnapshotFrom({ ...snapshot, accounts: known ? snapshot.accounts : state.workbuddy.accounts,
+        models: models?.models, modelSource: models?.source }, state.workbuddy)
+      return { workbuddy, workbuddyReady: known || state.workbuddyReady || typeof snapshot?.enabled === 'boolean',
+        workbuddyStale: !known || stale || snapshot?.snapshot?.stale === true, workbuddyError: !known }
     },
     apply(get, state) {
       const usage = get('workbuddy.snapshot')
       const models = get('workbuddy.models')
       if (!usage && !models?.value) return {}
+      const known = workbuddyAccountsKnown(usage?.value)
       const projected = workbuddySnapshotFrom({
         enabled: usage?.value?.enabled,
-        accounts: usage?.value?.accounts ?? state.workbuddy.accounts,
+        accounts: known ? usage.value.accounts : state.workbuddy.accounts,
         models: models?.value?.models,
         modelSource: models?.value?.source,
       }, state.workbuddy)
       return {
         workbuddy: projected.workbuddy,
         // 模型目录可以独立更新；用量缺席时不能把上次的 stale/error 清掉。
-        workbuddyStale: usage ? projected.stale || usage.stale === true : state.workbuddyStale,
-        workbuddyError: usage ? usage.stale === true && !usage.value : state.workbuddyError,
-        workbuddyReady: !!usage?.value || state.workbuddyReady,
+        workbuddyStale: usage ? !known || projected.stale || usage.stale === true : state.workbuddyStale,
+        workbuddyError: usage ? !known : state.workbuddyError,
+        workbuddyReady: known || state.workbuddyReady || typeof usage?.value?.enabled === 'boolean',
         ...(usage && state.provider === workbuddy.id ? { loading: false } : {}),
       }
     },

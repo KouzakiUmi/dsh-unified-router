@@ -68,7 +68,8 @@ function syntheticAccounts() {
   const values = new Map([[index, JSON.stringify(entries)], ...entries.map((row, i) => [row.credentialRef,
     JSON.stringify({ userid: row.uid, access_token: 'fixture-model', website_session: `fixture-${i}` })])])
   return { entries, setEntries: rows => values.set(index, JSON.stringify(rows)),
-    credentials: { resolve: async ref => values.has(ref) ? { value: values.get(ref) } : null } }
+    credentials: { resolve: async ref => values.has(ref) ? { value: values.get(ref) } : null,
+      set: async (ref, value) => { values.set(ref, value) }, unset: async ref => { values.delete(ref) } } }
 }
 
 test('Loomy 实时刷新额度：每账号一个既有 summary GET，返回前本机签到快照已同步，available 或仅余额上涨不算', async t => {
@@ -101,6 +102,10 @@ test('Loomy 实时刷新额度：每账号一个既有 summary GET，返回前�
   const wallet = await call('managed.snapshot', { provider, live: true, checkinReceipt: { status: 'claimed', businessDate: today } })
   assert.deepEqual(wallet.accounts.map(a => a.balance), [173, 5113])
   assert.doesNotMatch(JSON.stringify(wallet), /checkinReceipt|fixture-model/)
+  const shared = await call('settings.snapshot', { provider, resource: 'managed.snapshot' })
+  assert.deepEqual(shared.value.accounts, wallet.accounts, '额度药丸与设置页必须看到同一次钱包结果')
+  assert.deepEqual(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).entries['loomy/managed.snapshot'], shared,
+    '原生 Go 读盘：成功应答前，同一份钱包必须已持久化')
   const first = await readStatus()
   assert.deepEqual(first.find(r => r.accountId === ids[0]), { accountId: ids[0], kind: 'already-claimed', credit: 5000, retryable: false })
   assert.deepEqual(first.find(r => r.accountId === ids[1]), { accountId: ids[1], kind: 'failed', rejected: true, retryable: false })
@@ -111,6 +116,10 @@ test('Loomy 实时刷新额度：每账号一个既有 summary GET，返回前�
   await call('managed.snapshot', { provider, live: true })
   assert.deepEqual((await readStatus()).find(r => r.accountId === ids[1]), { accountId: ids[1], kind: 'already-claimed', credit: 5000, retryable: false })
   assert.equal(calls.length, 4)
+  await call('managed.logout', { provider, accountId: ids[0] })
+  assert.deepEqual((await readStatus()).map(row => row.accountId), [ids[1]], '删除一行只清该本地账号的公开记录')
+  await assert.rejects(readFile(join(folder, hashId(ids[0]) + '.confirmed')), { code: 'ENOENT' })
+  assert.equal(calls.length, 4, '清理签到账本不得发领取或查询上游的请求')
 })
 
 test('过期回执、限流响应、账号重登前已发出的旧读取都不能确认签到', async t => {

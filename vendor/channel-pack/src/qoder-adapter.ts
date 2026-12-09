@@ -1273,9 +1273,10 @@ export class QoderAdapter extends LlmAdapter {
         try {
           step = await iterator.next()
         } catch (error) {
+          // 已交付的块（包括工具参数）不能撤回。后到的排队、配额或频控
+          // 只能结束本轮，不再选号或从块索引 0 重发；取消同样不是重放许可。
+          if (emittedAnyChunk || options.signal?.aborted) throw error
           if (error instanceof ModelQueuedError) {
-            // 已向下游发出片段后不能重放排队请求，避免重复正文或工具调用。
-            if (emittedAnyChunk) throw error
             await retryQueuedRequest(queueInfoOf(error))
             queued = true
             break

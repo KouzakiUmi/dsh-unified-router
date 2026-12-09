@@ -145,6 +145,38 @@ test('额度推送撤回停服和已确认空账号的来源，保留其余陈�
   } finally { host.dispose() }
 })
 
+test('关闭渠道时旧额度推送仍在途：本次写后最终撤卡，不等分钟定时器也不重采外部服务', { timeout: 8000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-quota-inflight-')), snapshotFile = join(dir, 'settings.json')
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 30 }))
+  const entered = Promise.withResolvers(), release = Promise.withResolvers(), removed = Promise.withResolvers()
+  const events = []; let enabled = true
+  const host = fixture({ snapshotFile, autoCollect: true, testDeps: { managedProviderIds: ['loomy'],
+    createManagedManager() { return {
+      async collectSnapshot() { return { provider: 'loomy', enabled, accounts: [{ id: 'a', signedIn: true, balance: 42, unit: '积分' }] } },
+      async listAccounts() { return [] },
+      async call(method, payload) {
+        if (method === 'managed.setEnabled') { enabled = payload.enabled; return { enabled } }
+        return { models: [] }
+      }, dispose() {},
+    } },
+  }, subUsage: {
+    async ingest(payload) {
+      if (payload.source === 'unified-router-loomy') { entered.resolve(); await release.promise; events.push('ingest') }
+      return { ok: true }
+    },
+    async revokeIngest(source) { if (source === 'unified-router-loomy') { events.push('revoke'); removed.resolve() } return { ok: true } },
+  } })
+  try {
+    await host.call('managed.snapshot', { provider: 'loomy', live: true })
+    const reporting = host.call('automation.setConfig', { quotaIngest: true })
+    await entered.promise
+    const close = await host.call('managed.setEnabled', { provider: 'loomy', enabled: false })
+    assert.equal(close.result.ok, true); assert.deepEqual(events, [])
+    release.resolve(); await reporting; await removed.promise
+    assert.deepEqual(events, ['ingest', 'revoke'])
+  } finally { release.resolve(); host.dispose() }
+})
+
 test('全局设置保存完成前同步宿主快照：已有和冷启动快照都能立即读到新值', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'router-automation-snapshot-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))

@@ -262,9 +262,14 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       void sync.readHostSnapshots()
       return true
     }
+    // 已有数据时写操作可与此读并发。只有本卡片已提交更新，才丢弃写前整卡；
+    // 别的渠道写入或登录失败，不应挡住正常读取。
+    const writeTicket = writeRevision, startingEntry = spec.entryOf?.(state)
+    const superseded = () => writeTicket !== writeRevision && startingEntry !== spec.entryOf?.(state)
     try {
       const values = await Promise.all(spec.methods.map(method => request(method, { provider: target, ...(force ? { live: true } : {}) }, controller.signal)))
       if (disposed || current !== revision || controller.signal.aborted) return false
+      if (superseded()) { publish({ loading: false }); return false }
       const main = values[0]?.snapshot
       if (main?.at === null) {
         if (main.stale) publish({ loading: false, ...spec.readFailed?.(state) })
@@ -275,7 +280,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       return true
     } catch {
       if (!disposed && current === revision && !controller.signal.aborted) {
-        publish({ loading: false, ...spec.readFailed?.(state), notice: '读取失败。' })
+        publish(superseded() ? { loading: false } : { loading: false, ...spec.readFailed?.(state), notice: '读取失败。' })
       }
       return false
     }
@@ -583,7 +588,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       else if (Number.isFinite(entry?.at) && !entry.stale && Array.isArray(entry.value?.accounts)) {
         const accounts = entry.value.accounts
         const failed = accounts.filter(account => account.error).length
-        if (failed === 0) {
+        if (failed === 0 && routed?.snapshot?.accountsKnown?.(entry.value) !== false) {
           notice = '额度已更新。'
           refreshed = true
         } else if (failed < accounts.length) notice = '部分账号额度读取失败。'

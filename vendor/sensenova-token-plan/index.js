@@ -5891,13 +5891,15 @@ async function fetchModelCatalog(settings, cacheMs, cache, inflight, apiKey) {
 		});
 		if (!response.ok) throw new Error(`/v1/models returned HTTP ${response.status}`);
 		const body = await response.json();
-		return Array.isArray(body?.data) ? body.data.map((entry) => {
+		// A 200 error envelope is not evidence that this key has no models.
+		if (!Array.isArray(body?.data)) throw new Error("Invalid /v1/models response");
+		return body.data.map((entry) => {
 			const source = obj(entry);
 			return {
 				id: str(source.id, ""),
 				...source
 			};
-		}).filter((entry) => entry.id !== "") : [];
+		}).filter((entry) => entry.id !== "");
 	};
 	return coalesced.read(key, run, cacheMs);
 }

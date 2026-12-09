@@ -634,11 +634,12 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
     await t.test('TRAE only advertises Max with a confirmed wider window', async () => {
       const adapter = adapters.get('trae')
       const old = adapter.remoteMeta
-      const originalCredential = adapter.options.resolveCredential
+      const originalCredential = credentials.get('FIXTURE')
       const originalSend = adapter.send
       const originalReadImage = adapter.options.readImage
       let capture
-      adapter.options.resolveCredential = async () => ({ access_token: 'fixture' })
+      // 只截获最终发送，不绕过真实选号与账号/ref/代次租约。
+      credentials.set('FIXTURE', { value: JSON.stringify({ access_token: 'fixture' }) })
       adapter.send = (_credential, body) => { capture = JSON.parse(body); throw new Error('offline capture') }
       const context = async model => (await adapter.resolveModel('trae', model)).context?.contextWindow
       const request = async (model, maxTokens) => {
@@ -738,7 +739,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         await pool.setModelParams('trae', 'trae-confirmed', undefined)
         delete adapter.options.isMaxModeEnabled
         adapter.remoteMeta = old
-        adapter.options.resolveCredential = originalCredential
+        credentials.set('FIXTURE', originalCredential)
         adapter.send = originalSend
         adapter.options.readImage = originalReadImage
       }

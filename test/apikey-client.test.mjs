@@ -367,6 +367,76 @@ test('云知声控制台登录无浏览器时显示官方登录页与粘贴提�
   } finally { store.dispose() }
 })
 
+test('控制台切换/清除后立即擦除本地旧额度，刷新失败或重新打开都不能复活它', async t => {
+  for (const [action, method, configured] of [
+    ['unisoundSetConsole', 'apikey.setConsoleSession', true],
+    ['unisoundClearConsole', 'apikey.clearConsoleSession', false],
+    ['unisoundConsoleLogin', 'apikey.consoleLogin', true],
+  ]) await t.test(action, async () => {
+    const storage = memoryStorage(), { module } = loadClient({ localStorage: storage }), host = hostFixture()
+    const balance = { used: 1, limit: 10, unlimited: false, unit: 'USD', updatedAt: 1 }
+    host.state.unisound = snapshotOf('unisound', { hasConsoleSession: true, balance,
+      quota: { status: 'ready', balance: 37, updatedAt: 2, windows: [] } })
+    host.overrides.set(method, () => ({ ok: true, value: { hasConsoleSession: configured, signedIn: configured } }))
+    const store = module.createRouterStore(host.call, 'unisound')
+    try {
+      await store.load('unisound')
+      assert.equal(store.getSnapshot().apikeys.unisound.quota.balance, 37)
+      host.overrides.set('apikey.snapshot', () => ({ ok: false })) // 新会话采集失败，不能显示旧结果
+      assert.equal(await store[action](...(action === 'unisoundSetConsole' ? ['fixture-only'] : [])), true)
+      for (const entry of [store.getSnapshot().apikeys.unisound, JSON.parse(storage.getItem('eac-unified-router-cache-v1')).apikeys.unisound]) {
+        assert.equal(entry.hasConsoleSession, configured)
+        assert.equal(entry.quota, null)
+        assert.deepEqual({ ...entry.balance }, balance, '独立 Key 账单不随控制台会话清除')
+      }
+    } finally { store.dispose() }
+  })
+})
+
+test('浏览器重登提交后，迟到的旧渠道直读不会覆盖已经读到的新会话额度', async () => {
+  const { module } = loadClient(); const host = hostFixture()
+  const snapshot = cash => snapshotOf('unisound', { hasConsoleSession: true, quota: { status: 'ready', balance: cash, windows: [] } })
+  host.state.unisound = snapshot(37)
+  const store = module.createRouterStore(host.call, 'unisound')
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  try {
+    await store.load('unisound')
+    host.overrides.set('apikey.snapshot', async () => { entered.resolve(); await release.promise; return { ok: true, value: snapshot(37) } })
+    const pending = store.load('unisound')
+    await entered.promise
+    host.overrides.set('apikey.consoleLogin', () => {
+      host.state.unisound = snapshot(12)
+      return { ok: true, value: { signedIn: true, hasConsoleSession: true } }
+    })
+    assert.equal(await store.unisoundConsoleLogin(), true)
+    assert.equal(await store.readHostSnapshots(), true)
+    assert.equal(store.getSnapshot().apikeys.unisound.quota.balance, 12)
+    release.resolve(); await pending
+    assert.equal(store.getSnapshot().apikeys.unisound.quota.balance, 12)
+    assert.equal(store.getSnapshot().loading, false)
+  } finally { release.resolve(); store.dispose() }
+})
+
+test('控制台登录失败不抛弃同一会话正在进行的正常读取', async () => {
+  const { module } = loadClient(); const host = hostFixture()
+  const snapshot = cash => snapshotOf('unisound', { hasConsoleSession: true, quota: { status: 'ready', balance: cash, windows: [] } })
+  host.state.unisound = snapshot(37)
+  const store = module.createRouterStore(host.call, 'unisound')
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  try {
+    await store.load('unisound')
+    host.overrides.set('apikey.snapshot', async () => { entered.resolve(); await release.promise; return { ok: true, value: snapshot(12) } })
+    const pending = store.load('unisound'); await entered.promise
+    host.overrides.set('apikey.consoleLogin', () => ({ ok: false }))
+    assert.equal(await store.unisoundConsoleLogin(), false)
+    assert.equal(store.getSnapshot().apikeys.unisound.quota.balance, 37)
+    release.resolve()
+    assert.equal(await pending, true)
+    assert.equal(store.getSnapshot().apikeys.unisound.quota.balance, 12)
+    assert.equal(store.getSnapshot().loading, false)
+  } finally { release.resolve(); store.dispose() }
+})
+
 test('渠道展示控制台额度和可到期的限速提醒', async () => {
   const { module, react } = loadClient(); const host = hostFixture(); let Settings
   host.state.unisound = snapshotOf('unisound', {

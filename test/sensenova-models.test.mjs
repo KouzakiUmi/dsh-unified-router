@@ -310,6 +310,37 @@ test('慢速在途目录不会覆盖新的选择，期间可取消排队修改',
   } finally { gate.resolve(); f.cleanup() }
 })
 
+test('商汤目录 200 缺 data 数组：保留已发布目录、磁盘与用户偏好；合法 [] 则清空目录', async () => {
+  const f = fixture([row('a')], ['a'])
+  let body = { data: [row('a'), row('b')] }, builds = 0, active
+  globalThis.fetch = async () => Response.json(body)
+  f.ctx.llm = { registerAdapter(_ids, adapter) { active = adapter; return () => {} } }
+  const m = f.create({ registerProvider: true }, { loadAdapterModule: async () => ({ createSensenovaAdapter: ({ entries }) => {
+    builds++
+    return { adapter: { ids: entries.map(entry => entry.id) }, providerIds: [provider] }
+  } }) })
+  try {
+    assert.equal((await m.collectSnapshot()).catalogAvailable, true)
+    assert.deepEqual(active.ids, ['a', 'b'])
+    const saved = f.catalog(), published = builds
+    for (const invalid of [{}, { data: null }, { data: {} }]) {
+      body = invalid; m.invalidateCatalog()
+      const partial = await m.collectSnapshot()
+      assert.equal(partial.catalogAvailable, false)
+      assert.equal(partial.catalogError, true)
+      assert.deepEqual(partial.models.map(model => [model.id, model.enabled]), [['a', true], ['b', false]])
+      assert.deepEqual(f.catalog(), saved)
+      assert.equal(builds, published, '形状错误不应引发空目录重发')
+    }
+    body = { data: [] } // 不再 invalidate：上次畸形 200 不得进入成功结果复用窗口
+    const empty = await m.collectSnapshot()
+    assert.equal(empty.catalogAvailable, true)
+    assert.equal(empty.catalogError, false)
+    assert.deepEqual([empty.models, f.catalog().entries, active.ids], [[], [], []])
+    assert.deepEqual(f.catalog().enabledModelIds, ['a'])
+  } finally { f.cleanup() }
+})
+
 test('双 manager 旧 key 的慢目录不得覆盖新目录，同 manager 新快照不复用旧请求', async () => {
   const f = fixture()
   const gate = deferred(), started = deferred(), seen = []

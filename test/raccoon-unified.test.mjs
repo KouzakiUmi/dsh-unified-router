@@ -41,7 +41,7 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     billing_effective_multiplier: multiplier, billing_multiplier: multiplier,
     params: { context_window: 256_000, max_tokens: 63_999 }, tags: [],
   })) }] } })
-  const freeCatalog = catalogRows(['sn-a', 'sn-b'], 0)
+  const freeCatalog = catalogRows(['sn-a', 'sn-b', 'sn-d'], 0)
   const proCatalog = catalogRows(['sn-a-p', 'sn-c-p', 'sn-d'], 0.75)
   const chatBodies = []
   const balanceReads = []
@@ -71,7 +71,7 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     if (target.includes('chat/completions')) {
       chatBodies.push({ body: JSON.parse(init.body), token })
       const model = chatBodies.at(-1).body.model
-      if (/^sn-[cd](?:-p)?$/.test(model) && (!token.endsWith('pro-token') || !['sn-c-p', 'sn-d'].includes(model))) {
+      if ((/^sn-c(?:-p)?$/.test(model) && (!token.endsWith('pro-token') || model !== 'sn-c-p')) || model === 'sn-d-p') {
         return Response.json({ error: { message: 'model not found' } }, { status: 404 })
       }
       if ((token.endsWith('free-token') && freeQuotaFails)
@@ -143,7 +143,7 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     const adapter = adapters.get('raccoon')
     const proAdapter = adapters.get('raccoon-pro')
 
-    // 只有订阅号时的缓存不能证明免费侧没有该模型；随后加入的免费号仍优先。
+    // 只读到订阅侧时不剪免费偏好，也不把表外模型擅自派给尚未读到目录的免费侧。
     assert.equal((await rpc('model.refresh', { provider: 'raccoon' })).value.source, 'remote')
     assert.equal((await adapter.options.nextAccount('sn-a', new Set())).accountId, 'pro-acc')
     await pool.setModelDisabled('raccoon', 'sn-b', true)
@@ -152,8 +152,8 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     await pool.setModelDisabled('raccoon', 'sn-b', false)
     await pool.addAccount({ id: 'free-acc', provider: 'raccoon', nickname: '免费号', credentialRef: 'REF_FREE', enabled: true, refreshable: false, createdAt: 1, plan: 'free' })
     freeCatalogFails = true
-    assert.equal((await rpc('model.refresh', { provider: 'raccoon' })).value.source, 'cached')
-    assert.equal((await adapter.options.nextAccount('sn-a', new Set())).accountId, 'free-acc')
+    assert.equal((await rpc('model.refresh', { provider: 'raccoon' })).value.source, 'remote')
+    assert.equal((await adapter.options.nextAccount('sn-a', new Set())).accountId, 'pro-acc')
     freeCatalogFails = false
 
     await t.test('积分余额从共享账号池只读采集，保留真实 0 并隔离单账号失败', async () => {
@@ -181,7 +181,7 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     assert.equal(adapter.providerInfo('raccoon').name, 'Raccoon', '合并后不显示「体验版」后缀')
     const refresh = await rpc('model.refresh', { provider: 'raccoon' })
     assert.equal(refresh.value.source, 'remote')
-    assert.deepEqual(adapter.listAllModels().map(model => model.id), ['sn-a', 'sn-b', 'sn-c', 'sn-d'])
+    assert.deepEqual(adapter.listAllModels().map(model => model.id).sort(), ['sn-a', 'sn-b', 'sn-c', 'sn-d'])
     assert.deepEqual((await services.llm.listModels('raccoon')).map(model => model.id).sort(), ['sn-a', 'sn-b', 'sn-c', 'sn-d'])
     assert.deepEqual(await services.llm.listModels('raccoon-pro'), [], '统一模式下订阅面从选择器隐藏')
     await t.test('显示无账号渠道时，统一目录仍隐藏订阅分组并保留旧会话解析', async () => {
@@ -201,26 +201,46 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     for (const model of ['sn-c', 'sn-d']) {
       for await (const _chunk of adapter.stream({ model, messages: [{ role: 'user', content: 'hi' }] })) {}
     }
-    assert.deepEqual(chatBodies.map(row => [row.body.model, row.token.endsWith('pro-token')]), [['sn-c-p', true], ['sn-d', true]])
+    assert.deepEqual(chatBodies.map(row => [row.body.model, row.token.endsWith('pro-token')]), [['sn-c-p', true], ['sn-d', false], ['sn-d', true]])
     assert.equal(await adapter.options.nextAccount('sn-c', new Set(['pro-acc'])), undefined)
     assert.equal(await adapter.options.nextAccount('sn-b', new Set(['free-acc'])), undefined)
 
     freeCatalogFails = true
-    assert.equal((await rpc('model.refresh', { provider: 'raccoon' })).value.source, 'cached')
+    assert.equal((await rpc('model.refresh', { provider: 'raccoon' })).value.source, 'remote')
     assert.equal((await adapter.options.nextAccount('sn-a', new Set())).accountId, 'free-acc', '免费目录读失败不应改用订阅号')
     assert.equal((await adapter.options.nextAccount('sn-c', new Set())).accountId, 'pro-acc', '已知订阅独有模型沿用上次目录')
     freeCatalogFails = false
 
-    await t.test('订阅目录暂不可读，免费目录可用但不剪订阅模型偏好', async () => {
+    await t.test('部分目录保留两侧证据：订阅原始 ID、免费缺席与免费独有；重建适配器后照旧', async () => {
       await pool.setModelDisabled('raccoon', 'sn-c', true)
       await pool.setModelDisabled('raccoon', 'sn-no-longer-offered', true)
       proCatalogFails = true
       try {
         assert.equal((await rpc('model.refresh', { provider: 'raccoon' })).value.source, 'remote')
         const { value } = await rpc('model.list', { provider: 'raccoon' })
-        assert.deepEqual(value.models.map(model => model.id).sort(), ['sn-a', 'sn-b'])
+        assert.deepEqual(value.models.map(model => model.id).sort(), ['sn-a', 'sn-b', 'sn-c', 'sn-d'])
         assert.equal(pool.listDisabledModels('raccoon')['sn-c'], true)
         assert.equal(pool.listDisabledModels('raccoon')['sn-no-longer-offered'], true)
+        const checkRoutes = async candidate => {
+          chatBodies.length = 0
+          for (const model of ['sn-d', 'sn-c']) await Array.fromAsync(candidate.stream({ model, messages: [] }))
+          assert.deepEqual(chatBodies.map(({ body, token }) => [body.model, token]), [['sn-d', 'Bearer pro-token'], ['sn-c-p', 'Bearer pro-token']])
+          assert.equal(await candidate.options.nextAccount('sn-b', new Set(['free-acc'])), undefined)
+          assert.equal(await candidate.options.nextAccount('sn-c', new Set(['pro-acc'])), undefined)
+          chatBodies.length = 0
+          await assert.rejects(Array.fromAsync(candidate.stream({ model: 'unknown-in-both', messages: [] })))
+          assert.equal(chatBodies.length, 0, '未知型号不能靠猜测换套餐')
+        }
+        await checkRoutes(adapter)
+        let restartedRpc
+        mountBackend(ctx, call => { restartedRpc = call }, { catalogDir: scratch, isRaccoonUnifiedModels: () => true })
+        const restarted = adapters.get('raccoon')
+        const reads = catalogReads
+        await checkRoutes(restarted)
+        assert.equal(catalogReads, reads, '重建后从磁盘取证，不需联网补目录')
+        await restartedRpc('model.refresh', { provider: 'raccoon' })
+        await checkRoutes(restarted)
+        adapters.set('raccoon', adapter); adapters.set('raccoon-pro', proAdapter)
       } finally { proCatalogFails = false }
       await rpc('model.refresh', { provider: 'raccoon' })
       await rpc('model.list', { provider: 'raccoon' })
@@ -270,7 +290,7 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
         await assert.rejects(adapter.options.resolveCredential('sn-a'), { code: 'MISSING_CREDENTIAL' })
         credentials.set('REF_PRO', saved)
         await pool.updateAccountRateLimit(paid, reset)
-        // sn-d 是订阅侧独有的原始 ID（没有 -p）。它受真正的全号标记影响。
+        // sn-d 的订阅原始 ID 没有 -p。它受真正的全号标记影响。
         await assert.rejects(adapter.options.resolveCredential('sn-d'), { code: 'QUOTA_EXCEEDED' })
         await assert.rejects(adapter.options.resolveCredential('sn-a'), { code: 'QUOTA_EXCEEDED' })
         await pool.clearModelRateLimits('pro-acc'); await pool.updateModelRateLimit('pro-acc', 'sn-d', reset)
@@ -290,10 +310,10 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     assert.deepEqual((await services.llm.listModels('raccoon-pro')).map(model => model.id).sort(), ['sn-a-p', 'sn-c-p', 'sn-d'])
     assert.equal(await adapter.options.nextAccount('sn-a', new Set(['free-acc'])), undefined, '关闭后免费侧不再跨侧选号')
     await rpc('model.refresh', { provider: 'raccoon' })
-    assert.deepEqual(adapter.listAllModels().map(model => model.id), ['sn-a', 'sn-b'])
+    assert.deepEqual(adapter.listAllModels().map(model => model.id), ['sn-a', 'sn-b', 'sn-d'])
     unifiedFlag = true
-    assert.deepEqual(adapter.listAllModels().map(model => model.id), ['sn-a', 'sn-b', 'sn-c', 'sn-d'], '独立模式不覆盖统一目录缓存')
-    assert.equal((await adapter.options.nextAccount('sn-d', new Set())).accountId, 'pro-acc')
+    assert.deepEqual(adapter.listAllModels().map(model => model.id).sort(), ['sn-a', 'sn-b', 'sn-c', 'sn-d'], '独立模式不覆盖统一目录缓存')
+    assert.equal((await adapter.options.nextAccount('sn-d', new Set())).accountId, 'free-acc')
 
     await t.test('隐藏的订阅目录没有刷新，沿用上次结果且不剪模型偏好', async () => {
       const reads = catalogReads

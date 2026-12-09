@@ -93,6 +93,35 @@ test('停服渠道的旧卡一律撤回，活动渠道只有确认没有账号�
   assert.deepEqual(quotaIngestSourcesToRevoke(resources).sort(), [...revoked, 'unified-router-workbuddy'])
 })
 
+test('五种渠道的权威关闭撤回旧卡，余额不再上报；读失败或缺字段既非关闭也非确认空表', () => {
+  const entry = value => ({ value, at: NOW })
+  const rows = {
+    'provider.status': entry({ statuses: { trae: { closed: true } } }),
+    'trae/credits.balances': entry({ accounts: [{ accountId: 'a', balance: { total: 8 } }] }),
+    'loomy/managed.snapshot': entry({ enabled: false, registered: true, accounts: [{ id: 'a', balance: 8 }] }),
+    'workbuddy/workbuddy.snapshot': entry({ enabled: false, accounts: [{ id: 'a', windows: [{ name: '旧窗口', used: 10 }] }] }),
+    'stepfun/apikey.snapshot': entry({ registerProvider: false, hasApiKey: true, providerRegistered: true, quota: { status: 'ready', balance: 8 } }),
+    'sensenova-token-plan/plan.snapshot': entry({ registerProvider: false, hasApiKey: true, quota: { status: 'ready', pools: [{ name: '旧', grantBalance: 8 }] } }),
+  }
+  const providers = ['trae', 'loomy', 'workbuddy', 'stepfun', 'sensenova-token-plan']
+  const revoked = r => quotaIngestSourcesToRevoke(r).filter(id => id !== 'unified-router-astudio').sort()
+  const sources = providers.map(id => 'unified-router-' + id).sort()
+  assert.ok(quotaIngestResourceKeys().includes('provider.status'), '宿主确实要 peek 账号池模型面开关')
+  assert.deepEqual(build(rows), [])
+  assert.deepEqual(revoked(rows), sources)
+  for (const row of Object.values(rows)) row.stale = true
+  assert.deepEqual(build(rows), [], '上次明确关闭，旧数据不再复活为新推送')
+  assert.deepEqual(revoked(rows), [], 'stale 不能作为一次破坏性撤回依据')
+  for (const row of Object.values(rows)) row.stale = false
+  delete rows['provider.status'].value.statuses.trae.closed
+  for (const [key, row] of Object.entries(rows)) if (key.endsWith('.snapshot')) {
+    delete row.value.enabled; delete row.value.registerProvider
+    row.value.registered = false; row.value.providerRegistered = false; row.value.hasApiKey = false
+  }
+  assert.deepEqual(build(rows).map(p => p.source).sort(), sources)
+  assert.deepEqual(revoked(rows), [])
+})
+
 test('非法数值（NaN / Infinity / 字符串 / 负数）一律不收', () => {
   const payloads = build({
     'trae/credits.balances': { value: { accounts: [
@@ -112,6 +141,83 @@ test('资源键由渠道规格表派生（账号池 / 商汤 / 自管 / API Key 
   }
   assert.equal(new Set(keys).size, keys.length, '不应重复')
   assert.ok(keys.every(key => !/^astudio\//.test(key)))
+})
+
+test('Raccoon 旧单卡迁移：按套餐推到对应模型面；合并或关停撤旧源，缺读数不撤', () => {
+  const owner = 'unified-router-raccoon', pro = owner + '-pro', entry = value => ({ at: NOW, value })
+  const free = { id: 'f', plan: 'free' }, subscribed = { id: 'p', plan: 'pro' }
+  const rows = {
+    'provider.status': entry({ statuses: { raccoon: { closed: false }, 'raccoon-pro': { closed: false } } }),
+    'automation/automation.status': entry({ config: { raccoonUnifiedModels: false }, unifiedModelProviders: ['raccoon'] }),
+    'raccoon/account.list': entry({ accounts: [free, subscribed] }),
+    'raccoon/credits.balances': entry({ accounts: [{ accountId: 'f', balance: { total: 0 } }, { accountId: 'p', balance: { total: 80 } }] }),
+  }
+  // 旧版本只在 owner 报了一份两侧合计；按新一轮实际 push/revoke 模拟接收方最终持有的卡。
+  const live = new Map([[owner, [0, 80]]]), revoked = () => quotaIngestSourcesToRevoke(rows)
+  function report() {
+    for (const p of build(rows)) live.set(p.source, p.quotas.map(q => q.amount.value))
+    for (const source of revoked()) live.delete(source)
+    return [...live].sort()
+  }
+  assert.ok(quotaIngestResourceKeys().includes('raccoon/account.list'))
+  assert.ok(!quotaIngestResourceKeys().includes('raccoon-pro/credits.balances'), '子面本身没有第二份余额快照')
+  assert.deepEqual(report(), [[owner, [0]], [pro, [80]]])
+  rows['provider.status'].value.statuses.raccoon.closed = true
+  assert.deepEqual(report(), [[pro, [80]]])
+  rows['provider.status'].value.statuses.raccoon.closed = false
+  rows['automation/automation.status'].value.config.raccoonUnifiedModels = true
+  assert.deepEqual(report(), [[owner, [0, 80]]]); assert.ok(revoked().includes(pro))
+  rows['automation/automation.status'].stale = true
+  assert.ok(!revoked().includes(pro), '历史合并设置不能作为新的一次撤回依据')
+  rows['automation/automation.status'].stale = false; rows['automation/automation.status'].value.config.raccoonUnifiedModels = false
+  rows['raccoon/account.list'].value.accounts = [subscribed]
+  assert.deepEqual(report(), [[pro, [80]]], '没有免费号时不能保留升级前包含订阅余额的 owner 卡')
+  rows['raccoon/account.list'].value.accounts = []
+  rows['raccoon/account.list'].stale = true
+  assert.ok(!revoked().includes(pro), '账号列表读取失败不应使已知的订阅卡消失')
+})
+
+test('MiniMax：只推真实套餐窗（已用比例）、按来源单列辅助积分，不算成通用余额', () => {
+  const flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4', resetsAt = new Date(NOW + 3600_000).toISOString()
+  const key = 'minimax-code/managed.snapshot', id = 'unified-router-minimax-code'
+  const quota = (windows, plan = 'M Plan Build', extra = {}) => card({ [key]: { at: NOW, value: { enabled: true, accounts: [{ id: 'a', plan, windows, ...extra }] } } }, id)
+  const primary = (period, name, remaining) => ({ name, quotaRole: 'primary', period, models: period === '5h' ? [flash] : [flash, m4], unit: '%', balance: remaining, resetsAt })
+  const reference = (creditKind, balance) => ({ name: creditKind, quotaRole: 'reference', creditKind, balance, unit: '积分' })
+  const five = primary('5h', '5 小时额度', 0), weekly = primary('7d', '每周额度', 80)
+  const amounts = [reference('total', 400), reference('free', 400), reference('purchased', 0), reference('checkin', 40)]
+  const ok = quota([five, weekly, ...amounts])
+  assert.equal(ok.coverage, 'complete')
+  const windows = ok.quotas.filter(q => q.type === 'window')
+  assert.deepEqual(windows.map(w => [w.period, w.percent, w.resetsAt]), [['5h', 100, new Date(resetsAt).toISOString()], ['7d', 20, new Date(resetsAt).toISOString()]])
+  assert.ok(windows[0].scope.includes(flash) && !windows[0].scope.includes(m4)); assert.ok(windows[1].scope.includes(m4))
+  const money = ok.quotas.filter(q => q.type === 'amount')
+  assert.deepEqual(money.map(q => q.role).sort(), ['bonus', 'bonus', 'wallet'])
+  assert.deepEqual(money.filter(q => q.role === 'wallet').map(q => q.amount.value), [0])
+  assert.ok(money.every(q => !q.status && !Object.hasOwn(q, 'updatedAt') && q.aggregation?.balance === 'forbid'))
+  const scale = quota([five, weekly], 'M Plan Scale'); assert.deepEqual(scale.quotas.map(q => q.period), ['7d'])
+  const missing = quota([five, ...amounts]); assert.equal(missing.coverage, 'partial')
+  assert.deepEqual(missing.quotas.filter(q => q.type === 'window').map(w => w.period), ['5h'])
+  const expired = quota([{ ...five, resetsAt: new Date(NOW).toISOString() }, weekly])
+  assert.equal(expired.coverage, 'partial'); assert.deepEqual(expired.quotas.map(q => [q.period, q.percent]), [['7d', 20]])
+  const onlyGrant = quota(amounts); assert.equal(onlyGrant.coverage, 'partial')
+  assert.ok(!onlyGrant.quotas.some(q => q.type === 'window' || q.role === 'balance'))
+  const legacy = quota([{ name: '积分', balance: 399, unit: '积分', display: '赠送 399' }], 'M Plan Build', { balance: 399 })
+  assert.equal(legacy.quotas.some(q => q.role === 'bonus' || q.role === 'wallet'), false)
+  assert.match(JSON.stringify(legacy.quotas), /适用范围未核实/)
+  const unlimited = quota([{ ...weekly, balance: null, unlimited: true }], 'M Plan Scale')
+  assert.deepEqual(unlimited.quotas.map(q => q.type), ['status']); assert.match(JSON.stringify(unlimited), /不限量/)
+  assert.deepEqual(quota([]), undefined, '完全缺失保留上次，不推算窗口、更不编零')
+})
+
+test('自管渠道只推明确声明的独立套餐窗及该账号自己的余额，不把钱包分项当窗口', () => {
+  const payload = card({ 'qwenwork/managed.snapshot': { value: { accounts: [{ id: 'a', balance: 9, unit: '积分', windows: [
+    { name: '日钱包', used: 100, limit: 10, balance: 0 },
+    { name: '5 小时任务', period: '5h', quotaRole: 'primary', used: 20 },
+    { name: '周任务', period: '7d', quotaRole: 'primary', amount: 30, limit: 200 },
+    { name: '周参考', period: '7d', quotaRole: 'reference', used: 100 },
+  ] }] } } }, 'unified-router-qwenwork')
+  assert.deepEqual(payload.quotas.filter(q => q.type === 'amount').map(q => q.amount.value), [9])
+  assert.deepEqual(payload.quotas.filter(q => q.type === 'window').map(q => [q.label, q.period, q.percent]), [['5 小时任务', '5h', 20], ['周任务', '7d', 15]])
 })
 
 test('API Key 渠道：quota.windows 折算百分比，*-percent 直接用 used', () => {

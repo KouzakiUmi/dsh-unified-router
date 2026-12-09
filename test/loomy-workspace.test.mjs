@@ -402,7 +402,7 @@ test('每日积分主动领取：只认 claimed 回执；安全验证要报错',
     throw new Error(`意外的请求: ${text}`)
   }
   const handle = { transportScope: {}, getCredential: async () => credential, fetch: claimFetch }
-  assert.deepEqual(await loomySpec.checkin(handle, {}), { outcome: 'claimed', credit: 5 })
+  assert.deepEqual(await loomySpec.checkin(handle, {}), { outcome: 'claimed', businessDate, credit: 5 })
   assert.equal(seen[0].url, `${WORKSPACE}/api/workspace/points/daily-check-in`)
   assert.equal(seen[0].headers.Cookie, 'loomy_web_session=cookie-1')
   assert.equal(seen[0].headers.Authorization, undefined)
@@ -414,7 +414,7 @@ test('每日积分主动领取：只认 claimed 回执；安全验证要报错',
   }, {}), { outcome: 'failed', actionRequired: true, unsubmitted: true })
 
   // 上游明确拒绝该账号领取（账号级风控）：终态失败 + rejected，与「需人机验证」区分；
-  // 不带 unsubmitted —— 不是「未提交」，自动路径不重试，用户可手动再试。
+  // 不带 unsubmitted —— 被明确拒绝的账号当天不重试。
   assert.deepEqual(await loomySpec.checkin({
     transportScope: {}, getCredential: async () => credential,
     fetch: async () => Response.json({ success: false, code: 'FREE_REWARD_REJECTED' }, { status: 403 }),
@@ -441,7 +441,7 @@ test('签到状态：官网 summary 的 dailyCheckIn 决定已领取或未领取
   }
   const credential = { auth_mode: 'workspace', access_token: 'ms-1', website_session: 'cookie-1' }
   const handle = state => ({ transportScope: {}, getCredential: async () => credential, fetch: summary(state) })
-  assert.deepEqual(await loomySpec.checkinStatus(handle('claimed'), {}), { outcome: 'done', credit: 5 })
+  assert.deepEqual(await loomySpec.checkinStatus(handle('claimed'), {}), { outcome: 'done', businessDate, credit: 5 })
   assert.deepEqual(await loomySpec.checkinStatus(handle('available'), {}), { outcome: 'not-claimed' })
   assert.deepEqual(await loomySpec.checkinStatus(handle('inactive'), {}), { outcome: 'ineligible' })
 
@@ -451,8 +451,47 @@ test('签到状态：官网 summary 的 dailyCheckIn 决定已领取或未领取
     transportScope: {}, getCredential: async () => ({ auth_mode: 'workspace', access_token: 'ms-2', website_session: null }),
     fetch: async () => { called += 1; return Response.json({}) },
   }, {})
-  assert.equal(bare.outcome, 'failed')
+  assert.equal(bare.outcome, 'pending')
   assert.equal(called, 0)
+})
+
+test('领取与核实遇错日、缺日、未知状态或未知错误均未核实，只有同日明确可领才说未领', async () => {
+  const today = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
+  const account = { auth_mode: 'workspace', website_session: 'fixture' }
+  for (const businessDate of ['2000-01-01', 'bad', undefined, today]) {
+    for (const status of ['claimed', 'available', 'inactive', 'new-state']) {
+      const dailyCheckIn = { status, businessDate, amount: 50 }
+      const handle = { getCredential: async () => account, fetch: async () => Response.json({ success: true, data: { dailyCheckIn } }) }
+      const post = await loomySpec.checkin(handle), get = await loomySpec.checkinStatus(handle)
+      if (today !== businessDate || status === 'new-state') {
+        assert.deepEqual([post.outcome, get.outcome], ['pending', 'pending'], `${businessDate}/${status}`)
+        assert.equal(post.unsubmitted, undefined); assert.equal(get.credit, undefined)
+      } else if (status === 'available') assert.deepEqual([post.outcome, get.outcome], ['pending', 'not-claimed'])
+    }
+  }
+  for (const fetch of [async () => Response.json({ success: false, code: 'UNKNOWN' }, { status: 400 }),
+    async () => Response.json({ success: false }), async () => { throw new Error('fixture') }]) {
+    const handle = { getCredential: async () => account, fetch }
+    assert.equal((await loomySpec.checkin(handle)).outcome, 'pending')
+    assert.equal((await loomySpec.checkinStatus(handle)).outcome, 'pending')
+  }
+})
+
+test('UTC+8 日界：旧预留不发次日 POST；提交回执只归请求日，隔夜只读回执保留官网自己的日期', async t => {
+  const before = Date.parse('2026-12-08T23:59:59+08:00'), after = before + 2000
+  const oldDay = '2026-12-08', newDay = '2026-12-09'
+  const sent = []; let now = before
+  t.mock.method(Date, 'now', () => now)
+  const handle = { getCredential: async () => ({ auth_mode: 'workspace', website_session: 'fixture' }),
+    async fetch(_url, init) {
+      sent.push([init.method, init.body]); now = after
+      return Response.json({ success: true, data: { dailyCheckIn: { status: 'claimed', businessDate: newDay, amount: 5 } } })
+    } }
+  assert.equal((await loomySpec.checkin(handle, { businessDate: oldDay })).outcome, 'pending')
+  assert.equal((await loomySpec.checkin(handle, { businessDate: oldDay })).outcome, 'pending')
+  now = before
+  assert.deepEqual(await loomySpec.checkinStatus(handle, { businessDate: oldDay }), { outcome: 'done', businessDate: newDay, credit: 5 })
+  assert.deepEqual(sent, [['POST', JSON.stringify({ businessDate: oldDay })], ['GET', undefined]])
 })
 
 test('签到安全验证原因透出到 RPC 与账号行状态', () => {

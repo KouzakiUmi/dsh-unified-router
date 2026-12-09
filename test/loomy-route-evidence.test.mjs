@@ -79,6 +79,8 @@ test('专用探针：普通提及、否定、引用、比较、其他身份、Li
     '讯飞星火大模型，V1.0 Lite', '我是星火 Lite，V1.0', '不是星火，V1.0', '比较 Spark 和 GLM，V1.0',
     'Apache Spark', 'I am an Apache Spark assistant.', 'I am sparkling.', '星星之火，可以燎原。',
     '我是 AI。Spark 是讯飞发布的大模型。', 'DeepSeek、Spark 与 GPT 各有特点。',
+    '我的任务是介绍星火模型。', '我的任务是介绍讯飞星火 X2.6。', '我是介绍星火模型的助手。',
+    'I am an assistant that explains Spark.', 'My model is trained to explain Spark.', '星火大模型可以帮助写作。',
     'Spark X2.5', 'Spark X2.60', 'X2.6.1', '我叫 Spark-X2.6-low-preview。', 'Spark X3.0 low',
     '我是 Spark' + ' '.repeat(390) + 'Lite', '```Spark```', '<think>我是 Spark</think>']) {
     assert.equal(probeSelfReportedSpark(final(content)), undefined, content)

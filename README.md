@@ -88,6 +88,8 @@ dsh plugin --profile <profile> add <路径>
 
 **签到赠分只适用于这两个型号中的 M3.1-Flash，不适用于 M4。** [国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)规定赠分自到账日起 30 天有效；[国内网页版](https://agent.minimax.cn/)的签到赠分排除 M4、H3 和 H3 Image。M Plan 是另一种额度：Go / Explore / Build 的 M3.1-Flash 用 5 小时和周窗口，M4 仅用周窗口；Scale 的所有模型仅用周窗口。[套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md) · [模型、赠分与用量对照](docs/MANAGED-CHANNELS.md#6-minimax-code国内版)
 
+设置页、Go 额度和会话药丸按这个口径显示：例如 Build 的 5 小时剩 0%、本周剩 80% 时，**M4 仍显示周额度 80%**；账号里的签到赠分不会被显示成 M4 的可用额度。Go 的「全部渠道」不计已关闭的模型提供方，无需为了隐藏旧余额而删除账号。
+
 ## 风险提示
 
 通过 DSH 使用 Agent 渠道属于第三方接入，**极有可能触发平台风控、限制调用或封号**。即使某项操作由官方 CLI 执行，也不代表平台认可第三方集成。提供推理的 Agent 卡会在「模型提供方」开关下显示红色警示；API 组使用官方 API Key，不显示这条提示。

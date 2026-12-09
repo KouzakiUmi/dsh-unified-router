@@ -6,6 +6,7 @@
 - 接入方式是**驱动插件公开 hooks**：`await WorkBuddyAuthPlugin({ client, magpie })` 得到
   OpenCode 1.x 插件对象，`auth.usage` / `auth.checkin` / `auth.methods[]` 的浏览器
   `authorize()` / `provider.models` / `auth.refresh` 是此社区插件的接口，不等同于腾讯开放的模型 API。
+- 本地扩展：推理 `loader` 与 `checkin` 可接收宿主的 `dispatchRequest`。等待续期、目录或活动状态后，由宿主复核启停并直接启动出站请求。每次推理发送（含重发）、签到状态查询和领取都经过此检查；不改变已经开始的令牌轮换的安全写回。
 - 接入层在 `lib/workbuddy.js`（凭据、登录、余额、签到）与 `src/client/` 客户端
   provider 模块；WorkBuddy 的模型服务（OpenAI 兼容 /v2 与 anthropic-messages）由
   `lib/workbuddy-llm.js` 提供适配器，随账号登录与模型启停注册。

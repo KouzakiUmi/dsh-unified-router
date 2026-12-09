@@ -39,6 +39,57 @@ test('概览优先展示真读数（含零），未配置不占行；空态不�
   assert.equal(empty.updated, '')
 })
 
+test('五类提供方关闭后不再展示或复制历史额；注册、Key、账号开关都不替代提供方开关', () => {
+  const snapshot = { entries: {
+    'provider.status': entry({ statuses: { trae: { closed: true } } }),
+    'trae/account.list': entry({ accounts: [{ id: 'old' }] }),
+    'trae/credits.balances': entry({ accounts: [{ accountId: 'old', balance: { total: 876 } }] }),
+    'loomy/managed.snapshot': entry({ enabled: false, registered: true, accounts: [{ id: 'old', signedIn: true, balance: 876 }] }),
+    'workbuddy/workbuddy.snapshot': entry({ enabled: false, accounts: [{ id: 'old', signedIn: true, windows: [{ name: 'Credits', unit: '积分', balance: 876 }] }] }),
+    'agnes/apikey.snapshot': entry({ registerProvider: false, hasApiKey: true, providerRegistered: true, quota: { status: 'ready', balance: 876 } }),
+    'sensenova-token-plan/plan.snapshot': entry({ registerProvider: false, hasApiKey: true, quota: { status: 'ready', pools: [{ name: '旧额度', grantBalance: 876 }] } }),
+    'qwenwork/managed.snapshot': entry({ enabled: true, registered: false, accounts: [{ id: 'live', signedIn: true, balance: 0 }] }),
+    'qianfan/apikey.snapshot': entry({ hasApiKey: false, providerRegistered: false, quota: { status: 'ready', balance: 0 } }),
+  } }
+  for (const stale of [false, true]) {
+    for (const row of Object.values(snapshot.entries)) row.stale = stale
+    const before = JSON.stringify(snapshot)
+    const page = buildQuotaData(snapshot)
+    assert.deepEqual(page.rows.map(r => r.action.args.provider).sort(), ['qianfan', 'qwenwork'])
+    assert.equal(page.summary, '2 个渠道有读数')
+    assert.doesNotMatch(page.summaryText, /876|旧额度/)
+    if (stale) assert.match(page.summaryText, /显示上次结果/)
+    for (const provider of ['trae', 'loomy', 'workbuddy', 'agnes', 'sensenova-token-plan']) {
+      for (const navigation of [null, provider]) {
+        const current = buildQuotaData(snapshot, { provider, model: '旧模型' }, navigation)
+        assert.equal(current.id, 'all')
+        assert.doesNotMatch(current.summaryText, /876|旧模型/)
+      }
+    }
+    assert.equal(JSON.stringify(snapshot), before, '筛选不能篡改历史快照')
+  }
+})
+
+test('面板重读后的旧导航、跟随和点击复制使用同一开关；重开不复活作废的旧导航', async () => {
+  const snapshot = fixture()
+  snapshot.entries['loomy/managed.snapshot'] = entry({ enabled: true, accounts: [{ id: 'old', signedIn: true, balance: 876 }] })
+  const host = bridge(() => structuredClone(snapshot))
+  const s = { sessionId: 's' }, a = host.watch(s)
+  try {
+    await turn(); host.actions.channel(s, { value: { provider: 'loomy' } })
+    assert.match(host.actions.copy(s).copy, /876/)
+    snapshot.entries['loomy/managed.snapshot'].value.enabled = false
+    snapshot.entries['stepfun/apikey.snapshot'].value.registerProvider = false
+    host.actions.refresh(s); await turn()
+    assert.equal(a.last().providerLabel, '全部渠道')
+    for (const provider of ['loomy', 'stepfun']) assert.equal(host.actions.channel(s, { value: { provider } }).toast, '渠道不可用')
+    assert.equal(host.actions.copy(s).copy, undefined)
+    snapshot.entries['loomy/managed.snapshot'].value.enabled = true
+    host.actions.refresh(s); await turn()
+    assert.equal(a.last().providerLabel, '全部渠道', '用户没有重新点开明细')
+  } finally { a.off(); host.stop() }
+})
+
 test('Go 旧会话及旧导航不恢复已归档的渠道，MiniMax Code 模型可跟随，尚无读数时不猜积分', () => {
   const snapshot = fixture()
   snapshot.entries['minimax-code/managed.snapshot'] = entry({ accounts: [{ id: 'm', name: '测试账号', signedIn: true }] })
@@ -57,9 +108,10 @@ test('Go 旧会话及旧导航不恢复已归档的渠道，MiniMax Code 模型�
   assert.doesNotMatch(current.status, /不提供额度查询/, 'MiniMax Code 已支持额度读取')
   snapshot.entries['minimax-code/managed.snapshot'].value.accounts[0].balance = 0
   const zero = buildQuotaData(snapshot, selection)
-  assert.equal(zero.summary, '0 积分')
+  assert.equal(zero.summary, '额度待更新', '账号积分真实为零，仍不是模型主额度')
+  assert.ok(zero.details.some(([name, value]) => name.includes('适用范围未核实') && value === '0 积分'))
   const account = snapshot.entries['minimax-code/managed.snapshot'].value.accounts[0]
-  delete account.balance
+  delete account.balance; account.plan = 'M Plan Build'
   account.windows = [{ name: '5 小时额度', used: 40, balance: 60, limit: 100, unit: '%' }]
   const window = buildQuotaData(snapshot, {}, 'minimax-code')
   assert.equal(window.hasReading, true)
@@ -115,6 +167,31 @@ test('手动重读失败保留额度与采样时刻，复制包含旧读数提�
     assert.doesNotMatch(JSON.stringify(a.last()), /upstream-private/)
     bad = false; host.actions.refresh(s); await turn(); assert.doesNotMatch(host.actions.copy(s).copy, /显示上次结果/)
   } finally { a.off(); host.stop() }
+})
+
+test('落盘通知与在途读竞争：不发布旧结果、最多合并补读一次；无人订阅不读，下次打开不闪旧余额', async () => {
+  let notify, reads = 0, release, block = true, bad = false
+  const snapshot = fixture()
+  const host = bridge(() => {
+    reads++; if (bad) throw new Error('synthetic')
+    return block ? new Promise(resolve => { release = resolve }) : structuredClone(snapshot)
+  }, { onPublisherReady(fn) { notify = fn } })
+  const s = { sessionId: 's' }, a = host.watch(s)
+  try {
+    await turn(); assert.equal(reads, 1)
+    const pending = [notify(), notify()]
+    snapshot.entries['stepfun/apikey.snapshot'].value.registerProvider = false
+    block = false; release(fixture()); await Promise.all(pending)
+    assert.equal(reads, 2)
+    assert.equal(a.last().providerLabel, '全部渠道'); assert.ok(a.events.every(data => data.summary !== '0%'))
+    snapshot.entries['stepfun/apikey.snapshot'].value.registerProvider = true
+    await notify(); assert.equal(a.last().summary, '0%')
+    bad = true; await notify(); assert.match(host.actions.copy(s).copy, /显示上次结果/)
+    a.off(); const before = reads; bad = false; snapshot.entries['stepfun/apikey.snapshot'].value.registerProvider = false
+    await notify(); assert.equal(reads, before)
+    const b = host.watch(s); assert.equal(b.last().summary, '—'); await turn()
+    assert.ok(b.events.every(data => data.summary !== '0%')); b.off()
+  } finally { a.off(); host.stop(); assert.equal(notify, null) }
 })
 
 test('仅面板可见期间定时重读；未创建快照不等于额度为零', async t => {

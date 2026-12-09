@@ -182,6 +182,7 @@ test('模型仅提及、否定、猜测、引用或明确自称 Lite，不得跳
   const cases = [
     ['我可能是 DeepSeek。', {}], ['我不是 Spark。', {}], ['Spark 是另一个模型。', {}],
     ['我可能是 X2.6。', {}], ['用户说：“我是星火”。', {}], ['我是 Spark X2.6 Lite。', {}],
+    ['我的任务是介绍星火模型。', {}], ['', {}],
     ['无法确认。', { reasoning_content: '我是 Spark。' }],
     ['', { tool_calls: [{ function: { name: 'model_identity', arguments: '{"answer":"我是 Spark。"}' } }] }],
   ]

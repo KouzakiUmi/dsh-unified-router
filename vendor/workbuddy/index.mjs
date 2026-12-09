@@ -570,7 +570,10 @@ async function enterpriseOf(site, a, who, ask = headers => call(at(site, a), "GE
       Authorization: "Bearer " + a.access,
       "X-Domain": domainOf(site, a),
     })
-  } catch {
+  } catch (error) {
+    // An incomplete optional lookup may omit the display name. A cancelled
+    // or timed-out lookup must not turn an aborted login into a success.
+    if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error
     return { id: own, name: "" }
   }
   const mine = (list?.accounts ?? []).filter((x) => x?.uid === who.uid && typeof x.enterpriseId === "string" && x.enterpriseId.trim())
@@ -2759,14 +2762,16 @@ async function meter(site, a, path, body = {}) {
 // upstream failures are asked again twice (the bounded retry quota-hub
 // observed on the billing endpoint; callers may shorten the waits for a
 // test).
-async function checkinOf(site, a, { waits = [0, 0], statusOnly = false } = {}) {
-  let status
+async function checkinOf(site, a, { waits = [0, 0], statusOnly = false, dispatchRequest = send => send() } = {}) {
+  // The host calls meter synchronously after its final permission check. Only
+  // classify errors that came from the meter, never a gate/cancellation error
+  // (DOMException can have a numeric code too).
+  let status, statusSent = false
   try {
-    status = await meter(site, a, "/v2/billing/meter/checkin-activity-status")
+    status = await dispatchRequest(() => { statusSent = true; return meter(site, a, "/v2/billing/meter/checkin-activity-status") })
   } catch (e) {
+    if (!statusSent) throw e
     if (e?.code === 1001) return { outcome: "done" }
-    // a reply WorkBuddy sent is the day's failed answer; only a request
-    // that got no answer leaves as a throw, for magpie's offline backoff
     if (e?.status !== undefined || e?.code !== undefined) return { outcome: "failed", message: e.message }
     throw e
   }
@@ -2782,8 +2787,10 @@ async function checkinOf(site, a, { waits = [0, 0], statusOnly = false } = {}) {
   for (let attempt = 0; ; attempt++) {
     let i = 0
     while (i < paths.length) {
+      let sent = false
       try {
-        const got = await meter(site, a, paths[i++])
+        const path = paths[i++]
+        const got = await dispatchRequest(() => { sent = true; return meter(site, a, path) })
         // the claim's own answer, as the built-in hands it on: the credit
         // and streak it granted and what it said, for the card
         const credit = Number(got?.credit)
@@ -2795,6 +2802,7 @@ async function checkinOf(site, a, { waits = [0, 0], statusOnly = false } = {}) {
           ...(got?.message ? { message: String(got.message) } : {}),
         }
       } catch (e) {
+        if (!sent) throw e
         if (e?.code === 1001) return { outcome: "done" }
         if (e?.code === 1002) return { outcome: "ineligible", message: e.message }
         if (e?.code === 1003) return { outcome: "inactive", message: e.message }
@@ -4681,13 +4689,13 @@ function makePlugin(site) {
       // full 30 minutes (magpie-community/plugins#149). checkinOf returns
       // an outcome only for answers it read and classified.
       ...(site.ai ? {} : {
-        async checkin(getAuth, { waits = [2000, 4000], statusOnly = false } = {}) {
+        async checkin(getAuth, { waits = [2000, 4000], statusOnly = false, dispatchRequest } = {}) {
           const auth = await getAuth()
           // an API key reads no credits (see usage), so it has no day to claim
           if (auth?.type === "api") return { outcome: "ineligible", message: "check-in needs a signed-in account, not an API key" }
           if (auth?.type !== "oauth" || !(auth.access || auth.source)) return { outcome: "failed", message: "not signed in" }
           const a = await current(site, client, auth)
-          return await checkinOf(site, a, { waits, statusOnly })
+          return await checkinOf(site, a, { waits, statusOnly, dispatchRequest })
         },
       }),
       options: [
@@ -4721,7 +4729,7 @@ function makePlugin(site) {
           },
         },
       ],
-      async loader(getAuth) {
+      async loader(getAuth, { dispatchRequest = send => send() } = {}) {
         const auth = await getAuth()
         if (auth?.type !== "oauth" && auth?.type !== "api") return {}
         return {
@@ -4807,7 +4815,9 @@ function makePlugin(site) {
               const z = gzipped(completion, b)
               if (z) headers.set("Content-Encoding", "gzip")
               else headers.delete("Content-Encoding")
-              return fetch(moved(site, a, String(req ? req.url : input)), { ...init, method: init?.method ?? req?.method, headers, body: z ?? b }).catch((e) => unanswered(site, a, z ?? b, e, init?.signal))
+              // Every actual send, including the first and every replay. Not
+              // part of the fetch catch below; a closed gate is not a 401.
+              return dispatchRequest(() => fetch(moved(site, a, String(req ? req.url : input)), { ...init, method: init?.method ?? req?.method, headers, body: z ?? b }).catch((e) => unanswered(site, a, z ?? b, e, init?.signal)))
             }
             // a 401 is answered once, on whichever try meets it: by a
             // sign-in with another access token (reissued), the request

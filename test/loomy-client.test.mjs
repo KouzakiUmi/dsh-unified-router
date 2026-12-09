@@ -299,7 +299,7 @@ test('短信验证码过期等宿主安全提示原样到达界面', async () =>
   } finally { store.dispose(); react.dispose() }
 })
 
-test('签到安全验证结果在客户端提示到官网领取', async () => {
+test('签到人机验证提示建议停用该账号，保留官网入口，不替用户更改账号开关', async () => {
   const react = reactHarness()
   const module = loadClient(react, { document: { hidden: false }, localStorage: { getItem: () => null, setItem() {} } })
   const account = { id: 'loomy-1', name: '测试账号', enabled: true, signedIn: true, balance: null, windows: [] }
@@ -313,7 +313,8 @@ test('签到安全验证结果在客户端提示到官网领取', async () => {
   try {
     await store.load('loomy')
     assert.equal(await store.loomyCheckin('loomy-1'), true)
-    assert.equal(store.getSnapshot().notice, '每日积分需要到官网完成安全验证后领取。')
+    assert.match(store.getSnapshot().notice, /人机验证.*建议.*停用.*官网/)
+    assert.equal(store.getSnapshot().managed.loomy.accounts[0].enabled, true)
   } finally { store.dispose(); react.dispose() }
 })
 
@@ -425,12 +426,13 @@ test('Loomy 账号行：需人机验证时给出「去官网领取」浏览器�
   const module = loadClient(react, { document: { hidden: false }, localStorage: { getItem: () => null, setItem() {} } })
   const businessDate = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
   const base = { name: '测试账号', uid: 'u-1', enabled: true, signedIn: true, source: 'sms', balance: 100, unit: '积分', windows: [], updatedAt: Date.now(), error: '' }
-  const accounts = [{ ...base, id: 'loomy-gt4' }, { ...base, id: 'loomy-done' }]
+  const accounts = [{ ...base, id: 'loomy-gt4' }, { ...base, id: 'loomy-done' }, { ...base, id: 'loomy-paused', enabled: false }]
   const state = {
     managed: { loomy: { accounts, enabled: true, registered: true } },
     checkin: { providers: { loomy: { date: businessDate, resetHour: 0, accounts: [
       { accountId: 'loomy-gt4', kind: 'failed', actionRequired: true, retryable: true },
       { accountId: 'loomy-done', kind: 'claimed', credit: 5000, retryable: false },
+      { accountId: 'loomy-paused', kind: 'failed', actionRequired: true, retryable: true },
     ] } } },
   }
   const view = module.providerById('loomy').accounts(state)
@@ -438,6 +440,9 @@ test('Loomy 账号行：需人机验证时给出「去官网领取」浏览器�
   assert.ok(help, '需人机验证的账号应给出官网领取入口')
   assert.equal(help.href, 'https://loomy.xunfei.cn/', 'href 由渠道能力声明，App 据此调起浏览器')
   assert.ok(!view.rows.find(row => row.id === 'loomy-done').actions.some(action => action.label === '去官网领取'), '已签到不显示官网入口')
+  const paused = view.rows.find(row => row.id === 'loomy-paused')
+  assert.deepEqual(Array.from(paused.actions.filter(Boolean), action => action.label), ['移除账号'])
+  assert.equal(paused.quick.filter(Boolean).length, 0)
   react.dispose()
 })
 
@@ -513,8 +518,8 @@ test('Loomy 刷新额度当场读回官网已领状态：旧验证、拒绝和�
     oldGate.resolve(); await priorRead
     assert.equal(await updating, true)
     const current = view()
-    assert.match(current.notice, /只显示官网钱包，尚未接入手机登录赠分/)
-    assert.match(current.notice, /刷新额度会同步官网已领状态，不会再次领取/)
+    assert.match(current.notice, /桌面端官网钱包.*手机已显示的同一笔每日积分.*不重复相加/)
+    assert.match(current.notice, /刷新额度只同步官网当天的已领回执，不会再次领取/)
     for (const row of current.rows.slice(0, 3)) {
       assert.match(tags(row), /已签到/)
       assert.doesNotMatch(tags(row), /需到官网领取|无权限领取|待确认|未核实/)
