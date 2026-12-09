@@ -1,6 +1,7 @@
 // 按类型排布：Agent（账号池 + 自管多账号）在前，API（单 Key / Token Plan）在后。
 const registeredProviders = [
   raccoon, raccoonPro, qodercn, trae, workbuddy, astudio, codearts, loomy, qwenwork, minimaxCode,
+  managedChannel({ id: 'stepfun-studio', title: '阶跃 AI Studio（验证版）', authMethods: ['credential'], credentialHint: '粘贴本人 Studio 的 Oasis-Token 值；重新设置会替换当前验证账号。' }),
   sensenova, agnes, unisound, qianfan, bailian, stepfun,
   ...[
     ['stepfun-api', 'api.stepfun.com/v1'], ['qianfan-api', 'qianfan.baidubce.com/v2'],
