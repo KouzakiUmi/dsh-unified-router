@@ -13,7 +13,7 @@ test('白鹿使用独立路由，仅剥离协议块缓存提示', () => {
   const spec = apikeyProvider('bailu'), mark = { type: 'ephemeral' }, data = { cache_control: '用户字段' }
   assert.equal(spec.providerId, 'unified-router-bailu')
   const block = { type: 'text', text: 'ok', cache_control: mark }
-  const out = spec.requestBody({ system: [block], tools: [{ cache_control: mark, input_schema: data }], messages: [{ role: 'user', content: [block, { type: 'tool_result', content: [block] }, { type: 'tool_use', input: data }] }] })
+  const out = spec.requestBody({ system: [block], tools: [{ cache_control: mark, eager_input_streaming: true, input_schema: data }], messages: [{ role: 'user', content: [block, { type: 'tool_result', content: [block] }, { type: 'tool_use', input: data }] }] })
   assert.deepEqual(out.system, [{ type: 'text', text: 'ok' }]); assert.deepEqual(out.tools, [{ input_schema: data }]); assert.deepEqual(out.messages[0].content, [out.system[0], { type: 'tool_result', content: out.system }, { type: 'tool_use', input: data }]); assert.equal(block.cache_control, mark)
 })
 
