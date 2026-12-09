@@ -2,7 +2,7 @@
 
 # Unified Router
 
-**一个设置页管理国内渠道的模型、账号与额度：8 张 Agent 卡片，9 张 API 卡片。**
+**一个设置页管理国内渠道的模型、账号与额度：8 张 Agent 卡片，10 张 API 卡片。**
 
 [![license](https://img.shields.io/badge/license-MIT-64748b)](#来源与许可证)
 [![DSH Core](https://img.shields.io/badge/DSH_Core-0.2.x-64748b)](#兼容性)
@@ -60,7 +60,7 @@ dsh plugin --profile <profile> add <路径>
 >
 > **Loomy 只保留官方 2.0 链路**：官网登录换短期模型会话、Core 身份头与 OpenAI/Anthropic 双协议；旧版 1.x 会话与出站形态已移除。账号[路由检测](docs/MANAGED-CHANNELS.md#44-路由检测)只用 DeepSeek Flash 1017，以专用提问的明确自报或本轮台账识别目标降级，不拿普通聊天或旧记录作本次证据。它仍属第三方接入，风险见[风险提示](#风险提示)。
 
-当前 **Agent** 组八张卡片，**API** 组九张卡片（含三张独立按量卡）。
+当前 **Agent** 组八张卡片，**API** 组十张卡片（含三张独立按量卡与白鹿 OpenAPI 平台卡）。
 
 | 渠道 | 类型 | 登录或鉴权方式 | 额度或用量 | 签到 | 模型目录来源 |
 |---|---|---|---|---|---|
@@ -81,6 +81,7 @@ dsh plugin --profile <profile> add <路径>
 | StepFun API（按量） | API Key | 平台 API Key，与 Step Plan 分开 | 不显示套餐额度 | 无 | `api.stepfun.com/v1/models` |
 | 千帆 API（按量） | API Key | 平台 API Key，与千帆 Token Plan 分开 | 不显示套餐额度 | 无 | `qianfan.baidubce.com/v2/models` |
 | 百炼 API（按量） | API Key | 百炼普通 API Key，与百炼 Token Plan 分开 | 不显示套餐额度 | 无 | 百炼工作空间的文本生成模型目录 |
+| 白鹿 OpenAPI | API Key | 平台 API Key（bailucode.com/api_platform 签发） | 官网控制台查看 | 无 | `GET /openapi/v1/models` 提供模型规格；推理走 Anthropic Messages |
 
 只做 CN 版：WorkBuddy AI、Trae Global、Qoder 国际版、Step Plan 海外版不接入。各渠道的目录来源、思考档位方言、模型参数与限制见 [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md)。
 

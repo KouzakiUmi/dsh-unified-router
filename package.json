@@ -5,7 +5,7 @@
   "main": "lib/web-host.js",
   "license": "MIT",
   "displayName": "Unified Router",
-  "description": "统一管理国内 Agent 与九个 API 渠道；支持 MiniMax Code 账号登录、手动及自动签到，以及 M3.1-Flash、M4 模型路由。",
+  "description": "统一管理国内 Agent 与十个 API 渠道；支持 MiniMax Code 账号登录、手动及自动签到，以及 M3.1-Flash、M4 模型路由。",
   "keywords": [
     "dsh",
     "deepseek-harness",

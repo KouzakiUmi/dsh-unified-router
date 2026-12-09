@@ -108,6 +108,70 @@ test('千帆按量 ERNIE Flash：思考三档并显式声明 thinking', () => {
 })
 
 
+// 白鹿 OpenAPI：2026-12-09 用真实 Key 实测核实的契约（Anthropic Messages 优先）。
+test('白鹿 OpenAPI：目录按上游真值解析，过滤非聊天与 messages 不支持模型，端点走 Anthropic', () => {
+  const bailu = apikeyProvider('bailu')
+  assert.equal(bailu.protocol, 'anthropic-messages')
+  assert.equal(bailu.endpoint, 'https://bailucode.com')
+  assert.equal(bailu.chatPath, '/openapi/v1/messages')
+  assert.equal(bailu.baseUrl, 'https://bailucode.com/openapi/v1')
+  assert.equal(bailu.credentialRef, 'UNIFIED_ROUTER_BAILU_API_KEY')
+  assert.equal(bailu.catalog.request('sk-x').url, 'https://bailucode.com/openapi/v1/models')
+  assert.equal(bailu.catalog.request('sk-x').headers.authorization, 'Bearer sk-x')
+  assert.equal(bailu.balance, null)
+  assert.deepEqual(bailu.fallback, [], '拉不到目录就是空表，不发布未经官网目录确认的模型')
+  // 实测目录行：字段完整（context_length / max_tokens / multimodal / reasoning）。
+  const rows = bailu.catalog.parse({ data: [
+    { id: 'bailu-2.8', name: 'BaiLu 2.8', context_length: 1000000, max_tokens: 128000,
+      multimodal: { vision: true, audio: true, video: true },
+      reasoning: { supported_efforts: ['low', 'high', 'max'], default_effort: 'max' } },
+    { id: 'bailu-auto', name: 'BaiLu Auto', context_length: 256000, max_tokens: 128000, multimodal: { vision: true } },
+    // embedding / ocr 非聊天 → 过滤
+    { id: 'bailu-embedding', name: 'BaiLu-Embedding', context_length: 4096, max_tokens: 8000 },
+    { id: 'bailu-ocr', name: 'BaiLu OCR', context_length: 128000, max_tokens: 8000 },
+    // messages 端点实测 404 → 不发布
+    { id: 'bailu-2.8-free', name: 'BaiLu 2.8 Free', context_length: 1000000, max_tokens: 128000 },
+    { id: 'bailu-apex-2.8', name: 'Apex 2.8', context_length: 256000, max_tokens: 128000 },
+    // 坏形状行（缺 id）→ 跳过，不抛错
+    { name: 'no-id' },
+  ] })
+  assert.deepEqual(rows.map(row => row.id), ['bailu-2.8', 'bailu-auto'])
+  assert.deepEqual(bailu.catalog.parse({}), [])
+  assert.deepEqual(bailu.catalog.parse(null), [])
+  const [row] = rows
+  assert.equal(row.name, 'BaiLu 2.8')
+  assert.equal(row.context, 1000000, '上游给的 context_length 原样采用')
+  assert.equal(row.output, 128000)
+  assert.equal(row.attachment, true, 'multimodal.vision=true → attachment')
+  // messages 端点拒绝所有思考字段：efforts 留空，UI 不渲染思考档位。
+  assert.deepEqual(row.efforts, [])
+  assert.equal(row.reasoning, false)
+  assert.equal(row.defaultEffort, undefined)
+  // restore 同样过滤：旧缓存里的 messages-unavailable / 非聊天行不再发布。
+  assert.equal(bailu.catalog.restore({ id: 'bailu-2.8-free' }), null)
+  assert.equal(bailu.catalog.restore({ id: 'bailu-ocr' }), null)
+  assert.deepEqual(bailu.catalog.restore({ id: 'bailu-2.8', context: 8 }), { id: 'bailu-2.8', context: 8 })
+})
+
+test('白鹿 OpenAPI：requestBody 只留 messages 端点白名单字段，剥离思考/未知字段，tool_choice 归一化', () => {
+  const { requestBody } = apikeyProvider('bailu')
+  const out = requestBody({
+    model: 'bailu-2.8', max_tokens: 128, messages: [{ role: 'user', content: 'hi' }],
+    system: 'be terse', temperature: 0.7, top_p: 0.9, stop_sequences: ['END'],
+    stream: true, tools: [], tool_choice: 'auto',
+    // 以下字段 messages 端点一律 400，必须剥离：
+    metadata: { user_id: 'x' }, thinking: { type: 'enabled' }, effort: 'high',
+    reasoning_effort: 'low', output_config: { effort: 'high' }, foo: 1,
+  })
+  assert.deepEqual(Object.keys(out).sort(),
+    ['max_tokens', 'messages', 'model', 'stop_sequences', 'stream', 'system', 'temperature', 'tool_choice', 'tools', 'top_p'])
+  assert.deepEqual(out.tool_choice, { type: 'auto' }, '字符串 tool_choice 归一化为对象形态（实测字符串 400）')
+  // 对象形态 tool_choice 原样保留；空工具下无 tool_choice 不强行补。
+  assert.deepEqual(requestBody({ model: 'm', tool_choice: { type: 'any' } }).tool_choice, { type: 'any' })
+  // bailu 没有 effortBody：messages 端点不接受客户端思考控制。
+  assert.equal(apikeyProvider('bailu').effortBody, undefined)
+})
+
 test('控制台额度使用独立凭据，按渠道投影且丢弃敏感字段', async () => {
   assert.deepEqual(await readApiKeyQuota(SPEC_UNISOUND, () => assert.fail('未配置不发请求'), undefined, {}), { status: 'needs-console' })
   const u = await readApiKeyQuota(SPEC_UNISOUND, async ({ url, headers }) => {
@@ -225,9 +289,9 @@ const unisound = apikeyProvider('unisound')
 const AGNES_EFFORTS = ['off', 'low', 'medium', 'high']
 const UNISOUND_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
 
-test('注册表：八个渠道、id 顺序与冻结', () => {
-  assert.deepEqual(APIKEY_PROVIDER_IDS, ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api'])
-  assert.deepEqual(Object.keys(APIKEY_PROVIDERS), ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api'])
+test('注册表：九个渠道、id 顺序与冻结', () => {
+  assert.deepEqual(APIKEY_PROVIDER_IDS, ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api', 'bailu'])
+  assert.deepEqual(Object.keys(APIKEY_PROVIDERS), ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api', 'bailu'])
   assert.equal(apikeyProvider('agnes'), APIKEY_PROVIDERS.agnes)
   assert.equal(apikeyProvider('unisound'), APIKEY_PROVIDERS.unisound)
   assert.equal(apikeyProvider('qianfan'), APIKEY_PROVIDERS.qianfan)

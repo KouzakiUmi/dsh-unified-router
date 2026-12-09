@@ -50,6 +50,7 @@ test('所有 API Key 渠道的行构造器都不产出 name==id', () => {
     ['stepfun', [{ id: 'step-3.5-flash' }]],
     ['stepfun-api', [{ id: 'step-3.5-flash', model_type: '大语言模型', supported_protocols: ['chat'] }]],
     ['qianfan-api', [{ id: 'ernie-5.1', type: 'chat', status: 'active' }]],
+    ['bailu', [{ id: 'bailu-2.8' }]],
   ]
   for (const [id, data] of samples) {
     if (!data) continue

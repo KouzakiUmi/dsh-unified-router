@@ -1,7 +1,13 @@
-# API Key 渠道（Agnes / 云知声 / 千帆 Token Plan / 阿里云百炼 / Step Plan）
+# API Key 渠道
 
 本文是 API Key 类渠道的接口契约：宿主侧管理器、模型设置、推理适配器、渠道规格与 RPC 投影。
-五家 API Key 渠道共用同一套实现，差异只在 `lib/apikey-providers.js` 的规格对象里。
+各渠道共用管理器，推理适配器按规格声明的协议分派。
+
+### 白鹿 OpenAPI
+
+目录 `GET /openapi/v1/models` 返回显示名、上下文、输出上限与多模态信息。目录和缓存都排除 embedding、OCR，以及实测 Messages 返回 404 的 `bailu-2.8-free`、`bailu-apex-2.8`；临时 503 不作为下架依据。
+
+推理走 `POST /openapi/v1/messages`（`anthropic-version: 2023-06-01`）。顶层只传 `model`、`max_tokens`、`messages`、`system`、`temperature`、`top_p`、`stop_sequences`、`stream`、`tools`、对象形态的 `tool_choice`。思考由服务端决定，不发布可选档位。未找到可用的额度接口，余额在官网控制台查看。
 
 ## 1. 渠道事实（实测与官方文档）
 

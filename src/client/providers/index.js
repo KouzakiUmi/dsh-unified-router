@@ -9,6 +9,7 @@ const registeredProviders = [
     id, host, title: channelSpec(id).title, metered: true,
     keyGuide: id === 'bailian-api' ? '请粘贴「北京工作空间 ID:普通 API Key」，例如 llm-…:sk-…，用于同时访问模型目录和推理。' : undefined,
   })),
+  bailu,
 ].filter(provider => isRegisteredChannel(provider.id))
 export const PROVIDERS = Object.freeze(registeredProviders.filter(provider => channelSpec(provider.id).card !== false)
   .map(provider => provider.pack ? packSettings(provider) : provider))
