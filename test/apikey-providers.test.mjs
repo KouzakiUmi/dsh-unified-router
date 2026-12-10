@@ -10,13 +10,15 @@ import { normalizeConsoleCookieInput, extractAliyunAccessKeyPair } from '../lib/
 const SPEC_UNISOUND = apikeyProvider('unisound')
 const SPEC_AGNES = apikeyProvider('agnes')
 
-test('白鹿使用独立路由，仅剥离协议块缓存提示', () => {
-  const spec = apikeyProvider('bailu'), mark = { type: 'ephemeral' }, data = { cache_control: '用户字段' }
+test('白鹿使用独立路由，思考 off 映射 none', () => {
+  const spec = apikeyProvider('bailu')
   assert.equal(spec.providerId, 'unified-router-bailu')
   assert.equal(settingsChannelForRoute(spec.providerId), 'bailu'); assert.equal(settingsChannelForRoute('bailu'), undefined)
-  const block = { type: 'text', text: 'ok', cache_control: mark }
-  const out = spec.requestBody({ system: [block], tools: [{ cache_control: mark, eager_input_streaming: true, input_schema: data }], messages: [{ role: 'user', content: [block, { type: 'tool_result', content: [block] }, { type: 'tool_use', input: data }] }] })
-  assert.deepEqual(out.system, [{ type: 'text', text: 'ok' }]); assert.deepEqual(out.tools, [{ input_schema: data }]); assert.deepEqual(out.messages[0].content, [out.system[0], { type: 'tool_result', content: out.system }, { type: 'tool_use', input: data }]); assert.equal(block.cache_control, mark)
+  const row = { efforts: ['off', 'low', 'high', 'max'] }
+  assert.deepEqual(spec.effortBody('off', row), { reasoning_effort: 'none' })
+  assert.deepEqual(spec.effortBody('max', row), { reasoning_effort: 'max' })
+  assert.equal(spec.effortBody('medium', row), undefined, '未声明档位不出站')
+  assert.equal(spec.effortBody('low', { efforts: [] }), undefined)
 })
 
 test('普通 API 目录与 Plan 密钥隔离，按各家合同解析', () => {
@@ -118,14 +120,15 @@ test('千帆按量 ERNIE Flash：思考三档并显式声明 thinking', () => {
 })
 
 
-// 白鹿 OpenAPI：2026-12-09 用真实 Key 实测核实的契约（Anthropic Messages 优先）。
-test('白鹿 OpenAPI：目录按上游真值解析，过滤非聊天与 messages 不支持模型，端点走 Anthropic', () => {
+// 白鹿 OpenAPI：2026-12-11 用真实 Key 复测核实的契约（OpenAI chat，思考档位按上游发布）。
+test('白鹿 OpenAPI：目录按上游真值解析并发布思考档位，端点走 OpenAI chat', () => {
   const bailu = apikeyProvider('bailu')
-  assert.equal(bailu.protocol, 'anthropic-messages')
+  assert.equal(bailu.protocol, 'openai-completions')
   assert.equal(bailu.endpoint, 'https://bailucode.com')
-  assert.equal(bailu.chatPath, '/openapi/v1/messages')
+  assert.equal(bailu.chatPath, '/openapi/v1/chat/completions')
   assert.equal(bailu.baseUrl, 'https://bailucode.com/openapi/v1')
   assert.equal(bailu.credentialRef, 'UNIFIED_ROUTER_BAILU_API_KEY')
+  assert.equal(bailu.preserveDeclaredEffort, true)
   assert.equal(bailu.catalog.request('sk-x').url, 'https://bailucode.com/openapi/v1/models')
   assert.equal(bailu.catalog.request('sk-x').headers.authorization, 'Bearer sk-x')
   assert.equal(bailu.balance, null)
@@ -136,16 +139,21 @@ test('白鹿 OpenAPI：目录按上游真值解析，过滤非聊天与 messages
       multimodal: { vision: true, audio: true, video: true },
       reasoning: { supported_efforts: ['low', 'high', 'max'], default_effort: 'max' } },
     { id: 'bailu-auto', name: 'BaiLu Auto', context_length: 256000, max_tokens: 128000, multimodal: { vision: true } },
+    // 非规范档位 instant 不发布（语义未核实，思考交服务端）
+    { id: 'bailu-2.7-lite', name: 'BaiLu 2.7 Lite', context_length: 131072, max_tokens: 50000,
+      reasoning: { supported_efforts: ['instant'], default_effort: 'instant' } },
     // embedding / ocr 非聊天 → 过滤
     { id: 'bailu-embedding', name: 'BaiLu-Embedding', context_length: 4096, max_tokens: 8000 },
     { id: 'bailu-ocr', name: 'BaiLu OCR', context_length: 128000, max_tokens: 8000 },
-    // messages 端点实测 404 → 不发布
-    { id: 'bailu-2.8-free', name: 'BaiLu 2.8 Free', context_length: 1000000, max_tokens: 128000 },
-    { id: 'bailu-apex-2.8', name: 'Apex 2.8', context_length: 256000, max_tokens: 128000 },
+    // 原 messages 404 的两个模型在 chat 实测可用 → 恢复发布
+    { id: 'bailu-2.8-free', name: 'BaiLu 2.8 Free', context_length: 1000000, max_tokens: 128000,
+      reasoning: { supported_efforts: ['low', 'high', 'max'], default_effort: 'max' } },
+    { id: 'bailu-apex-2.8', name: 'Apex 2.8', context_length: 256000, max_tokens: 128000,
+      reasoning: { supported_efforts: ['low', 'medium', 'xhigh'], default_effort: 'xhigh' } },
     // 坏形状行（缺 id）→ 跳过，不抛错
     { name: 'no-id' },
   ] })
-  assert.deepEqual(rows.map(row => row.id), ['bailu-2.8', 'bailu-auto'])
+  assert.deepEqual(rows.map(row => row.id), ['bailu-2.8', 'bailu-auto', 'bailu-2.7-lite', 'bailu-2.8-free', 'bailu-apex-2.8'])
   assert.deepEqual(bailu.catalog.parse({}), [])
   assert.deepEqual(bailu.catalog.parse(null), [])
   const [row] = rows
@@ -153,33 +161,32 @@ test('白鹿 OpenAPI：目录按上游真值解析，过滤非聊天与 messages
   assert.equal(row.context, 1000000, '上游给的 context_length 原样采用')
   assert.equal(row.output, 128000)
   assert.equal(row.attachment, true, 'multimodal.vision=true → attachment')
-  // messages 端点拒绝所有思考字段：efforts 留空，UI 不渲染思考档位。
-  assert.deepEqual(row.efforts, [])
-  assert.equal(row.reasoning, false)
-  assert.equal(row.defaultEffort, undefined)
-  // restore 同样过滤：旧缓存里的 messages-unavailable / 非聊天行不再发布。
-  assert.equal(bailu.catalog.restore({ id: 'bailu-2.8-free' }), null)
+  // 思考档位按上游 supported_efforts 发布（规范名），off 恒可选，默认尊重上游声明。
+  assert.deepEqual(row.efforts, ['off', 'low', 'high', 'max'])
+  assert.equal(row.reasoning, true)
+  assert.equal(row.defaultEffort, 'max')
+  // reasoning 为 null → 不发布档位，思考交服务端。
+  const auto = rows.find(r => r.id === 'bailu-auto')
+  assert.deepEqual(auto.efforts, []); assert.equal(auto.reasoning, false); assert.equal(auto.defaultEffort, undefined)
+  // 非规范 instant → 不发布。
+  const lite = rows.find(r => r.id === 'bailu-2.7-lite')
+  assert.deepEqual(lite.efforts, []); assert.equal(lite.reasoning, false)
+  // apex-2.8 默认 xhigh。
+  const apex = rows.find(r => r.id === 'bailu-apex-2.8')
+  assert.deepEqual(apex.efforts, ['off', 'low', 'medium', 'xhigh']); assert.equal(apex.defaultEffort, 'xhigh')
+  // restore 只过滤非聊天；原 messages-unavailable 不再下架。
   assert.equal(bailu.catalog.restore({ id: 'bailu-ocr' }), null)
+  assert.deepEqual(bailu.catalog.restore({ id: 'bailu-2.8-free', context: 8 }), { id: 'bailu-2.8-free', context: 8 })
   assert.deepEqual(bailu.catalog.restore({ id: 'bailu-2.8', context: 8 }), { id: 'bailu-2.8', context: 8 })
 })
 
-test('白鹿 OpenAPI：requestBody 只留 messages 端点白名单字段，剥离思考/未知字段，tool_choice 归一化', () => {
-  const { requestBody } = apikeyProvider('bailu')
-  const out = requestBody({
-    model: 'bailu-2.8', max_tokens: 128, messages: [{ role: 'user', content: 'hi' }],
-    system: 'be terse', temperature: 0.7, top_p: 0.9, stop_sequences: ['END'],
-    stream: true, tools: [], tool_choice: 'auto',
-    // 以下字段 messages 端点一律 400，必须剥离：
-    metadata: { user_id: 'x' }, thinking: { type: 'enabled' }, effort: 'high',
-    reasoning_effort: 'low', output_config: { effort: 'high' }, foo: 1,
-  })
-  assert.deepEqual(Object.keys(out).sort(),
-    ['max_tokens', 'messages', 'model', 'stop_sequences', 'stream', 'system', 'temperature', 'tool_choice', 'tools', 'top_p'])
-  assert.deepEqual(out.tool_choice, { type: 'auto' }, '字符串 tool_choice 归一化为对象形态（实测字符串 400）')
-  // 对象形态 tool_choice 原样保留；空工具下无 tool_choice 不强行补。
-  assert.deepEqual(requestBody({ model: 'm', tool_choice: { type: 'any' } }).tool_choice, { type: 'any' })
-  // bailu 没有 effortBody：messages 端点不接受客户端思考控制。
-  assert.equal(apikeyProvider('bailu').effortBody, undefined)
+test('白鹿 OpenAPI：chat 端点不做请求体白名单，思考经 effortBody 出站', () => {
+  const spec = apikeyProvider('bailu')
+  assert.equal(spec.requestBody, undefined, 'chat 端点接受标准 OpenAI 字段，无需白名单剥离')
+  const row = { efforts: ['off', 'low', 'medium', 'high', 'xhigh', 'max'] }
+  for (const level of ['low', 'medium', 'high', 'xhigh', 'max']) assert.deepEqual(spec.effortBody(level, row), { reasoning_effort: level })
+  assert.deepEqual(spec.effortBody('off', row), { reasoning_effort: 'none' }, 'off 映射 none（字面量 off 实测 503）')
+  assert.equal(spec.effortBody('minimal', row), undefined, '未声明档位不出站')
 })
 
 test('控制台额度使用独立凭据，按渠道投影且丢弃敏感字段', async () => {

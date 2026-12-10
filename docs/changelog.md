@@ -2,6 +2,10 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.33（2026-12-11）
+
+- **白鹿 OpenAPI 思考档位与协议校正**（用户报障「依然缺少模型上下文 / 思考等级选择」）：复测确认 Anthropic Messages 端点拒绝一切思考字段（`thinking` / `effort` / `reasoning_effort` / `reasoning` / `output_config` 均 400），物理上无法提供思考档位；OpenAI chat 端点 `/openapi/v1/chat/completions` 是能力超集（思考档位逐请求真实生效、标准 `tool_calls`、视觉、SSE 流）。整渠道推理切到 chat（取代 12-09「只接 Anthropic」决定），并按上游目录逐模型 `reasoning.supported_efforts` / `default_effort` 发布思考档位（规范名，`off` 恒可选、出站映射 `none`），默认尊重上游声明。原 Messages 404 的 `bailu-2.8-free` / `bailu-apex-2.8` 在 chat 实测可用，恢复发布；非规范档位（`bailu-2.7-lite` 的 `instant`）不发布。上下文档位沿用共享口径：1M 模型可选 256K/500K/1M，256K 模型显示原生窗口。回归 `test/apikey-providers.test.mjs` + `test/apikey-llm.test.mjs`。
+
 ## 0.9.32（2026-12-10）
 
 - **Qoder 中国版 CLI**：修复系统用户主目录带符号链接祖先时，`~/.qoder-cn/bin/qoderclicn/` 内置安装被「同目录真实目标」校验误拒、转而选中 PATH 中其他同名文件的问题。受信 home 先按真实路径规范化再拼固定安装层级；同目录真实目标、绝对 PATH、工作区限制与原生文件格式检查均不放宽，无 home 时仍回退 PATH。

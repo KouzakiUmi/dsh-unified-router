@@ -20,7 +20,7 @@
 | 阿里云百炼 | `GET /compatible-mode/v1/models`（OpenAI 兼容，过滤非聊天模型） | 官方文档模型清单 |
 | Step Plan | `GET /step_plan/v1/models`（OpenAI 兼容，过滤音频/视频模型） | 官方文档模型清单 |
 | StepFun API / 千帆 API / 百炼 API（按量） | 各用按量平台目录，不用同厂订阅目录；端点见[支持清单](README.md#支持清单) | 无内置表 |
-| 白鹿 OpenAPI | `GET /openapi/v1/models` 提供名称、上下文、输出上限与视觉能力；排除非聊天模型和已确认 Messages 返回 404 的模型 | 无内置表 |
+| 白鹿 OpenAPI | `GET /openapi/v1/models` 提供名称、上下文、输出上限、视觉与逐模型思考档位；排除 embedding/OCR 非聊天模型 | 无内置表 |
 
 各渠道的端点、实测时间与逐条模型事实见 [docs/APIKEY-CHANNELS.md](docs/APIKEY-CHANNELS.md)、[docs/MANAGED-CHANNELS.md](docs/MANAGED-CHANNELS.md) 与 [docs/providers.md](docs/providers.md)。
 

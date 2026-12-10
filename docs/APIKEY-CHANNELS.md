@@ -5,9 +5,11 @@
 
 ### 白鹿 OpenAPI
 
-目录 `GET /openapi/v1/models` 返回显示名、上下文、输出上限与多模态信息。目录和缓存都排除 embedding、OCR，以及实测 Messages 返回 404 的 `bailu-2.8-free`、`bailu-apex-2.8`；临时 503 不作为下架依据。
+目录 `GET /openapi/v1/models` 返回显示名、上下文、输出上限、多模态与逐模型 `reasoning.{supported_efforts,default_effort}`。目录和缓存都排除 embedding、OCR；临时 503 不作为下架依据。
 
-推理走 `POST /openapi/v1/messages`（`anthropic-version: 2023-06-01`）。顶层只传 `model`、`max_tokens`、`messages`、`system`、`temperature`、`top_p`、`stop_sequences`、`stream`、`tools`、对象形态的 `tool_choice`。思考由服务端决定，不发布可选档位。未找到可用的额度接口，余额在官网控制台查看。
+推理走 OpenAI 兼容 `POST /openapi/v1/chat/completions`（2026-12-11 复测后由 Anthropic Messages 切换）。**为什么不用 Messages**：`POST /openapi/v1/messages` 是严格请求体白名单，拒绝一切思考字段（`thinking` / `effort` / `reasoning_effort` / `reasoning` / `output_config` 实测均 400 `Unsupported Messages request`），物理上无法提供思考档位；chat 端点是能力超集——思考档位逐请求真实生效（low 与 max 的 `reasoning_content` 长度可对照）、标准 `tool_calls`、视觉 data URL、标准 SSE 流。
+
+思考档位按上游 `supported_efforts` 发布为规范名（low/medium/high/xhigh/max），`off` 恒可选、出站映射 `reasoning_effort:'none'`（实测 `none` 关思考、字面量 `off` 回 503）；默认尊重上游 `default_effort`（`preserveDeclaredEffort`）。`reasoning` 为 null 的模型不发布档位；非规范值（如 `bailu-2.7-lite` 的 `instant`）不发布，思考交服务端。原 Messages 端点 404 的 `bailu-2.8-free`、`bailu-apex-2.8` 在 chat 实测可用，恢复发布。未找到可用的额度接口，余额在官网控制台查看。
 
 ## 1. 渠道事实（实测与官方文档）
 

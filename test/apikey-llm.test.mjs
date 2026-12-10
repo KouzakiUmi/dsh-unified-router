@@ -432,11 +432,11 @@ test('makeStreamWrapper 向流内传递请求选项并透传 chunk', async () =>
   assert.deepEqual(observed, { reasoningEffort: 'low' })
 })
 
-// ---- Anthropic Messages 协议（白鹿等渠道） ----
+// ---- Anthropic Messages 协议（通用夹具；白鹿已于 0.9.33 切到 OpenAI chat） ----
 const ANTHROPIC_SPEC = () => ({
-  id: 'bailu', title: '白鹿 OpenAPI', protocol: 'anthropic-messages',
-  endpoint: 'https://bailucode.com', chatPath: '/openapi/v1/messages',
-  baseUrl: 'https://bailucode.com/openapi/v1',
+  id: 'fixture-anthropic', title: 'Anthropic 夹具', protocol: 'anthropic-messages',
+  endpoint: 'https://anthropic.example', chatPath: '/v1/messages',
+  baseUrl: 'https://anthropic.example/v1',
   requestBody: body => Object.fromEntries(Object.entries(body).filter(([k]) => k !== 'metadata' && k !== 'thinking')),
 })
 
@@ -447,8 +447,8 @@ test('apiKeyProtocol：缺省 openai，声明 anthropic-messages 时走 Anthropi
 })
 
 test('toModelDescriptor：anthropic 协议描述符 api 正确，不带 openai 专用 compat', () => {
-  const row = { id: 'bailu-2.8', name: 'BaiLu 2.8', contextWindow: 1_000_000, maxOutputLength: 128_000, attachment: true, efforts: [] }
-  const model = toModelDescriptor(row, 'bailu', 'https://bailucode.com/openapi/v1', ANTHROPIC_SPEC())
+  const row = { id: 'm-anthropic', name: 'M Anthropic', contextWindow: 1_000_000, maxOutputLength: 128_000, attachment: true, efforts: [] }
+  const model = toModelDescriptor(row, 'fixture-anthropic', 'https://anthropic.example/v1', ANTHROPIC_SPEC())
   assert.equal(model.api, 'anthropic-messages')
   assert.equal(model.reasoning, false, 'efforts 为空 → 不启用 reasoning')
   assert.deepEqual(model.input, ['text', 'image'])
@@ -461,17 +461,17 @@ test('createApiKeyFetch：anthropic 协议只校验 origin，路径强制重写�
   const spec = ANTHROPIC_SPEC()
   const seen = []
   const upstream = async (input, init) => { seen.push({ url: String(input), init }); return new Response('{}') }
-  const { run } = fetchFor(spec, { rows: [{ id: 'bailu-2.8' }], upstream })
-  // pi-ai SDK 可能拼 /messages 或 /v1/messages，都应放行并重写到 /openapi/v1/messages
-  await run('https://bailucode.com/openapi/v1/v1/messages', {
-    method: 'POST', body: JSON.stringify({ model: 'bailu-2.8', metadata: { u: 1 }, thinking: { type: 'enabled' }, temperature: 0.5 }),
+  const { run } = fetchFor(spec, { rows: [{ id: 'm-anthropic' }], upstream })
+  // pi-ai SDK 可能拼 /messages 或 /v1/messages，都应放行并重写到 /v1/messages
+  await run('https://anthropic.example/v1/v1/messages', {
+    method: 'POST', body: JSON.stringify({ model: 'm-anthropic', metadata: { u: 1 }, thinking: { type: 'enabled' }, temperature: 0.5 }),
   })
-  assert.equal(seen[0].url, 'https://bailucode.com/openapi/v1/messages')
-  assert.deepEqual(JSON.parse(seen[0].init.body), { model: 'bailu-2.8', temperature: 0.5 }, 'metadata/thinking 被 requestBody 剥离')
+  assert.equal(seen[0].url, 'https://anthropic.example/v1/messages')
+  assert.deepEqual(JSON.parse(seen[0].init.body), { model: 'm-anthropic', temperature: 0.5 }, 'metadata/thinking 被 requestBody 剥离')
   // 错误 origin 仍拒绝（请求不触达上游）
   await assert.rejects(
-    run('https://evil.example.com/openapi/v1/messages', { method: 'POST', body: '{}' }),
-    { message: '白鹿 OpenAPI 请求地址无效' })
+    run('https://evil.example.com/v1/messages', { method: 'POST', body: '{}' }),
+    { message: 'Anthropic 夹具 请求地址无效' })
 })
 
 test('createApiKeyAdapter：anthropic 协议装配使用 anthropicMessagesApi，描述符 api 正确', async () => {
@@ -484,13 +484,13 @@ test('createApiKeyAdapter：anthropic 协议装配使用 anthropicMessagesApi，
       streamSimple: (m, c, o) => { capture.anthropicStreamSimple = { m, o }; return [] },
     }),
   }
-  const row = { id: 'bailu-2.8', name: 'BaiLu 2.8', enabled: true, contextWindow: 1_000_000, maxOutputLength: 128_000, efforts: [] }
+  const row = { id: 'm-anthropic', name: 'M Anthropic', enabled: true, contextWindow: 1_000_000, maxOutputLength: 128_000, efforts: [] }
   await createApiKeyAdapter({
     spec: ANTHROPIC_SPEC(), rows: [row],
     resolveKey: async () => 'sk-x', get: () => undefined,
   }, peers)
   assert.equal(capture.args.models[0].api, 'anthropic-messages')
-  assert.equal(capture.args.models[0].provider, 'bailu')
+  assert.equal(capture.args.models[0].provider, 'fixture-anthropic')
   // 流方法存在且可调用（不抛 unknown protocol）
   assert.equal(typeof capture.args.api.stream, 'function')
   assert.doesNotThrow(() => capture.args.api.stream(capture.args.models[0], {}, {}))
@@ -504,7 +504,7 @@ test('createApiKeyAdapter：未加载 anthropicMessagesApi 时选流抛不支持
     openAICompletionsApi: () => ({ stream: () => [], streamSimple: () => [] }),
     anthropicMessagesApi: null,
   }
-  const row = { id: 'bailu-2.8', enabled: true }
+  const row = { id: 'm-anthropic', enabled: true }
   await createApiKeyAdapter({
     spec: ANTHROPIC_SPEC(), rows: [row],
     resolveKey: async () => 'k', get: () => undefined,

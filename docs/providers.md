@@ -1,6 +1,6 @@
 # 提供商清单
 
-**白鹿 OpenAPI** 使用平台 API Key，从上游目录读取模型规格，推理使用 Anthropic Messages；思考由服务端决定，余额在官网查看。见[白鹿接口契约](APIKEY-CHANNELS.md#白鹿-openapi)。
+**白鹿 OpenAPI** 使用平台 API Key，从上游目录读取模型规格，推理走 OpenAI 兼容 `chat/completions`；思考档位按上游目录逐模型发布（`reasoning_effort`，off 映射 `none`），默认尊重上游声明，余额在官网查看。见[白鹿接口契约](APIKEY-CHANNELS.md#白鹿-openapi)。
 
 本文件展开 [README 的支持清单](../README.md#支持清单)：逐渠道写清**模型目录来源、思考档位方言、模型参数、额度 / 用量与限制**。
 
