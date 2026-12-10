@@ -166,6 +166,20 @@ test('只选当前用户安装或绝对 PATH 的原生文件，拒绝 cwd、相�
   assert.equal(await resolveQoderCli({ home, cwd, path: bin }), await realpath(join(bundled, name)))
 })
 
+test('home 经符号链接别名访问时仍优先用户内置安装（trusted 与候选 realpath 同口径）', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'qoder-cli-home-alias-')); t.after(() => rm(root, { recursive: true, force: true }))
+  const realHome = join(root, 'real-home'), aliasHome = join(root, 'home-alias'), cwd = join(root, 'project'), bin = join(root, 'installation')
+  const bundled = join(realHome, '.qoder-cn', 'bin', 'qoderclicn')
+  for (const dir of [bundled, cwd, bin]) await mkdir(dir, { recursive: true })
+  await symlink(realHome, aliasHome, process.platform === 'win32' ? 'junction' : 'dir')
+  const name = process.platform === 'win32' ? 'qoderclicn.exe' : 'qoderclicn'
+  const image = Buffer.from(process.platform === 'win32' ? '4d5a9000' : process.platform === 'darwin' ? 'cffaedfe' : '7f454c46', 'hex')
+  await writeFile(join(bundled, name), image, { mode: 0o755 })
+  await writeFile(join(bin, name), image, { mode: 0o755 })
+  // home 本身是符号链接别名：规范化后仍应优先内置 bundled，而非 PATH 里的 installation。
+  assert.equal(await resolveQoderCli({ home: aliasHome, cwd, path: bin }), await realpath(join(bundled, name)))
+})
+
 test('原生 CLI 的固定只读参数、输出上限、取消及超时；不把中断前的半份模型表提交', async () => {
   const file = join(tmpdir(), 'fixture-binary'), locate = async () => file
   let entered = 0, ended = false

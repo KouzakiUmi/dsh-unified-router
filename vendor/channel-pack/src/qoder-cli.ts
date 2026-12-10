@@ -172,7 +172,10 @@ async function nativeFile(file: string) {
 
 export async function resolveQoderCli({ home = userInfo().homedir, path = process.env.PATH ?? '', cwd = process.cwd() } = {}): Promise<string | undefined> {
   const win = process.platform === 'win32', workspace = await realpath(cwd)
-  const trusted = isAbsolute(home) ? join(home, '.qoder-cn', 'bin', 'qoderclicn') : undefined
+  // home 可能带符号链接祖先（如 /tmp→/var/tmp/...）：trusted 必须与候选的 realpath 同口径，
+  // 否则同目录校验 relative(trusted, dirname(file)) 会因「字面 vs 规范化」不等而误拒用户内置安装。
+  const homeReal = isAbsolute(home) ? await realpath(home).catch(() => home) : undefined
+  const trusted = homeReal ? join(homeReal, '.qoder-cn', 'bin', 'qoderclicn') : undefined
   const names = win ? ['qoderclicn.exe'] : ['qoderclicn', 'qodercn']
   const dirs = [trusted, ...path.split(delimiter).map(dir => win ? dir.replace(/^"(.*)"$/, '$1') : dir)]
   for (const dir of new Set(dirs)) {

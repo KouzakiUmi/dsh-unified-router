@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, readFile, symlink, stat, truncate } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, readFile, realpath, symlink, stat, truncate } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createApiKeyManager } from '../lib/apikey-channel.js'
@@ -186,7 +186,8 @@ test('工具工作流：转写/合成/克隆/解析/抽取走官方端点，Key 
 })
 
 test('TTS 首次输出目录不存在时先安全初始化，默认产物可写且受批准输入边界覆盖', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'unisound-tts-root-'))
+  // tmpdir 可能是符号链接：realpath 规范化，输出路径与 lib canonical 结果一致。
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'unisound-tts-root-')))
   const outputDir = join(dir, 'nested', 'output')
   const wf = workflowFetch()
   const tools = toolsStub()
@@ -527,7 +528,7 @@ test('parse_document：Markdown URL 仅允许 HTTPS 受信主机、禁止重定�
 })
 
 test('上游 task_id 白名单：拒绝路径穿越，合法 task_id 输出 0600 文件', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'unisound-output-name-'))
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'unisound-output-name-')))
   const outDir = join(dir, 'out')
   let taskId = '../../escape'
   const fetchImpl = async (url, init = {}) => {
@@ -563,7 +564,7 @@ function ttsFetchWithDownload(download) {
 }
 
 test('下载失败由预留者唯一回滚，同名重试可重新独占并保留新文件', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'unisound-download-rollback-'))
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'unisound-download-rollback-')))
   const target = join(dir, 'retry.mp3')
   let mode = 'fail'
   const fetchImpl = ttsFetchWithDownload(() => mode === 'fail'

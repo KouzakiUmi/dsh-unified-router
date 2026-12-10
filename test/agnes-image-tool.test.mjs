@@ -380,14 +380,19 @@ test('image_read 本地路径：总开关、批准目录、符号链接与 stat 
 
 test('image_read 本地路径：显式授权回调只批准精确 realpath', async () => {
   const { registerImageReadTool } = await import('../lib/image-tools.js')
-  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { mkdtemp, writeFile, rm, realpath, symlink } = await import('node:fs/promises')
   const { join } = await import('node:path')
   const { tmpdir } = await import('node:os')
+  // 用文件别名（符号链接）发起读取：请求路径与其 realpath 不同，回调只批准目标真实路径，
+  // 才能真正验收「lib 传给 authorizePath 的是 canonical realpath 而非原始 path」。
   const dir = await mkdtemp(join(tmpdir(), 'image-read-authorize-'))
   const file = join(dir, 'a.png')
   const other = join(dir, 'other.png')
+  const alias = join(dir, 'alias.png')
   await writeFile(file, PNG)
   await writeFile(other, PNG)
+  await symlink(file, alias)
+  const canonicalTarget = await realpath(file)
   let definition
   const approved = []
   const dispose = registerImageReadTool({
@@ -396,11 +401,11 @@ test('image_read 本地路径：显式授权回调只批准精确 realpath', asy
     attachments: { async saveImage(input) { approved.push(input); return output } },
     isEnabled: () => true,
     allowedInputDirs: [],
-    authorizePath: async canonical => canonical === file,
+    authorizePath: async canonical => canonical === canonicalTarget,
   })
   try {
     const signal = new AbortController().signal
-    const value = await definition.execute({ path: file }, { signal })
+    const value = await definition.execute({ path: alias }, { signal })
     assert.equal(value.attachmentId, output.attachmentId)
     assert.equal(approved.length, 1)
     await assert.rejects(() => definition.execute({ path: other }, { signal }), /明确授权/)

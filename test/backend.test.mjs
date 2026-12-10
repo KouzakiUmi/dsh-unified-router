@@ -143,7 +143,8 @@ test('新渠道按真实调用 ID 标注旧版，不把后继或不同用途型�
 })
 
 test('独立后端渠道的精选列表、启停恢复与持久化', async t => {
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-router-test-'))
+  // tmpdir 可能是符号链接：realpath 规范化，使清理断言与 lib canonical 路径一致。
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unified-router-test-')))
   const kernel = new URL('./kernel.mjs', import.meta.url).href
   const hooks = registerHooks({ resolve(specifier, context, next) { return specifier.startsWith('@deepseek-ai/') ? { url: kernel, shortCircuit: true } : next(specifier, context) } })
   const originalHome = process.env.DSH_HOME; const stateDir = process.env.DSH_CHANNEL_PACK_STATE_DIR; const originalFetch = globalThis.fetch

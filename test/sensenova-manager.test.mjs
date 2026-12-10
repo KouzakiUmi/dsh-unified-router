@@ -304,7 +304,8 @@ test('商汤图像数据随已配置 Key 的提供方登记/撤销', async () =>
 
 test('商汤独立目录不读取或更改参考插件开关和凭据', async () => {
   const originalHome = process.env.DSH_HOME, originalFetch = globalThis.fetch
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-sensenova-isolation-'))
+  // tmpdir 可能是符号链接：realpath 规范化，与 lib canonical 路径对齐。
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unified-sensenova-isolation-')))
   process.env.DSH_HOME = scratch
   globalThis.fetch = async () => { throw new Error('offline fixture') }
   const oldDir = path.join(scratch, 'state', 'web', 'dsh-connect-sensenova-token-plan')

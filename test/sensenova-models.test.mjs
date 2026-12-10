@@ -14,7 +14,8 @@ const row = id => ({ id, name: `模型 ${id}`, context_length: 128000, max_outpu
 function fixture(entries = [row('a'), row('b')], enabledModelIds = [], options = {}) {
   const previousHome = process.env.DSH_HOME
   const previousFetch = globalThis.fetch
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-plan-models-'))
+  // tmpdir 可能是符号链接（如 proot boot 环境）：realpath 规范化后，派生路径与 lib 的 canonical 路径一致。
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unified-plan-models-')))
   process.env.DSH_HOME = root
   const dir = path.join(root, 'state', 'web', 'dsh-unified-router-sensenova')
   const foreign = path.join(root, 'state', 'web', 'dsh-connect-sensenova-token-plan')
