@@ -49,7 +49,7 @@ export function packSettings(provider) {
         ],
         login: state.login && { url: state.login.url, canCheck: true },
         rows: state.accounts.map(account => {
-          const { id: accountId, nickname, enabled, plan, planLabel } = account
+          const { id: accountId, nickname, enabled, plan, planLabel, reloginRequired } = account
           const limited = Object.values(account.modelRateLimits).filter(expires => expires > Date.now()).length
           const balance = balances.get(accountId)
           const onboarding = caps.onboarding ? taskEntry(state, id, 'claimRewards', accountId) : null
@@ -75,6 +75,9 @@ export function packSettings(provider) {
               !planLabel && caps.accountPlan && !unifiedModelsOn(state)
                 && (plan === 'pro' ? ['订阅', 'info'] : plan === 'free' ? ['体验版', 'success'] : ['套餐未知', 'warn']),
               !enabled && ['已停用'],
+              // 旧客户端身份签发的凭据：续期可能被上游拒绝，只有重新授权能修。
+              // 与「凭据过期」分开标——过期可静默续期，这个不能。
+              reloginRequired && ['需重新授权', 'warn'],
               account.expiresAt > 0 && account.expiresAt <= Date.now() && ['凭据过期', 'warn'],
               account.accountRateLimitResetAtMs > Date.now() ? ['账号限流', 'warn'] : limited > 0 && [`受限 ${limited}`, 'warn'],
               balance?.stale && [balance.total === null ? '读取失败' : '上次余额', 'warn'],

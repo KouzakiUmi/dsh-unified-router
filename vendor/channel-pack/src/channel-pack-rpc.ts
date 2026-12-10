@@ -46,7 +46,7 @@ import {
 } from './qoder.js'
 import type { QoderCredential } from './qoder.js'
 import { claimQoderDailyCheckin, fetchQoderCheckinStatus, fetchQoderCreditBalance, fetchQoderCnPlanLabel } from './qoder-credits.js'
-import type { TraeCredential } from './trae.js'
+import { traeNeedsRelogin, type TraeCredential } from './trae.js'
 import { readTokenLedger, readTokenLedgerDayMap, readTokenLedgerHistory, TOKEN_LEDGER_HISTORY_MAX_DAYS } from './token-ledger.js'
 import {
   claimUnitOf,
@@ -1046,6 +1046,9 @@ function registerChannelPackEndpoints(
               const resolved = await pool.resolveCredentialForAccount(account.id)
               const credential = resolved as TraeCredential | undefined
               if (credential === undefined || typeof credential.access_token !== 'string' || credential.access_token.length === 0) continue
+              // 旧身份凭据（设备材料记录的不是当前客户端版本）续期可能被上游拒绝，
+              // 只有重新授权能修；标记出来供设置页提示。32 hex device_id 不算，出站会派生。
+              if (traeNeedsRelogin(credential, TRAE.ideVersion)) account.reloginRequired = true
               const payStatus = await fetchTraePayStatus(credential, TRAE, fetch, { force: req.forcePlanRefresh === true })
               if (payStatus !== null) account.planLabel = payStatus.identity
             } catch {

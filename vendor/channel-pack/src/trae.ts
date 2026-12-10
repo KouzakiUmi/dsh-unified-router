@@ -1381,6 +1381,36 @@ export function traeWireDeviceId(
   return deriveDeviceId15(credential.uid)
 }
 
+/**
+ * 旧身份凭据：续期会按已过时的客户端身份签名，只能靠重新授权修复。
+ *
+ * ## 判据（只认有证据的形态差异，不猜）
+ *
+ * - `device_info.ClientVersion` 记录的不是当前客户端版本（旧 SOLO 票记 `0.1.69`）：
+ *   续期时的 `DeviceProof` 与 `DeviceInfo` 都按旧身份，上游可能拒绝。
+ * - 记录了当前版本却缺私钥：根本无法签出 `DeviceProof`。
+ * - 有私钥却缺完整 `DeviceInfo`：`hasDeviceMaterial` 为假，`exchangeTraeRefreshToken`
+ *   会退回 legacy 契约（仍然带当前 `ClientID`），与签发时的身份不一致。
+ *
+ * ## 不在此列的形态
+ *
+ * `device_id` 存的是 32 hex 的旧存档**不**算 —— 出站会经 `traeWireDeviceId`
+ * 派生 15 位，推理与签到都正常，不需要用户做任何操作。
+ */
+export function traeNeedsRelogin(
+  credential: Pick<TraeCredential, 'device_info' | 'device_private_key'>,
+  currentClientVersion: string,
+): boolean {
+  const recorded = credential.device_info?.ClientVersion
+  const version = typeof recorded === 'string' ? recorded.trim() : ''
+  const key = typeof credential.device_private_key === 'string' ? credential.device_private_key.trim() : ''
+  if (version.length > 0 && version !== currentClientVersion) return true
+  if (version.length > 0 && key.length === 0) return true
+  // 有设备私钥却没有 DeviceInfo：续期会退回 legacy 契约，与当前客户端身份不一致。
+  if (version.length === 0 && key.length > 0) return true
+  return false
+}
+
 
 /**
  * 单次请求输出额度的**安全上限**（对齐 `Trae2api-cn/src/model_limits.py:9-23`）。

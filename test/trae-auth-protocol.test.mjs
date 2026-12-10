@@ -626,4 +626,28 @@ test('TRAE 出站设备号是 15 位数字：存档原样、旧 hex 与缺失按
   assert.equal('traeUgHeaders' in mod, false)
 })
 
+test('TRAE 旧身份凭据判定：只认设备材料版本差异，32 hex device_id 不算需要重授权', async () => {
+  const { traeNeedsRelogin } = await load('trae.ts')
+  const current = '3.4.32'
+  const info = version => ({ ClientVersion: version })
+
+  // 旧 SOLO 票记录 0.1.69：续期按旧身份签名，需要重新授权。
+  assert.equal(traeNeedsRelogin({ device_info: info('0.1.69'), device_private_key: 'key' }, current), true)
+  // 当前身份 + 完整设备材料：正常，不打扰用户。
+  assert.equal(traeNeedsRelogin({ device_info: info(current), device_private_key: 'key' }, current), false)
+  // 当前身份但缺私钥：签不出 DeviceProof，只能重新授权。
+  assert.equal(traeNeedsRelogin({ device_info: info(current), device_private_key: '' }, current), true)
+  // 有私钥却没有 DeviceInfo：续期会退回 legacy 契约，与当前身份不一致 —— 也算旧票。
+  assert.equal(traeNeedsRelogin({ device_private_key: 'key' }, current), true)
+  // device_info 不完整（无 ClientVersion）且有私钥：同样退回 legacy —— 算旧票。
+  assert.equal(traeNeedsRelogin({ device_info: {}, device_private_key: 'key' }, current), true)
+  // 完全没有设备材料（纯 legacy 票）：不做判断，不编造结论。
+  assert.equal(traeNeedsRelogin({}, current), false)
+  assert.equal(traeNeedsRelogin({ device_info: {} }, current), false)
+
+  // 关键回归：device_id 是旧 32 hex **不**算需要重新授权 —— 出站会派生 15 位，
+  // 推理与签到照常；判定只看设备材料记录的客户端版本，不看 device_id 形态。
+  assert.equal(traeNeedsRelogin({ device_id: 'b'.repeat(32), device_info: info(current), device_private_key: 'key' }, current), false)
+})
+
 test.after(() => hooks.deregister())

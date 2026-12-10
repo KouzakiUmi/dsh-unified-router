@@ -32,6 +32,14 @@ export interface ProviderAccountEntry {
   createdAt: number
   /** 凭据过期时间（毫秒时间戳），用于展示 */
   expiresAt?: number
+  /**
+   * 凭据来自**旧客户端身份**、只能靠重新授权修复时置真（目前仅 TRAE 判定）。
+   *
+   * 与「凭据过期」不同：过期可以静默续期，这个标记表示续期按旧身份签名，
+   * 续期可能被上游拒绝。设置页据此提示用户移除后重新添加账号。
+   * 判据由各渠道自己给（TRAE 见 `traeNeedsRelogin`），宿主不按渠道名分支。
+   */
+  reloginRequired?: boolean
   /** 是否可静默续期 */
   refreshable: boolean
   /** 明确由上游声明的全号冷却；独立于目录及模型 ID，毫秒时间戳。 */
