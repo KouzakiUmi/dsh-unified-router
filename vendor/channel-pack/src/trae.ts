@@ -1291,15 +1291,36 @@ export function parseTraeBatchModelList(
       const candidateHasEffort = declaresReasoningOptions(model)
       // 规则 1：空档位不得覆盖有档位。
       if (incumbentHasEffort && !candidateHasEffort) continue
-      // 规则 2：两侧都有档位时按通道优先级取更靠前者（档位与 function 同源）。
-      if (incumbentHasEffort && candidateHasEffort) {
-        // ⚠️ 这里不再需要「已选条目不在优先级表内」的兜底分支（Issue IKJOZ7）：
-        // 白名单准入已在上面跳过非白名单通道，故 `chosenRank` 与 `rankOf` 恒为
-        // 0..n-1 的合法下标，不存在 `MAX_SAFE_INTEGER`。旧代码那套兜底是
-        // 「优先级表只用于排序」时代的产物，现在是**不可达**的。
-        if (rankOf(channel) >= (chosenRank.get(model.id) ?? 0)) continue
+      // 规则 2：档位更全的一方胜出（无档位 → 有档位直接换）。
+      if (!incumbentHasEffort && candidateHasEffort) {
+        byId.set(model.id, model)
+        chosenRank.set(model.id, rankOf(channel))
+        continue
       }
-      // 规则 3：其余情形沿用既有的「后覆盖前」。
+      // 规则 3：上下文声明更全的一方胜出。
+      //
+      // ⚠️ 这是 2026-12-11 修的真实缺陷：旧实现在「两侧都没有推理档位」时
+      // 直接**后覆盖前**，而上游把空档位的 `solo_work_lite` 等排在最后 ——
+      // 于是高优先级通道里更完整的能力声明被最后那条覆盖掉。实测
+      // `Doubao-Seed-Evolving`：`solo_agent`（`context_window_tokens.max=1000000`、
+      // `max_mode:true`）被 `solo_work_lite`（`{dev:256000}`、`max_mode:false`）
+      // 覆盖，插件因此只发布 256K 且没有 Max 档，而官方客户端对它开着
+      // 「更大上下文（Max）」。同类还有 `Doubao-Seed-Code` 等。
+      const incumbentContext = contextCompleteness(incumbent)
+      const candidateContext = contextCompleteness(model)
+      if (candidateContext < incumbentContext) continue
+      if (candidateContext > incumbentContext) {
+        byId.set(model.id, model)
+        chosenRank.set(model.id, rankOf(channel))
+        continue
+      }
+      // 规则 4：同等完整度时按通道优先级取更靠前者（档位与 function 同源）。
+      //
+      // ⚠️ 这里不再需要「已选条目不在优先级表内」的兜底分支（Issue IKJOZ7）：
+      // 白名单准入已在上面跳过非白名单通道，故 `chosenRank` 与 `rankOf` 恒为
+      // 0..n-1 的合法下标，不存在 `MAX_SAFE_INTEGER`。旧代码那套兜底是
+      // 「优先级表只用于排序」时代的产物，现在是**不可达**的。
+      if (rankOf(channel) >= (chosenRank.get(model.id) ?? 0)) continue
       byId.set(model.id, model)
       chosenRank.set(model.id, rankOf(channel))
     }
@@ -1322,6 +1343,23 @@ function declaresReasoningOptions(model: TraeRemoteModel): boolean {
   if (config === undefined) return false
   if (config.supportThinking === false) return false
   return config.options.length > 0
+}
+
+/**
+ * 条目声明上下文规模的完整度：2 = 有具体窗口数值，1 = 只有 Max 能力位，
+ * 0 = 什么都没声明。
+ *
+ * 上游各通道对同一模型的声明完整度不同：`solo_work_lite` 常只给
+ * `context_window_tokens: {dev}`，`solo_agent` 会给 `{dev, max:1000000}` 且
+ * `display_config.max_mode: true`，也有条目只有 `max_mode` 而不给数值
+ *（`cwt` 缺席）。合并同 id 条目时按完整度择优 —— 否则「空声明」会把 Max
+ * 能力整条抹掉，或让只有能力位、没有数值的条目顶掉真正带窗口的条目
+ *（见 `parseTraeBatchModelList` 规则 3）。
+ */
+function contextCompleteness(model: TraeRemoteModel | undefined): 0 | 1 | 2 {
+  if (model === undefined) return 0
+  if (model.contextWindow !== undefined || model.maxContextWindow !== undefined) return 2
+  return model.maxMode === true ? 1 : 0
 }
 
 // ── 身份 ID 与随机值生成 ──
