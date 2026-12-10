@@ -2,6 +2,12 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.34（2026-12-11）
+
+- **TRAE 推理恢复**（用户报障「TRAE 渠道恒返回 4011」）：`4011` 的成因不是账号风控，而是出站 `X-Device-Id` 的**形态**——旧实现发 32 位十六进制，官方客户端发 15 位纯数字，上游把前者判为异常客户端。登录改为生成 15 位数字设备号并持久化，出站统一取该值（旧存档的 32 hex 按 uid 派生兼容，不需要重新登录），推理 / 签到 / 付费状态三处同源、每账号独立（共用一个会互相占用签到配额）。`machine_id`、品牌、系统版本与客户端版本号均非判据。回归 `test/trae-auth-protocol.test.mjs`。
+- **TRAE 错误分类与旧票检测**：`1001` / `1002` / `1003` / `4010` / `4011` 与 HTTP 401 标记「需重新授权」，不再换号或重发；5xx 即便夹带这些码也只判服务端错误。恢复文案改为「移除该账号后用「添加账号」重新授权」——设置页没有原位重登入口，行内「刷新凭据」只换原票。账号列表另按设备材料判定旧身份凭据（版本落后、缺私钥、或有私钥缺 DeviceInfo）并显示「需重新授权」。回归 `test/trae-errors.test.mjs` + `test/automation-and-ux.test.mjs`。
+- **文档**：TRAE 线路的实现说明改为自有实测，去掉第三方来源引用；新增「实现边界」判据（不伪造凭证、不绕过鉴权），并记录两次反向教训，避免后续把正常形态对齐误判成伪造而停手。
+
 ## 0.9.33（2026-12-11）
 
 - **白鹿 OpenAPI 思考档位与协议校正**（用户报障「依然缺少模型上下文 / 思考等级选择」）：复测确认 Anthropic Messages 端点拒绝一切思考字段（`thinking` / `effort` / `reasoning_effort` / `reasoning` / `output_config` 均 400），物理上无法提供思考档位；OpenAI chat 端点 `/openapi/v1/chat/completions` 是能力超集（思考档位逐请求真实生效、标准 `tool_calls`、视觉、SSE 流）。整渠道推理切到 chat（取代 12-09「只接 Anthropic」决定），并按上游目录逐模型 `reasoning.supported_efforts` / `default_effort` 发布思考档位（规范名，`off` 恒可选、出站映射 `none`），默认尊重上游声明。原 Messages 404 的 `bailu-2.8-free` / `bailu-apex-2.8` 在 chat 实测可用，恢复发布；非规范档位（`bailu-2.7-lite` 的 `instant`）不发布。上下文档位沿用共享口径：1M 模型可选 256K/500K/1M，256K 模型显示原生窗口。回归 `test/apikey-providers.test.mjs` + `test/apikey-llm.test.mjs`。
