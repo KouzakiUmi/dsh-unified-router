@@ -600,7 +600,8 @@ test('TRAE 模型参数与思考等级修复：客户端版本对齐本机 TRAE 
   const adapterSource = readFileSync(new URL('../vendor/channel-pack/src/trae-adapter.ts', import.meta.url), 'utf8')
   const backendSource = readFileSync(new URL('../lib/backend.js', import.meta.url), 'utf8')
   assert.match(adapterSource, /套餐权益不足或额度受限/, 'TRAE code=1005 空文案需给出明确可操作提示')
-  assert.match(adapterSource, /请在设置页重新登录该账号/, '凭据/身份类错误码须提示用户重新登录')
+  // 设置页没有原位重登入口，「刷新凭据」只换原票；文案必须指向移除后重新添加。
+  assert.match(adapterSource, /请移除该账号后用「添加账号」重新授权/, '凭据/身份类错误码须给出可执行的恢复动作')
   assert.match(backendSource, /fallbackChannels/, 'TRAE code=1005 需具备降级 Max 与备用 function 回退逻辑并已编进 lib/backend.js')
   assert.match(backendSource, /ono9krqynydwx5/, '构建产物须带 TRAE 客户端号')
   assert.doesNotMatch(backendSource, /en1oxy7wnw8j9n|macOS 15\.7\.4|SOLO_PC|auth_from:\s*"solo"|ideVersion:\s*"0\.1\.69"/)

@@ -1344,8 +1344,8 @@ export function generateMachineId(): string {
  * ## 为什么不是 hex32（2026-12-11 实测纠正）
  *
  * 旧实现照抄社区 `login.sh:34` 的 `openssl rand -hex 16`，产出 32 hex。但官方
- * 桌面客户端出站的是**15 位数字**设备号（本机 `Trae CN 3.4.32` 日志的
- * `X-Device-Id: 340223273730768`）。同一账号、同一模型、只改这一个头：
+ * 桌面客户端出站的是**15 位纯数字**设备号（本机 `Trae CN 3.4.32` 日志实测形态，
+ * 具体值不入库）。同一账号、同一模型、只改这一个头：
  *
  * | `X-Device-Id` 形态 | 结果 |
  * |---|---|
@@ -1356,6 +1356,7 @@ export function generateMachineId(): string {
  * 的成因是**设备标识形态不符**，不是账号风控。
  *
  * 每个账号必须互不相同 —— 同一天两个账号共用会被「该设备已签到」拦截。
+ * 随机生成不承诺全局唯一（15 位数字空间足够大但不做去重）；按 uid 派生同理。
  */
 export function generateDeviceId(): string {
   const buf = new Uint8Array(15)

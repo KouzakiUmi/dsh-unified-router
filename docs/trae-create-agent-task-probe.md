@@ -60,7 +60,7 @@ Content-Type, Accept(text/event-stream), User-Agent, Authorization(Cloud-IDE-JWT
 ## 核心结论
 
 - `create_agent_task` 是 **server-run agent**：服务端自建 prompt/tools、管理 compaction 与子代理；`model_config` 是服务端下发的当前模型配置（供展示），不是让客户端自行调模型。
-- 任务框架完全打通（task_created/model_config/history 均成功），但**模型推理层仍返回 4011**。该 4011 与 llm_utils_chat 的 4011 同码，属账号级模型推理风控；桌面官方客户端同账号可用（豁免）。
+- 任务框架完全打通（task_created/model_config/history 均成功），但**模型推理层仍返回 4011**。当时把它与 `llm_utils_chat` 的 4011 同码理解成账号级风控，见下方「当时的推断」；后续复核只证实了 `llm_utils_chat` 那条路径的成因，**`create_agent_task` 的 4011 从未拿到推理成功样本，成因仍未验证**。
 - 待区分：模型层 4011 是短期 QPM（探测请求较多触发）还是长期风控标记。等待重试中。
 
 ## 当时的推断（2026-12-11，已被同日复核修正）
@@ -87,14 +87,16 @@ Content-Type, Accept(text/event-stream), User-Agent, Authorization(Cloud-IDE-JWT
 
 **当时的合法路径**：① 官方 TRAE CLI/ACP（企业旗舰版）；② 等上游放开第三方模型调用；③ 改用其它渠道。
 
-## 修正结论（2026-12-11 同日复核）：4011 是设备号形态问题
+## 修正结论（2026-12-11 同日复核）：`llm_utils_chat` 的 4011 是设备号形态问题
 
-上面的推测不成立。把范围收窄到「只改一个请求头」做对照后，4011 与账号风控、客户端版本号、`machine_id`、品牌、系统版本**都无关**，只取决于 `X-Device-Id` 的**形态**：
+**适用范围要说清**：下面所有对照与成功输出都发生在 `/api/agent/v3/llm_utils_chat`（短辅助/对话通道）上。`create_agent_task` 那条 server-run agent 路径只到过 `task_created`，内部模型调用仍以 4011 结束，**没有推理成功样本**，因此它的 4011 是否同样由设备号形态造成，本文不做结论。
+
+在这个范围内，上面的推测不成立。把范围收窄到「只改一个请求头」做对照后，`llm_utils_chat` 的 4011 与账号风控、客户端版本号、`machine_id`、品牌、系统版本**都无关**，只取决于 `X-Device-Id` 的**形态**：
 
 | `X-Device-Id` | 结果 |
 |---|---|
 | 32 位 hex（旧实现照抄社区 `login.sh` 的 `openssl rand -hex 16`） | HTTP 200 + SSE `error 4011` |
-| 15 位数字（官方桌面形态：本机日志 `X-Device-Id: 340223273730768`） | 正常输出 |
+| 15 位数字（官方桌面形态；本机日志实测为 15 位纯数字，具体值不入库） | 正常输出 |
 | 15 位数字（按账号 uid 派生） | 正常输出 |
 | 15 位数字（随机生成） | 正常输出 |
 
@@ -109,6 +111,6 @@ Content-Type, Accept(text/event-stream), User-Agent, Authorization(Cloud-IDE-JWT
 
 端到端验证：用 vendor 里 `trae.ts` 实际产出的请求头发一次 `llm_utils_chat`，HTTP 200，事件链 `metadata / timing_cost / output / extra_info / token_usage / done`，有真实文本与 reasoning 输出。
 
-`4011` 以及 `1001` / `1002` / `1003` / `4010` 现在按「需要重新登录」处理：这类失败换号与重发都没有意义，界面提示用户到设置页重新登录该账号。
+`4011` 以及 `1001` / `1002` / `1003` / `4010` 现在按「需要重新授权」处理：这类失败换号与重发都没有意义，界面提示「移除该账号后用「添加账号」重新授权」。**这不是「4011 都能靠重新登录修好」的断言** —— 它只说明这类失败在适配器里不再被当成可重试频控；形态修复已经解除了本机这次遇到的 4011，若再次出现仍应按当次证据重新判断。
 
 `create_agent_task`（v4 server-run agent）与 `/api/agent/v5/generate` 的逆向成果保留在 [v5 线协议](trae-v5-wire.md) 与 [v5 传输](trae-v5-transport.md)，但**不再是解除 4011 的必要方向**。

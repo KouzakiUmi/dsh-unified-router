@@ -193,7 +193,11 @@ class TraeRefusal extends LlmError {
       : afterProgress ? 'TRAE_STREAM_INTERRUPTED'
       : kind === 'soft-rate' ? 'RATE_LIMIT'
       : kind === 'restricted' ? 'PERMISSION_DENIED' : httpErrorCode(status)
-    const notice = failure.reloginRequired ? '账号凭据已失效或受限，请在设置页重新登录该账号'
+    // 设置页没有「原位重新登录」入口：行内「刷新凭据」只是换原票，
+    // 「添加账号」每次都新建一行且不按 uid 去重。照「重新登录」去做会留下
+    // 同 uid 的两行，两个随机设备号还会互相占用签到配额。所以文案指向
+    // 现实中可达的动作：先移除，再重新添加。
+    const notice = failure.reloginRequired ? '账号凭据已失效或受限，请移除该账号后用「添加账号」重新授权'
       : kind === 'hard-plan' ? '套餐权益不足或额度受限'
       : kind === 'quota-exceeded' ? '账号积分不足'
       : kind === 'soft-rate' ? '请求频率受限'

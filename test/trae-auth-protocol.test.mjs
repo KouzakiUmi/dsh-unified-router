@@ -568,7 +568,7 @@ test('TRAE 登录与聊天头使用稳定版客户端号，设备类型跟随宿
   assert.equal(login.searchParams.get('x_app_version') === '0.1.69', false)
 
   const { traeSOLOHeaders } = await load('trae.ts')
-  const headers = traeSOLOHeaders(fixtureCredential({ machine_id: 'saved-machine', device_id: '340223273730768' }), TRAE, false)
+  const headers = traeSOLOHeaders(fixtureCredential({ machine_id: 'saved-machine', device_id: '123456789012345' }), TRAE, false)
   assert.equal(headers['User-Agent'], 'Trae CN/3.4.32')
   assert.equal(headers['X-App-Version'], '3.4.32')
   assert.equal(headers['X-Ide-Version'], '3.4.32')
@@ -579,7 +579,7 @@ test('TRAE 登录与聊天头使用稳定版客户端号，设备类型跟随宿
   assert.equal(headers['X-Device-Brand'], 'PC')
   assert.equal(headers['X-Machine-Id'], 'saved-machine')
   // 出站设备号必须是官方形态（15 位数字）；存下来是什么就发什么。
-  assert.equal(headers['X-Device-Id'], '340223273730768')
+  assert.equal(headers['X-Device-Id'], '123456789012345')
   assert.notEqual(headers['X-OS-Version'], 'macOS 15.7.4')
 })
 
@@ -595,9 +595,9 @@ test('TRAE 出站设备号是 15 位数字：存档原样、旧 hex 与缺失按
   }
 
   // 存档已是 15 位数字：原样使用，多次请求恒等（设备身份不随请求漂移）。
-  const stored = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: '340223273730768', uid: 'uid-fixture' })
+  const stored = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: '123456789012345', uid: 'uid-fixture' })
   for (let i = 0; i < 8; i++) {
-    assert.equal(traeSOLOHeaders(stored, TRAE, true)['X-Device-Id'], '340223273730768')
+    assert.equal(traeSOLOHeaders(stored, TRAE, true)['X-Device-Id'], '123456789012345')
   }
 
   // 旧账号存档是 32 hex：按账号派生 15 位（32 hex 形态会被上游判 4011），且稳定。

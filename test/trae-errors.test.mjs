@@ -18,7 +18,7 @@ const ok = () => new Response(frame('output', { response: 'ok' }) + frame('done'
 const request = { model: 'fixture', messages: [] }
 const marker = 'private-fixture-detail'
 function fixture(replies, { registered = false, pinned = 'present' } = {}) {
-  const users = [], rates = [], chosen = []
+  const users = [], rates = [], chosen = [], sends = []
   const credential = (id, generation = 3) => ({ uid: id, access_token: `fixture-${id}`, machine_id: 'fixture', device_id: 'fixture',
     [Symbol.for('dsh-unified-router/account-credential-context')]: { accountId: id, credentialRef: `fixture-${id}`, generation } })
   const options = { resolveCredential: async () => credential('a'),
@@ -33,11 +33,13 @@ function fixture(replies, { registered = false, pinned = 'present' } = {}) {
       } },
     fetchImpl: async (_url, init) => {
       users.push(init.headers.get('X-Uid'))
+      // 保留真实出站头（Headers 迭代键名为小写，用实例上的 get() 读）。
+      sends.push(init.headers)
       assert.ok(replies.length > 0, '不应再发起一次请求')
       return replies.shift()()
     } }
   const adapter = registered ? registerTraeLlm({ llm: { registerAdapter() {} } }, options) : new TraeAdapter(options)
-  return { run: () => Array.fromAsync(adapter.stream(request)), users, rates, chosen }
+  return { run: () => Array.fromAsync(adapter.stream(request)), users, rates, chosen, sends }
 }
 function safeRejection(code) {
   return err => {
@@ -77,6 +79,56 @@ test('TRAE 凭据/身份类错误码标记需要重新登录，额度与频控�
   for (const [status, body] of [[500, {}], [200, { code: 4008 }], [200, { code: 3004 }], [200, { code: 4001 }]]) {
     assert.equal(traeFailure(status, body).reloginRequired, false, `${status} ${JSON.stringify(body)}`)
   }
+})
+
+test('TRAE 状态码与业务码矛盾时以「需要重新登录」为准：不换号、不写冷却', async () => {
+  // HTTP 429 携带凭据类业务码时，429 会先把 kind 判成 soft-rate。
+  // 若不加守卫就会「既要求重新登录、又换号并写冷却」，两者语义冲突。
+  for (const code of [1001, 1002, 1003, 4010]) {
+    const failure = traeFailure(429, { code, scope: 'account' })
+    assert.equal(failure.reloginRequired, true, `code ${code}`)
+    assert.equal(shouldRotateTraeAccount(failure), false, `code ${code} 不得换号`)
+
+    const reply = () => Response.json({ code, scope: 'account' }, { status: 429, headers: { 'Retry-After': '1' } })
+    const t = fixture([reply, ok])
+    await assert.rejects(t.run(), error => {
+      // 文案必须指向现实中存在的操作：设置页没有原位重登，只有「移除账号」与「添加账号」。
+      assert.match(error.message, /移除该账号.*重新授权/, '错误文案须给出可执行的恢复动作')
+      return true
+    })
+    assert.deepEqual(t.users, ['a'], '不得换号重发')
+    assert.deepEqual(t.rates, [], '不得写账号×模型冷却')
+  }
+})
+
+test('TRAE 网关/服务端失败不因响应体夹带凭据类业务码而改判为账号受限', () => {
+  // 上游可能把上一次的业务码透传进 5xx 错误体（502 + 4011 是典型形态）。
+  // 这类失败按服务端错误处理：可重试，不提示重新授权，也不写成风控。
+  for (const status of [500, 502, 503, 504]) {
+    for (const code of [1001, 1002, 1003, 4010, 4011]) {
+      const failure = traeFailure(status, { code, scope: 'account' })
+      assert.equal(failure.kind, 'server', `${status} + ${code} 须判 server`)
+      assert.equal(failure.reloginRequired, false, `${status} + ${code} 不得要求重新授权`)
+    }
+  }
+  // 非 5xx 的同类码仍然按凭据/身份问题处理。
+  assert.equal(traeFailure(200, { code: 4011 }).kind, 'restricted')
+  assert.equal(traeFailure(200, { code: 4011 }).reloginRequired, true)
+  assert.equal(traeFailure(403, { code: 4011 }).reloginRequired, true)
+  assert.equal(traeFailure(401, {}).reloginRequired, true)
+})
+
+test('TRAE 真实出站头里的设备号是 15 位数字，machine_id 原样保留', async () => {
+  // 只断言 helper 的返回值不够：调用点漏改时 helper 照样正确。
+  // fixture 的凭据存的是非 15 位占位值，adapter 必须派生成 15 位再发出去。
+  const t = fixture([ok])
+  await t.run()
+  assert.equal(t.sends.length, 1)
+  const sent = t.sends[0]
+  assert.match(sent.get('X-Device-Id') ?? '', /^\d{15}$/, '出站设备号必须是 15 位纯数字')
+  assert.notEqual(sent.get('X-Device-Id'), 'fixture', '存档不是 15 位时必须派生，不能原样发出')
+  assert.equal(sent.get('X-Machine-Id'), 'fixture', 'machine_id 仍是原样透传，不做派生')
+  assert.equal(sent.get('X-Ide-Version-Code'), '20260917')
 })
 
 test('TRAE 仅在首次模型进度前依账号级拒单换号，HTTP/SSE 使用同一决策', async () => {

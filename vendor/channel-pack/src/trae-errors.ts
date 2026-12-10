@@ -45,14 +45,19 @@ export function traeFailure(status: number, body: unknown): TraeFailure {
   const restricted = [root?.type, error?.type, root?.reason, error?.reason].some(value =>
     value === 'risk_control' || value === 'account_restricted' || value === 'access_denied' || value === 'forbidden')
   const kind: TraeErrorKind = status === 401 ? 'session-dead'
-    : status === 403 || restricted || (code !== undefined && ACCOUNT_RESTRICTED.has(code)) ? 'restricted'
+    // 网关/服务端失败优先判定：5xx 响应体里可能带着上一次请求的业务码
+    //（上游把 4011 透传进 502 错误体即属此类），不能因此改判成账号受限、
+    // 更不能据此提示用户重新授权——那类失败重试就好。
     : status >= 500 ? 'server'
+    : status === 403 || restricted || (code !== undefined && ACCOUNT_RESTRICTED.has(code)) ? 'restricted'
     : status === 404 ? 'not-found'
     : code === 1005 ? 'hard-plan'
     : code === 4008 ? 'quota-exceeded'
     : status === 429 || (code !== undefined && RATES.has(code)) ? 'soft-rate'
     : status >= 400 || raw !== undefined ? 'client' : 'none'
-  const reloginRequired = kind === 'session-dead' || (code !== undefined && RELOGIN_CODES.has(code))
+  // 5xx 即便夹带凭据类业务码也只算服务端失败，不进重新授权。
+  const reloginRequired = kind === 'session-dead'
+    || (status < 500 && code !== undefined && RELOGIN_CODES.has(code))
   return { status, kind, ...(code === undefined ? {} : { code }), reloginRequired,
     accountScoped: scoped || (!scopes.length && (kind === 'hard-plan' || kind === 'quota-exceeded')) }
 }
@@ -73,8 +78,15 @@ export function classifyTraeError(status: number, body: string): TraeErrorKind {
   return traeFailure(status, body).kind
 }
 
-/** 未知范围的频控、鉴权、风控、网络/服务端失败不通过换身份重发。 */
+/**
+ * 未知范围的频控、鉴权、风控、网络/服务端失败不通过换身份重发。
+ *
+ * 需要重新登录的失败一律不换号：换号或重发都不解决凭据/身份问题，
+ * 只有重新登录才会重新签发凭据与设备号（同 `reloginRequired` 一并守住
+ * 「HTTP 429 但业务码是 INVALID_TOKEN」这类状态码与业务码矛盾的组合）。
+ */
 export function shouldRotateTraeAccount(failure: TraeFailure): boolean {
+  if (failure.reloginRequired) return false
   return failure.accountScoped && ['hard-plan', 'quota-exceeded', 'soft-rate'].includes(failure.kind)
 }
 
