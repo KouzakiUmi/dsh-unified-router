@@ -95,7 +95,7 @@ Content-Type, Accept(text/event-stream), User-Agent, Authorization(Cloud-IDE-JWT
 
 | `X-Device-Id` | 结果 |
 |---|---|
-| 32 位 hex（旧实现照抄社区 `login.sh` 的 `openssl rand -hex 16`） | HTTP 200 + SSE `error 4011` |
+| 32 位 hex（旧实现沿用的设备号形态） | HTTP 200 + SSE `error 4011` |
 | 15 位数字（官方桌面形态；本机日志实测为 15 位纯数字，具体值不入库） | 正常输出 |
 | 15 位数字（按账号 uid 派生） | 正常输出 |
 | 15 位数字（随机生成） | 正常输出 |

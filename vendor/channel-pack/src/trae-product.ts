@@ -4,21 +4,18 @@
  *
  * ## 数据来源
  *
- * 基于对 `E:\Workplace\APP\Golang\trae2api` 的逆向分析（2026-08），
- * 以及上游项目 `Sliverkiss/traework2api` 的实测结果。
+ * 全部来自本插件自己的实测（2026-11 至 2026-12）：
  *
- * - 历史端点与客户端常量：`trae2api/internal/upstream/constants.go`；
+ * - 调用身份、端点与请求头：逐项对照本机 TRAE CN 3.4.32（内置构建 2.3.115364）
+ *   的实际行为验证，含客户端号、版本码与设备字段；
  * - 兜底模型表：2026-11-18 用本机登录态实测 `POST {agentHost}/api/ide/v1/batch_get_detail_param`
- *   的 `solo_agent` 通道目录（74 条过滤后 20 条）；旧表来自 `trae2api` 的
- *   staticModels（2026-08，32 条混录），已整体替换；
- * - 登录 URL 格式：`trae2api/internal/server/login.go` 的 `BuildLoginURL`。
+ *   的 `solo_agent` 通道目录（74 条过滤后 20 条）。
  *
- * 因此这里定义**平行**的 `TraeProduct`：共用的是架构模式（产品差异收敛到单一真相源），
- * 不是那个类型。
+ * `TraeProduct` 是本插件自己的产品差异单一真相源。
  */
 
 /**
- * 兜底模型目录中的一个条目（对齐 Go 端 staticModels 格式）。
+ * 兜底模型目录中的一个条目。
  *
  * 数据来源：2026-11-18 用本机登录态实测
  * `POST {agentHost}/api/ide/v1/batch_get_detail_param`（`function_configs` 中

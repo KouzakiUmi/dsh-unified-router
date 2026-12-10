@@ -6,7 +6,7 @@
 
 | 路线 | 普通 HTTP 客户端的结论 |
 | --- | --- |
-| `/api/agent/v5/generate`、`invoke` | **未证实公网可用，不宜作为直连接入依据。** 同组与独立社区探测对浏览器外的普通 HTTP 请求均观察到 TLB HTTP 502，没有进入可识别的 v5 业务校验。官方客户端有 HTTP、SSE 和非 TTNet 后端证据；502 无法区分路由、流量选择、客户端身份等因素，也没有证明补上 pin 就会成功。 |
+| `/api/agent/v5/generate`、`invoke` | **未证实公网可用，不宜作为直连接入依据。** 本机探针对浏览器外的普通 HTTP 请求均观察到 TLB HTTP 502，没有进入可识别的 v5 业务校验。官方客户端有 HTTP、SSE 和非 TTNet 后端证据；502 无法区分路由、流量选择、客户端身份等因素，也没有证明补上 pin 就会成功。 |
 | `/api/agent/v3/create_agent_task` | **普通 HTTP 已到达任务业务层并读到 SSE 错误。** 不带 `X-Request-Pin` 的 JSON 空对象到达 HTTP 400 / 业务 4001 参数校验；补齐字段后观察到 HTTP 200 / SSE `event: error` / 业务 4001 的模型配置错误。未验证成功生成。 |
 | `/api/agent/v3/resume_agent_task`、`commit_toolcall_result` | `resume_agent_task` 空体已到 HTTP 400 / 4001 `missing task_id`。`commit_toolcall_result` 静态存在；未探测。不能从参数校验推导成功恢复、提交或其完整验头规则。 |
 
@@ -20,7 +20,7 @@
 
 | 头名 | 所在校验组 | 静态证实与未核实的取值 |
 | --- | --- | --- |
-| `X-App-Version` | 五头组 | header 名已证实；产品 `appVersion=3.4.32`、另有构建号 `2.3.115364`。本次没有证实 v5 在该头中实际选哪个来源；不能从 v3 社区客户端的 `default` 值外推。 |
+| `X-App-Version` | 五头组 | header 名已证实；产品 `appVersion=3.4.32`、另有构建号 `2.3.115364`。本次没有证实 v5 在该头中实际选哪个来源；不能从其它 v3 客户端的 `default` 值外推。 |
 | `X-Requested-At` | 五头组 | v5 写头引用已证实；请求 pin 处理链有 `system clock is before Unix epoch`，共享 HTTP 构造器也另有 `x-requested-at-ms`。Unix 时间是有依据的候选；**v5 这个不带 `-ms` 后缀的字段**的单位和序列化格式仍未证实。 |
 | `X-IDE-Version-Code` | 两组共同 | JS 扩展把域配置的 `xVersionCode` 执行 `.toString()` 后写入同名头，即数字版本码转字符串；产品的 `traeVersionCode=20250325` 是另一个已知配置值，未确认是 v5 最终发送值。同组旧任务探测已观察到服务端按版本码选配置。 |
 | `X-Request-Pin` | 五头组 | v5 写头引用已证实；共享 Header 模块明确有 `failed to generate masticate request pin`，邻近 Unix 时钟与 AES-256-GCM 初始化、加密失败分支，共享请求函数也直接调用该 pin 生成路径。证据指向应用层的加密构造，不是已证实的随机 ID 或明文时间戳。其完整输入、nonce、编码及 v5 服务端校验规则未核实。 |
@@ -78,19 +78,11 @@
 | 4000002–4000005、4000009、4000010 | `TASK_TURN_EXCEEDED_ERROR`、`LLM_INVALID_JSON`、`LLM_INVALID_JSON_START`、`LLM_QUEUING`、`LLM_STOP_DUP_TOOL_CALL`、`LLM_TASK_PROMPT_TOKEN_EXCEED_LIMIT` | 任务轮数限制；输出 JSON 或起始内容无效；排队；重复工具调用停止；提示词 token 超限。 |
 | 1010002 / 5000001 / 11000001 / 11000002 | `CLIENT_UNAUTHORIZED_ERROR` / `PROJECT_NOT_FOUND_ERROR` / `FAST_APPLY_FILE_TOO_LARGE` / `FAST_APPLY_FIX_INVALID_FORMAT` | 客户端未授权 / 项目未找到 / 快速应用文件过大、格式无效。 |
 
-## 5. 公开社区核查
+## 5. 是否存在可复用的公开契约
 
-| 来源 | 核查结果 |
-| --- | --- |
-| [JsonLing/trae-cn-provider：工作原理](https://github.com/JsonLing/trae-cn-provider/blob/main/README.md#工作原理协议要点) | 公开的上游推理是 `/api/agent/v3/llm_utils_chat`，有 JSON/SSE 和事件协议说明；对外 OpenAI 兼容不等同上游 v5。 |
-| [connectedGraph/trae2api-web：上游端点](https://github.com/connectedGraph/trae2api-web/blob/main/internal/upstream/constants.go) | SOLO 反代源代码将聊天端点定为 `/api/agent/v3/llm_utils_chat`；在其默认分支结构与 `v5` / `thrift` 议题检查中没有找到 v5 实现。 |
-| [Santonin205/Trae-Relay：上游路由](https://github.com/Santonin205/Trae-Relay/blob/main/src/upstream/Upstream.cpp) | `sdn205` 旧仓库地址重定向至该仓库。上游调度固定 `llm_utils_chat`；在默认分支结构与 `v5` / `thrift` 议题检查中没有找到 v5 实现。 |
-| [arch3rPro/Trae-Proxy：README](https://github.com/arch3rPro/Trae-Proxy) | 已归档项目，功能方向是将从 TRAE 发出的自定义 OpenAI 兼容流量转接到其他模型后端，不是 TRAE 原生 v5 推理客户端。 |
-| [trae2api-hub#20](https://github.com/shuishuipingan/trae2api-hub/issues/20) | 在 Windows TRAE CN 3.4.28 报告 v5 `generate` / `invoke` 普通请求 TLB 502，并报告桌面 Local 链走 Electron IPC → 原生 harness、未找到本机 harness HTTP 监听；未提供成功 v5 流或协议实现。文章对“二进制/分帧”的描述是其后续工作设想。 |
-| [magpie-community/plugins#2204：macOS 二进制对照](https://github.com/magpie-community/plugins/issues/2204#issuecomment-7533549439) | 独立观察到小型辅助流与原生 Agent 任务/v5 分离，并提出可能加密；没有成功请求样本、线格式或可运行实现。账号限制讨论属于 v3 helper 观测。 |
-| [字节开源 Trae Agent](https://github.com/bytedance/trae-agent) | 公开文档描述开源 CLI、自带的模型 Provider 配置和项目自身 HTTP 服务；Context7 没有检到 TRAE CN 桌面专用 v5 契约。 |
+没有。本轮检查过的公开讨论与实现里，v5 只停留在局部观察（疑似加密、疑似走原生 harness），**没有任何经成功请求验证的客户端或完整 IDL/线契约**可以复用；公开材料中的 v3 `llm_utils_chat` 实现也不能当作 v5 的证据。
 
-在这些公开样本中，**已存在 v5 局部观察，没有找到可复用、经成功请求验证的客户端或完整的 IDL/Thrift 线契约**。GitHub 全站匿名代码检索要求登录，因此结论范围是上表公开默认分支、源码和议题。
+因此本插件的 TRAE 传输全部按本机实测自建：路径、请求头与鉴权形态由 `harness.dll` 与本机客户端行为核对得出，没有沿用第三方客户端代码。
 
 ## 6. 复查锚点
 

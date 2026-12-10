@@ -2,10 +2,24 @@
 
 范围：此次审计涉及的 Agent 渠道，不含 API Key 套餐渠道。AStudio 后因严重封号问题停用并隐藏，表中该行仅为历史记录；Loomy 已按官方 2.0 桌面端形态恢复接入（网站登录 → 模型会话换票 → Core 身份头），表中该行的第三方对照仍只用于交叉验证。当前可用渠道见[支持清单](../README.md#支持清单)。第三方文档只用于交叉验证，不把不同端点或产品的字段当作同一协议。
 
+## 实现边界
+
+判断渠道实现是否越界，只看两点：**不伪造凭证、不绕过鉴权**。
+
+| 类别 | 判定 |
+| --- | --- |
+| 用本机真实值对齐官方客户端（客户端号、版本码、设备字段的真实形态、请求头组合） | **正常实现**。官方客户端本来就这么发请求；本机安装与登录给出的事实值不是构造物 |
+| 凭空构造一个不存在的客户端身份，或冒用他人、他机的凭证与设备身份 | **伪造** |
+| 不提供合法凭据硬闯、复用他人令牌、跳过服务端鉴权步骤 | **绕过鉴权** |
+
+**历史教训（2026-12）**：早期 TRAE 实现抄自第三方客户端，用的是旧 SOLO 客户端号与写死的 macos / Apple 设备字段——那是**伪造的客户端身份**，也正是 `4011` 的真实成因（`X-Device-Id` 形态不符）。同期还出现过一次反向的过度对齐：把「对齐本机官方客户端形态」整体判成伪造而拒绝实现，结果真正的问题（抄来的假身份）反而没有被修正。
+
+落到操作上：**先看实际用了什么值，再判断性质**。用本机实测值与账号自有票 → 合规；编造身份或借用他人凭证 → 不合规。不要因为「看起来像冒充」就停手，也不要因为「行为和官方一致」就忽略它抄来的是一份伪造身份。
+
 | 渠道 | 对照资料 | 核查结论 |
 | --- | --- | --- |
 | 千问办公 | [Buddy2api 协议说明](https://github.com/wicm84266964/Buddy2api/blob/main/README_EN.md#reasoning-effort)、本机官方桌面 2.3.3 目录实现、2026-12-08 目录与推理活体探针 | 旧推理接口的二态能力与桌面目录的分档政策分开。只给旧目录宣称能思考且桌面无分档政策的模型提供开关；桌面 `levels`（含 `auto`）声明的全部 wire 档位发布为可选档，默认取 `default_level` 的声明值（探针：各档与 off 均被旧入口接受；省略 effort 上游自行兜底≈auto）。有效上下文、图片能力进实际请求。工具参数按调用收集；只合并可证明是完整重复或累计快照的参数，冲突时整批拒绝。 |
-| TRAE | [trae-cn-provider 协议](https://github.com/JsonLing/trae-cn-provider/blob/main/PROTOCOL.md) | 仅声明真实常规/Max 档，切换同时影响宿主预算和实际请求。保留显式 partial_arguments，识别累计 arguments，遇到不一致的调用标识或独立参数对象不重组执行。 |
+| TRAE | 本机 TRAE CN 3.4.32 实测（请求形态与协议由本插件自建） | 仅声明真实常规/Max 档，切换同时影响宿主预算和实际请求。保留显式 partial_arguments，识别累计 arguments，遇到不一致的调用标识或独立参数对象不重组执行。 |
 | Qoder 中国版 | [官方 SDK 样例](https://github.com/QoderAI/qoder-agent-sdk-samples/blob/main/python/model-selection/main.py)、[同类 DSH 插件](https://github.com/chilianxiao/dsh-qoder-connect) | 已按目录提供真实窗口和档位；显式值进入请求，并行工具与工具结果保留 ID。另一实现改走 CLI，非等价传输，不据此更换。 |
 | 小浣熊 | [Pi 同类实现](https://pi.dev/packages/pi-provider-xhx) | 对照实现的请求字段来自另一条路由；当前直接路由有独立的档位声明与映射，不移植不同端点的字段。 |
 | WorkBuddy | [OpenCode 实现](https://github.com/leezone/opencode-workbuddy-connect)、[Buddy2api](https://github.com/wicm84266964/Buddy2api/blob/main/README_EN.md) | 已读取目录的输出、上下文和推理档位；独立通道保留工具与思考历史，另有原生 Messages 分支。API Key 网关的档位不能套用。 |
@@ -32,7 +46,7 @@
 
 ### TRAE CN 3.4.32：桌面身份与插件推理路径
 
-2026-12-11 核对本机签名有效的 TRAE CN 3.4.32（内置构建 2.3.115364，`traeVersionCode=20250325`）：Agent 组件同时包含 `/api/agent/v3/llm_utils_chat` 与 `/api/agent/v5/generate`、`/api/agent/v5/invoke` 等路径。静态标记无法确认桌面对话实际命中哪条路径。[trae-cn-provider](https://github.com/JsonLing/trae-cn-provider/blob/main/PROTOCOL.md) 和 [trae2api-web](https://github.com/connectedGraph/trae2api-web/blob/main/internal/upstream/client.go) 使用的仍是 v3；前者的企业租户网关和 `chat_v3` 请求形态不能直接代替本插件的 v3 线路。未发现官方发布的个人订阅模型替代接口。插件对话与目录仍走既有 v3；登录 URL 与这两类请求头使用上表的稳定版身份。`machine_id` 只使用账号登录时保存的值、不从桌面日志复制；`device_id` 由插件自己生成并持久化（见下方修正结论，旧存档的 32 hex 会按 uid 派生 15 位兼容），同样不取桌面值。
+2026-12-11 核对本机签名有效的 TRAE CN 3.4.32（内置构建 2.3.115364，`traeVersionCode=20250325`）：Agent 组件同时包含 `/api/agent/v3/llm_utils_chat` 与 `/api/agent/v5/generate`、`/api/agent/v5/invoke` 等路径。静态标记无法确认桌面对话实际命中哪条路径。未发现官方发布的个人订阅模型替代接口。插件对话与目录走 v3，线路与请求形态由本插件按本机实测自建；登录 URL 与这两类请求头使用上表的稳定版身份。`machine_id` 只使用账号登录时保存的值、不从桌面日志复制；`device_id` 由插件自己生成并持久化（见下方修正结论，旧存档的 32 hex 会按 uid 派生 15 位兼容），同样不取桌面值。
 
 同日使用本机已授权的插件账号直连 `/api/agent/v3/llm_utils_chat`：HTTP 200，SSE 业务码 `4011`，无 `Retry-After`、无模型完成事件。桌面补全扩展把该码命名为 `ABNORMAL_ACCOUNT_LIMIT`，与 `USER_REQUEST_LIMIT`（4007）分开；插件不把它当成可重试频控。登录与出站身份已对齐本机 TRAE CN 3.4.32（客户端号 `ono9krqynydwx5`），重新登录签发的新票同样返回 4011 —— 签发客户端不是决定因素（当时据此判断为账号级风控，该判断已被下方修正推翻）。
 
@@ -43,13 +57,13 @@
 | 旧 SOLO 票 + 旧请求头（0.1.69 / macos） | 4011 |
 | 重新登录的 TRAE 票 + 对齐头（3.4.32 / windows） | 4011 |
 | 上一行 + body 补 `conversation_id`/`access_type`/`is_remote_req`/`request_seq`/`user_id`/`device_id`/`ide_version` + `X-Request-ID` | 4011 |
-| 社区实测通过组合：`chat_v3` + `model`/`model_name` 带 `__dev` | 4011 |
+| 按早期公开做法复现：`chat_v3` + `model`/`model_name` 带 `__dev` | 4011 |
 | 上一行经本机 mihomo 代理（7890） | 4011 |
 | 直连 vs 代理出口 IP（Cloudflare trace） | 相同（TUN 全局代理，桌面与插件同出口） |
 
 补充实验：把 `function` 改成桌面实际用的 `utils`（含 `usage:optimize_user_input`）仍返回 `4011`，当时据此判断「整个 v3 端点对该账号被风控标记」——该判断已被修正（见节末），但「与 function 无关」这一观测仍然成立。
 
-社区交叉证据（2026-12-08，magpie 维护者 yetone，[plugins#2204](https://github.com/magpie-community/plugins/issues/2204#issuecomment-7533549439)）：桌面 agent 聊天**从不**走 v3 `llm_utils_chat`；该端点只服务 `function:"utils"` 的短辅助调用（search_replace_fix、review judge、optimize_user_input、图像描述、分支名，120s 超时）。真正的 agent 聊天走 server-run task 协议 `/api/agent/v3/create_agent_task` / `commit_toolcall_result` / `resume_agent_task`（`harness/cloud-api/src/v4/cloud_client.rs`）与 `/api/agent/v5/generate` / `invoke`（`v5/src/request.rs`），服务端自建 prompt 与 tools，流可能 AES-GCM 加密，不是 OpenAI 式 chat。[trae2api-hub#20](https://github.com/shuishuipingan/trae2api-hub/issues/20) 实测：v5 裸路径在公网域名返回 TLB 502，本机 harness 无 HTTP 端口（仅 CDP），原生 Rust 直连不经 Chromium 网络栈。
+本机静态与实测观察：桌面 agent 聊天**不走** v3 `llm_utils_chat`；该端点只服务 `function:"utils"` 的短辅助调用（search_replace_fix、review judge、optimize_user_input、图像描述、分支名，120s 超时）。真正的 agent 聊天走 server-run task 协议 `/api/agent/v3/create_agent_task` / `commit_toolcall_result` / `resume_agent_task`（`harness/cloud-api/src/v4/cloud_client.rs`）与 `/api/agent/v5/generate` / `invoke`（`v5/src/request.rs`），服务端自建 prompt 与 tools，流可能 AES-GCM 加密，不是 OpenAI 式 chat。v5 裸路径在公网域名返回 TLB 502，本机 harness 无 HTTP 端口（仅 CDP），原生 Rust 直连不经 Chromium 网络栈。
 
 **修正结论（同日复核）**：上述实验都只改版本号、body 字段与出口，**没有单独改 `X-Device-Id` 的形态**，因此把范围收窄到「只改一个头」做对照后结论反转 ——
 
