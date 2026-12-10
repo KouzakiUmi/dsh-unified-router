@@ -32,6 +32,7 @@ import { traeQueueReceipt } from './trae-errors.js'
  */
 
 import { createHash } from 'node:crypto'
+import { release as osRelease } from 'node:os'
 import { jwtExpiresAtMs } from './credential-expiry.js'
 import { normalizeTraeToolSchema } from './trae-schema.js'
 import type { TraeDeviceInfo } from './trae-device.js'
@@ -217,11 +218,19 @@ export function isTraeRefreshable(credential: TraeCredential): boolean {
  * 更容易触发风控）。历史上的 `DSH_TRAE_ROTATE_MACHINE_ID` 轮换开关已按
  * 此约束整体移除。
  */
+/** 设备类型跟随宿主，不写死 macos / Apple / 固定系统版本。 */
+function traeHostDevice(): { type: string; os: string; brand: string } {
+  if (process.platform === 'win32') return { type: 'windows', os: `Windows ${osRelease()}`, brand: 'PC' }
+  if (process.platform === 'darwin') return { type: 'macos', os: `macOS ${osRelease()}`, brand: 'Apple' }
+  return { type: process.platform, os: osRelease(), brand: 'PC' }
+}
+
 export function traeSOLOHeaders(
   credential: TraeCredential,
   product: TraeProduct,
   stream: boolean,
 ): Record<string, string> {
+  const host = traeHostDevice()
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: stream ? 'text/event-stream' : 'application/json',
@@ -231,21 +240,23 @@ export function traeSOLOHeaders(
     'X-Ide-Token': credential.access_token,
     'X-Uid': credential.uid,
     'X-App-Id': product.appId,
-    'X-App-Version': 'default',
+    'X-App-Version': product.ideVersion,
     'X-Ide-Version': product.ideVersion,
     'X-Ide-Version-Code': product.ideVersionCode,
     'X-App-Version-Code': product.ideVersionCode,
     'X-Ide-Version-Type': 'stable',
-    'X-Device-Type': 'macos',
-    'X-OS-Version': product.osVersion,
-    'X-Device-Brand': product.deviceBrand,
+    'X-Device-Type': host.type,
+    'X-OS-Version': product.osVersion || host.os,
+    'X-Device-Brand': product.deviceBrand || host.brand,
     'Request-Traffic-Type': 'prod',
   }
   if (credential.machine_id.length > 0) {
     headers['X-Machine-Id'] = credential.machine_id
   }
-  if (credential.device_id.length > 0) {
-    headers['X-Device-Id'] = credential.device_id
+  // 必须发 15 位数字：32 hex 会被上游判定为异常客户端并返回 4011（见 generateDeviceId）。
+  const deviceId = traeWireDeviceId(credential)
+  if (deviceId.length > 0) {
+    headers['X-Device-Id'] = deviceId
   }
   return headers
 }
@@ -271,7 +282,9 @@ export function traeCheckinHeaders(
   product: TraeProduct,
   userId: string,
 ): Record<string, string> {
-  const deviceId = deriveDeviceId15(userId)
+  // 与推理、付费状态共用同一个设备号：同一账号在不同请求里必须是同一台设备，
+  // 否则服务端看到的是设备漂移（每账号仍各自独立，互不共用）。
+  const deviceId = traeWireDeviceId(credential)
   const marketUserId = deriveMarketUserId(userId)
   const sessionId = deriveSessionId(userId)
   const traceId = `00-${randomHex(16)}-01`
@@ -314,12 +327,16 @@ function deriveDeviceId15(userId: string): string {
 }
 
 /**
- * 付费状态接口 body 所需的设备号（与 `traeCheckinHeaders` 的 `X-Device-Id` 同源）。
+ * 付费状态接口 body 所需的设备号。
  *
- * 只在 `trae-credits.ts` 的 `fetchTraePayStatus` 里使用，不需要在别处复用。
+ * 与 `traeSOLOHeaders` 的出站头、`traeCheckinHeaders` 的 `X-Device-Id` 同源，
+ * 保证同一账号在所有请求里呈现同一台设备。只在 `trae-credits.ts` 的
+ * `fetchTraePayStatus` 里使用。
  */
-export function traePayStatusDeviceId(userId: string): string {
-  return deriveDeviceId15(userId)
+export function traePayStatusDeviceId(
+  credential: Pick<TraeCredential, 'uid' | 'device_id'>,
+): string {
+  return traeWireDeviceId(credential)
 }
 
 /**
@@ -1322,17 +1339,45 @@ export function generateMachineId(): string {
 }
 
 /**
- * 生成 32 位 hex 字符的 `device_id`。
+ * 生成 15 位数字的 `device_id`。
  *
- * 对齐 `login.sh:34`：`DEVICE_ID="$(openssl rand -hex 16)"` —— **hex32**，
- * 与 `machine_id` 同格式。
+ * ## 为什么不是 hex32（2026-12-11 实测纠正）
+ *
+ * 旧实现照抄社区 `login.sh:34` 的 `openssl rand -hex 16`，产出 32 hex。但官方
+ * 桌面客户端出站的是**15 位数字**设备号（本机 `Trae CN 3.4.32` 日志的
+ * `X-Device-Id: 340223273730768`）。同一账号、同一模型、只改这一个头：
+ *
+ * | `X-Device-Id` 形态 | 结果 |
+ * |---|---|
+ * | 32 hex（旧值） | `HTTP 200` + SSE `error 4011` |
+ * | 15 位数字（随机或按 uid 派生） | 正常输出 |
+ *
+ * 服务端只校验形态，不校验归属 —— 随机 15 位与派生值同样通过。因此 4011
+ * 的成因是**设备标识形态不符**，不是账号风控。
  *
  * 每个账号必须互不相同 —— 同一天两个账号共用会被「该设备已签到」拦截。
  */
 export function generateDeviceId(): string {
-  const buf = new Uint8Array(16)
+  const buf = new Uint8Array(15)
   crypto.getRandomValues(buf)
-  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('')
+  const digits = Array.from(buf, (b) => String(b % 10))
+  // 与官方形态一致：15 位数字，首位非零。
+  if (digits[0] === '0') digits[0] = '1'
+  return digits.join('')
+}
+
+/**
+ * 出站 `X-Device-Id` 取值：官方客户端用 15 位数字。
+ *
+ * 旧账号凭据里存的是 32 hex（登录时的旧规则），这里按 uid 确定性派生 15 位
+ * 兼容，不要求用户重新登录；新登录会直接存 15 位数字。
+ */
+export function traeWireDeviceId(
+  credential: Pick<TraeCredential, 'uid' | 'device_id'>,
+): string {
+  const stored = typeof credential.device_id === 'string' ? credential.device_id.trim() : ''
+  if (/^\d{15}$/.test(stored)) return stored
+  return deriveDeviceId15(credential.uid)
 }
 
 

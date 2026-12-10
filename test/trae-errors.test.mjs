@@ -49,7 +49,7 @@ function safeRejection(code) {
 
 test('TRAE 限流只认结构化业务码；鉴权、全局/不明频控和网关失败不换号', () => {
   assert.equal(classifyTraeError(200, JSON.stringify({ code: 4008, message: '4011 quota' })), 'quota-exceeded')
-  for (const n of [3004, 4011, 4017]) {
+  for (const n of [3004, 4017]) {
     assert.equal(classifyTraeError(500, JSON.stringify({ trace: `123${n}45` })), 'server')
     assert.equal(classifyTraeError(400, JSON.stringify({ trace: n, message: `code=${n}` })), 'client')
     assert.equal(traeFailure(200, { code: n }).kind, 'soft-rate')
@@ -57,7 +57,26 @@ test('TRAE 限流只认结构化业务码；鉴权、全局/不明频控和网�
     assert.equal(shouldRotateTraeAccount(traeFailure(200, { error: { code: String(n), scope: 'account_model' } })), true)
     for (const status of [401, 403, 404, 503]) assert.equal(shouldRotateTraeAccount(traeFailure(status, { code: n, scope: 'account' })), false)
   }
+  assert.equal(traeFailure(200, { code: 4011, scope: 'account' }).kind, 'restricted')
+  assert.equal(shouldRotateTraeAccount(traeFailure(200, { code: 4011, scope: 'account_model' })), false)
   assert.equal(shouldRotateTraeAccount(traeFailure(429, { scope: 'model' })), false)
+})
+
+test('TRAE 凭据/身份类错误码标记需要重新登录，额度与频控不标记', () => {
+  // 桌面枚举：1001 INVALID_TOKEN / 1002 AUTH_FAIL / 1003 PASSWORD_CHANGED /
+  // 4010 ABNORMAL_ACCOUNT_LOGOUT / 4011 ABNORMAL_ACCOUNT_LIMIT。
+  for (const code of [1001, 1002, 1003, 4010, 4011]) {
+    const failure = traeFailure(200, { code })
+    assert.equal(failure.code, code, `code ${code} 须保留`)
+    assert.equal(failure.reloginRequired, true, `code ${code} 须提示重新登录`)
+    // 重新登录前重发没有意义，也不占用其它账号。
+    assert.equal(shouldRotateTraeAccount(failure), false)
+  }
+  // HTTP 401 同样属于需要重新登录；服务端错误、额度、频控不是。
+  assert.equal(traeFailure(401, {}).reloginRequired, true)
+  for (const [status, body] of [[500, {}], [200, { code: 4008 }], [200, { code: 3004 }], [200, { code: 4001 }]]) {
+    assert.equal(traeFailure(status, body).reloginRequired, false, `${status} ${JSON.stringify(body)}`)
+  }
 })
 
 test('TRAE 仅在首次模型进度前依账号级拒单换号，HTTP/SSE 使用同一决策', async () => {
@@ -155,6 +174,37 @@ test('TRAE 明确排队只等原租约：三次后仍不换号，消失或重建
     + frame('error', { isQueued: true, retryAfterMs: 1 }))], { registered: true })
   await assert.rejects(partial.run(), safeRejection('TRAE_STREAM_INTERRUPTED'))
   assert.deepEqual(partial.users, ['a'])
+})
+
+test('TRAE 429 明示排队留在原账号，普通 429 不重发', async () => {
+  const queue = () => Response.json({ type: 'model_queued', retryAfterMs: 1 }, { status: 429 })
+  const queued = fixture([queue, ok], { registered: true })
+  assert.equal((await queued.run()).at(-1).reason.kind, 'stop')
+  assert.deepEqual(queued.users, ['a', 'a'])
+  assert.deepEqual(queued.rates, [])
+  for (const body of [{}, { isQueued: true, error: { type: 'risk_control' } }]) {
+    const rejected = fixture([() => Response.json(body, { status: 429, headers: { 'Retry-After': '1' } })], { registered: true })
+    await assert.rejects(rejected.run(), safeRejection(body.error ? 'PERMISSION_DENIED' : 'RATE_LIMIT'))
+    assert.deepEqual(rejected.users, ['a'])
+    assert.deepEqual(rejected.rates, [])
+  }
+})
+
+test('TRAE 明确账号级频控优先采用 Retry-After，保留零秒并限制最大冷却', async () => {
+  for (const [header, delay, format] of [['120', 120_000, 'http'], ['0', 0, 'json'], ['999999', 86_400_000, 'sse'], ['invalid', 60_000, 'http']]) {
+    const body = { code: 4017, scope: 'account' }
+    const headers = { 'Retry-After': header }
+    const response = () => format === 'http' ? Response.json(body, { status: 429, headers })
+      : format === 'json' ? Response.json(body, { headers }) : new Response(frame('error', body), { headers })
+    const start = Date.now()
+    const t = fixture([response, ok])
+    assert.equal((await t.run()).at(-1).reason.kind, 'stop')
+    assert.deepEqual(t.users, ['a', 'b'])
+    assert.equal(t.rates.length, 1)
+    const [account, model, until, generation] = t.rates[0]
+    assert.deepEqual([account, model, generation], ['a', 'fixture', 3])
+    assert.ok(until >= start + delay && until <= Date.now() + delay, `Retry-After: ${header}`)
+  }
 })
 
 test('TRAE JSON 与 SSE 排队分支不把错误描述当结构化队列，风控优先', async () => {

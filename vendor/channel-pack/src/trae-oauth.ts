@@ -18,6 +18,7 @@
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { release as osRelease } from 'node:os'
 import { credentialExpiresAtMs } from './credential-expiry.js'
 import {
   TRAE_LOGIN_TIMEOUT_MS,
@@ -113,7 +114,7 @@ export function buildTraeLoginURL(
 ): string {
   const params = new URLSearchParams({
     login_version: '1',
-    auth_from: 'solo',
+    auth_from: 'trae',
     login_channel: 'native_ide',
     plugin_version: product.pluginVersion,
     auth_type: 'local',
@@ -126,11 +127,13 @@ export function buildTraeLoginURL(
     device_id: deviceId,
     x_device_id: deviceId,
     x_machine_id: machineId,
-    x_device_brand: 'PC',
-    x_device_type: 'PC',
-    x_os_version: '1.0',
+    x_device_brand: product.deviceBrand || 'PC',
+    x_device_type: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform,
+    x_os_version: product.osVersion || (process.platform === 'win32' ? `Windows ${osRelease()}` : osRelease()),
     x_app_version: product.ideVersion,
     x_app_type: 'stable',
+    loginScope: 'toc',
+    channel_name: 'common',
   })
   if (codeChallenge !== undefined && codeChallenge.length > 0) {
     params.set('code_challenge', codeChallenge)

@@ -6,9 +6,24 @@ export interface TraeFailure {
   /** 仅保留下面可公开的已知业务码。 */
   code?: number
   accountScoped: boolean
+  /**
+   * 需要用户重新登录才能恢复。
+   *
+   * 判定依据是凭据/身份类业务码与 401：重新登录会重新签发凭据并生成新的
+   * 15 位设备号，是这类失败的修复动作，换号或重发都没有意义。
+   */
+  reloginRequired: boolean
 }
-const RATES = new Set([3004, 4011, 4017, 429])
-const KNOWN = new Set([1005, 4001, 4008, ...RATES])
+const RATES = new Set([3004, 4017, 429])
+// 桌面扩展把 4011 命名为 ABNORMAL_ACCOUNT_LIMIT，与 4007 的请求频控分开。
+const ACCOUNT_RESTRICTED = new Set([4011])
+/**
+ * 需要重新登录的码（命名取自桌面扩展枚举）：
+ * 1001 INVALID_TOKEN / 1002 AUTH_FAIL / 1003 PASSWORD_CHANGED /
+ * 4010 ABNORMAL_ACCOUNT_LOGOUT / 4011 ABNORMAL_ACCOUNT_LIMIT。
+ */
+const RELOGIN_CODES = new Set([1001, 1002, 1003, 4010, 4011])
+const KNOWN = new Set([1005, 4001, 4008, ...RATES, ...ACCOUNT_RESTRICTED, ...RELOGIN_CODES])
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
@@ -30,14 +45,15 @@ export function traeFailure(status: number, body: unknown): TraeFailure {
   const restricted = [root?.type, error?.type, root?.reason, error?.reason].some(value =>
     value === 'risk_control' || value === 'account_restricted' || value === 'access_denied' || value === 'forbidden')
   const kind: TraeErrorKind = status === 401 ? 'session-dead'
-    : status === 403 || restricted ? 'restricted'
+    : status === 403 || restricted || (code !== undefined && ACCOUNT_RESTRICTED.has(code)) ? 'restricted'
     : status >= 500 ? 'server'
     : status === 404 ? 'not-found'
     : code === 1005 ? 'hard-plan'
     : code === 4008 ? 'quota-exceeded'
     : status === 429 || (code !== undefined && RATES.has(code)) ? 'soft-rate'
     : status >= 400 || raw !== undefined ? 'client' : 'none'
-  return { status, kind, ...(code === undefined ? {} : { code }),
+  const reloginRequired = kind === 'session-dead' || (code !== undefined && RELOGIN_CODES.has(code))
+  return { status, kind, ...(code === undefined ? {} : { code }), reloginRequired,
     accountScoped: scoped || (!scopes.length && (kind === 'hard-plan' || kind === 'quota-exceeded')) }
 }
 

@@ -25,10 +25,46 @@
 | WorkBuddy | [国内 Windows 正式归档](https://www.codebuddy.cn/docs/workbuddy/Download-History)：**5.11.3**（构建 43806934），本机同版内置 `@genie/agent-cli` **2.176.0**。[更新日志](https://www.codebuddy.cn/docs/workbuddy/Changelog)的 **5.12.3** 标注为灰度。 | 社区适配器内的 5.9.3 / 2.165.0 是旧协议取样，不是本次升级的客户端。桌面内置 CLI、公开 CodeBuddy Code CLI 和 Agent SDK 不同包；不把桌面账号切到 SDK 密钥或企业计费。 |
 | 千问办公 | [国内桌面日志](https://docs.qwenwork.cn/release-notes/desktop.md)：**2.4.5**。Windows x64 安装程序构建号未在本轮复核；本机原启动器为 2.3.4.26113001。 | 上次隔离运行 2.4.4 安装包中的办公 CLI：它与 2.3.4 随包 CLI 报告相同的 `0.1.0-2f629b8-client`，帮助列出 `tools` 和 `user`，未列出独立聊天或模型目录入口。未原位安装；[标准版开放平台](https://help.aliyun.com/zh/qwenwork/cn-developer-standard-open-api)的应用会话也不能替代个人钱包的模型接口。 |
 | Qoder 中国版 | [桌面](https://changelog.qoder.cn/app) **0.6.2**（本机 0.5.21，未原位升级）、[IDE](https://changelog.qoder.cn/ide) **1.42.2**、[原生 Windows CLI](https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json) **1.1.106**。CLI 日志的条目可能晚于实际发布。 | 结构化目录不可用才走 CLI。本机独立程序由 1.1.92 更新到 1.1.105，现有授权实测列出 **15 个纯显示名**，不是 15 个可直接用于推理的 ID。桌面随包 worker 的旧采样和 npm 兼容包不是对原生程序的锁定。见[官方 CLI 接入](QODER-CLI.md)。 |
-| TRAE | 旧 TraeWork / SOLO 的[官方迁移公告](https://forum.trae.cn/t/topic/184023)指定 **0.2.2**；[融合后的 TRAE 桌面](https://www.trae.cn/changelog)已到 **3.4.28**；本机统一版为 3.4.25。 | 老路由对应 SOLO 基线 0.1.69，不把融合桌面号用作旧协议号。[企业 CLI](https://docs.trae.cn/cli_about-trae-code-cli-2)的 [ACP](https://docs.trae.cn/cli_agent-client-protocol)是 Agent 接口，不代表个人模型订阅已开放给第三方。 |
+| TRAE | 本机签名有效的 TRAE CN **3.4.32**（`packageType=TRAE_CN`，`quality=stable`，内置构建 **2.3.115364**，`product.json` 的 `traeVersionCode=20250325`）。旧 TraeWork / SOLO 的[官方迁移公告](https://forum.trae.cn/t/topic/184023)指定 **0.2.2**，不再作为本插件的登录客户端号。 | 新登录必须使用 TRAE 客户端号 `ono9krqynydwx5`，不是旧 SOLO 的 `en1oxy7wnw8j9n`。登录与聊天/目录请求身份为 `x_app_version=3.4.32`、`x_app_type=stable`、`plugin_version=2.3.115364`、`auth_from=trae`、`login_channel=native_ide`，设备类型跟随宿主（本机 `windows`）；聊天/目录版本码 `ideVersionCode=20260917`（须 ≥`20260901` 解锁服务端模型配置，`traeVersionCode=20250325` 是遥测值不作聊天版本码）。`4011` 的成因已定位为出站 `X-Device-Id` 的**形态**（32 hex 被判定异常客户端，官方桌面用 15 位数字），与客户端版本号、`machine_id`、品牌、系统版本都无关，换成 15 位数字即正常推理；详见 [probe 记录](trae-create-agent-task-probe.md) 的修正结论。[企业 CLI](https://docs.trae.cn/cli_about-trae-code-cli-2)的 [ACP](https://docs.trae.cn/cli_agent-client-protocol)是 Agent 接口，不代表个人模型订阅已开放给第三方。 |
 | CodeArts 码道 | [华为官方下载](https://codearts.huaweicloud.com/download.html)仍列 Windows 桌面 Beta **0.2.9**；本机同版 `work` 产品清单的插件版本为 **5.1.0**。 | 两者与现用组件一致。IDE `26.11.302` 和独立扩展 `26.11.300` 不替换桌面内的插件。 |
 
 该表不改变现有账号、积分、费用来源或启停设置。小浣熊、Qoder、TRAE 的仓库实现用于独立模式，共用模式继续由外部 channel-pack 提供。九张 API 卡和已停用渠道不追桌面版本；MiniMax Code 另按[官方运行时版本](MANAGED-CHANNELS.md#6-minimax-code国内版)验证。
+
+### TRAE CN 3.4.32：桌面身份与插件推理路径
+
+2026-12-11 核对本机签名有效的 TRAE CN 3.4.32（内置构建 2.3.115364，`traeVersionCode=20250325`）：Agent 组件同时包含 `/api/agent/v3/llm_utils_chat` 与 `/api/agent/v5/generate`、`/api/agent/v5/invoke` 等路径。静态标记无法确认桌面对话实际命中哪条路径。[trae-cn-provider](https://github.com/JsonLing/trae-cn-provider/blob/main/PROTOCOL.md) 和 [trae2api-web](https://github.com/connectedGraph/trae2api-web/blob/main/internal/upstream/client.go) 使用的仍是 v3；前者的企业租户网关和 `chat_v3` 请求形态不能直接代替本插件的 v3 线路。未发现官方发布的个人订阅模型替代接口。插件对话与目录仍走既有 v3；登录 URL 与这两类请求头使用上表的稳定版身份。`machine_id` / `device_id` 只使用账号登录时保存的值，不另生成，不从桌面日志复制。
+
+同日使用本机已授权的插件账号直连 `/api/agent/v3/llm_utils_chat`：HTTP 200，SSE 业务码 `4011`，无 `Retry-After`、无模型完成事件。桌面补全扩展把该码命名为 `ABNORMAL_ACCOUNT_LIMIT`，与 `USER_REQUEST_LIMIT`（4007）分开；插件不把它当成可重试频控。登录与出站身份已对齐本机 TRAE CN 3.4.32（客户端号 `ono9krqynydwx5`），重新登录签发的新票同样返回 4011 —— 签发客户端不是决定因素（当时据此判断为账号级风控，该判断已被下方修正推翻）。
+
+**2026-12-11 受控实验矩阵（同一账号、同一出口 IP，桌面端同账号可用）：**
+
+| 变体 | 结果 |
+|---|---|
+| 旧 SOLO 票 + 旧请求头（0.1.69 / macos） | 4011 |
+| 重新登录的 TRAE 票 + 对齐头（3.4.32 / windows） | 4011 |
+| 上一行 + body 补 `conversation_id`/`access_type`/`is_remote_req`/`request_seq`/`user_id`/`device_id`/`ide_version` + `X-Request-ID` | 4011 |
+| 社区实测通过组合：`chat_v3` + `model`/`model_name` 带 `__dev` | 4011 |
+| 上一行经本机 mihomo 代理（7890） | 4011 |
+| 直连 vs 代理出口 IP（Cloudflare trace） | 相同（TUN 全局代理，桌面与插件同出口） |
+
+补充实验：把 `function` 改成桌面实际用的 `utils`（含 `usage:optimize_user_input`）仍返回 `4011`，当时据此判断「整个 v3 端点对该账号被风控标记」——该判断已被修正（见节末），但「与 function 无关」这一观测仍然成立。
+
+社区交叉证据（2026-12-08，magpie 维护者 yetone，[plugins#2204](https://github.com/magpie-community/plugins/issues/2204#issuecomment-7533549439)）：桌面 agent 聊天**从不**走 v3 `llm_utils_chat`；该端点只服务 `function:"utils"` 的短辅助调用（search_replace_fix、review judge、optimize_user_input、图像描述、分支名，120s 超时）。真正的 agent 聊天走 server-run task 协议 `/api/agent/v3/create_agent_task` / `commit_toolcall_result` / `resume_agent_task`（`harness/cloud-api/src/v4/cloud_client.rs`）与 `/api/agent/v5/generate` / `invoke`（`v5/src/request.rs`），服务端自建 prompt 与 tools，流可能 AES-GCM 加密，不是 OpenAI 式 chat。[trae2api-hub#20](https://github.com/shuishuipingan/trae2api-hub/issues/20) 实测：v5 裸路径在公网域名返回 TLB 502，本机 harness 无 HTTP 端口（仅 CDP），原生 Rust 直连不经 Chromium 网络栈。
+
+**修正结论（同日复核）**：上述实验都只改版本号、body 字段与出口，**没有单独改 `X-Device-Id` 的形态**，因此把范围收窄到「只改一个头」做对照后结论反转 ——
+
+| 组合 | 结果 |
+|---|---|
+| 插件设备（32 hex `X-Device-Id`）+ 插件版本码 | `4011` |
+| 桌面设备（15 位数字）+ 桌面版本码（1.107.1 / 20260212） | `4001` 参数错误 |
+| **桌面设备（15 位数字）+ 插件版本码（3.4.32 / 20260917）** | **正常输出** |
+| 插件设备（32 hex）+ 桌面版本码 | `4011` |
+| 按 uid 派生的 15 位数字 | 正常输出 |
+| 随机 15 位数字 | 正常输出 |
+
+结论：`4011` 只取决于 `X-Device-Id` 形态，`machine_id`（32 或 64 hex）、`X-Device-Brand`、`X-OS-Version` 都不是判据；版本码必须保持插件现行的 `3.4.32 / 20260917`，照搬桌面的 `1.107.1 / 20260212` 会掉进 `4001`。修复只需形态对齐，**不需要读取或搬运桌面设备凭证**。端到端用插件自身代码构造的请求头已得到 HTTP 200 与完整事件链。`4011` 与 `1001`/`1002`/`1003`/`4010` 现按「需要重新登录」提示用户。v4 / v5 逆向成果仍保留在 [v5-wire](trae-v5-wire.md) 与 [v5-transport](trae-v5-transport.md)，但不再是必要方向。
+
+本机近期桌面日志能确认同一网关域名，但未记录可区分 v3 与 v5 的路径。官方 [TraeCode Plugin](https://docs.trae.cn/plugin_what-is-trae-plugin) 是面向受支持 IDE 的成品扩展；[CLI 2.0 的 ACP](https://docs.trae.cn/cli_agent-client-protocol) 是企业旗舰版的 Agent 会话入口。这两个官方入口没有提供 Unified Router 当前所需的个人订阅模型传输契约。
 
 ### 小浣熊：ACP 是官方运行时，不是加密黑箱
 

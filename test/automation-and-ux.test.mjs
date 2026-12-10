@@ -580,9 +580,14 @@ test('模型输出规格与渠道硬上限：官方规格表正确，CodeArts �
   // 无法承载高上限档位断言。上面的模型规格与渠道硬上限断言保持不变。
 })
 
-test('TRAE 模型参数与思考等级修复：客户端版本升级到 0.1.69，兜底模型带实测思考档位与视觉能力', () => {
-  assert.equal(TRAE.ideVersion, '0.1.69')
+test('TRAE 模型参数与思考等级修复：客户端版本对齐本机 TRAE CN，兜底模型带实测思考档位与视觉能力', () => {
+  assert.equal(TRAE.ideVersion, '3.4.32')
   assert.equal(TRAE.ideVersionCode, '20260917')
+  assert.equal(TRAE.clientId, 'ono9krqynydwx5')
+  assert.equal(TRAE.pluginVersion, '2.3.115364')
+  assert.equal(TRAE.userAgent, 'Trae CN/3.4.32')
+  assert.equal(TRAE.deviceBrand, 'PC')
+  assert.equal(TRAE.osVersion, '')
   const ds = TRAE.fallbackModels.find(m => m.id === 'deepseek-v4.1-flash')
   assert.deepEqual(ds?.reasoningConfig?.options, ['light', 'high', 'extra_high'])
   assert.equal(ds?.reasoningConfig?.defaultLevel, 'high')
@@ -595,7 +600,10 @@ test('TRAE 模型参数与思考等级修复：客户端版本升级到 0.1.69�
   const adapterSource = readFileSync(new URL('../vendor/channel-pack/src/trae-adapter.ts', import.meta.url), 'utf8')
   const backendSource = readFileSync(new URL('../lib/backend.js', import.meta.url), 'utf8')
   assert.match(adapterSource, /套餐权益不足或额度受限/, 'TRAE code=1005 空文案需给出明确可操作提示')
+  assert.match(adapterSource, /请在设置页重新登录该账号/, '凭据/身份类错误码须提示用户重新登录')
   assert.match(backendSource, /fallbackChannels/, 'TRAE code=1005 需具备降级 Max 与备用 function 回退逻辑并已编进 lib/backend.js')
+  assert.match(backendSource, /ono9krqynydwx5/, '构建产物须带 TRAE 客户端号')
+  assert.doesNotMatch(backendSource, /en1oxy7wnw8j9n|macOS 15\.7\.4|SOLO_PC|auth_from:\s*"solo"|ideVersion:\s*"0\.1\.69"/)
 })
 
 test('签到：pending 绝不重放；自动当日一次即停，确定失败与退避票据仅手动可重试', async t => {

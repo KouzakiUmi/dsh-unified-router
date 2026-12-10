@@ -400,7 +400,7 @@ export async function fetchTraePayStatus(
       const result = await postJson(
         TRAE_PAY_STATUS_PATH,
         credential,
-        JSON.stringify({ trae_client: 'IDE', device_id: traePayStatusDeviceId(credential.uid) }),
+        JSON.stringify({ trae_client: 'IDE', device_id: traePayStatusDeviceId(credential) }),
         fetcher,
         credential.uid,
       )

@@ -1,5 +1,6 @@
 /**
- * 旧 TraeWork（TRAE SOLO CN）路由的兼容配置；不是融合后的 TRAE 桌面版或其公开 API。
+ * TRAE CN 稳定版调用身份。登录与聊天/目录请求使用本机 TRAE CN 3.4.32 的客户端号，
+ * 不是旧 SOLO 客户端号。对话与目录路径仍是既有 v3，不是桌面 v5。
  *
  * ## 数据来源
  *
@@ -95,7 +96,7 @@ export interface TraeProduct {
   ideVersionCode: string
   /** 设备品牌（请求头 X-Device-Brand）。 */
   deviceBrand: string
-  /** 操作系统版本（请求头 X-OS-Version）。 */
+  /** 操作系统版本（请求头 X-OS-Version）。留空则按宿主 `os.release()` 现算，不写死 macOS 版本。 */
   osVersion: string
   /**
    * **默认**对话通道（`function`），模型未标明所属通道时使用。
@@ -186,8 +187,8 @@ export interface TraeProduct {
   /**
    * 登录 URL 的 `plugin_version` 参数（**不是** IDE 版本号）。
    *
-   * 实测值 `2.3.62834`（`login.sh:54`）—— 与 `ideVersion` 是两个独立字段：
-   * 前者是登录门户认的插件版本，后者是 chat 端点的模型准入版本。
+   * 本机 TRAE CN 3.4.32 内置构建 `2.3.115364`。与 `ideVersion` 是两个独立字段：
+   * 前者是登录门户认的插件版本，后者是 chat 端点的应用版本。
    */
   pluginVersion: string
   /** 默认凭据 ref（无账号池时的单凭据回退）。 */
@@ -370,21 +371,23 @@ export const TRAE: TraeProduct = {
   ugHost: TRAE_UG_HOST,
   oauthHost: TRAE_OAUTH_HOST,
   consoleHost: TRAE_CONSOLE_HOST,
-  clientId: 'en1oxy7wnw8j9n',
+  clientId: 'ono9krqynydwx5',
   appId: '6eefa01c-1036-4c7e-9ca5-d891f63bfcd8',
-  // 旧 TraeWork / SOLO 线的固定值，不随统一桌面版的发布号更新。
-  ideVersion: '0.1.69',
+  // 本机 TRAE CN 3.4.32 的稳定版客户端号与 appVersion。
+  // ideVersionCode 须 ≥20260901 才能解锁服务端模型配置（实测）；product.json 的 traeVersionCode=20250325
+  // 是桌面遥测值，不是聊天/目录请求的版本码，照抄会落入 config item is empty。
+  ideVersion: '3.4.32',
   ideVersionCode: '20260917',
-  deviceBrand: 'Apple',
-  osVersion: 'macOS 15.7.4',
+  deviceBrand: 'PC',
+  osVersion: '',
   function: 'solo_work_lite',
   channels: TRAE_CHANNELS,
   fallbackMaxOutputTokens: 32_000,
   maxMode: resolveMaxModeFlag(process.env.DSH_TRAE_MAX_MODE),
   maxModeModels: resolveMaxModeModels(process.env.DSH_TRAE_MAX_MODELS),
   hideInternalModels: isTruthyFlag(process.env.DSH_TRAE_HIDE_INTERNAL),
-  pluginVersion: '2.3.62834',
+  pluginVersion: '2.3.115364',
   defaultCredentialRef: 'TRAE_ACCESS_TOKEN',
-  userAgent: 'Trae/0.1.69',
+  userAgent: 'Trae CN/3.4.32',
   fallbackModels: TRAE_FALLBACK_MODELS,
 }

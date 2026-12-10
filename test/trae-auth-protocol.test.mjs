@@ -391,7 +391,10 @@ test('TRAE 显式 device 缺材料或损坏签名时在本机失败，不发任�
   }
   const info = buildTraeDeviceInfo({ machineId: 'machine', deviceId: 'device', publicKeyPem: 'public', clientVersion: TRAE.ideVersion })
   assert.equal(info.DeviceName, 'Unified Router')
+  assert.equal(info.PlatformCode, 'IDE_PC')
   assert.equal(info.OSInfo, process.platform === 'win32' ? 'Windows' : process.platform)
+  assert.equal(info.MachineID, 'machine')
+  assert.equal(info.DeviceID, 'device')
 })
 
 test('TRAE 认证错误仅含有限分类，传输异常及响应体错误不附带原文或 cause', async () => {
@@ -545,24 +548,82 @@ test('TRAE 缺完整旋转票、不一致的结果或畸形 token 均未确认�
   }
 })
 
-test('TRAE 设备指纹每账号固定：SOLO 头原样携带 machine_id/device_id，不存在轮换路径', async () => {
+test('TRAE 登录与聊天头使用稳定版客户端号，设备类型跟随宿主，指纹只透传已保存值', async () => {
+  const login = new URL(buildTraeLoginURL(TRAE, 'saved-machine', 'saved-device', 'http://127.0.0.1:18080/authorize'))
+  assert.equal(login.searchParams.get('client_id'), 'ono9krqynydwx5')
+  assert.equal(login.searchParams.get('auth_from'), 'trae')
+  assert.equal(login.searchParams.get('login_channel'), 'native_ide')
+  assert.equal(login.searchParams.get('plugin_version'), '2.3.115364')
+  assert.equal(login.searchParams.get('x_app_version'), '3.4.32')
+  assert.equal(login.searchParams.get('x_app_type'), 'stable')
+  assert.equal(login.searchParams.get('loginScope'), 'toc')
+  assert.equal(login.searchParams.get('channel_name'), 'common')
+  assert.equal(login.searchParams.get('machine_id'), 'saved-machine')
+  assert.equal(login.searchParams.get('device_id'), 'saved-device')
+  assert.equal(login.searchParams.get('x_device_brand'), 'PC')
+  const expectedType = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform
+  assert.equal(login.searchParams.get('x_device_type'), expectedType)
+  assert.notEqual(login.searchParams.get('x_os_version'), 'macOS 15.7.4')
+  assert.equal(login.searchParams.get('client_id') === 'en1oxy7wnw8j9n', false)
+  assert.equal(login.searchParams.get('x_app_version') === '0.1.69', false)
+
+  const { traeSOLOHeaders } = await load('trae.ts')
+  const headers = traeSOLOHeaders(fixtureCredential({ machine_id: 'saved-machine', device_id: '340223273730768' }), TRAE, false)
+  assert.equal(headers['User-Agent'], 'Trae CN/3.4.32')
+  assert.equal(headers['X-App-Version'], '3.4.32')
+  assert.equal(headers['X-Ide-Version'], '3.4.32')
+  assert.equal(headers['X-Ide-Version-Code'], '20260917')
+  assert.equal(headers['X-App-Version-Code'], '20260917')
+  assert.equal(headers['X-Ide-Version-Type'], 'stable')
+  assert.equal(headers['X-Device-Type'], expectedType)
+  assert.equal(headers['X-Device-Brand'], 'PC')
+  assert.equal(headers['X-Machine-Id'], 'saved-machine')
+  // 出站设备号必须是官方形态（15 位数字）；存下来是什么就发什么。
+  assert.equal(headers['X-Device-Id'], '340223273730768')
+  assert.notEqual(headers['X-OS-Version'], 'macOS 15.7.4')
+})
+
+test('TRAE 出站设备号是 15 位数字：存档原样、旧 hex 与缺失按账号派生、每账号互异', async () => {
   const mod = await load('trae.ts')
-  const { traeSOLOHeaders } = mod
-  const cred = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: 'b'.repeat(32), uid: 'uid-fixture' })
-  // 多次构造（模拟多次请求）取值恒等 —— 官方设备身份稳定，不随请求数漂移。
-  for (let i = 0; i < 8; i++) {
-    const headers = traeSOLOHeaders(cred, TRAE, true)
-    assert.equal(headers['X-Machine-Id'], cred.machine_id)
-    assert.equal(headers['X-Device-Id'], cred.device_id)
+  const { traeSOLOHeaders, traeWireDeviceId, traePayStatusDeviceId, traeCheckinHeaders, generateDeviceId } = mod
+
+  // 新登录：生成的设备号是 15 位数字且首位非零（官方客户端形态）。
+  for (let i = 0; i < 20; i++) {
+    const id = generateDeviceId()
+    assert.match(id, /^\d{15}$/)
+    assert.notEqual(id[0], '0')
   }
-  // 轮换派生函数与签到设备代次机制已整体移除（含环境变量后门）。
+
+  // 存档已是 15 位数字：原样使用，多次请求恒等（设备身份不随请求漂移）。
+  const stored = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: '340223273730768', uid: 'uid-fixture' })
+  for (let i = 0; i < 8; i++) {
+    assert.equal(traeSOLOHeaders(stored, TRAE, true)['X-Device-Id'], '340223273730768')
+  }
+
+  // 旧账号存档是 32 hex：按账号派生 15 位（32 hex 形态会被上游判 4011），且稳定。
+  const legacy = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: 'b'.repeat(32), uid: 'uid-fixture' })
+  const derived = traeWireDeviceId(legacy)
+  assert.match(derived, /^\d{15}$/)
+  assert.notEqual(derived, legacy.device_id)
+  assert.equal(traeSOLOHeaders(legacy, TRAE, true)['X-Device-Id'], derived)
+
+  // 同一账号在推理 / 签到 / 付费状态三处必须同源，否则服务端看到设备漂移。
+  assert.equal(traePayStatusDeviceId(legacy), derived)
+  assert.equal(traeCheckinHeaders(legacy, TRAE, legacy.uid)['X-Device-Id'], derived)
+
+  // 不同账号互不相同：同一设备号被多账号共用会互相干扰签到与风控。
+  const other = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: '', uid: 'uid-other' })
+  assert.notEqual(traeWireDeviceId(other), derived)
+
+  // 设备号缺失也要发出合规形态（不发会让上游按异常客户端处理）。
+  assert.match(traeSOLOHeaders(fixtureCredential({ machine_id: '', device_id: '' }), TRAE, true)['X-Device-Id'], /^\d{15}$/)
+  // machine_id 仍然是「有才发」，不做派生。
+  assert.equal('X-Machine-Id' in traeSOLOHeaders(fixtureCredential({ machine_id: '', device_id: '' }), TRAE, true), false)
+
+  // 轮换派生函数与签到设备代次机制仍保持移除状态（含环境变量后门）。
   assert.equal('deriveRotatingMachineId' in mod, false)
   assert.equal('deriveCheckinDeviceId' in mod, false)
   assert.equal('traeUgHeaders' in mod, false)
-  // 空指纹不编造：缺席就不发该头。
-  const bare = traeSOLOHeaders(fixtureCredential({ machine_id: '', device_id: '' }), TRAE, true)
-  assert.equal('X-Machine-Id' in bare, false)
-  assert.equal('X-Device-Id' in bare, false)
 })
 
 test.after(() => hooks.deregister())

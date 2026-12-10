@@ -44,6 +44,7 @@ import {
 import { traeCacheUsage } from './trae-cache.js'
 import { TRAE, TRAE_REFERENCE_RATES, TRAE_SUBSCRIPTION_ONLY_MODELS, type TraeFallbackModel, type TraeProduct } from './trae-product.js'
 import { traeFailure, traeQueueReceipt, shouldRotateTraeAccount, type TraeFailure } from './trae-errors.js'
+import { retryAfterMsFromResponse } from './retry-after.js'
 import { normalizeHarnessMessages } from './message-shape.js'
 import { createBlankReasoningSuppressor, createReasoningLoopDetector, hasUsableToolName, isProseTruncatedByStopString, isReasoningLoopGuardEnabled, isTruncatedArguments, normalizeToolArguments, readWithIdleTimeout, reasoningLoopFailure, resolveEmptyResponseReason, resolveToolPairing, splitThinkTaggedContent, stripBareThinkCloseTagIfEnabled, stripCourseLeakFromHistoryContent, stripCourseLeakIfEnabled } from './sse.js'
 import { traeToolArgumentDelta } from './trae-tool-args.js'
@@ -178,6 +179,7 @@ function resolveChunkTimeoutMs(): number {
 
 /** 限流重置时间的本地兜底（毫秒，1 小时）。 */
 const TRAE_RATE_LIMIT_FALLBACK_MS = 3_600_000
+const TRAE_MAX_RETRY_AFTER_MS = 24 * 3_600_000
 
 /** 单次请求最多换几个账号（含首次），防雪崩。 */
 const TRAE_MAX_ROTATE = 3
@@ -191,7 +193,8 @@ class TraeRefusal extends LlmError {
       : afterProgress ? 'TRAE_STREAM_INTERRUPTED'
       : kind === 'soft-rate' ? 'RATE_LIMIT'
       : kind === 'restricted' ? 'PERMISSION_DENIED' : httpErrorCode(status)
-    const notice = kind === 'hard-plan' ? '套餐权益不足或额度受限'
+    const notice = failure.reloginRequired ? '账号凭据已失效或受限，请在设置页重新登录该账号'
+      : kind === 'hard-plan' ? '套餐权益不足或额度受限'
       : kind === 'quota-exceeded' ? '账号积分不足'
       : kind === 'soft-rate' ? '请求频率受限'
       : kind === 'restricted' ? '本次请求被拒绝'
@@ -1246,7 +1249,9 @@ export class TraeAdapter extends LlmAdapter {
         // SOLO 老契约的明确排队：只准原账号限次等待；真实鉴权/风控仍优先。
         let data: Record<string, unknown> | undefined
         try { data = JSON.parse(text) ?? undefined } catch { /* 非 JSON */ }
-        if (response.status === 403) throwIfModelQueued(traeQueueReceipt(data), response.headers)
+        if (response.status === 403 || response.status === 429) {
+          throwIfModelQueued(traeQueueReceipt(data), response.headers)
+        }
         refusal = new TraeRefusal(traeFailure(response.status, data))
       } else {
         try {
@@ -1276,8 +1281,11 @@ export class TraeAdapter extends LlmAdapter {
         }
       }
       if (!pool || !lease) throw refusal
-      await pool.updateModelRateLimit(lease.accountId, options.model,
-        Date.now() + (refusal.failure.kind === 'soft-rate' ? 60_000 : TRAE_RATE_LIMIT_FALLBACK_MS), lease.generation)
+      const now = Date.now()
+      const delay = refusal.failure.kind === 'soft-rate'
+        ? Math.min(retryAfterMsFromResponse(response.headers, now) ?? 60_000, TRAE_MAX_RETRY_AFTER_MS)
+        : TRAE_RATE_LIMIT_FALLBACK_MS
+      await pool.updateModelRateLimit(lease.accountId, options.model, now + delay, lease.generation)
       if (rotateBudget-- <= 0) throw refusal
       const next = await pool.getAvailableAccount(this.product.id, options.model, tried)
       if (!next || tried.has(next.entry.id)) throw refusal

@@ -60,7 +60,7 @@ export function buildTraeDeviceInfo(options: {
   return {
     DeviceID: options.deviceId,
     MachineID: options.machineId,
-    PlatformCode: options.platformCode ?? 'SOLO_PC',
+    PlatformCode: options.platformCode ?? 'IDE_PC',
     DeviceType: 'PC',
     DeviceName: options.deviceName ?? 'Unified Router',
     DeviceModel: '',
