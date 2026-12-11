@@ -306,14 +306,15 @@ const unisound = apikeyProvider('unisound')
 const AGNES_EFFORTS = ['off', 'low', 'medium', 'high']
 const UNISOUND_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
 
-test('注册表：九个渠道、id 顺序与冻结', () => {
-  assert.deepEqual(APIKEY_PROVIDER_IDS, ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api', 'bailu'])
-  assert.deepEqual(Object.keys(APIKEY_PROVIDERS), ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api', 'bailu'])
+test('注册表：十个渠道、id 顺序与冻结', () => {
+  assert.deepEqual(APIKEY_PROVIDER_IDS, ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api', 'bailu', 'teleai'])
+  assert.deepEqual(Object.keys(APIKEY_PROVIDERS), ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api', 'bailu', 'teleai'])
   assert.equal(apikeyProvider('agnes'), APIKEY_PROVIDERS.agnes)
   assert.equal(apikeyProvider('unisound'), APIKEY_PROVIDERS.unisound)
   assert.equal(apikeyProvider('qianfan'), APIKEY_PROVIDERS.qianfan)
   assert.equal(apikeyProvider('bailian'), APIKEY_PROVIDERS.bailian)
   assert.equal(apikeyProvider('stepfun'), APIKEY_PROVIDERS.stepfun)
+  assert.equal(apikeyProvider('teleai'), APIKEY_PROVIDERS.teleai)
   assert.equal(Object.isFrozen(APIKEY_PROVIDERS), true)
   assert.throws(() => { APIKEY_PROVIDERS.x = 1 }, TypeError)
 })

@@ -11,6 +11,25 @@
 
 思考档位按上游 `supported_efforts` 发布为规范名（low/medium/high/xhigh/max），`off` 恒可选、出站映射 `reasoning_effort:'none'`（实测 `none` 关思考、字面量 `off` 回 503）；默认尊重上游 `default_effort`（`preserveDeclaredEffort`）。`reasoning` 为 null 的模型不发布档位；非规范值（如 `bailu-2.7-lite` 的 `instant`）不发布，思考交服务端。原 Messages 端点 404 的 `bailu-2.8-free`、`bailu-apex-2.8` 在 chat 实测可用，恢复发布。未找到可用的额度接口，余额在官网控制台查看。
 
+### 天翼 AI 开放平台（`teleai`）
+
+2026-12-12 用真实 Key 实测。接口基址 `https://api-maas.teleai.com.cn/v1`，官方同时提供 OpenAI（`/chat/completions`）、Anthropic（`/messages`）与 Responses（`/responses`）三种协议；本插件只走 OpenAI 兼容 chat。
+
+目录 `GET /v1/models` 逐模型给 `protocols` 数组（`openai` / `anthropic` / `responses` / `video_synthesis`）。解析规则：**只发布 `protocols` 含 `openai` 的对话模型**，并排除 id 里带 `video` 的条目（实测 `Xing-Video2.1` 仅 `video_synthesis`）。2026-12-12 真拉共 5 条，发布 4 条：`xing4.1-preview`、`xing4.0-29b-intent`、`xing4.0-29b-a4b`、`xing-vl2.0`。
+
+思考方言就是 OpenAI 的 `reasoning_effort`（出站 `off` 映射 `none`）。实测各档 `reasoning_tokens`：
+
+| 模型 | none | low | medium | high |
+| --- | --- | --- | --- | --- |
+| `xing4.1-preview` | 关（`reasoning_content` 消失） | 38 | 164 | 118 |
+| `xing4.0-29b-intent` | 0 | 110 | 104 | 113 |
+| `xing4.0-29b-a4b` | 无 | 无 | 无 | 无 |
+| `xing-vl2.0` | 无 | 无 | 无 | 无 |
+
+后两条在 OpenAI 协议下四档都不产出思考，故**不发布档位**（即使它们的 `protocols` 里另有 `anthropic`/`responses`——那属于别的协议面，本渠道不切换）。视觉能力上游未给结构化字段，`xing-vl2.0` 按纯文本发布，需要时可在模型参数里手动开 `supportsImage`。
+
+目录不给上下文与输出上限，且 `xing*` 型号不在 pi-ai 内置目录里，一律记 0（不编造）。**不写兜底 id**：拉不到目录时留空，避免发布未经上游目录确认的模型。未找到可用的额度接口。
+
 ## 1. 渠道事实（实测与官方文档）
 
 ### Agnes（国内站）

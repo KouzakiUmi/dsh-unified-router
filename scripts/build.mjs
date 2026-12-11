@@ -68,6 +68,7 @@ const clientModules = [
   'providers/bailian.js',    // 阿里云百炼 Token Plan
   'providers/stepfun.js',    // 阶跃星辰 Step Plan
   'providers/bailu.js',      // 白鹿 OpenAPI
+  'providers/teleai.js',     // 天翼 AI 开放平台
   'providers/astudio.js',    // AStudio（科大讯飞 Astron Studio）
   'providers/codearts.js',   // CodeArts（华为云码道）
   'providers/loomy.js',
