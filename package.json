@@ -56,7 +56,8 @@
     "docs/MANAGED-CHANNELS.md",
     "docs/MODEL-SPECS.md",
     "docs/QODER-CLI.md",
-    "docs/QODER-REQUEST-PROTOCOL.md"
+    "docs/QODER-REQUEST-PROTOCOL.md",
+    "docs/CLIENT-INTEGRATION-EVALUATION.md"
   ],
   "exports": {
     ".": "./lib/web-host.js",
