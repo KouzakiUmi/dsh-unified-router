@@ -2,6 +2,11 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.37（2026-12-12）
+
+- **新增天翼 AI 开放平台（按量）渠道**：接口基址 `https://api-maas.teleai.com.cn/v1`，OpenAI 兼容 chat/completions。目录 `GET /v1/models` 逐模型给 `protocols` 数组，只发布能走 OpenAI 协议的模型并排除生成类与 OCR 专用服务；实测发布 4 个 —— `xing4.1-preview`、`xing4.0-29b-a4b`、`xing4.0-29b-intent`（文本）与 `xing-vl2.0`（视觉理解）。思考方言是 OpenAI 的 `reasoning_effort`（`off` 出站映射 `none`）：实测 `xing4.1-preview` 与 `xing4.0-29b-intent` 的 low/medium/high 均产出 `reasoning_tokens`，另外两个在 OpenAI 协议下不思考，故不给档位。目录不给上下文与输出上限且不在 pi-ai 目录内，记 0 不编造；不写兜底 id。
+- **多模态生成与 OCR 未接入**：`Xing-Image2.0`、`Xing-Video2.0`、`TeleOCR-*` 的文档指向 `/v1/async` + `/v1/asyncResult/query` 异步任务模型，实测在该网关 404（重写到 `/aipaas/lm/api/plan/v1/async` 后不存在）；官方另有 `X-App-Key` + HMAC `signature` 的签名认证文档，说明这类服务是另一套签名 API。边界记在 [API Key 渠道](docs/APIKEY-CHANNELS.md#天翼-ai-开放平台teleai)。
+
 ## 0.9.36（2026-12-12）
 
 - **小浣熊每日积分改为手动领取**（客户端 1.3.0 起）：上游不再由 `setting_info` 自动发放，改成 `v2/daily-claim/prepare` → 阿里云滑块 → `v2/daily-claim` 的领取流程，`setting_info` 只返回 `daily_point_claim.{enabled,status}`。旧的自动签到在新版下必然空等，改为按状态如实回报：已领取直接确认；可领取时先按 `claim_token` 直接提交一次（服务端不强制人机验证时会直接到账），被要求验证则标 `actionRequired`；处理中保留待确认。插件不伪造 `captcha_param`、不模拟滑块，被拒即停手。
