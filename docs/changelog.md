@@ -2,6 +2,11 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.36（2026-12-12）
+
+- **小浣熊每日积分改为手动领取**（客户端 1.3.0 起）：上游不再由 `setting_info` 自动发放，改成 `v2/daily-claim/prepare` → 阿里云滑块 → `v2/daily-claim` 的领取流程，`setting_info` 只返回 `daily_point_claim.{enabled,status}`。旧的自动签到在新版下必然空等，改为按状态如实回报：已领取直接确认；可领取时先按 `claim_token` 直接提交一次（服务端不强制人机验证时会直接到账），被要求验证则标 `actionRequired`；处理中保留待确认。插件不伪造 `captcha_param`、不模拟滑块，被拒即停手。
+- **界面**：Raccoon 账号行新增「领取积分」（插件代领）与「去领取积分」（打开官方积分页）两个入口；`caps.autoCheckin` 置 false，不再参与自动签到调度，渠道分区的「自动每日签到」三选一随之移除。回归 `test/raccoon-checkin.test.mjs`（新增 5 条）+ `test/web-client.test.mjs`。
+
 ## 0.9.35（2026-12-11）
 
 - **TRAE 模型目录多通道合并择优**（用户报障「1M 上下文的模型只读出 256K」）：同一模型会在多个 `function` 通道下各下发一份声明，`parseTraeBatchModelList` 原先在「两侧都没有推理档位」时直接后覆盖前，而上游把空档位的 `solo_work_lite` 等排在响应末尾——于是 `solo_agent` 里更完整的能力声明（`context_window_tokens.max = 1000000`、`display_config.max_mode = true`）被抹掉。现在按「推理档位 → 上下文完整度（有窗口数值 > 只有 Max 能力位 > 无声明）→ 通道优先级」三级择优。实测恢复：`Doubao-Seed-Evolving`、`mimo-v2.6-flash` / `mimo-v2.6-pro`、`minimax-m3` 原本丢失的 Max 档（1M / 981K）重新可见，其余 33 个模型不变。回归 `test/trae-catalog-merge.test.mjs`。
