@@ -415,6 +415,75 @@ function dailyClaimReceipt(data: Record<string, unknown>, today: string): boolea
   return stamp !== undefined && beijingDayKey(stamp) === today
 }
 
+/**
+ * `setting_info` 回包里的领取状态（1.3.0 起；`enabled` 为开关位）。
+ *
+ * - `claimed`：今日已领取
+ * - `claimable` / `unclaimed`：今日可领但**需手动**（要走阿里云滑块，插件不代做）
+ * - `processing` / `verifying`：上游处理中，结果不明
+ * - `unknown`：没有该字段或 `enabled !== true` —— 旧规则，沿用账单判定
+ */
+function readDailyClaimState(
+  data: Record<string, unknown>,
+  today: string,
+): 'claimed' | 'claimable' | 'processing' | 'unknown' {
+  const raw = data.daily_point_claim
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'unknown'
+  const record = raw as Record<string, unknown>
+  if (record.enabled !== true) return 'unknown'
+  // 业务日对不上时不当成今天的状态，否则跨夜会误报。
+  const stamp = readNumber(record.business_date_timestamp)
+  if (stamp !== undefined && beijingDayKey(stamp) !== today) return 'unknown'
+  const status = typeof record.status === 'string' ? record.status : ''
+  if (status === 'claimed') return 'claimed'
+  if (status === 'claimable' || status === 'unclaimed') return 'claimable'
+  if (status === 'processing' || status === 'verifying') return 'processing'
+  return 'unknown'
+}
+
+/**
+ * 尝试**直接领取**当日积分：`v2/daily-claim/prepare` 取 `claim_token` →
+ * `v2/daily-claim` 提交。
+ *
+ * ## 为什么不带 `captcha_param`
+ *
+ * 官方客户端的完整流程是「prepare → 阿里云滑块 → 带 `captcha_param` 提交」，
+ * 但服务端并非每次都要验证（用户实测：点「领取积分」直接到账）。所以这里
+ * **不带验证结果**发一次：服务端认为可信就直接发放，要求人机验证则由它拒绝。
+ *
+ * 插件不伪造验证结论，也不模拟滑块 —— 被要求验证就返回 `captcha`，由界面
+ * 引导用户到官方页面自行完成。
+ */
+async function attemptDailyClaim(
+  product: RaccoonProduct,
+  credential: RaccoonCredential,
+  fetcher: typeof fetch,
+): Promise<{ granted: true; credit: number } | { granted: false; reason: 'captcha' | 'failed' }> {
+  const prepared = await requestJson(
+    `${product.apiBase}${RACCOON_POINTS_PREFIX}/v2/daily-claim/prepare`,
+    credential,
+    product,
+    { method: 'POST', body: '{}' },
+    fetcher,
+  )
+  if (!prepared.ok) return { granted: false, reason: 'failed' }
+  const rawToken = (prepared.data as Record<string, unknown> | undefined)?.claim_token
+  const token = typeof rawToken === 'string' ? rawToken : undefined
+  if (token === undefined || token.length === 0) return { granted: false, reason: 'failed' }
+  const claimed = await requestJson(
+    `${product.apiBase}${RACCOON_POINTS_PREFIX}/v2/daily-claim`,
+    credential,
+    product,
+    { method: 'POST', body: JSON.stringify({ claim_token: token }) },
+    fetcher,
+  )
+  if (!claimed.ok) return { granted: false, reason: 'captcha' }
+  const data = claimed.data as Record<string, unknown> | undefined
+  // 成功判据与官方一致：status 必须是 claimed，金额以 granted_points 为准。
+  if (data?.status !== 'claimed') return { granted: false, reason: 'captcha' }
+  return { granted: true, credit: readNumber(data.granted_points) ?? 0 }
+}
+
 /** 触发回包自带的发放提示金额（`point_grant_popups`；当日已结算过则为空）。 */
 function popupPoints(data: Record<string, unknown>): number {
   let total = 0
@@ -461,6 +530,29 @@ export async function checkInRaccoon(
   const triggerData = (trigger.data ?? {}) as Record<string, unknown>
   const receipt = dailyClaimReceipt(triggerData, today)
   const popups = popupPoints(triggerData)
+
+  // 1.3.0 起每日积分改为**手动领取**：`setting_info` 不再发放，只回
+  // `daily_point_claim.{enabled,status}`。真正领取要 `v2/daily-claim/prepare`
+  // → 阿里云滑块 → `v2/daily-claim`，滑块是人机验证，插件不代做。
+  // 因此这里按状态如实回报，`claimable` 标 `actionRequired`（界面引导去官网），
+  // 不再进入「等账单落账」那条必然空等的路径。
+  const claimState = readDailyClaimState(triggerData, today)
+  if (claimState === 'claimed') return { kind: 'already-claimed', message: '今日积分已领取' }
+  if (claimState === 'claimable') {
+    // 服务端不一定强制人机验证：先按 `claim_token` 直接领一次，被要求验证才算需要手动。
+    const attempt = await attemptDailyClaim(product, credential, fetcher)
+    if (attempt.granted) {
+      return { kind: 'claimed', credit: attempt.credit, streakDays: 0, isStreakDay: false }
+    }
+    return {
+      kind: 'inactive',
+      actionRequired: true,
+      message: '今日积分需到官网手动领取（需人机验证）',
+    }
+  }
+  if (claimState === 'processing') {
+    return { kind: 'pending', pendingReason: 'response-unconfirmed', message: '积分领取处理中' }
+  }
 
   const unsettled = { kind: 'pending', pendingReason: 'response-unconfirmed', message: '已收到回包，积分未确认' } as const
   // 金额只从**完整**的前后账单差值来；不完整读数不参与金额判定（既有纪律）。

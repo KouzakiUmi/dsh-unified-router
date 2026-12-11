@@ -432,3 +432,69 @@ test('只读核实：只看当日发放账单，绝不触发发放；金额是�
   assert.equal((await checkinStatusRaccoon(RACCOON, credential, stubFetcher().fetcher)).kind, 'pending')
   assert.equal((await checkinStatusRaccoon(RACCOON, credential, stubFetcher({ billsFail: true }).fetcher)).kind, 'pending')
 })
+
+// ── 1.3.0 手动领取（`daily_point_claim.enabled === true`） ──
+//
+// 客户端 1.3.0 起 `setting_info` 不再发放积分，只回领取状态；真正领取要走
+// `v2/daily-claim/prepare` → 阿里云滑块 → `v2/daily-claim`。滑块是人机验证，
+// 插件不代做，所以这里必须**如实回报**而不是继续等账单（那条路必然空等）。
+
+const claimState = (status, extra = {}) => json({
+  code: 0,
+  data: {
+    daily_point_claim: {
+      enabled: true,
+      status,
+      business_date_timestamp: Date.parse(`${todayKey()}T00:00:00+08:00`),
+      ...extra,
+    },
+  },
+})
+
+test('签到：1.3.0 待领取态标 actionRequired，引导去官网且不等账单', async () => {
+  const stub = stubFetcher({ settingInfo: claimState('claimable') })
+  const outcome = await checkInRaccoon(RACCOON, credential, stub.fetcher, { settleDelaysMs: [] })
+  assert.equal(outcome.kind, 'inactive')
+  assert.equal(outcome.actionRequired, true, '界面据此显示「需到官网领取」')
+  assert.equal(stub.billCalls(), 1, '只做前置快照，不进入等落账的重读')
+})
+
+test('签到：1.3.0 已领取态直接确认，不重读账单', async () => {
+  const stub = stubFetcher({ settingInfo: claimState('claimed') })
+  const outcome = await checkInRaccoon(RACCOON, credential, stub.fetcher, { settleDelaysMs: [] })
+  assert.equal(outcome.kind, 'already-claimed')
+  assert.equal(stub.billCalls(), 1)
+})
+
+test('签到：1.3.0 上游处理中报 pending，不报成功也不重试', async () => {
+  for (const status of ['processing', 'verifying']) {
+    const outcome = await checkInRaccoon(RACCOON, credential, stubFetcher({ settingInfo: claimState(status) }).fetcher, { settleDelaysMs: [] })
+    assert.equal(outcome.kind, 'pending', `${status} 应保留待确认`)
+  }
+})
+
+test('签到：1.3.0 状态的业务日不对时不当成今天，回落到账单判定', async () => {
+  const stale = json({
+    code: 0,
+    data: {
+      daily_point_claim: {
+        enabled: true,
+        status: 'claimable',
+        business_date_timestamp: Date.parse(`${todayKey()}T00:00:00+08:00`) - 86_400_000,
+      },
+    },
+  })
+  const outcome = await checkInRaccoon(RACCOON, credential, stubFetcher({ settingInfo: stale }).fetcher, { settleDelaysMs: [] })
+  assert.notEqual(outcome.kind, 'inactive', '昨日状态不能算今日待领取')
+})
+
+test('签到：enabled=false 时沿用旧规则（setting_info 仍发放），不误判为手动领取', async () => {
+  const legacy = json({
+    code: 0,
+    data: { daily_point_claim: { enabled: false, status: 'claimable', business_date_timestamp: Date.parse(`${todayKey()}T00:00:00+08:00`) } },
+  })
+  const stub = stubFetcher({ settingInfo: legacy, before: [], after: [grant(320)] })
+  const outcome = await checkInRaccoon(RACCOON, credential, stub.fetcher, { settleDelaysMs: [] })
+  assert.equal(outcome.kind, 'claimed', '旧规则仍按账单差值确认')
+  assert.equal(outcome.credit, 320)
+})

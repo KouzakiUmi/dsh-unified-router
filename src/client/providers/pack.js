@@ -96,6 +96,12 @@ export function packSettings(provider) {
               caps.onboarding && state.automation?.tasks?.[id]?.capabilities?.claimRewards !== false && !taskAction.hidden
                 && { label: caps.rewardLabel ?? '领新手任务', accessible: `为 ${nickname} 领取登录奖励`, call: ['onboarding', accountId], quick: true,
                   disabled: !enabled || taskAction.disabled, title: taskAction.reason },
+              // 手动领取（Raccoon 1.3.0 起）：先由插件按 `claim_token` 直接领一次——
+              // 服务端不一定要求人机验证，能直接到账就不必打扰用户。
+              caps.claimPageUrl && { label: '领取积分', accessible: `为 ${nickname} 领取今日积分`, quick: true,
+                call: ['runAutomationTask', id, 'checkin', accountId], scope: taskScope(id, 'checkin') },
+              // 被要求人机验证时的出路：打开官方积分页，由用户自己完成滑块。
+              caps.claimPageUrl && { label: '去领取积分', accessible: `打开 ${nickname} 的积分领取页`, href: caps.claimPageUrl, quick: true },
               checkin && !checkinAction.hidden && !checkin.rejected && { label: '查询状态', accessible: `查询 ${nickname} 的签到状态`, quick: true,
                 call: ['queryAutomationTask', id, 'checkin', accountId], scope: taskScope(id, 'checkin') },
             ],

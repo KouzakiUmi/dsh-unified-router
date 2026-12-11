@@ -505,15 +505,20 @@ test('渠道卡片按 Agent / API 分组排布：普通 API 与 Plan 独立，Ra
     assert.equal(host.calls.filter(c => c.method === 'automation.run').length, 1)
     assert.equal(host.calls.find(c => c.method === 'automation.query').payload.mode, 'claimRewards')
 
-    // 签到是**独立能力位**：Raccoon 渠道分区出现「自动每日签到」三选一，
-    // 而没有 `credits.claimAll` 的一键领取入口（靠 `dailyReward: false` 区分）。
+    // 签到是**独立能力位**：Raccoon 1.3.0 起每日积分改为手动领取（客户端要过
+    // 阿里云滑块，插件不代做），所以渠道分区**不再**出现「自动每日签到」三选一；
+    // 一键领取入口仍由 `dailyReward: false` 关掉。
     treeNodes(render()).find(n => n.props['aria-label'] === '切换到 Raccoon').props.onClick()
     await tick()
     treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced')?.props.onClick()
     await tick()
     const channel = treeNodes(render()).find(n => n.props.id === 'eac-panel-advanced')
     const checkin = treeNodes(channel).find(n => n.props.role === 'group' && n.props['aria-label'] === '自动每日签到')
-    assert.deepEqual(treeNodes(checkin).filter(n => n.type === 'button').map(n => n.children[0]), ['跟随全局', '单独开启', '单独关闭'])
+    assert.equal(checkin, undefined, 'Raccoon 不做自动签到，不应出现该分组')
+    // 手动领取的两个能力位：关掉自动签到调度，并给出官方积分页（账号行据此渲染链接）。
+    const raccoonCaps = loadClient().providerById('raccoon').caps
+    assert.equal(raccoonCaps.autoCheckin, false)
+    assert.equal(raccoonCaps.claimPageUrl, 'https://office-console.xiaohuanxiong.com/points')
   } finally { store.dispose(); react.dispose() }
 })
 
