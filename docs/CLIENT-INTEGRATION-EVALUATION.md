@@ -31,12 +31,39 @@
 - **无签名**：`X-Timestamp` 是客户端 Unix 秒、`X-Nonce` 是客户端时间加随机 UUIDv7，两者都能自行生成
 - 设备 ID 由 `appAuth.getDeviceId` 给出，为空时回落本机 MAC；未证实服务端把它绑票
 
-### 推理层不可接入
+### 本地服务层已完全打通（2026-12-12）
 
-- 真实推理走本地 gRPC：`SessionService.SendMessage`（`session_id` / `parts` / `provider_id` / `model_id` / `agent` / `system` / `tools`）+ server-stream `WatchSession`。IDL 在 `@teleagent/ais-connect-sdk/dist/gen/ais/v1/session_pb.js` 与 `provider_config_pb.js`
-- `AIS_SERVER_URL` 是远端 HTTPS 平台服务，**不是**本机 gRPC 地址，也不是 LLM BaseURL
-- `super-agent-code/bin/TeleAgent.exe`（展开约 51 MB）确有 `/chat/completions`、`/v1/messages`、`text/event-stream`，但旁边就是 `X-SuperAgent-Signature`、`SUPER_AGENT_AUTH_STATE`，且**没有 `/v1/models` 这类入站标记** —— 它是出站客户端，不是可独立使用的服务端
-- asar 里两个 `sk-` 字面量（长度 23）邻接 `new-api/useSuperAgentAuth`，疑似生产配置里的内置工具凭据，未证实被真实请求消费，**不能当作可用授权**
+`super-agent-code` 是 Go 写的本地 HTTP 服务（Hertz），Electron 只是它的前端，可以独立拉起：
+
+| 项 | 结论 |
+| --- | --- |
+| 启动协议 | stdin 喂 `[uint32 大端长度][UTF-8 JSON 环境变量映射]`，必需 `XDG_DATA_HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` / `SUPER_AGENT_APP_DATA_DIR` / `SUPER_AGENT_APP_CONFIG_DIR` |
+| 服务端口 | 客户端实例（真实账号）监听 `127.0.0.1:4397`；自建实例默认 `127.0.0.1:8080` |
+| 免鉴权路由 | `/ready`、`/health` |
+| 业务路由 | `/session`、`/session/:id/prompt_async`（发消息）、`/session/:id/message`（读历史）、`/provider`、`/skill`、`/plugin`、`/mcp`、`/pty/:id`、`/project/:id` |
+
+**本地鉴权签名格式（已完整破解并验收）**：
+
+```text
+target  = Path() + (QueryString 非空时追加 "?" + QueryString)
+message = "local-v1\n" + ToUpper(method) + "\n" + target + "\n" + timestamp + "\n" + nonce
+签名     = base64url(HMAC-SHA256(key = bytes(SUPER_AGENT_LOCAL_SESSION_KEY), message))
+```
+
+- 四个请求头：`x-sa-sign-version`（值固定 `local-v1`）、`x-sa-timestamp`（**毫秒**）、`x-sa-nonce`、`x-sa-signature`
+- 时间窗 ±300000 ms；nonce 防重放；key 用原文、不预哈希
+- `SA` 是 SuperAgent 缩写；分隔符是单字节 LF，nonce 后无换行
+- 验收：离线固定样例字节数 48/63 与摘要逐字一致；自建实例 `GET /session`、`GET /provider`、`POST /session` 均 200；篡改签名末字符 → `signature_invalid`，签名与路径不符 → `signature_invalid`，过期时间戳 → `timestamp_invalid`，重放 → `replay_detected`
+
+### 云端推理仍不可达
+
+- 官方三个路由档（`chat-pro` / `chat-flagship` / `chat-flash`）与尝鲜组的 `qwen4-max` / `kimi-k3.1-pro-a` 走**内置 `NewApi` provider**（`resolveModel, return direct model: NewApi/chat-pro`，见 `super-agent-server-*.log`），不是 BYOK
+- `NewApi` 不在 `auth.json` / `provider-catalog-mirror.json`（那里只有 `stepfun-step-plan` 与 `teleai` 两个 BYOK），也不在 modellink 缓存；二进制里有 `missing provider.NewApi.options.baseURL` 与 `provider.BuiltinCatalog`，说明其 `baseURL` + 凭据由启动期配置注入，**不落盘**
+- 用真实 `token.json`（DPAPI 可解，AES-256-GCM `v10`）构造 `SUPER_AGENT_AUTH_STATE` 后自建实例能通过本地鉴权、能建会话，但发消息返回 `401 Invalid API Key` —— 缺的正是这份注入的 `NewApi` 配置
+- 真实客户端同一时刻跑 `chat-pro` 正常（日志可见 `[tool] truncate tool=exec_command`），所以不是账号或 token 失效
+- `SUPER_AGENT_AUTH_STATE` 的凭证链：`Local State` 的 `os_crypt.encrypted_key`（DPAPI）→ AES key → 解 `v10` 的 `encryptedToken` → `{token, deviceId, installId}` 用 `sha256(localSessionKey)` + AES-256-GCM 加密
+
+**结论**：本地鉴权与本地 API 是可复用的既有成果；但要拿到 `chat-*` 这些官方模型，必须拿到启动期注入的 `NewApi` 配置，而它只存在于客户端进程内，等价于注入或调试真实进程。这条不做。
 
 ## WPS 灵犀
 
