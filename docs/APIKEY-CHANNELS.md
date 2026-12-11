@@ -15,7 +15,11 @@
 
 2026-12-12 用真实 Key 实测。接口基址 `https://api-maas.teleai.com.cn/v1`，官方同时提供 OpenAI（`/chat/completions`）、Anthropic（`/messages`）与 Responses（`/responses`）三种协议；本插件只走 OpenAI 兼容 chat。
 
-目录 `GET /v1/models` 逐模型给 `protocols` 数组（`openai` / `anthropic` / `responses` / `video_synthesis`）。解析规则：**只发布 `protocols` 含 `openai` 的文本模型**。平台控制台按「文本 / 语音 / 多模态生成 / 多模态理解」四组管理服务，本渠道只要第一组，因此再用关键词排除视觉理解（`vl` / `vision` / `ocr`）与生成类（`video` / `image`）——用关键词而不是写死 id，上游新增文本模型会自动进来。2026-12-12 真拉 5 条，发布 3 条：`xing4.1-preview`、`xing4.0-29b-a4b`、`xing4.0-29b-intent`；`Xing-Video2.1`（仅 `video_synthesis`）与 `xing-vl2.0`（多模态理解）被排除。
+目录 `GET /v1/models` 逐模型给 `protocols` 数组（`openai` / `anthropic` / `responses` / `video_synthesis`）。解析规则：**只发布 `protocols` 含 `openai` 的模型**。平台控制台按「文本 / 语音 / 多模态生成 / 多模态理解」四组管理服务，本渠道只走 **Bearer + `chat/completions`** 这一套，因此再用关键词排除生成类（`video` / `image`）与 OCR 专用服务——用关键词而不是写死 id，上游新增文本模型会自动进来。2026-12-12 真拉 5 条，发布 4 条：`xing4.1-preview`、`xing4.0-29b-a4b`、`xing4.0-29b-intent`、`xing-vl2.0`；`Xing-Video2.1`（仅 `video_synthesis`）被排除。
+
+**视觉理解**：`xing-vl2.0` 走同一 chat 端点，实测接受 `image_url` 内容块（HTTP 200）。上游目录不给模态字段，按实测证据标 `attachment`。`TeleOCR-*` 虽然是「多模态理解」组，但它是文档解析专用服务、走另一套接口，不作为视觉对话模型发布。
+
+**多模态生成与 OCR 不在本渠道**：`Xing-Image2.0`、`Xing-Video2.0` 与 `TeleOCR-Parse/KIE` 的接口文档指向 `/v1/async` + `/v1/asyncResult/query` 的异步任务模型，实测在 `api-maas` 网关上是 404（网关重写到 `/aipaas/lm/api/plan/v1/async` 后不存在）。官方另有一份「签名认证方式」文档使用 `X-App-Key` + HMAC `signature` 鉴权 —— 说明这类服务是**另一套签名 API**，不是 Bearer Key 这套网关。要接需要单独实现签名鉴权与异步任务轮询，目前未做。
 
 控制台标价（2026-12-12 截图）：`Xing4.1-Preview` 输入 0.0003 元/千 Tokens（有折扣价，另含 99M/100M 免费包与 1000M 已购包）；`Xing4.0-29B-A4B` 与 `Xing4.0-29B-Intent` 均为 0.0015 元/千 Tokens（各含 100M 免费包）。本渠道不发布倍率或价格徽标，数值仅供对账。
 
