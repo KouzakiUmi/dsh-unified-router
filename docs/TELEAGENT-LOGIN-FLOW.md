@@ -165,15 +165,17 @@ body: {}
 
 | 组 | id | 显示名 | context | output | 倍率 | 图片 |
 | --- | --- | --- | --- | --- | --- | --- |
-| preset | `chat-pro` | 智能 | 400000 | 65536 | 0.6 | 否 |
-| preset | `chat-flagship` | 旗舰 | 400000 | 65536 | 1.0 | 否 |
-| preset | `chat-flash` | 极速 | 400000 | 65536 | 0.2 | 否 |
-| frontier | `xing4.1-preview` | Xing4.1-Preview | 1024000 | 128000 | 限时免费 | 否 |
+| preset | `chat-pro` | 智能 | 400000 | 65536 | 0.6 | 是 |
+| preset | `chat-flagship` | 旗舰 | 400000 | 65536 | 1.0 | 是 |
+| preset | `chat-flash` | 极速 | 400000 | 65536 | 0.2 | 是 |
+| frontier | `xing4.1-preview` | Xing4.1-Preview | 1024000 | 128000 | 限时免费 | 是 |
 | frontier | `qwen4-max` | Qwen4-Max | 200000 | 65536 | 2.1 | 是 |
 | frontier | `kimi-k3.1-pro-a` | Kimi K3.1 Pro | 200000 | 65536 | 4.3 | 是 |
 
 `xing4.1-preview` 另有 `limits.input = 896000`。`chat-pro` 带 `isDefault: true`。
 `capabilities.input` 是 `{text,audio,image,video,pdf}` 布尔对象。
+图片列 2026-12-12 由用户确认官方客户端全模型可传图后统一为「是」
+（当初真拉快照里预置三模型与 `xing4.1-preview` 未带 `image: true` 标记）。
 
 网页侧另有首登与月度赠分任务（`first_login` / `monthly_basic`，各 3000 积分），
 领取入口尚未核实，暂不接入签到。
