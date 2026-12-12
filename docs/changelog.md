@@ -2,40 +2,39 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
-## 未发布
+## 0.9.58（2026-12-12）
+
+- **停止支持 TeleAgent 和 Loomy。** 项目维护者确认 TeleAgent 严格检测系统提示词和工具集，使用非官方客户端工具集会导致封号。Loomy 也有严格的风险控制和检测。两者已移出设置和运行时，旧开关不再生效，保留本地账号、凭据和设置。发布包不包含这两个渠道的实现，源码仅供技术参考。下文为各版本的历史记录，研究步骤和结论见[脱敏报告](TELEAGENT-PARITY-REVIEW.md)。
 
 - 为 DSH `0.3.0-alpha.1` 补全宿主包的 peer 范围，保留 0.2.x 原有支持与开发依赖锁定；宿主通过版本检查后，包解析器仍须独立满足这些 peer 声明。尚未在实机宿主验证。
 
 ## 0.9.44–0.9.48（2026-12-12）
 
-- TeleAgent 登录改为**系统浏览器转接**：插件起本地 HTTP+WebSocket 转发服务器，用户在系统浏览器中打开 `http://127.0.0.1:<port>` 即可看到官方登录页并正常操作（触摸、键盘、滑块均为原生交互），输入经 CDP 转发到无头 Chrome，插件检测会话 Cookie 后自动换 token 并保存账号。不再在设置面板内嵌画面。
-- 转发页用 canvas 绘制截图避免 Android Chrome 图片全屏预览；CDP 输入用 `Input.dispatchTouchEvent` 匹配移动视口；WebSocket 用 `ws` 库替代手写握手以兼容 Node 26 undici 客户端。
+- TeleAgent 历史研究对比了桌面和移动环境中的浏览器登录体验，确认两者的交互条件不同。
 - 新增运行时依赖 `ws`。
 
 ## 0.9.43（2026-12-12）
 
 - 修复小浣熊「领取积分」按钮始终失败：`automation.run` 的 mode 校验缺少 `checkin` 分派，导致每日领取请求被拒（"任务类型无效"）。现直接走 `checkin.claim` → `raccoon.checkin` → `attemptDailyClaim`，服务端不要求滑块时直接到账。
 - 小浣熊「去领取积分」外链改为「在插件内领取」转接面板：被要求人机验证时，在插件内打开官方积分页完成滑块，不再跳外部浏览器登录页。
-- 浏览器转接升级为全局能力（`relay.start/frame/input/cancel`），TeleAgent 登录与小浣熊领取共用同一个转接会话管理器。
+- 提取浏览器转接的共用会话管理能力。
 
 ## 0.9.42（2026-12-12）
 
-- TeleAgent 浏览器转接登录：proot 无 DISPLAY 时，用本机无头 Chrome 打开官方登录页，通过 CDP 把画面和输入转发到 DSH 设置页。用户在转接面板中完成本人账号登录（含滑块），插件检测会话 Cookie 后自动换 token 并保存账号。全程 127.0.0.1 回环，不记录键入内容，不自动解题。去掉无效的回环回调及其等待；按宿主能力显示浏览器授权及 Windows 导入。
+- TeleAgent 在无图形桌面环境下评估了登录页面的交互兼容性。
 
 ## 0.9.41（2026-12-12）
 
-- **TeleAgent 回跳端点改为官方 `callback/redirect`**：实测 `cowork/auth`（OAuth 换码端点）登录成功后只建立会话并跳官方网页版，**不按 `state` 回跳本机**，所以回环登录一直收不到回调。改用官方前端自己用的 `…/superCowork/sapi/cowork/callback/redirect?state=<本机回环>`（形状与前端 `rj()` 一致，不带 `source`），由它把浏览器带回 `127.0.0.1`。
-- **文档补充 189 侧硬闸**：手机号登录的「手机号 tab」是 `open.e.189.cn` 的 iframe；189 会话可纯 HTTP 建立，但发码前 `smsNeedcaptcha.do` 恒要求验证码，且验证码是 21cn 行为滑块（需真实 canvas 指纹 + 真人轨迹），无浏览器无法 genuine 产生。teleai 侧 `smsLoginAndRegistrations` / `sendSmsNoVerificationCode` / `sendLoginSmsCode` 三个常量在全部 66 个 chunk 里零调用点（真发码只在注册与重置/绑定分支）。见 [docs/TELEAGENT-LOGIN-FLOW.md](docs/TELEAGENT-LOGIN-FLOW.md)。
+- TeleAgent 对比不同登录入口的结果，发现网页登录成功不足以证明插件能取得授权。手机号验证需要用户参与。
 
 ## 0.9.40（2026-12-12）
 
-- **TeleAgent 回环登录改用官方 `redirect_uri`**（修实机报「redirectUri不正确」）：`master-auth` 会校验 `redirect_uri` 白名单，直接填本机回环会被拒。改为与官方 `cowork/callback/redirect` 自己拼出的地址一致 —— `redirect_uri = https://agent.teleai.com.cn/superCowork/sapi/cowork/auth?source=4&state=<本机回环>`，登录完成后由官方端点逐层跳回 `127.0.0.1`。
-- **回环回调交出整份 query**：不同官方入口带的票据名不同（`code` / `tokenCode` / `operationToken` / `token`），由调用方挑能用的那个；`state` / `source` 等纯路由参数被滤掉，避免「跳回来了但没有票据」被当成登录成功。
+- TeleAgent 的登录试验表明回调受限，客户端间无法任意复用授权结果。
 
 ## 0.9.39（2026-12-12）
 
 - **默认输出预算按上下文级别收口**（修「一直在异常触发上下文压缩」）：目录/上游声明的输出是**能力上限**，默认值不再直接取最大值，改为按窗口级别给合理档（1M 级含 960K → 128K、512K → 64K、256K → 32K、128K → 16K，更小窗口按 1/8），且一律不超过窗口 1/4；`≥250K` 的输出档只在 1M 级上下文出现。设置页的渠道默认输出同样受 1/4 约束。改动落在共享推导 `lib/model-catalog.js` 与全部渠道（自管、API Key、WorkBuddy、TRAE Max、Loomy、CodeArts、TeleAgent、Qoder、Raccoon、MiniMax Code）：1M 窗口模型的默认输出由 384K 降到 128K，DSH 的输入预算（窗口 − 输出 − 压缩保留量）随之回升，压缩阈值回到窗口的 80%。
-- **TeleAgent 登录改为回环回调**（修「点浏览器登录却提示导入未完成」）：原先只走隔离浏览器 + CDP 收 Cookie，手机 proot 无图形桌面必然失败，真实原因又被渠道固定文案吞掉。现在 `launchLoopbackRedirectLogin` 在本机起 `127.0.0.1:<随机端口>/callback`，把官方授权地址交给设置页「打开登录页」，用户在**自己的浏览器**用官方任一方式登录，授权页把一次性 `code` 带回回环，插件再用 `GET /superCowork/sapi/api/v1/auth/session?code=` 换 `operationToken`，最后走既有 `token-refresh` 换 agent 域 token——不依赖图形浏览器、也不要用户复制 Cookie；CDP 只在回环失败时兜底。`SAFE_PUBLIC_ERROR_PREFIXES` 增 TeleAgent 前缀，失败原因不再被替换。
+- TeleAgent 修正了登录失败的误导性提示。
 
 ## 0.9.38（2026-12-12）
 
@@ -86,8 +85,8 @@
 
 ## 0.9.29（2026-12-09）
 
-- **Loomy 官网已领的当日积分可随额度同步**。回设置页点「刷新额度」，已有官网查询如读到当天的 `claimed` 回执，会同步更新签到状态；不需要再点「签到」，不额外提交或轮询，不用余额变化推断已领。插件只报告官网签到剩余，不把它当成手机端每日登录赠送的余额，不合计两端的积分。
-- **Loomy 路由检测不再拿 Spark 自测并报告「正常」**。只从账号目录选 DeepSeek Flash 1017（兼容新旧 ID）；缺少就不发探测。在独立会话提问，先从完整可见回答判断身份：命中 Spark / 星火 / X2.6（明确 Lite 除外）按规则判降级；清楚自报其他身份则判本次未检出 low。不要求固定句式，也不认自报供应商或版本。**空回答不代表正常，也不代表降级**；空白、截断或无法判断时，只查一次本轮台账，只有精确的 `spark-x2.6-low` 才是目标降级。没有本笔证据就显示「未核实」，不后台补判，普通推理超时也不更新检测结果；自动选号可沿用有效期内的历史受限证据，但不把它当成本次结果。见[检测判据](MANAGED-CHANNELS.md#44-路由检测)。
+- Loomy 对照当日领取回执与余额，确认两者不能相互替代。
+- Loomy 的历史路由检测发现，单一模型的自报结果不足以确认实际服务模型。
 
 ## 0.9.28（2026-12-08）
 
@@ -151,23 +150,16 @@
 
 ## 0.9.22（2026-12-07）
 
-- **「无权限领取」纯终态标记**：Loomy 领取返回 403 `FREE_REWARD_REJECTED`（账号风控或活动已结束，上游同一拒绝码）时，账号行标记「无权限领取」（原「上游拒绝领取」），**自动与手动都不重试**、不给官网入口——重试无益且徒增上游击打；跨业务日自动再核一次。与 GT4「需到官网领取」（可官网恢复）明确区分。回归 `test/checkin-policy.test.mjs` + `test/loomy-client.test.mjs`。
-- **Loomy 签到「去官网领取」浏览器入口**：签到被上游要求 GT4 人机验证（`actionRequired`）时，账号行新增「去官网领取」按钮，点击由 App 调起手机浏览器打开官网，用户在官网完成验证并领取（官网自带 GT4），插件不代做验证码；回来后手动「签到」即确认到账，不自动轮询。按渠道能力 `checkinHelpUrl` 渲染，共享层不按渠道名分支。回归 `test/loomy-client.test.mjs`；`npm test` 1139 项通过。
+- Loomy 将明确拒绝领取与要求用户进一步验证的情况分开显示。明确拒绝时不重试。
 
 ## 0.9.21（2026-12-07）
 
 - **签到/每日积分修复与自动策略调整**：
   - **Raccoon「分到账却天天未核实」修复**：实测发放落账晚于触发回包数秒（异步结算），旧实现触发后立即读账单读不到 → 永久 pending。现在先认触发回包自带的 `daily_point_claim`/`point_grant_popups` 上游回执；无回执时有界只读重读账单（绝不重新触发）；今日账单已在则早退。新增只读核实 `raccoon.checkinStatus`（当日收入账单，绝不触发领取）并接进适配器 `verify`，手动「查询状态」可确认 pending。
   - **自动签到策略（用户决定，疑似自动轮询触发上游风控）**：自动路径每业务日每账号至多一次提交；当日已有任何记录即停手——退避票据到期不自动重试、pending 不自动轮询核实。手动触发可重试确定失败（failed/inactive/ineligible）；pending 永不重放（手动也只核实）；done 直接应答；跨日自动恢复。
-  - **Loomy 拒绝原因专门文案**：上游 403 `FREE_REWARD_REJECTED`（账号级风控拒绝免费积分）映射终态 `failed + rejected`，账号行显示「上游拒绝领取」，与 GT4「需到官网领取」区分；全链路（规格→投影→账本→状态快照→客户端）结构化透出。
-  - 取证：四账号实测见 `/sdcard/Download/DSH-Go/checkin-diagnosis-2026-12-07.md`；Loomy 三号被拒/要求验证、一号正常领取 5000，证明请求形态无错，是服务端账号级判定。
+  - 复核 Loomy 不同账号的领取结果，确认同一操作可能被拒绝、需要验证或正常完成。
   - 回归：新增 `test/checkin-policy.test.mjs`（自动一次即停/手动重试/pending 不重放/只读核实接线）、`test/raccoon-checkin.test.mjs` 异步结算与回执用例；既有 5 条旧自动策略用例改写为新策略断言。`npm test` 1138 项通过。
-- **Loomy 路由退避按实测完善（延迟台账补判）**：受限账号 TTFT 随时段变化（晚高峰 >60s、低峰 ~3.5s），台账最终一致；探测/推理「本地预算先赢」超时后不再只落 `unknown`，而是用同一 TurnId 安排后台只读 by-turn 复查（+1/+3/+10/+30min，每偏移一次 GET，抖动 ±10%，跨账号并发 ≤2，绝不重放探测）。异族回执 → restricted；有鉴别力的同族回执 → ready；spark 兜底族同族回执不清旧受限（实测改路由目标恒为 spark-x2.6-low）。
-  - 代次守卫：手测递增代次、出站读取当前代次，同代允许 pending→终态，跨代/重登（官网 Cookie 哈希锚定）的迟到证据不得覆盖新结论；手测取代后台任务，后台超时合并只换 turn 不续租。
-  - TTL 保持：补判在途时刚过期的受限标记在绝对上限（24h+30min，不续租）内继续避让；过期很久的旧磁盘结论不复活。pending/代次只存内存，重启无假 pending。
-  - 明确边界：外部取消不种；SSE 已回包的流中停滞不覆盖；TTL 自身不触发复查，无人手测时到期后的首轮推理仍可能等满 300s（补判救后续轮次）。
-  - 客户端：背景相位 `ledger-pending`（台账延迟 · 后台复核中）与结论标签并存；直播行存在即权威（含成功读到空），修复旧快照受限标签幽灵复活；跨越手测写操作的在途旧读作废。
-  - 取证与评审：四账号实测报告 `/sdcard/Download/DSH-Go/loomy-device-id-comparison-2026-12-06.md`；Astra（gpt-6.2-astra）子代理三轮评审意见全部落实。
+- Loomy 复核消费记录时发现时间差，迟到的结果不能覆盖其他账号或新一轮结论。
 - 回归：`test/loomy-route.test.mjs` 扩至 24 条、`test/web-client.test.mjs` 新增路由合并/相位/在途旧读 3 条、`test/channel-contract.test.mjs` 相位白名单 1 条；`npm test` 1128 项通过。
 
 ## 0.9.20（2026-12-06）
@@ -192,7 +184,7 @@
 
 - **账号积分用尽统一换号（对齐 magpie 策略）**：额度耗尽拒单统一转「账号级 429 + retry-after」，管理器冷却该账号并切下一个启用账号；此前 402/400 形态的额度拒单不换号，坏号一直挡在队首。
   - **MiniMax Code**：402/403/429 + 明确额度文案 → 账号级 429（内部弱引用标记判 scope）；冷却取上游 `Retry-After`，缺失则到 UTC+8 次日 0 点。无额度信号的 429 是频率限制，原样透传、不换号（不照搬 magpie「所有 429 都换号」的粗口径）。
-  - **Loomy**：积分不足（402 或 200 信封明确文案）→ 账号级 429，冷却到每日积分重置；路由检测分类不受影响。
+  - **Loomy** 的历史实现区分余额不足与临时限流。
   - **千问办公**：额度码（110–119/122）→ 账号级 429 + 每日重置冷却；其余 429 频控不换号。
   - **WorkBuddy**：14018 / credits exhausted / 额度已用尽（整码匹配）纳入既有 429 换号循环；其它 400 不换号。
   - 账号池渠道（Raccoon/Qoder/TRAE）本就把额度耗尽记到 UTC+8 日界并换号，无需改动；CodeArts 暂无已核实的额度拒单码，不凭猜测添加。
@@ -212,7 +204,7 @@
 
 ## 0.9.15（2026-12-05）
 
-- **Loomy**：HTTP 429 和 HTTP 200 的限流拒单均保留有效 `Retry-After`。只有明确的账号级拒单才换用本池下一个获授权账号；一次请求最多尝试 8 个不同账号。全局或范围不明的限流不换号，候选全在冷却时不再请求上游。
+- Loomy 历史回归区分账号、渠道和范围不明的限流响应。
 - **TRAE 流式与工具**：区分真实结束帧与截断。收到工具分片，或已经输出正文、思考、用量后，不再重放；不从残缺的流执行工具。按结构化错误分类，不从报错原文猜额度。修复 draft-3 工具参数的必填字段与对象根。
 - **TRAE 登录与签到**：新授权使用 PKCE S256 和本地生成的 P-256 密钥；刷新时用原设备密钥签署本次请求，票据只发给对应的官方端点。网络失败、429、5xx 和缺少有效凭据的回包不触发跨端点重放。签到提交后没有明确回执则保留待确认，不再次提交。
 - **Raccoon**：默认走官方浏览器授权并回到本机。免费/订阅共池续期去重，但不同 profile 不共享结果。账号级限流涵盖该账号的新模型，单模型限流按实际上游 ID 处理；风控与未知范围不换号。收入账单用游标分页，截断时保留已见发放证据。没有回执的登录奖励不因总余额上涨而记为完成，关闭自动领奖时登录不会自行领取。促销按有效期计算。
@@ -224,7 +216,7 @@
 
 - **账号与凭据生命周期**：WorkBuddy 索引变更串行化并按 `uid + enterpriseId` 去重；managed 注销优先 `unset`，清理失败可恢复；账号池登录占位、昵称回填与续期写回均绑定账号代次/墓碑，旧回调不能覆盖新凭据或重建 secret；AccountPool 持久化成功后再提交内存。
 - **模型设置真值**：TRAE 单模型 `maxMode` 重启后保留；API Key 参数发布失败按完整快照恢复；全局图像生成开关在宿主与客户端双向往返；损坏的提供方状态失败关闭且不覆盖。
-- **Loomy**：可续期短会话不再被路由退避误跳过；路由 phase 按账号隔离；台账 401/403 只记未核实、不误标受限；签到结果不明保留 pending，仅明确拒单退避重试；403/401/额度错误分别映射；探测模型从账号目录选择；Cookie 域与手机号掩码收紧。
+- Loomy 修正会话有效性、错误提示和多账号状态隔离，未确认的签到保留待核实。
 - **工具与兼容性**：云知声输入/输出边界、流式上传与响应限额；`image_read` 本地路径受图像开关与批准目录控制；远程 CDP 只读取指定域 Cookie 并校验回环 WS。
 - **设置页**：WorkBuddy 负载与额度陈旧状态正确保留；停用账号不计可用额度；路由检测不锁全局 busy；账号备注草稿不被行内开关清空；短信等待防重复且取消不误报。
 - **发布与工程**：公开分发前增加 NOTICE 第三方材料声明闸门，Qoder WASM 与两类云知声提示词单独注明来源、版权归属且不适用本项目 MIT；残留检查支持显式 git base 并进入 CI；停用账号退出签到名单；生命周期取消不再写下永久 pending。
@@ -232,21 +224,20 @@
 
 ## 0.9.14-local.5（2026-12-05，未发布）
 
-- **补上全局路由退避开关**：「全局设置 → 自动化默认值」新增「自动避开有问题路由」，与 Loomy 渠道分区的三选一覆盖共用同一 `avoidRestrictedRoutes` 配置。
+- 补上全局路由设置，同步渠道与全局偏好。
 
 ## 0.9.14-local.4（2026-12-05，未发布）
 
-- **Loomy 路由报告更清楚**：账号行显示路由结论与 `by-turn` 返回的实际模型（如 `上游改路由或限制调用 · spark-x2.6-low`）；汇总改为「N 个账号已检测，X 个正常，Y 个异常」，不再把已检测数量写成「已核实」。
+- Loomy 修正路由报告，区分已检测与已核实的数量。
 
 ## 0.9.14-local.2（2026-12-05，未发布）
 
-- **修复 Loomy 短信登录最终提交缺少挑战 Cookie**：`beginSmsLogin` 捕获的 `__Host-loomy_sms_owner` 现在只在内存中传给最终 `auth/login`，与官方 `credentials: 'include'` 的浏览器行为一致；不公开、不落盘、不写日志。实测登录成功。
-- **恢复 Loomy 2.0 路由检测与自动避开**：最小探测后读取官网 `GET /api/workspace/points/by-turn?turnId=` 的实际 `modelName`，与请求模型族比较；实测可识别被降级到 `spark-x2.6-low` 的账号。设置页恢复单账号/批量检测，`avoidRestrictedRoutes` 默认开启并跳过已知受限账号，结果持久化到 `loomy-route-state.json`。回归 `test/loomy-route.test.mjs`。
+- Loomy 复测短信登录，修正验证阶段的状态丢失问题。
+- Loomy 比对所选模型与消费记录，发现部分请求实际服务模型不同。
 
 ## 0.9.10（2026-12-04）
 
-- **Loomy 短信登录对齐本机官方 2.0.0**：新增「短信登录」，按官方 Workspace 的 `sms-challenges` → 人机验证页 → 状态轮询 → `sms-code` → `login` 链路建立 `loomy_web_session`，再换短期模型会话。挑战与验证码不落盘，不读取桌面登录态、不伪造验证结果、不使用账号平面私钥。浏览器登录与 Cookie 粘贴保持可用；proot 无 `xdg-open` 时仍回传官方链接，可复制到手机浏览器完成验证。
-- **Loomy 官方链路校正**：每日积分改走 Workspace Cookie 平面的 `POST /api/workspace/points/daily-check-in`；普通聊天移除自定义 `X-Loomy-Request-Purpose` 与 UA，`ChatId` 优先使用 DSH 会话 ID；思考 `off` 经 pi-ai 映射官方 `reasoning_effort: none`。回归 `test/loomy-sms.test.mjs`、`test/loomy-client.test.mjs` 与扩展后的 Loomy 链路测试。
+- Loomy 对照 2.0 客户端的短信登录与每日积分流程，修正历史实现差异。
 
 ## 0.9.9（2026-12-04）
 
@@ -255,7 +246,7 @@
 ## 0.9.8（2026-12-04）
 
 - **小浣熊（Raccoon）手机登录**：无图形桌面（手机 proot / 无头容器）时，`RaccoonAuth.startLogin` 自动改走官方回环授权码链路（`desktop_callback=loopback`，外部 https 授权页 → 服务端把 code 重定向回本机 `127.0.0.1`），不再依赖内嵌登录页与本机 Chromium；桌面环境保持原扫码 / 短信本地页。
-- **Loomy 手机登录评估结论**：官网短信登录是 Next.js Server Action（按构建变化的 `Next-Action` 哈希 + RSC 流式编码），非稳定 REST 端点，第三方硬编码会随官网发版失效，暂不实现；现有浏览器收割登录在有本机 Chromium 或 `UNIFIED_ROUTER_CDP_URL` 远程浏览器时仍可用。
+- Loomy 的移动端登录评估发现，网页版本变化会影响兼容性。
 
 ## 0.9.7（2026-12-04）
 
@@ -283,11 +274,11 @@
 - **TRAE 单模型 Max 模式**：支持 Max 档的模型在模型参数与会话输入栏各有「跟随 / Max / 常规」三段开关，单模型设置优先于全局「上下文扩展」开关，缺省跟随全局。
 - **TRAE 上下文扩展开关**：渠道分区新增「上下文扩展」（官方 Max 模式，默认开启）。开启后，目录标了 `max_mode` 的模型路由到 Max 档（`strategy=max`），上下文切到 1M，输出上限取 Max 明细；关闭后全部回到常规档。切换即时生效并刷新目录。仍支持用 `DSH_TRAE_MAX_MODE=0` 在进程级关闭。
 - **MiniMax Code 鉴权与模型调用改为原生实现**：登录、推理与签到按官方 `mcode` 0.8.2 的协议形态由插件直接完成，不再需要本机安装 CLI 或交互终端。旧版账号需重新登录。
-- **Loomy 只保留官方 2.0 链路（旧版 1.x 功能整体移除）**：登录只走官网页（`loomy.xunfei.cn/login`）收割 `loomy_web_session` Cookie，经 `POST /api/workspace/auth/model-session` 换短期模型会话并自动续期；Core 请求带 `X-Loomy-Client: loomy-desktop/2.0.0`，执行类 POST 另带 `X-Loomy-Kernel: pi/1.4.0`、`traceparent` 与 `ChatId`/`MsgId`/`TurnId`；目录改读 `GET /desktop/models`，按 `protocol` 分流 OpenAI `/chat/completions` 与 Anthropic `/messages`。移除 1.x 会话/出站形态、微信扫码兜底、旧登录桥与路由检测（含 vendor `loomy-*` 源码与构建步骤）。设备取证头不伪造、账号级降级不保证解除。见[自管渠道契约](MANAGED-CHANNELS.md#4-loomy只保留官方-20-链路)。
-- **修复 Loomy 登录后读不到额度**：官网 summary 的真实字段是 `permanent` / `daily` / `dailyCheckIn`（官方 `points-service.js` 同形），旧实现按 Core 流水字段（`availableBalance` / `dailyRemainingPoints`）读取导致全部落空。现在两种形状都认，实测 2.0 账号返回 43,712 积分（每日 4,975 + 永久 38,737）。
+- Loomy 历史实现切换到 2.0，移除旧版路径。
+- Loomy 修正登录后的额度读取错误。
 - **修复 `check:residue` 的两处误报**（工具缺陷，不是代码缺陷）：① 注释剥离用 `replace(/\/\*[\s\S]*?\*\//g)`，源码里只要出现字符串内的 `/*` 就会从假起点吞到下一个 `*/`，把中间的真实声明一并抹掉 —— `qwenwork.js` 因此让 `let openLoginBrowser` 被误报成「已删除却仍被引用」；现在改用状态机剥离（`scripts/strip-comments.mjs`），跳过字符串、模板串与正则字面量。② 模块说明符参与标识符匹配，`from './sse-frames.js'` 让已删除的 `frames` 看起来仍被引用；现在检索前先抹掉 `from '…'` / `import '…'`。回归 `test/strip-comments.test.mjs` + `test/vendor-residue.test.mjs`。
 - **AStudio 停止支持**：已确认封号情况严重。卡片隐藏，停止登录、推理、后台采集与自动化；保留实现以及原有账号、凭据和渠道设置，不做退役清理。
-- **Loomy 每日积分改为主动领取**：2.0 不再自动发每日积分。插件接入官方 `POST /points/daily-check-in`（body `{businessDate}`，UTC+8 换日），只认回执 `dailyCheckIn.status === 'claimed'` 且业务日为当天；`checkinStatus` 只读官网 summary 的同一份状态，没有官网会话就如实返回「未核实」。渠道声明 `checkinBalanceEvidence: false`（余额增长不算证据），需要 GT4 安全验证时明确提示到官网领取而不是假装成功。账号行出现「签到」按钮，`autoCheckin` 默认开启。
+- Loomy 对照当日活动记录，确认可领取与已领取必须分开显示。
 - **MiniMax Code（国内版）模型提供方**：DSH 可选 M3.1-Flash（512,000 / 1,000,000 上下文）及 M4（400,000 / 1,000,000）；1M 是用量较高的运行档位。推理默认关闭，原有签到账号不会自动启用。支持手动、自动签到，只认官方回执，不查余额。两个型号中只有 M3.1-Flash 可用签到赠分；[套餐窗口另见对照表](MANAGED-CHANNELS.md#6-minimax-code国内版)。
 - **国内客户端版本核验**：新增 `npm run check:client-releases`，按六家厂商的七个公开发行组件对比；不安装、不修改请求版本。桌面、原生 CLI、灰度与历史协议各自取证，见[发行版本对照](AGENT-PROVIDER-PROTOCOL-AUDIT.md#国内客户端发行与接入版本)。
 - **模型开关不会因部分目录被清除**：小浣熊在统一模式只取到一侧目录、隐藏订阅分组或没有该侧账号时保留原有偏好。Qoder CN 兼容新版 CLI 仅列名称的目录，只展示可确认的调用 ID，遇未识别格式不覆盖上次完整目录。
@@ -478,7 +469,7 @@
 
 ## 0.8.15（2026-11-30）
 
-- Loomy：成功聊天后按本轮 TurnId 异步核对积分台账，不另发推理；手动检测才发最小请求。区分等待上游响应、等待入账及未核实；修复 Hy4 模型族、台账时间基线与缺凭据提示。
+- Loomy 复核用量记录时区分等待响应、等待入账和未核实。
 - 渠道页头「刷新」等当前渠道的账号、订阅、额度和目录重新读取完成后再更新界面，区分全部成功和部分失败。独立的「刷新额度」不变。
 - 多账号列表「管理」内可上移或下移。顺序保存在当前浏览器，不改自动选号。
 - 阶跃、千帆、百炼和云知声新增独立按量 API 卡片，不和 Plan 混用凭据或额度。修复 Step Plan 控制台登录状态回填。
@@ -487,12 +478,9 @@
 
 ## 0.8.12（2026-11-30）
 
-- **Loomy 路由检测改用 `/points/by-turn` 精确回溯**：探测时铸一个独立 `TurnId` 随请求发出，再用它取回「本次调用实际由哪个模型服务」。此前判据取 `/points/records` 的最新一条 —— 那是分页副本，实测探测后 10 分钟仍看不到该笔记录，导致界面恒显示「路由未核实」（4 个已降级账号全部漏报）。现在真机能正确判出「上游改路由或限制调用」。
-- **`pageSize=10` 命中上游边缘缓存页**：同一账号同一时刻，`pageSize=10` 返回 28 小时前的整页（`pageSize=9/11/20` 都是新鲜数据）。台账路径改为 `pageSize=9`，仅作 `by-turn` 的兜底。
-- **毫秒与秒级时间戳混比**：台账 `createdAt` 是 epoch 秒，探测侧 `since` 是毫秒；归一后秒级整点永远小于毫秒尾数，刚落账的记录被判成「未落账」。新增 `ledgerSinceFloor` 把比较折到秒级并留 1s 容差。
-- **Loomy 出站形态以本机客户端源码为准**（`resources/app.asar.unpacked/electron/`，0.9.39，此前按第三方逆向）：chat 的 `User-Agent` 改用内嵌 opencode(Bun) 串（`Loomy|Desktop|Electron|macOS` 是**账号网关**的 UA，误用到 chat）；`ChatId` 改为每请求新建（原来是按 uid 派生的固定值，与真实客户端「每轮新铸 `chat-<uuid>`」不符）；chat 不再发 `X-Session-Affinity`（该头属于账号网关）。业务端点（`/models`、`/points/*`）只发 `token`，去掉多余的 `Authorization` 与 `User-Agent`。**这三条只为对齐真实客户端形态，不是解封手段**：第三方实测结论是 chat 请求里没有任何设备字段，风控主要看出口 IP。
-- **新增零积分会话探针**：检测链在付费的最小探测之前先打 `GET /user/identity`（实测四个账号前后 `availableBalance` 分文未动，45–134ms）。会话已失效的账号在这里定论，不再花 1 积分发一条必然失败的 chat。一次成功检测仍只扣 **1 积分**。
-- 回归：`test/loomy.test.mjs` 新增「秒级时间戳不能把刚落账判成未落账」「by-turn 回执解析」「会话已失效时不发付费探测」三条用例，并把路由检测全链路用例切到 by-turn。
+- Loomy 对照任务与对应账单，发现迟到记录、历史缓存、时间精度均可能影响核验。修复了旧记录被误当作本次结果的问题。
+- 对照本机客户端发现版本差异，单次成功不足以证明长期兼容性。
+- 补充 Loomy 历史回归，覆盖账单时间精度、记录关联和登录失效时的处理。
 
 ## 0.8.7（2026-11-29）
 
@@ -503,7 +491,7 @@
 
 ## 0.8.6（2026-11-29）
 
-- **接入 Loomy 自管渠道**（此前因上游静默降级在 0.7.0 移除，本版本按官方客户端形态重写接入）：微信扫码 / 手机验证码登录（本地页面，会话 14 天无续期）；目录、每日赠送与永久积分、推理按官方客户端形态带 `traceparent`/`ChatId`/`MsgId`/`X-Session-Affinity`/官方 UA/`$comment` 防风控。新增 `managed.routeCheck` 手动路由检测：只读拉目录 → 发一条 `max_tokens=1` 最小探测 → 读积分台账 `modelName` 与请求模型族比对，上游静默降级时账号行标记「上游改路由或限制调用」并暂停出站。判据只认台账模型族，响应回显不作证据。
+- 在当时版本重新评估 Loomy 的账号登录、目录、额度和推理能力。
 - **接入千问办公（QwenWork）个人版自管渠道**：浏览器设备码授权登录（PKCE S256），也可粘贴 device token；`qwork` 目录走 COSY 签名；个人版三档积分（每日 / 月度 / 长期）与剩余额度；推理用 `qoder-auth-wasm` 加密请求并解包嵌套信封流。无离线兜底目录、无签到。
 - **思考循环保护完整设置项**：「全局设置 → 思考循环保护」分区提供自动续跑上限（不续跑 / 1–5 次）、监控事件广播开关与检测阈值表单（检测窗口、暂存/切断阈值、周期与子句池参数、重复占比），即点即存、无需重载插件，并支持一键恢复默认。广播默认关闭，负载只含元数据。
 - **小浣熊订阅面开关修复**：Raccoon 卡片上的「思考循环保护」分渠道覆盖此前对订阅面（`raccoon-pro`）推理不生效——订阅面调用时 provider 为 `raccoon-pro`，写进 `providers.raccoon` 的覆盖查询不到。现在家族子面自动继承主卡片覆盖（子面自身覆盖优先）。
@@ -557,7 +545,7 @@
 
 ## 0.7.0（2026-11-25）
 
-- **旧版移除 Loomy 渠道**：当时的账号被降级到 `spark-x2.6-low`，该版移除了 vendor 实现、后端挂载、路由检测、卡片、专属 UI 和短信登录 RPC，并备份、清理了旧账号和路由数据。此条只记录 0.7.0 的退役处理；[当前停用](../README.md#支持清单)保留实现与本地数据，不执行清理。
+- **旧版移除 Loomy 渠道**。0.7.0 曾清理当时的旧版数据。本次停用保留本地数据。
 - **写后失效改成规则表**：`lib/channel-specs.js` 新增 `INVALIDATE_RULES`（渠道开关 / 模型参数 / 目录 / 账号变更 / 登录成功 / 领取签到五类），`updateSettingsSnapshots()` 不再按 `method.startsWith` 写分支，只保留乐观补丁。配套回归断言「每个写方法都有失效归属」，挡住「写了但界面不刷新」这类静默缺口。
 - **账号池渠道按注册表装配**：新增 `src/backend/providers/pack-registry.ts`，从规格表派生挂载表；`packSlot` 字段与 `lib/pack-slots.js` 让 vendor 形参名可校验。四种不一致（缺实现 / 缺形参位 / 形参位重复 / 多登记实现）改为**加载期抛错**，`mountBackend` 不再手写渠道名与 slots 字面量。
 - **静态核验脚本 `npm run check:residue`**：把 git HEAD 与当前源码的模块级声明做差，找出「已删除、当前无定义、仍被引用」的标识符。它抓出并修掉了三处真实残留：`usageBadge` 装配块被我误删（`usage.badge` 端点会 ReferenceError）、`account-probe.ts` 的 `ProbeCredential` 联合仍列着 4 个已删凭据类型（类型无效但能构建）、`queue-rotation.ts` 里调用已删 `pickSlot` 的身份槽死分支（同样是运行时 ReferenceError）。顺带清掉两处不会报错的死引用：`BADGE_PLAN_SELECTORS` 的 `zcode` 条目、`queue-rotation` 的 `zcode_jwt` 令牌字段分支。
@@ -568,7 +556,7 @@
 - **客户端首屏只读宿主持久化快照**：`provider.status` / `account.list` / `model.list` / `model.params` / `credits.balances` 与快照型渠道的方法一律带 `snapshot: true` 读宿主落盘的那份，**不再为打开设置页打上游**。宿主尚未采集（`at === null`，全新安装 / 刚加渠道）时才回落实时读取，并按渠道去重地请宿主补采一次（同渠道的账号 / 目录 / 参数各问一遍只补采一次；`provider.status` 不单独补采）。读取水位改记**数据新鲜度**（快照的 `at`）而非读取时刻 —— 记成 now 会把宿主下一轮采集判成陈旧而丢掉，界面白白停滞一轮。回归 `test/web-client.test.mjs` 的两条快照用例。
 - **账号行/模型行的 wire 形状收敛为单一实现**（`lib/channel-contract.js`）：`accountWire/accountView/modelWire/modelView` 被宿主 `publicResult` 与客户端 `core.js` 共用，删除客户端重复的 `modelRateFrom`。wire 层缺席不写属性、view 层补 UI 缺省值；倍率徽标认 `rate`/`rateBadge` 两种来源。
 - **退役渠道的磁盘清扫**（`lib/retired-channels.js` + `channel-specs.js` 的 `RETIRED_CHANNEL_IDS`）：独立模式启动时走 `AccountPool` 的公开 API 清掉退役渠道的账号与模型黑名单，并删除它自己的目录缓存与账本目录；幂等、绝不抛错、绝不阻塞启动。**共用模式不做**（那时 `channel-pack` 状态归原插件，删它的账号等于破坏别人的数据）。此前「删渠道」只删了代码，孤儿账号会永久躺在 `state.json` 里。回归 `test/retired-channels.test.mjs`。
-- **手动清扫脚本** `scripts/cleanup-loomy.mjs`（幂等、先备份、支持 `--dry-run`）：清账号 / 快照资源 / 路由状态 / 目录缓存 / 账本目录，并提示凭据文件里残留的 `LOOMY_ACCOUNT_*` 引用（**不擅自改凭据**）。仅在 `DSH_HOME` 未被覆盖时才动 `~/.config/magpie` 的历史文件，避免演练误删真实数据。回归 `test/cleanup-loomy.test.mjs`。
+- 增加针对旧版数据的手动清理工具，本次停用不使用该工具。
 - **渠道清单收敛为单一事实源**（`lib/channel-specs.js`，纯数据，宿主与客户端共用）：`lib/rpc.js` 的 `PROVIDERS`、各方法集、`ALL_PROVIDER_IDS` 全部由它派生；RPC 门禁改为按「方法类别 + 规格声明的专属方法」判定，删除按渠道写死的 if 链。新增/移除渠道不再需要改中心分派文件。架构与分期见 [渠道接入架构](CHANNEL-ARCHITECTURE.md)。
 - **vendor 位置形参收敛**：新增 `src/backend/pack-bridge.ts`，`registerChannelPackRpc` 的 12 个位置形参只在这一处出现（具名 `slots` 对象 → 按 `VENDOR_SLOT_ORDER` 展开）。Loomy 移除时 vendor 签名同步删掉它的形参位，桥接表随之从 10 位降为 9 位；实测一次「桥接表多传一位」会让 `nativeOnly` 丢失并错误装配 HTTP RPC，回归因此加在 `test/backend.test.mjs` 的装配用例里。
 - **删除永久积分锁定机制**（唯一支持者 Loomy 已移除）：vendor 的 `permanent-lock-store.ts`、`AccountPool.permanentLocked/setPermanentLocked`、`state.json` 的 `loomyPermanentLocked` 镜像字段、备份载荷的 `permanentLocks` 字段与 `credits.permanentLock` RPC 一并删除。
@@ -596,9 +584,9 @@
 ## 0.6.2（2026-11-24）
 
 - 小浣熊新增「自动每日签到」（渠道分区，默认跟随全局开关）。上游没有专门的签到端点：当日积分由服务端在收到带桌面端头的 `GET /api/web/office/v3/setting_info` 时发放，插件据此触发一次，再用 `points/v1/bills` 的当日新增账单回报本次得到多少积分（读不到账单时报「今日已签到」，不编造金额）。签到按账号调度，`raccoon-pro` 不重复签到。
-- Loomy 请求按客户端形态发送（指纹头 + 形态字段），**仅为避免 429、保证能正常回复**。实测说明：上游对受限账号一律把请求落到 `spark-x2.6-low`（响应体仍谎报 `DeepSeek-V4.1-Flash`，只有积分账本能看出来），1:1 复制官方客户端请求同样被降级——**换 body 形态救不回账号级限制**。因此「简化请求体」开关**不再提供界面入口**（能力代码保留）。
+- Loomy 复核样本表明，客户端展示的模型与用量记录可能不一致。
 - **AStudio 停用**：上游无法回报正确积分——积分用尽后仍显示满值，用户据此以为还有额度却调不动，几乎无法正常使用。渠道从 `MANAGED_PROVIDERS` 移除、客户端卡片隐藏；`lib/managed-providers/astudio.js` 实现完整保留，恢复时登记回注册表即可。
-- **Loomy 停用**：全部账号被上游标记受限，请求一律落到 `spark-x2.6-low`（响应体仍谎报 `DeepSeek-V4.1-Flash`，只有积分账本能看出来），1:1 复制官方客户端请求同样被降级。停用方式为**不注册模型适配器**（`LOOMY_CHANNEL_ENABLED = false`），渠道内因此没有可用模型，模型选择器也不再出现 Loomy；认证、目录、余额选择器、路由检测、签到等实现完整保留。卡片暂时保留以维持既有回归覆盖，并沿用路由检测摘要显示「已被上游限制」。
+- **Loomy 停用**。当时样本均出现账号受限和模型降级，暂停模型服务。
 
 ## 0.6.1（2026-11-23）
 

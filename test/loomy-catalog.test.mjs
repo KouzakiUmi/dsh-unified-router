@@ -48,7 +48,7 @@ test('Loomy 目录：倍率不等于免费；缺失价格、过大输出和未�
   assert.deepEqual(rows[3].efforts, [])
 })
 
-test('Loomy：2.0 会话按目录发布 OpenAI 与 Anthropic 模型，渠道已恢复注册', async () => {
+test('Loomy：2.0 会话按目录解析 OpenAI 与 Anthropic 模型，渠道仍未注册', async () => {
   let reads = 0
   const handle = {
     transportScope: {},
@@ -59,8 +59,8 @@ test('Loomy：2.0 会话按目录发布 OpenAI 与 Anthropic 模型，渠道已�
   }
   assert.deepEqual((await loomySpec.fetchModels(handle, {})).map(r => r.id), ['chat', 'msgs'])
   assert.equal(reads, 1)
-  assert.equal(isRegisteredChannel('loomy'), true)
-  assert.equal(channelSpec('loomy').card, true)
+  assert.equal(isRegisteredChannel('loomy'), false)
+  assert.equal(channelSpec('loomy').card, false)
 })
 
 test('Loomy 兜底与 2026-12-08 四账号目录并集一致', () => {

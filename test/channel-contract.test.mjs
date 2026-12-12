@@ -11,7 +11,8 @@
 //      载荷验证 —— 内层投影本身不会产出，故这里直接验函数形状与净化契约）。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { accountView, accountWire, modelView, modelWire, wireJson, acceptsLoomyRouteObservation, currentLoomyRouteObservation, LOOMY_ROUTE_TTL_MS, isLoomyReportedModel, isLoomyRouteProbeModel, projectRouteObservation, projectRoutePhase } from '../lib/channel-contract.js'
+import { accountView, accountWire, modelView, modelWire, wireJson, projectRoutePhase } from '../lib/channel-contract.js'
+import { acceptsLoomyRouteObservation, currentLoomyRouteObservation, LOOMY_ROUTE_TTL_MS, isLoomyReportedModel, isLoomyRouteProbeModel, projectLoomyRouteObservation as projectRouteObservation } from '../lib/managed-providers/loomy-contract.js'
 
 /** 断言对象里没有任何「值为 undefined」的自有键。 */
 function assertNoUndefinedKeys(value, path = '$') {

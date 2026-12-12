@@ -38,9 +38,11 @@ function GlobalSettingsPanel(state, ui, notice) {
       { value: 'expiring', label: '临期优先' }, { value: 'sticky', label: '缓存优先' },
     ].map(option => ({ ...option, call: save({ routingMode: option.value }) })),
   })
-  const defaults = config ? GLOBAL_AUTOMATION_OPTIONS.map(([field, name]) => ({
-    id: field, name, enabled: config[field], toggle: save({ [field]: !config[field] }),
-  })) : []
+  const defaults = config ? GLOBAL_AUTOMATION_OPTIONS
+    .filter(([field]) => field !== 'avoidRestrictedRoutes' || PROVIDERS.some(p => p.caps?.routeCheck))
+    .map(([field, name]) => ({
+      id: field, name, enabled: config[field], toggle: save({ [field]: !config[field] }),
+    })) : []
   const guardOpts = config ? normalizeCotLoopGuardOptions(config.cotLoopGuardOptions) : null
   const resumeTiers = COT_RESUME_TIERS.some(option => option.value === guardOpts?.maxResumes)
     ? COT_RESUME_TIERS

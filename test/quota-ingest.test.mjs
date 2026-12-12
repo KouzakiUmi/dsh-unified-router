@@ -82,12 +82,14 @@ test('停服渠道的旧卡一律撤回，活动渠道只有确认没有账号�
   const resources = {
     'codearts/managed.snapshot': { value: { accounts: [] }, at: NOW },
     'qwenwork/managed.snapshot': { value: { accounts: [] }, stale: true, at: NOW },
+    'loomy/managed.snapshot': { value: { enabled: true, accounts: [{ id: 'old-l', balance: 12 }] }, at: NOW },
+    'teleagent/managed.snapshot': { value: { enabled: true, accounts: [{ id: 'old-t', balance: 13 }] }, at: NOW },
     'astudio/managed.snapshot': { value: { accounts: [{ id: 'old-a', balance: 30 }] }, at: NOW },
     'workbuddy/workbuddy.snapshot': { value: { accounts: [] }, at: NOW },
     'trae/credits.balances': null,
   }
   assert.deepEqual(build(resources), [])
-  const revoked = ['unified-router-astudio', 'unified-router-codearts']
+  const revoked = ['unified-router-astudio', 'unified-router-codearts', 'unified-router-loomy', 'unified-router-teleagent']
   assert.deepEqual(quotaIngestSourcesToRevoke(resources).sort(), revoked)
   resources['workbuddy/workbuddy.snapshot'].value.accountsEmptyConfirmed = true
   assert.deepEqual(quotaIngestSourcesToRevoke(resources).sort(), [...revoked, 'unified-router-workbuddy'])
@@ -98,13 +100,13 @@ test('五种渠道的权威关闭撤回旧卡，余额不再上报；读失败�
   const rows = {
     'provider.status': entry({ statuses: { trae: { closed: true } } }),
     'trae/credits.balances': entry({ accounts: [{ accountId: 'a', balance: { total: 8 } }] }),
-    'loomy/managed.snapshot': entry({ enabled: false, registered: true, accounts: [{ id: 'a', balance: 8 }] }),
+    'minimax-code/managed.snapshot': entry({ enabled: false, registered: true, accounts: [{ id: 'a', balance: 8 }] }),
     'workbuddy/workbuddy.snapshot': entry({ enabled: false, accounts: [{ id: 'a', windows: [{ name: '旧窗口', used: 10 }] }] }),
     'stepfun/apikey.snapshot': entry({ registerProvider: false, hasApiKey: true, providerRegistered: true, quota: { status: 'ready', balance: 8 } }),
     'sensenova-token-plan/plan.snapshot': entry({ registerProvider: false, hasApiKey: true, quota: { status: 'ready', pools: [{ name: '旧', grantBalance: 8 }] } }),
   }
-  const providers = ['trae', 'loomy', 'workbuddy', 'stepfun', 'sensenova-token-plan']
-  const revoked = r => quotaIngestSourcesToRevoke(r).filter(id => id !== 'unified-router-astudio').sort()
+  const providers = ['trae', 'minimax-code', 'workbuddy', 'stepfun', 'sensenova-token-plan']
+  const revoked = r => quotaIngestSourcesToRevoke(r).filter(id => !['unified-router-astudio', 'unified-router-loomy', 'unified-router-teleagent'].includes(id)).sort()
   const sources = providers.map(id => 'unified-router-' + id).sort()
   assert.ok(quotaIngestResourceKeys().includes('provider.status'), '宿主确实要 peek 账号池模型面开关')
   assert.deepEqual(build(rows), [])
@@ -136,11 +138,11 @@ test('非法数值（NaN / Infinity / 字符串 / 负数）一律不收', () => 
 test('资源键由渠道规格表派生（账号池 / 商汤 / 自管 / API Key / WorkBuddy）', () => {
   const keys = quotaIngestResourceKeys()
   for (const key of ['trae/credits.balances', 'sensenova-token-plan/plan.snapshot',
-    'codearts/managed.snapshot', 'loomy/managed.snapshot', 'qianfan/apikey.snapshot', 'workbuddy/workbuddy.snapshot']) {
+    'codearts/managed.snapshot', 'minimax-code/managed.snapshot', 'qianfan/apikey.snapshot', 'workbuddy/workbuddy.snapshot']) {
     assert.ok(keys.includes(key), `缺少 ${key}`)
   }
   assert.equal(new Set(keys).size, keys.length, '不应重复')
-  assert.ok(keys.every(key => !/^astudio\//.test(key)))
+  assert.ok(keys.every(key => !/^(astudio|loomy|teleagent)\//.test(key)))
 })
 
 test('Raccoon 旧单卡迁移：按套餐推到对应模型面；合并或关停撤旧源，缺读数不撤', () => {

@@ -4,11 +4,11 @@ import { buildQuotaData, registerGoQuota } from '../lib/go-quota.js'
 
 const turn = () => new Promise(resolve => setImmediate(resolve))
 const entry = (value, at = 60_000) => ({ value, at, stale: false })
-const archived = ['astudio']
+const archived = ['astudio', 'loomy', 'teleagent']
 const fixture = () => ({ version: 1, entries: {
   'stepfun/apikey.snapshot': entry({ quota: { status: 'ready', windows: [{ id: 'monthly-percent', remaining: 0, limit: 100 }] } }),
   'bailian-api/apikey.snapshot': entry({ hasApiKey: true }),
-  // 真实升级前保存的形状：两个旧渠道都已启用，且有足以在概览占一行的余额。
+  // 真实升级前保存的形状：已停用渠道都已启用，且有足以在概览占一行的余额。
   ...Object.fromEntries(archived.map(id => [`${id}/managed.snapshot`, entry({ enabled: true, registered: true,
     accounts: [{ id: `${id}-a`, name: '旧账号', signedIn: true, enabled: true, balance: 9876, unit: '积分' }] })])),
 } })
@@ -44,7 +44,7 @@ test('五类提供方关闭后不再展示或复制历史额；注册、Key、�
     'provider.status': entry({ statuses: { trae: { closed: true } } }),
     'trae/account.list': entry({ accounts: [{ id: 'old' }] }),
     'trae/credits.balances': entry({ accounts: [{ accountId: 'old', balance: { total: 876 } }] }),
-    'loomy/managed.snapshot': entry({ enabled: false, registered: true, accounts: [{ id: 'old', signedIn: true, balance: 876 }] }),
+    'codearts/managed.snapshot': entry({ enabled: false, registered: true, accounts: [{ id: 'old', signedIn: true, balance: 876 }] }),
     'workbuddy/workbuddy.snapshot': entry({ enabled: false, accounts: [{ id: 'old', signedIn: true, windows: [{ name: 'Credits', unit: '积分', balance: 876 }] }] }),
     'agnes/apikey.snapshot': entry({ registerProvider: false, hasApiKey: true, providerRegistered: true, quota: { status: 'ready', balance: 876 } }),
     'sensenova-token-plan/plan.snapshot': entry({ registerProvider: false, hasApiKey: true, quota: { status: 'ready', pools: [{ name: '旧额度', grantBalance: 876 }] } }),
@@ -59,7 +59,7 @@ test('五类提供方关闭后不再展示或复制历史额；注册、Key、�
     assert.equal(page.summary, '2 个渠道有读数')
     assert.doesNotMatch(page.summaryText, /876|旧额度/)
     if (stale) assert.match(page.summaryText, /显示上次结果/)
-    for (const provider of ['trae', 'loomy', 'workbuddy', 'agnes', 'sensenova-token-plan']) {
+    for (const provider of ['trae', 'codearts', 'workbuddy', 'agnes', 'sensenova-token-plan']) {
       for (const navigation of [null, provider]) {
         const current = buildQuotaData(snapshot, { provider, model: '旧模型' }, navigation)
         assert.equal(current.id, 'all')
@@ -72,19 +72,19 @@ test('五类提供方关闭后不再展示或复制历史额；注册、Key、�
 
 test('面板重读后的旧导航、跟随和点击复制使用同一开关；重开不复活作废的旧导航', async () => {
   const snapshot = fixture()
-  snapshot.entries['loomy/managed.snapshot'] = entry({ enabled: true, accounts: [{ id: 'old', signedIn: true, balance: 876 }] })
+  snapshot.entries['codearts/managed.snapshot'] = entry({ enabled: true, accounts: [{ id: 'old', signedIn: true, balance: 876 }] })
   const host = bridge(() => structuredClone(snapshot))
   const s = { sessionId: 's' }, a = host.watch(s)
   try {
-    await turn(); host.actions.channel(s, { value: { provider: 'loomy' } })
+    await turn(); host.actions.channel(s, { value: { provider: 'codearts' } })
     assert.match(host.actions.copy(s).copy, /876/)
-    snapshot.entries['loomy/managed.snapshot'].value.enabled = false
+    snapshot.entries['codearts/managed.snapshot'].value.enabled = false
     snapshot.entries['stepfun/apikey.snapshot'].value.registerProvider = false
     host.actions.refresh(s); await turn()
     assert.equal(a.last().providerLabel, '全部渠道')
-    for (const provider of ['loomy', 'stepfun']) assert.equal(host.actions.channel(s, { value: { provider } }).toast, '渠道不可用')
+    for (const provider of ['codearts', 'stepfun']) assert.equal(host.actions.channel(s, { value: { provider } }).toast, '渠道不可用')
     assert.equal(host.actions.copy(s).copy, undefined)
-    snapshot.entries['loomy/managed.snapshot'].value.enabled = true
+    snapshot.entries['codearts/managed.snapshot'].value.enabled = true
     host.actions.refresh(s); await turn()
     assert.equal(a.last().providerLabel, '全部渠道', '用户没有重新点开明细')
   } finally { a.off(); host.stop() }
@@ -97,7 +97,7 @@ test('Go 旧会话及旧导航不恢复已归档的渠道，MiniMax Code 模型�
     const overview = buildQuotaData(snapshot, { provider: id, model: 'old-model' }, id)
     assert.equal(overview.providerLabel, '全部渠道')
     assert.deepEqual(overview.rows.map(row => row.action.args.provider).sort(), ['bailian-api', 'minimax-code', 'stepfun'])
-    assert.doesNotMatch(overview.summaryText, /AStudio|旧账号|9,876/i)
+    assert.doesNotMatch(overview.summaryText, /AStudio|Loomy|TeleAgent|旧账号|9,876/i)
   }
   const selection = { provider: 'minimax-code', model: 'MiniMax-M3.1-Flash' }
   const current = buildQuotaData(snapshot, selection)

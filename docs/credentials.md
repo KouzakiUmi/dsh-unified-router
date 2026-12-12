@@ -6,7 +6,7 @@
 
 设置页入口：**设置 → 能力 → Unified Router**。
 
-> **找不到 AStudio 卡片？** 该渠道因已确认的严重封号问题停止支持，不再接受登录或导入凭据。不是凭据过期或界面加载失败；原有本地账号与凭据保留。**Loomy 已按官方 2.0 形态恢复接入**，登录方式见下文「Loomy」。
+> **AStudio、TeleAgent 和 Loomy 已停止支持。** 设置页不再提供这些渠道的登录、导入或续期入口。升级保留原有本地账号与凭据，重新登录不会恢复卡片。
 
 ---
 
@@ -17,7 +17,7 @@
 | 用什么 | 浏览器授权后的登录态，或本机导入的登录凭据 | 你在上游平台申请的 Key |
 | 怎么拿 | 点「添加账号」，按该渠道支持的方式登录、导入或粘贴凭据 | 到平台控制台创建后复制 |
 | 谁存 | DSH 按账号保存凭据引用 | DSH 凭据服务（一个渠道一个引用名） |
-| 涉及渠道 | Raccoon、Qoder 中国版、TRAE、WorkBuddy、CodeArts、Loomy、千问办公、MiniMax Code | 商汤 Token Plan、Agnes、云知声、千帆 Token Plan、阿里云百炼、Step Plan，以及 StepFun、千帆、百炼的独立按量卡片 |
+| 涉及渠道 | Raccoon、Qoder 中国版、TRAE、WorkBuddy、CodeArts、千问办公、MiniMax Code | 商汤 Token Plan、Agnes、云知声、千帆 Token Plan、阿里云百炼、Step Plan，以及 StepFun、千帆、百炼、天翼 AI 的独立按量卡片与白鹿 OpenAPI |
 
 账号池渠道的登录地址由插件在设置页生成，页面不填写或显示系统密钥。**登录地址按授权流程临时读取**，凭据与上游响应原文均通过投影过滤，不进入账号或额度快照。
 
@@ -139,17 +139,6 @@
 - **在设置页哪里填**：设置 → 能力 → Unified Router → **CodeArts** 卡片 → 「账号与额度」→ **添加账号**，按界面选择导入 / 浏览器登录 / 粘贴。
 - **凭据存在哪**：账号索引 `UNIFIED_ROUTER_CODEARTS_ACCOUNTS`，每账号凭据 `UNIFIED_ROUTER_CODEARTS_ACCOUNT_<6 位大写十六进制>`。
 - **注意**：`refresh_token` 是一次性轮换，与本机桌面客户端共用同一会话刷新会导致对端需要重新登录。
-
-**Loomy（讯飞）**
-
-- **三种登录方式**：
-  - **浏览器登录**（推荐）：点「添加账号 → 浏览器登录」，在弹出的官方登录页 `https://loomy.xunfei.cn/login` 完成扫码或短信登录。插件收割官网会话 Cookie（`loomy_web_session`），再向模型服务换取短期凭据。
-  - **短信登录**：点「添加账号 → 短信登录」，输入手机号，在设置页打开的官方页面完成人机验证，再输入 6 位短信验证码。链路与本机 Loomy 2.0.0 的 Workspace 客户端一致：`sms-challenges` → 官方验证页 → `sms-code` → `login`，不使用账号平面私钥或旧版会话。
-  - **粘贴凭据**：粘贴官网会话 Cookie 的值，或 `{"website_session":"…"}`。插件会先向模型服务换票，换了才算有效。
-- **在设置页哪里填**：设置 → 能力 → Unified Router → **Loomy** 卡片 → 「账号与额度」→ **添加账号**。
-- **凭据存在哪**：账号索引 `UNIFIED_ROUTER_LOOMY_ACCOUNTS`，每账号凭据 `UNIFIED_ROUTER_LOOMY_ACCOUNT_<6 位大写十六进制>`。三种登录最终都保存官网 Cookie 与换票得到的模型会话；模型会话到期用同一份官网登录态自动再换。短信登录的挑战与验证码不落盘。
-- **注意**：**Core 报 401 不代表网站登录失效**——只有换票返回 401 才需要重新登录。第三方设备取证（`X-Loomy-Device-Token`）需要官方桌面端拉起取证窗口并留存同意，插件不伪造，也不影响请求。
-- **旧版会话已不再支持**：实测 1.x 的 32 位会话换票会返回 `401 UNAUTHENTICATED`（2.0 只认官网登录态），且旧出站形态的风控足迹更高。旧账号请重新用官网登录。
 
 **千问办公**：在卡片的「账号与额度」选择「添加账号」，可用浏览器设备码授权，也可粘贴已有的 device token。账号索引引用为 `UNIFIED_ROUTER_QWENWORK_ACCOUNTS`，凭据按账号分开保存。详见[千问办公协议要点](MANAGED-CHANNELS.md#5-千问办公协议要点)。
 

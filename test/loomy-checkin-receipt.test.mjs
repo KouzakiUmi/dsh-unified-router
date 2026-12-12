@@ -60,20 +60,23 @@ test('官网已领取回执：没有主记录也可确认；旧失败、退避�
   assert.deepEqual([claims, reads], [0, 0])
 })
 
-const provider = 'loomy'
-const ids = ['loomy-0000000a', 'loomy-0000000b']
-function syntheticAccounts() {
-  const entries = ids.map((id, i) => ({ id, uid: `test-${i}`, name: `账号 ${i}`, credentialRef: `UNIFIED_ROUTER_LOOMY_ACCOUNT_00000${i}` }))
-  const index = 'UNIFIED_ROUTER_LOOMY_ACCOUNTS'
+function syntheticAccounts(provider = 'loomy') {
+  const ids = [`${provider}-0000000a`, `${provider}-0000000b`]
+  const prefix = 'UNIFIED_ROUTER_' + provider.toUpperCase().replaceAll('-', '_')
+  const entries = ids.map((id, i) => ({ id, uid: `test-${i}`, name: `账号 ${i}`, credentialRef: `${prefix}_ACCOUNT_00000${i}` }))
+  const index = prefix + '_ACCOUNTS'
   const values = new Map([[index, JSON.stringify(entries)], ...entries.map((row, i) => [row.credentialRef,
     JSON.stringify({ userid: row.uid, access_token: 'fixture-model', website_session: `fixture-${i}` })])])
-  return { entries, setEntries: rows => values.set(index, JSON.stringify(rows)),
+  return { ids, entries, setEntries: rows => values.set(index, JSON.stringify(rows)),
     credentials: { resolve: async ref => values.has(ref) ? { value: values.get(ref) } : null,
       set: async (ref, value) => { values.set(ref, value) }, unset: async ref => { values.delete(ref) } } }
 }
 
 test('Loomy 实时刷新额度：每账号一个既有 summary GET，返回前本机签到快照已同步，available 或仅余额上涨不算', async t => {
-  const dir = await temp(t), fixture = syntheticAccounts(), today = dayOf(Date.now())
+  // 仅在内存宿主的已注册专用签到槽注入归档规格与模拟请求，不开放生产 Loomy RPC。
+  const provider = 'minimax-code'
+  const dir = await temp(t), fixture = syntheticAccounts(provider), today = dayOf(Date.now())
+  const { ids } = fixture
   const folder = join(dir, 'daily-checkin', provider, today)
   await mkdir(folder, { recursive: true })
   await writeFile(join(folder, hashId(ids[1])), JSON.stringify({ id: ids[1], outcome: { kind: 'failed', rejected: true } }))
@@ -91,20 +94,21 @@ test('Loomy 实时刷新额度：每账号一个既有 summary GET，返回前�
     connection: { createPeer: () => ({ dispose() {} }), createSharedFetchHandler: () => ({}),
       fetch: { register(def) { route = def; return () => {} } } } }
   apply(host, { backend: 'shared' }, { autoCollect: false, providerSwitchMigration: false, snapshotFile: join(dir, 'settings.json'),
-    managedProviderIds: [provider], createManagedManager: (host, spec, deps) => createManagedChannelManager(host, spec, { ...deps, fetch }) })
+    managedProviderIds: [provider], managedProviders: { [provider]: { ...loomySpec, id: provider } },
+    createManagedManager: (host, spec, deps) => createManagedChannelManager(host, spec, { ...deps, fetch }) })
   t.after(() => { for (const stop of cleanups.reverse()) stop?.() })
   async function call(method, payload) {
     const response = await route.fetch(new Request('http://dsh.internal/api/unified-router', { method: 'POST',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', method: 'unified-router', rpcId: 'fixture', payload: { method, payload } }) }))
     const { result } = await response.json(); assert.equal(result.ok, true); return result.value
   }
-  const readStatus = async () => (await call('settings.snapshot', { provider: 'daily', resource: 'checkin.status' })).value.providers.loomy.accounts
+  const readStatus = async () => (await call('settings.snapshot', { provider: 'daily', resource: 'checkin.status' })).value.providers[provider].accounts
   const wallet = await call('managed.snapshot', { provider, live: true, checkinReceipt: { status: 'claimed', businessDate: today } })
   assert.deepEqual(wallet.accounts.map(a => a.balance), [173, 5113])
   assert.doesNotMatch(JSON.stringify(wallet), /checkinReceipt|fixture-model/)
   const shared = await call('settings.snapshot', { provider, resource: 'managed.snapshot' })
   assert.deepEqual(shared.value.accounts, wallet.accounts, '额度药丸与设置页必须看到同一次钱包结果')
-  assert.deepEqual(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).entries['loomy/managed.snapshot'], shared,
+  assert.deepEqual(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).entries[`${provider}/managed.snapshot`], shared,
     '原生 Go 读盘：成功应答前，同一份钱包必须已持久化')
   const first = await readStatus()
   assert.deepEqual(first.find(r => r.accountId === ids[0]), { accountId: ids[0], kind: 'already-claimed', credit: 5000, retryable: false })
@@ -148,6 +152,6 @@ test('过期回执、限流响应、账号重登前已发出的旧读取都不�
   release(); await job
   assert.deepEqual(receipts, [])
   await manager.collectSnapshot()
-  assert.deepEqual(receipts, [[ids[0], { status: 'claimed', businessDate: day, credit: 5000 }]])
+  assert.deepEqual(receipts, [[fixture.ids[0], { status: 'claimed', businessDate: day, credit: 5000 }]])
   assert.deepEqual(calls, Array(4).fill(['GET', '/api/workspace/auth/points-summary']))
 })

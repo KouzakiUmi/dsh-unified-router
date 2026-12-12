@@ -108,5 +108,7 @@ test('退役表与渠道规格表必须互斥：不能再出现「既有规格�
   const { CHANNEL_SPECS, RETIRED_CHANNEL_IDS } = await import('../lib/channel-specs.js')
   const registered = new Set(CHANNEL_SPECS.map(spec => spec.id))
   assert.deepEqual(RETIRED_CHANNEL_IDS.filter(id => registered.has(id)), [], '退役渠道不得仍留在规格表里')
-  assert.ok(registered.has('loomy') && !RETIRED_CHANNEL_IDS.includes('loomy'), '恢复后的 Loomy 不能再进入清扫流程')
+  for (const id of ['astudio', 'loomy', 'teleagent']) {
+    assert.ok(registered.has(id) && !RETIRED_CHANNEL_IDS.includes(id), `停用的 ${id} 不能进入清扫流程`)
+  }
 })

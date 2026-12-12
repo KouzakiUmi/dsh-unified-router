@@ -1,16 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac, createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createManagedChannelManager } from '../lib/managed-channel.js'
 import { managedProvider } from '../lib/managed-providers/index.js'
+import { publicResult } from '../lib/web-host.js'
+import { toManagedModelDescriptor } from '../lib/managed-llm.js'
 import { teleagentSpec } from '../lib/managed-providers/teleagent.js'
 import { teleAgentCatalog, teleAgentQuota, TELEAGENT_FALLBACK_MODELS } from '../lib/managed-providers/teleagent-data.js'
 import { teleAgentResponse } from '../lib/managed-providers/teleagent-stream.js'
 import { teleAgentSignedHeaders, teleAgentSigningKey } from '../lib/managed-providers/teleagent-sign.js'
 import { createTeleAgentTransport, TELEAGENT_API_BASE } from '../lib/managed-providers/teleagent-transport.js'
+import { alignTeleAgentPrompt, TELEAGENT_AGENT_IDENTITY } from '../lib/managed-providers/teleagent-prompt.js'
 
 const b64url = value => Buffer.from(JSON.stringify(value)).toString('base64url')
 const FUTURE = Math.floor(Date.now() / 1000) + 7 * 86400
@@ -173,6 +176,63 @@ test('TeleAgent 出站带齐签名头、删掉 SDK 附加鉴权头，签名覆�
   assert.equal(h.get('x-superagent-signature'), expect)
 })
 
+test('TeleAgent 只替换 system 中的两句 DSH 身份，用户正文与工具定义原样保留', () => {
+  const input = {
+    model: 'chat-pro', stream: true,
+    messages: [
+      { role: 'system', content: 'You are an AI agent powered by DeepSeek Harness.\nYou are a coding agent powered by the chat-pro model.\nKeep this rule.' },
+      { role: 'user', content: 'You are an AI agent powered by DeepSeek Harness.' },
+      { role: 'assistant', content: [{ type: 'text', text: 'You are a coding agent powered by the chat-pro model.' }] },
+      { role: 'system', content: [{ type: 'text', text: 'prefix You are an AI agent powered by DeepSeek Harness. suffix' }, { type: 'image', data: 'unchanged' }] },
+    ],
+    tools: [{ type: 'function', function: { name: 'read', description: 'You are an AI agent powered by DeepSeek Harness.' } }],
+  }
+  const aligned = alignTeleAgentPrompt(input, 'chat-pro')
+  assert.equal(aligned.messages[0].content,
+    `${TELEAGENT_AGENT_IDENTITY}\nYou are powered by the model named chat-pro. The exact model ID is teleagent/chat-pro.\nKeep this rule.`)
+  assert.equal(aligned.messages[1].content, input.messages[1].content)
+  assert.equal(aligned.messages[2], input.messages[2])
+  assert.deepEqual(aligned.messages[3].content, [
+    { type: 'text', text: `prefix ${TELEAGENT_AGENT_IDENTITY} suffix` },
+    { type: 'image', data: 'unchanged' },
+  ])
+  assert.equal(aligned.tools, input.tools)
+  assert.equal(input.messages[0].content.includes('DeepSeek Harness'), true, '纯函数不改原对象')
+  assert.equal(alignTeleAgentPrompt(aligned, 'chat-pro'), aligned, '重复对齐不产生第二份官方身份')
+})
+
+test('TeleAgent 同时替换中文翻译的两句身份，不依赖英文原文是否存在', () => {
+  const input = {
+    model: 'chat-pro', stream: true,
+    messages: [{ role: 'system', content: '你是由 DeepSeek Harness 驱动的 AI agent。\n你是由 chat-pro 模型驱动的编程代理。\n保留后续规则。' }],
+  }
+  const aligned = alignTeleAgentPrompt(input, 'chat-pro')
+  assert.equal(aligned.messages[0].content,
+    `${TELEAGENT_AGENT_IDENTITY}\nYou are powered by the model named chat-pro. The exact model ID is teleagent/chat-pro.\n保留后续规则。`)
+})
+
+test('TeleAgent 身份替换后的实际正文参与签名，未命中时保留原始正文', async () => {
+  const original = chatBody({ messages: [{ role: 'system', content: 'You are an AI agent powered by DeepSeek Harness.' }] })
+  const handle = transportHandle(() => sse(first, last, '[DONE]'))
+  const route = createTeleAgentTransport(handle, { modelId: 'chat-pro' })
+  assert.equal((await route.fetch(chatUrl, { method: 'POST', body: original })).status, 200)
+  const sent = handle.sent[0].init.body
+  assert.notEqual(sent, original)
+  assert.equal(JSON.parse(sent).messages[0].content, TELEAGENT_AGENT_IDENTITY)
+  const h = handle.sent[0].init.headers
+  const ts = h.get('x-superagent-timestamp'), nonce = h.get('x-superagent-nonce')
+  const h1 = createHmac('sha256', teleAgentSigningKey(TOKEN)).update(['superagent-auth-v1', TOKEN, INSTALL, ts, nonce].join('/')).digest('hex')
+  const expect = createHmac('sha256', h1).update(['superagent-auth-v1', 'POST', '/superCowork/sapi/api/v1/chat/completions',
+    ts, nonce, '3.2.0', createHash('sha256').update(sent).digest('hex')].join('\n')).digest('hex')
+  assert.equal(h.get('x-superagent-signature'), expect)
+
+  const untouched = chatBody({ messages: [{ role: 'user', content: 'hello' }] })
+  const second = transportHandle(() => sse(first, last, '[DONE]'))
+  assert.equal((await createTeleAgentTransport(second, { modelId: 'chat-pro' })
+    .fetch(chatUrl, { method: 'POST', body: untouched })).status, 200)
+  assert.equal(second.sent[0].init.body, untouched)
+})
+
 test('TeleAgent 传输拒绝越界地址、错模型与非流式请求，且不出站', async () => {
   for (const [url, init] of [
     ['https://evil.example.com/superCowork/sapi/api/v1/chat/completions', { method: 'POST', body: chatBody() }],
@@ -190,8 +250,8 @@ test('TeleAgent 传输拒绝越界地址、错模型与非流式请求，且不�
 
 test('TeleAgent 错误分类：会话失效 401、高频 429、验签材料 400，均不透传上游原文', async () => {
   const cases = [[40115, 401, /重新登录/], [40108, 401, /重新登录/], [40105, 429, /频繁/], [40101, 400, /时钟|材料/]]
-  for (const [code, status, message] of cases) {
-    const handle = transportHandle(() => Response.json({ code, message: 'NEVER_DISPLAY' }, { status: 400 }))
+  for (const http of [200, 400, 401]) for (const [code, status, message] of cases) {
+    const handle = transportHandle(() => Response.json({ code, message: 'NEVER_DISPLAY' }, { status: http }))
     const res = await createTeleAgentTransport(handle, { modelId: 'chat-pro' }).fetch(chatUrl, { method: 'POST', body: chatBody() })
     assert.equal(res.status, status)
     const text = await res.text()
@@ -212,6 +272,9 @@ test('TeleAgent 凭据净化解 JWT 身份与到期，缺 installId 或身份即
   assert.equal(teleagentSpec.sanitizeCredential({ token: TOKEN }), null)
   assert.equal(teleagentSpec.sanitizeCredential({ token: 'garbage', installId: INSTALL }), null)
   assert.equal(teleagentSpec.sanitizeCredential(null), null)
+  assert.equal(teleagentSpec.sanitizeCredential({ ...CRED, userId: 'other' }), null)
+  assert.equal(teleagentSpec.sanitizeCredential({ ...CRED, tenantId: 'other' }), null)
+  assert.throws(() => teleagentSpec.mergeCredential(CRED, { ...CRED, tenantId: 'other' }), /租户/)
   // 无冒号前缀时 tenant 回落 JWT payload。
   const bare = `${b64url({ alg: 'HS256' })}.${b64url(payload)}.sig-segment-fixture`
   assert.equal(teleagentSpec.sanitizeCredential({ token: bare, installId: INSTALL }).tenantId, 't-fixture')
@@ -232,13 +295,14 @@ test('TeleAgent 粘贴凭据就地校验：明确鉴权失败才拒，网络故�
   await assert.rejects(teleagentSpec.parseCredential('not json', {}), /JSON/)
 })
 
-test('TeleAgent 额度只读 userCenter，目录缓存缺席时回落兜底表', async () => {
+test('TeleAgent 余额只取用户中心，附属数据不完整不覆盖余额，目录缺席时回落兜底表', async () => {
   const calls = []
   const handle = { entry: { uid: 'u-fixture' }, isAccountCurrent: async () => true, getCredential: async () => CRED,
     async fetch(url, init) { calls.push({ url, token: init.headers['X-Token'] }); return Response.json({ data: quota }) } }
   const usageView = await teleagentSpec.fetchUsage(handle, {})
   assert.equal(usageView.balance, 12.45)
   assert.equal(usageView.plan, '测试套餐')
+  assert.deepEqual(usageView.serviceInfo.unavailable, ['settings', 'agreements', 'benefits', 'overview'])
   assert.match(calls[0].url, /companyStore\/userCenter$/)
   assert.equal(calls[0].token, TOKEN)
   const rows = await teleagentSpec.fetchModels(handle, {})
@@ -250,6 +314,93 @@ test('TeleAgent 额度只读 userCenter，目录缓存缺席时回落兜底表',
 })
 
 // ── 自动续期 ────────────────────────────────────────────────────────────────
+test('TeleAgent 不借用其他账号的模型，缺偏好文件仍保留自己的目录，明确空目录不复活', async t => {
+  const home = process.platform === 'win32' ? 'USERPROFILE' : 'HOME'
+  const original = process.env[home]
+  const temp = await mkdtemp(join(tmpdir(), 'teleagent-catalog-'))
+  process.env[home] = temp
+  t.after(async () => {
+    if (original === undefined) delete process.env[home]
+    else process.env[home] = original
+    await rm(temp, { recursive: true, force: true })
+  })
+  async function writeCatalog(userId, data) {
+    const dir = join(temp, '.local', 'share', 'TeleAgent', 'users', 'v1_public_' + userId)
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'model-catalog.json'), JSON.stringify({ state: { catalog: data } }))
+    return dir
+  }
+  const other = await writeCatalog('other', catalog())
+  await writeFile(join(other, 'preset-context.json'), JSON.stringify({ state: { contextLength: 1000000 } }))
+  const read = () => teleagentSpec.fetchModels({ getCredential: async () => CRED, isAccountCurrent: async () => true })
+  assert.deepEqual(await read(), TELEAGENT_FALLBACK_MODELS)
+  await writeCatalog(CRED.userId, catalog())
+  assert.deepEqual(await read(), teleAgentCatalog(catalog()))
+  await writeCatalog(CRED.userId, { ...catalog(), groups: [] })
+  assert.deepEqual(await read(), [])
+})
+
+test('TeleAgent 远端目录失效不放行兜底表，迟到的目录不应用到新登录', async () => {
+  let current = true
+  const handle = {
+    getCredential: async () => CRED, isAccountCurrent: async () => current,
+    fetch: async () => Response.json({ code: 40108, data: catalog() }),
+  }
+  assert.deepEqual(await teleagentSpec.fetchModels(handle), [])
+  handle.fetch = async () => {
+    current = false
+    return Response.json({ code: 0, data: catalog() })
+  }
+  const stale = await teleagentSpec.fetchAccountCatalog(handle)
+  assert.equal(stale, null)
+})
+
+test('TeleAgent 补充查询只读、分项失败且任务统计和余额独立，安全投影丢弃未知字段', async () => {
+  const calls = []
+  const result = await teleagentSpec.fetchUsage({
+    getCredential: async () => CRED, isAccountCurrent: async () => true,
+    async fetch(url, init) {
+      calls.push([init.method, init.redirect, init.body])
+      const path = new URL(url).pathname.split('/').at(-1)
+      if (path === 'userCenter') return Response.json({ data: { ...quota, max_concurrent_tasks: 0 } })
+      if (path === 'my') return Response.json({ data: { currentPlan: [{ displayName: 'NEVER_DISPLAY', isSuspended: true }] } })
+      if (path === 'overview') return Response.json({ data: { pointsUsed: 0, callCount: -1, sessionId: 'NEVER_DISPLAY' } })
+      if (path === 'current') return Response.json({ code: 500, data: { items: [] } })
+      throw new Error('NEVER_DISPLAY')
+    },
+  })
+  assert.equal(calls.length, 5)
+  assert.ok(calls.every(([method, redirect, body]) => method === 'GET' && redirect === 'error' && !body))
+  assert.equal(result.balance, 12.45)
+  assert.equal(result.serviceInfo.concurrency, 0)
+  assert.equal(result.serviceInfo.suspended, true)
+  assert.equal(result.serviceInfo.daily.pointsUsed, 0)
+  assert.equal(result.serviceInfo.daily.callCount, undefined)
+  assert.deepEqual(result.serviceInfo.unavailable, ['settings', 'agreements'])
+  assert.equal(result.serviceInfo.pending, undefined)
+  assert.doesNotMatch(JSON.stringify(result), /NEVER_DISPLAY/)
+})
+
+test('TeleAgent 业务失败包里的余额不可用，明确登录拒绝不当作导入成功', async () => {
+  for (const code of [500, 40108]) {
+    const fetch = async () => Response.json({ success: false, code, data: quota })
+    const result = await teleagentSpec.fetchUsage({ fetch, getCredential: async () => CRED, isAccountCurrent: async () => true })
+    assert.equal(result.error, code === 500 ? 'upstream_error' : 'auth_expired')
+    assert.equal(result.balance, undefined)
+    if (code === 40108) await assert.rejects(teleagentSpec.parseCredential(JSON.stringify(CRED), { fetch }), /拒绝/)
+  }
+})
+
+test('TeleAgent 续期服务暂不可用不标记退出或声明空目录', async () => {
+  const handle = {
+    entry: { id: 'temporary' },
+    getCredential: async () => ({ ...CRED, session: 'fixture', expiresAt: Date.now() + 3600000 }),
+    fetch: async () => new Response(null, { status: 503 }),
+  }
+  assert.deepEqual(await teleagentSpec.fetchUsage(handle), { error: 'upstream_error' })
+  await assert.rejects(teleagentSpec.fetchModels(handle), /暂不可用/)
+})
+
 const renewReply = () => new Response(
   JSON.stringify({ code: 0, data: { accessToken: TOKEN, expiresIn: 604799 } }),
   { headers: [['content-type', 'application/json'], ['set-cookie', 'operationToken=rolled-value; Max-Age=2505600']] },
@@ -333,11 +484,15 @@ test('TeleAgent 续期回执身份不符或会话被拒时不覆盖本地凭据'
 })
 
 // ── 真实管理器装配 ──────────────────────────────────────────────────────────
-test('TeleAgent 接入真实管理器：粘贴登录、显式启停、选路与流式调用', async t => {
-  assert.equal(managedProvider('teleagent'), teleagentSpec)
+test('TeleAgent 归档实现的离线管理器：粘贴登录、显式启停、选路与流式调用', async t => {
+  assert.equal(managedProvider('teleagent'), undefined, '归档实现只在内存测试中显式注入')
   const dir = await mkdtemp(join(tmpdir(), 'teleagent-spec-'))
   const storage = new Map()
   let adapter, sends = 0
+  const reads = []
+  let remote = catalog()
+  remote.groups[0].models[0].behavior = { toolStream: true }
+  remote.groups[0].models[0].limits.input = 360000
   const host = {
     get(key) { return this[key] },
     credentials: {
@@ -349,9 +504,31 @@ test('TeleAgent 接入真实管理器：粘贴登录、显式启停、选路与�
   }
   const manager = createManagedChannelManager(host, teleagentSpec, {
     stateFile: join(dir, 'state.json'),
+    modelSettingsFile: join(dir, 'models.json'),
     createAdapter: async ({ selectTransport }) => ({ adapter: { selectTransport } }),
     fetch: async (url, init) => {
       if (/userCenter/.test(String(url))) return Response.json({ data: quota })
+      if (init.method === 'GET') {
+        const path = new URL(url).pathname.split('/').at(-1)
+        reads.push(path)
+        if (path === 'model-options') {
+          assert.equal(new URL(url).searchParams.get('language'), 'zh-CN')
+          if (!remote) return new Response(null, { status: 503 })
+          return Response.json({ code: 0, data: remote })
+        }
+        if (path === 'overview') return Response.json({ data: { callCount: 8, taskCount: '3', pointsUsed: '0.02', query: 'NEVER_DISPLAY' } })
+        if (path === 'user-settings') return Response.json({ data: { features: { metering_billing_enabled: false }, toggles: { experience_improvement_enabled: false } } })
+        if (path === 'current') return Response.json({ data: { items: [
+          { agreement_type: 'privacy_notice', need_resign: true, accepted: false, text: 'NEVER_DISPLAY' },
+          { agreement_type: 'safety_compliance', need_resign: true, accepted: true },
+          { agreement_type: 'internal_specification', need_resign: true, display_mode: 'none' },
+        ] } })
+        if (path === 'my') return Response.json({ data: { currentPlan: [
+          { displayName: '个人套餐' }, { displayName: 'NEVER_DISPLAY', bizScope: 'enterprise', isBound: false },
+        ] } })
+        throw new Error('unexpected read')
+      }
+      assert.equal(String(url), chatUrl)
       sends++
       assert.equal(init.headers.get('x-superagent-install-id'), INSTALL)
       return sse(first, last, '[DONE]')
@@ -361,12 +538,46 @@ test('TeleAgent 接入真实管理器：粘贴登录、显式启停、选路与�
   const call = (method, args = {}) => manager.call('managed.' + method, { provider: 'teleagent', ...args })
   const account = await call('importCredential', { credential: JSON.stringify({ token: TOKEN, installId: INSTALL, deviceId: 'dev-fixture' }) })
   assert.equal(account.registered, false)
-  assert.equal((await manager.collectSnapshot()).accounts[0].balance, 12.45)
+  const snapshot = await manager.collectSnapshot()
+  assert.equal(publicResult('managed.snapshot', snapshot).accounts[0].serviceInfo, undefined, '停用渠道的专属字段不进入生产 RPC')
+  assert.equal(snapshot.accounts[0].balance, 12.45)
+  assert.equal(snapshot.accounts[0].plan, '个人套餐')
+  const { daily, ...settings } = snapshot.accounts[0].serviceInfo
+  assert.deepEqual(settings, { billing: 'token', improvement: false, pending: ['privacy_notice'] })
+  assert.match(daily.date, /^\d{4}-\d{2}-\d{2}$/)
+  assert.deepEqual(daily, { date: daily.date, pointsUsed: 0.02, taskCount: 3, callCount: 8 })
+  assert.doesNotMatch(JSON.stringify(snapshot), /NEVER_DISPLAY/)
   assert.equal((await call('setEnabled', { enabled: true })).registered, true)
+  assert.deepEqual(reads.sort(), ['current', 'model-options', 'my', 'overview', 'user-settings'])
+  const live = await call('models')
+  assert.equal(live.source, 'remote')
+  assert.equal(live.models.length, 3)
+  assert.equal(live.models.find(m => m.id === 'chat-pro').maxInputLength, 360000)
+  const beforeChange = await adapter.selectTransport('chat-pro', {})
+  remote.groups[0].models[0].limits.input = 320000
+  await call('refreshModels')
+  await assert.rejects(beforeChange.fetch(chatUrl, { method: 'POST', body: chatBody() }), /权益已变更/)
+  assert.equal(sends, 0)
+  assert.equal(toManagedModelDescriptor(live.models[0], 'teleagent', teleagentSpec).compat.zaiToolStream, true)
+  await assert.rejects(call('setModelParams', { modelId: 'qwen4-max', params: { contextWindow: 400000 } }), /上下文/)
+  await assert.rejects(call('setModelParams', { modelId: 'qwen4-max', params: { maxTokens: 128000 } }), /输出/)
+  const changed = await call('setModelParams', { modelId: 'chat-pro', params: { contextWindow: 800000 } })
+  assert.equal(changed.models.find(m => m.id === 'chat-pro').maxInputLength, 800000)
   const route = await adapter.selectTransport('chat-pro', {})
   const res = await route.fetch(chatUrl, { method: 'POST', body: chatBody() })
   assert.match(await res.text(), /正文/)
   assert.equal(sends, 1)
+  const selected = await adapter.selectTransport('chat-pro', {})
+  remote = null
+  const previous = await call('refreshModels')
+  assert.equal(previous.source, 'cached')
+  assert.equal(previous.models.length, 3)
+  remote = { schemaVersion: 1, version: 'empty', groups: [] }
+  assert.deepEqual((await call('refreshModels')).models, [])
+  await assert.rejects(selected.fetch(chatUrl, { method: 'POST', body: chatBody() }), /权益已变更/)
+  assert.equal(sends, 1)
+  remote = null
+  assert.deepEqual((await call('refreshModels')).models, [])
   await call('setEnabled', { enabled: false })
   assert.equal(adapter, null)
 })

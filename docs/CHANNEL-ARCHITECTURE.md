@@ -128,7 +128,7 @@ wireJson(value)       // 深度净化：丢弃 undefined / NaN / ±Infinity，-0
 `settings-providers.js` 加资源声明 → 若引入新方法，更新 `KIND_METHODS` 并跑
 `test/channel-method-parity.test.mjs`。
 
-**停用但保留**：AStudio 已确认封号情况严重，保留规格和实现，标记 `registered: false`、`card: false`。即使旧状态标为已开启也不装配；原有账号、凭据、设置不清理，也不进入 `RETIRED_CHANNEL_IDS`。**Loomy 已恢复注册**：只保留官方 2.0 桌面端链路（见[自管渠道契约](MANAGED-CHANNELS.md#4-loomy只保留官方-20-链路)），旧版 1.x 会话/出站已移除；2.0 路由检测改用 Workspace `points/by-turn` 的实际 `modelName`。
+**停用但保留**。AStudio、TeleAgent 和 Loomy 仅保留规格和代码供技术参考，标记为 `registered: false`、`card: false`。旧状态即使标为开启也不装配，账号、凭据和设置不清理，不进入 `RETIRED_CHANNEL_IDS`。
 
 **退役并清理**：删实现 + 从 `CHANNEL_SPECS` 删规格 + **往 `RETIRED_CHANNEL_IDS` 追加一行**
 （独立模式启动时会清扫它的账号、黑名单、目录缓存与账本目录）。
@@ -140,7 +140,7 @@ wireJson(value)       // 深度净化：丢弃 undefined / NaN / ±Infinity，-0
 | P1 | 规格表 + 契约层 | ✅ `channel-specs.js`（清单 + `clientMethodSets()`）+ `channel-contract.js`（行形状 + `wireJson`） |
 | P2 | RPC 门禁规格驱动 | ✅ `guardedRpc` 按「方法类别 + `methods.extra` 归属」判定 |
 | P3 | 客户端只读快照 | ✅ 见 §3；回归 `test/web-client.test.mjs` 的两条快照用例 |
-| P4 | Loomy 自管实现 | 已恢复注册，只保留 2.0 链路；不在退役表内。 |
+| P4 | Loomy、TeleAgent 自管实现 | 停止支持，代码仅供技术参考，不在退役表内。 |
 | P5 | 位置形参收敛单点 | ✅ `src/backend/pack-bridge.ts`（实测拦下一次错位事故） |
 | P6 | 文档与账本 | ✅ AGENTS.md / README / docs 同步 |
 
@@ -244,7 +244,7 @@ Cookie）、鉴权头（XSRF 只给云知声）、成功码（`code:'200'` vs `e
 账号列表的位置也不用共享层猜结构：渠道各自提供 `accountsOf(state)`（`managed.js` 读
 `state.managed[id]`，`workbuddy.js` 读 `state.workbuddy`）。
 
-规格能力 `loginUrlEphemeral` 表示登录地址只能经 `managed.snapshot(localOnly: true)` 即时读取，普通快照与浏览器缓存必须留空；Loomy 的人机验证链接使用该能力。
+规格能力 `loginUrlEphemeral` 表示登录地址只能经 `managed.snapshot(localOnly: true)` 即时读取，普通快照与浏览器缓存必须留空。
 
 ### 守护用例（`test/client-channel-agnostic.test.mjs`）
 

@@ -6,7 +6,7 @@ import { createQuotaCallAccounts } from '../lib/quota-call-account.js'
 import { publicResult } from '../lib/web-host.js'
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  .replace('return { name: \'dsh-unified-router\'', 'return { quotaPillData, quotaRoute, quotaWindow, astudio, minimaxCode, managedSnapshotFrom, createQuotaSnapshotStore, displayCreditPackages, balancesFrom, workbuddyAccountFrom, name: \'dsh-unified-router\'')
+  .replace('return { name: \'dsh-unified-router\'', 'return { quotaPillData, quotaRoute, quotaWindow, minimaxCode, managedSnapshotFrom, createQuotaSnapshotStore, displayCreditPackages, balancesFrom, workbuddyAccountFrom, name: \'dsh-unified-router\'')
 let plugin
 const React = { createElement: (type, props, ...children) => ({ type, props, children }),
   useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useCallback: fn => fn,
@@ -60,7 +60,7 @@ test('额度药丸用当前 provider，区分 0、未知和实际额度资源', 
   assert.equal(pill.spec.name, 'conversation.input.right')
   const render = () => pill.view(pill.spec.inject('fixture-session'))
   assert.equal(render(), null)
-  for (const provider of ['doubaowork', 'astudio']) {
+  for (const provider of ['doubaowork', 'astudio', 'loomy', 'teleagent']) {
     current = { provider, model: 'old-model' }
     assert.equal(render(), null, provider)
   }
@@ -264,7 +264,7 @@ test('CodeArts 使用当前模型积分池，重置与到期字段不混用', ()
     { name: '会员积分', balance: 179, limit: 200, resetsAt: when },
   ] }]
   // 保留归档窗口的纯展示契约，不为测试装配 AStudio 药丸。
-  const legacy = plugin.quotaWindow(accounts[0].windows[0], plugin.astudio.caps)
+  const legacy = plugin.quotaWindow(accounts[0].windows[0], { quotaWindow: { noFraction: true, resetKind: 'none' } })
   assert.equal(legacy.expires, when)
   assert.equal(legacy.reset, '')
   assert.equal(legacy.meter, false)
@@ -350,6 +350,7 @@ test('药丸渲染与设置页共用总积分与数字展示契约（去渠道�
     'automation/automation.status': { at: 1, stale: false, value: { config: {} } },
     'astudio/managed.snapshot': { at: 1, stale: false, value: { enabled: true, registered: true, accounts: astudioAccounts } },
     'astudio/managed.models': { at: 1, stale: false, value: { models: [{ id: 'm', name: 'M', enabled: true }] } },
+    'teleagent/managed.snapshot': { at: 1, stale: false, value: { enabled: true, registered: true, accounts: [{ id: 'c', signedIn: true, balance: 3000 }] } },
     'loomy/managed.snapshot': { at: 1, stale: false, value: { enabled: true, registered: true, accounts: [{ id: 'b', signedIn: true, balance: 9000 }] } },
     'provider.status': { at: 1, stale: false, value: { statuses: { raccoon: { closed: false, accounts: { total: 2, enabled: 2 }, models: { total: 1 } } } } },
   }
@@ -429,7 +430,7 @@ test('药丸渲染与设置页共用总积分与数字展示契约（去渠道�
     // 账号身份信息（订阅类型）在药丸里可见。
     assert.match(raccoonPopText, /Pro/)
 
-    for (const provider of ['astudio']) {
+    for (const provider of ['astudio', 'loomy', 'teleagent']) {
       current = { provider, model: 'm' }; cursor = 0
       const before = calls.length
       assert.equal(pillEntry.view(pillEntry.spec.inject('s1')), null)

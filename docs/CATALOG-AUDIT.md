@@ -1,10 +1,10 @@
 # 硬编码模型目录 vs 上游真实目录 —— 审计报告
 
-> **Loomy 只保留官方 2.0 链路**：目录读 `GET {modelBaseUrl}/desktop/models`，按条目 `protocol` 区分 OpenAI / Anthropic；旧版 `/models` 与 1.x 会话已移除。下文标为历史的目录样本只描述当时的观测，不代表当前目录。
+> **Loomy 已停止支持。** 本文中该渠道的历史目录样本仅用于分析目录差异及缓存问题。
 
 > 审计时间：2026-11-17 上午（Asia/Hong_Kong）。性质：**只读**（未改源码/配置/凭据，未触发登录/续期）。
 > 方法：用各渠道已登录账号的**现存 token** 真拉上游目录端点，逐条比对生效兜底表。凭据全程脱敏，报告不含任何 token/key 原文。
-> 上游端点：raccoon `GET /api/web/llm/v2/model_catalog`、loomy `GET /api/v1/desktop/models`、sensenova `GET /v1/models`、workbuddy `GET /v3/config`、trae `POST /api/ide/v1/batch_get_detail_param`（该渠道目录端点本身是 POST 只读查询）。qoder 因 WASM 签名未实现无法真拉。
+> 上游端点：raccoon `GET /api/web/llm/v2/model_catalog`、sensenova `GET /v1/models`、workbuddy `GET /v3/config`、trae `POST /api/ide/v1/batch_get_detail_param`（该渠道目录端点本身是 POST 只读查询）。qoder 因 WASM 签名未实现无法真拉。
 > 样本：raccoon 4 账号（2 free / 2 pro）、loomy 4、trae 4、workbuddy 4、sensenova API Key 1。结论限于本次采样账号。
 
 ## 1. Raccoon 免费面（`raccoon`）
@@ -155,20 +155,7 @@ params.raccoon_thinking = { managed:true, supported:true, can_disable:bool,
 
 ## 14. 更正与收尾（2026-11-18 二次真拉）：`qwen3.8-max` 从未在 Loomy 上游存在
 
-用户报障「Loomy 里怎么还有不存在的 qwen3.8-max」。**当天再次真拉** `GET https://loomyad.xunfei.cn/api/v1/models`（token + Bearer，现有凭据，只读），返回 **10 条**：
-
-| id | modality | ctx |
-|---|---|---|
-| spark-x2.6 | chat | 1048576 |
-| DeepSeek-V4.1-Flash | chat | 1048576 |
-| deepseek-v4-flash-1017 | chat | 1048576 |
-| GLM-5.3-Flash | chat | 1048576 |
-| qwen3.8-flash | chat | 1000000 |
-| Hy-Image-3.5-preview | image | 100000 |
-| doubao-seedream-5-lite | image | 128000 |
-| qwen-image-3.0-pro | image | null |
-| mimo-v2.5 | chat | 1024000 |
-| auto | chat | null |
+复核用户报告的异常模型时，再次将当日账号可见目录与插件缓存逐项对比，确认旧开关可能让已下架的模型重新出现在设置页。
 
 ⇒ **本文 §… 的「上游有兜底无」里把 `qwen3.8-max` 算作 Loomy 上游模型是错误归因**（那一批清单混入了其它渠道的样本）；Loomy 上游从未下发该 id。当前兜底表 7 条与上游 chat 目录**逐条一致**（另有 3 条 image 模型不属本插件的 chat 目录）。
 

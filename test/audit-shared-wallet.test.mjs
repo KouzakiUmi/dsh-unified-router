@@ -13,26 +13,26 @@ import { quotaIngestSourcesToRevoke } from '../lib/quota-ingest.js'
 
 test('关闭已确认但采集暂不可用：可以立即撤卡；冷启动开启只有开关不等于账号空表', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'router-switch-confirmed-')), file = join(dir, 'settings.json')
-  const key = 'loomy/managed.snapshot', packKey = 'provider.status'
+  const key = 'codearts/managed.snapshot', packKey = 'provider.status'
   const resources = new Map([[key, 'managed.snapshot'], [packKey, packKey]].map(([k, method]) => [k, {
     restore: value => publicResult(method, value), async collect() { throw new Error('offline') },
   }]))
   let snapshots = createSettingsSnapshots(file, resources)
   t.after(async () => { snapshots.dispose(); await rm(dir, { recursive: true, force: true, maxRetries: 3 }) })
-  await updateSettingsSnapshots(snapshots, 'managed.setEnabled', { provider: 'loomy', enabled: true }, { enabled: true })
+  await updateSettingsSnapshots(snapshots, 'managed.setEnabled', { provider: 'codearts', enabled: true }, { enabled: true })
   await snapshots.refresh([key]); assert.equal((await snapshots.read(key)).stale, true)
-  assert.ok(!quotaIngestSourcesToRevoke((await snapshots.readAll()).entries).includes('unified-router-loomy'))
-  await updateSettingsSnapshots(snapshots, 'managed.setEnabled', { provider: 'loomy', enabled: false }, { enabled: false })
+  assert.ok(!quotaIngestSourcesToRevoke((await snapshots.readAll()).entries).includes('unified-router-codearts'))
+  await updateSettingsSnapshots(snapshots, 'managed.setEnabled', { provider: 'codearts', enabled: false }, { enabled: false })
   await updateSettingsSnapshots(snapshots, 'provider.setEnabled', { provider: 'trae', enabled: false }, {})
   await snapshots.refresh([key, packKey]); assert.ok(await snapshots.flushed())
   snapshots.dispose(); snapshots = createSettingsSnapshots(file, resources)
   const entries = (await snapshots.readAll()).entries
   assert.equal(entries[key].stale, true); assert.equal(entries[packKey].value.statuses.trae.closed, true)
-  assert.ok(['unified-router-loomy', 'unified-router-trae'].every(id => quotaIngestSourcesToRevoke(entries).includes(id)))
+  assert.ok(['unified-router-codearts', 'unified-router-trae'].every(id => quotaIngestSourcesToRevoke(entries).includes(id)))
   // 没有明确写操作的旧缓存不能冒充同一份确认。
   const saved = JSON.parse(await readFile(file, 'utf8')); delete saved.entries[key].confirmedSwitches
   await writeFile(file, JSON.stringify(saved)); snapshots.dispose(); snapshots = createSettingsSnapshots(file, resources)
-  assert.ok(!quotaIngestSourcesToRevoke((await snapshots.readAll()).entries).includes('unified-router-loomy'))
+  assert.ok(!quotaIngestSourcesToRevoke((await snapshots.readAll()).entries).includes('unified-router-codearts'))
 })
 
 test('历史快照缺启停字段不伪造已关闭或已启用；真实 false 仍保留', () => {
@@ -52,7 +52,7 @@ test('显式额度与在途采集合并；移除账号打断旧读，返回与�
   const dir = await mkdtemp(join(tmpdir(), 'router-shared-wallet-')), file = join(dir, 'settings.json')
   let call = 0, release, start
   const gate = new Promise(resolve => { release = resolve }), started = new Promise(resolve => { start = resolve })
-  const key = 'loomy/managed.snapshot'
+  const key = 'codearts/managed.snapshot'
   const snapshots = createSettingsSnapshots(file, new Map([[key, {
     restore: value => value,
     async collect() {

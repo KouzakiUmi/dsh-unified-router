@@ -13,6 +13,7 @@ const LOOMY_ROUTE_DETAILS = Object.freeze({
 })
 
 const loomyRouteDiagnostics = {
+  project: projectLoomyRouteObservation,
   // 旧缓存的 ready/restricted 没有可鉴别的请求型号/来源，不能沿用成这次的结论。
   current: route => acceptsLoomyRouteObservation(route) ? currentLoomyRouteObservation(route) : undefined,
   // 旧证据还在有效期时可主动重测；未测的新账号和一般的 unknown 不因此加入批次。

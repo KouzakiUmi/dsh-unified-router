@@ -84,7 +84,7 @@ test('上下文控件忽略外部或归档渠道，旧会话不触发 RPC', asyn
   const f = setup({
     directory, rpc: async method => { calls.push(method); return { ok: true, value: {} } },
   })
-  for (const provider of ['some-other-plugin', 'astudio']) {
+  for (const provider of ['some-other-plugin', 'astudio', 'loomy', 'teleagent']) {
     directory.set({ current: { provider, model: 'historical-model' } })
     assert.equal(f.render(), null, provider)
     await tick()

@@ -373,6 +373,7 @@ export function workbuddyModelsFrom(value) {
   return (Array.isArray(value) ? value : []).filter(m => m && typeof m === 'object' && typeof m.id === 'string' && m.id)
     .map(m => ({ id: text(m.id, 256), name: text(m.name, 160) || text(m.id, 256),
       context: number(m.context), output: number(m.output),
+      ...(Number.isSafeInteger(m.maxInputLength) && m.maxInputLength > 0 ? { maxInputLength: m.maxInputLength } : {}),
       attachment: typeof m.attachment === 'boolean' ? m.attachment : null, reasoning: m.reasoning === true,
       efforts: Array.isArray(m.efforts) ? m.efforts.filter(e => typeof e === 'string').slice(0, 8) : [],
       free: m.free === true, enabled: m.enabled !== false, rate: viewRate(m.rate),
@@ -426,10 +427,9 @@ export function workbuddySnapshotFrom(value, previous) {
 export const MANAGED_ERROR_CODES = new Set(['not_configured', 'credential_error', 'auth_expired', 'auth_error', 'upstream_error', 'checkin_error', 'task_error', 'import_error', 'unsupported', 'no_web_session'])
 // 浏览器缓存、宿主快照、直播与写回走同一检查：旧探测口径的结论不能在另一条路径复活。
 function managedRouteFrom(value, provider) {
-  const route = projectRouteObservation(value)
-  if (!route) return undefined
-  const current = typeof provider === 'string' && providerCaps(provider)?.routeDiagnostics?.current
-  return current ? current(route) : route
+  const diagnostic = providerCaps(provider)?.routeDiagnostics
+  const route = (diagnostic?.project ?? projectRouteObservation)(value)
+  return route && diagnostic?.current ? diagnostic.current(route) : route
 }
 
 export function managedAccountFrom(value, provider) {
@@ -442,6 +442,7 @@ export function managedAccountFrom(value, provider) {
     id, name: textPoints(value.name, 80) || id, uid: text(value.uid, 120),
     enabled: value.enabled !== false,
     ...(channelSpec(provider)?.capabilities.dataPolicyConsent ? { dataPolicyAgreed: value.dataPolicyAgreed === true } : {}),
+    ...providerCaps(provider)?.managedServiceFields?.(provider, value.serviceInfo),
     source: ['browser', 'sms', 'local', 'credential'].includes(value.source) ? value.source : 'browser',
     signedIn: value.signedIn === true, plan: text(value.plan, 120),
     balance: number(value.balance), unit: text(value.unit, 24),

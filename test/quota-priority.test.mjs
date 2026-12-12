@@ -53,7 +53,7 @@ test('已停服渠道不读快照、不重排账号；CodeArts 区分免费和�
   }
   const read = key => { assert.equal(key, 'codearts/managed.snapshot'); return snapshots[key] }
   const rank = createQuotaAccountOrder({ read, mode: () => 'expiring', clock: () => now })
-  for (const provider of ['astudio', 'loomy']) assert.deepEqual(rank(provider, ['a', 'b']), ['a', 'b'])
+  for (const provider of ['astudio', 'loomy', 'teleagent']) assert.deepEqual(rank(provider, ['a', 'b']), ['a', 'b'])
   assert.deepEqual(rank('codearts', ['b', 'a'], { model: { free: true } }), ['a', 'b'])
   assert.deepEqual(rank('codearts', ['a', 'b'], { model: { free: false } }), ['b', 'a'])
   const free = createQuotaAccountOrder({ read, mode: () => 'free', clock: () => now })

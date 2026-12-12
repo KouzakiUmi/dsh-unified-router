@@ -1,10 +1,10 @@
 // Loomy 短信登录客户端回归：官方验证页链接、手机号/验证码两步表单与 sms 账号来源。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { archivedClient } from './archived-client.mjs'
 import vm from 'node:vm'
 
-const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+const source = archivedClient('loomy')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 

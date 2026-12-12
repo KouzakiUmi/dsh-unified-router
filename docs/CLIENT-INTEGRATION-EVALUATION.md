@@ -1,6 +1,6 @@
 # 本机桌面客户端接入评估记录
 
-> 这份文档记录已评估、尚未发布的桌面客户端，供后续开发复核。已接入渠道见 [Agent 渠道协议核查](AGENT-PROVIDER-PROTOCOL-AUDIT.md)。
+> 本文记录桌面客户端的研究步骤和结论。当前支持范围见 [README](../README.md#支持清单)。
 
 初评于 2026-12-11。2026-12-12 根据最新交接更新 TeleAgent，其余客户端保留初评结论。
 
@@ -8,56 +8,20 @@
 
 | 客户端 | 版本 / 厂商 | 结论 | 决定性原因 |
 | --- | --- | --- | --- |
-| TeleAgent | 3.2.0 / 中电信 AI | **独立推理已有成功样本，插件尚未接入** | 已观察到活动积分扣减。目录合并与渠道装配通过离线验证。生产授权、真实续期、订阅池与逐笔对账仍待验证。 |
+| TeleAgent | 3.2.0 / 中电信 AI | **停止支持** | 根据项目使用反馈，系统提示词和工具集受到严格检测，使用非官方工具集会导致封号。 |
 | WPS 灵犀 | 1.3.65 / 金山 | **目录与鉴权已通，推理不可接入** | 推理要运行期 `session_id`；建会话的 JSON-RPC 需 Electron 启动期认证 |
 | DuMate | 1.0.101 / 百度千帆 | **不可行** | 模型入口在本地回环，进程间 `inapp-key` 每次启动随机 |
 | DeepAI Code | 0.3.58 / Deep AI, Inc | **未深入**（形态可接，境外服务） | OAuth 设备码 + OpenAI 兼容端点，但服务在境外，不符合 CN 版定位 |
 | LobsterAI | — | 排除 | 安装目录为空，卸载残留 |
 | Motion Assistant | 1.2.0.8 / Frank Dong | 排除 | 鼠标辅助工具，不是模型客户端 |
 
-本地进程间通信只能说明已观察到的客户端实现。TeleAgent 的后续实测表明，不能仅凭这一点排除独立调用的可行性。
-
 ## TeleAgent
 
-**2026-12-12 更新。** [最新交接](TELEAGENT-HANDOFF.md)记录了独立云端推理与流式返回。一次 `chat-pro` 样本中活动积分和总余额均减少 0.79，订阅池不变。跨平台方案选用直连，原有本地实验保留为历史证据。交接方的续期请求返回 `40115`。自管渠道已完成模拟服务测试，未在 DSH 正式注册。详见[交接复核与计费保护](AGENT-PROVIDER-PROTOCOL-AUDIT.md#teleagent-交接复核)。
+**2026-12-12 更新。** 该渠道已停用，仅保留代码供技术研究。详见[脱敏研究报告](TELEAGENT-PARITY-REVIEW.md)。
 
-安装目录 `C:\Program Files\TeleAgent`，Electron，更新源 `https://agent.teleai.com.cn/superCowork/sapi/downloads`。
-
-### 目录层可用
-
-- `GET https://agent.teleai.com.cn/superCowork/sapi/api/v1/model-options?language=zh-CN`
-- 响应 `groups[].models[]`，每项含 `modelID` / `displayName` / `limits` / `behavior` / `capabilities`
-- 请求头：`X-Token`、`X-SuperAgent-Device-Id`、`X-Timestamp`、`X-Nonce`、`X-App-Version`、`X-OS-Type`、`X-Channel-Id`、`X-Runtime-Env`
-- **无签名**：`X-Timestamp` 是客户端 Unix 秒、`X-Nonce` 是客户端时间加随机 UUIDv7，两者都能自行生成
-- 设备 ID 由 `appAuth.getDeviceId` 给出，为空时回落本机 MAC；未证实服务端把它绑票
-
-### 本地服务层已完全打通（2026-12-12）
-
-`super-agent-code` 是 Go 写的本地 HTTP 服务（Hertz），Electron 只是它的前端，可以独立拉起：
-
-| 项 | 结论 |
-| --- | --- |
-| 启动协议 | stdin 喂 `[uint32 大端长度][UTF-8 JSON 环境变量映射]`，必需 `XDG_DATA_HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` / `SUPER_AGENT_APP_DATA_DIR` / `SUPER_AGENT_APP_CONFIG_DIR` |
-| 服务端口 | 客户端实例（真实账号）监听 `127.0.0.1:4397`；自建实例默认 `127.0.0.1:8080` |
-| 免鉴权路由 | `/ready`、`/health` |
-| 业务路由 | `/session`、`/session/:id/prompt_async`（发消息）、`/session/:id/message`（读历史）、`/provider`、`/skill`、`/plugin`、`/mcp`、`/pty/:id`、`/project/:id` |
-
-**本地鉴权签名格式（已完整破解并验收）**：
-
-```text
-target  = Path() + (QueryString 非空时追加 "?" + QueryString)
-message = "local-v1\n" + ToUpper(method) + "\n" + target + "\n" + timestamp + "\n" + nonce
-签名     = base64url(HMAC-SHA256(key = bytes(SUPER_AGENT_LOCAL_SESSION_KEY), message))
-```
-
-- 四个请求头：`x-sa-sign-version`（值固定 `local-v1`）、`x-sa-timestamp`（**毫秒**）、`x-sa-nonce`、`x-sa-signature`
-- 时间窗 ±300000 ms；nonce 防重放；key 用原文、不预哈希
-- `SA` 是 SuperAgent 缩写；分隔符是单字节 LF，nonce 后无换行
-- 验收：离线固定样例字节数 48/63 与摘要逐字一致；自建实例 `GET /session`、`GET /provider`、`POST /session` 均 200；篡改签名末字符 → `signature_invalid`，签名与路径不符 → `signature_invalid`，过期时间戳 → `timestamp_invalid`，重放 → `replay_detected`
-
-### 早期实验的适用范围
-
-早期实验（见仓库版本 `0fed0a9`）中，自建本地实例曾通过本地鉴权和会话创建，随后模型请求失败。同一时期官方桌面端的内置模型可用。该对照只能说明这套本地实验未完成推理。后续独立调用已成功，撤回“必须注入或调试真实进程才能调用”的推断。早期失败记录不用于推断新样本的扣费归属。
+1. 对比官方客户端与 DSH 的目录、模型选择、系统提示词和可用工具。两者构造任务上下文和组织工具的方式存在差异。
+2. 核对历史推理样本和额度记录。曾观察到调用成功及活动积分扣减，样本不能证明订阅积分扣减或第三方接入获得认可。
+3. 结合项目使用反馈评估账号风险。非官方工具集可能导致账号被封，现有 DSH 工具环境无法满足接入要求。项目停止接入，不再提供登录、推理或后台任务。
 
 ## WPS 灵犀
 
@@ -168,6 +132,6 @@ run/start {session_id, agent_input:{text:{chars}, files, file_ids, expect_model,
 | 票据 + HTTP，服务端自足 | TRAE | 能 |
 | 票据 + HTTP，但需运行期会话上下文 | 灵犀 | 只有在能合规创建会话时才可能 |
 | 本地进程间通信（gRPC / 回环 + 随机 key） | DuMate | 目前没有可用的独立接入证据 |
-| 独立云端请求与扣分样本已取得 | TeleAgent | 技术可行性已有证据，长期会话、计费归属和插件实现分别验收 |
+| 历史推理样本成功，但存在封号风险 | TeleAgent | 停止支持，技术可行性不能证明使用安全或获得授权 |
 
 任一环节必须**伪造客户端身份或冒用他人凭证**才能打通时，直接判不可接——判据见[实现边界](AGENT-PROVIDER-PROTOCOL-AUDIT.md#实现边界)。

@@ -2,7 +2,7 @@
 
 # Unified Router
 
-**一个设置页管理国内渠道的模型、账号与额度，包含 9 张 Agent 卡片和 11 张 API 卡片。**
+**一个设置页管理国内渠道的模型、账号与额度，包含 7 张 Agent 卡片和 11 张 API 卡片。**
 
 [![license](https://img.shields.io/badge/license-MIT-64748b)](#来源与许可证)
 [![DSH Core](https://img.shields.io/badge/DSH_Core-0.2.x-64748b)](#兼容性)
@@ -57,11 +57,9 @@ dsh plugin --profile <profile> add <路径>
 
 ## 支持清单
 
-> **AStudio 停止支持**：已确认封号情况严重，卡片已隐藏，即使之前开启过也不再提供登录、推理或后台任务；旧账号、凭据和本地设置保留。
+> **TeleAgent、Loomy 和 AStudio 已停止支持。** 三个渠道仅保留代码供技术参考。升级后不再显示卡片，也不执行登录、推理或后台任务。原有账号、凭据和本地设置保留，旧开关不会恢复这些渠道。
 >
-> **Loomy 只保留官方 2.0 链路**：官网登录换短期模型会话、Core 身份头与 OpenAI/Anthropic 双协议；旧版 1.x 会话与出站形态已移除。账号[路由检测](docs/MANAGED-CHANNELS.md#44-路由检测)只用 DeepSeek Flash 1017，以专用提问的明确自报或本轮台账识别目标降级，不拿普通聊天或旧记录作本次证据。它仍属第三方接入，风险见[风险提示](#风险提示)。
-
-当前 **Agent** 组八张卡片，**API** 组十一张卡片（含四张独立按量卡与白鹿 OpenAPI 平台卡）。
+当前 **Agent** 组七张卡片，**API** 组十一张卡片（含四张独立按量卡与白鹿 OpenAPI 平台卡）。
 
 | 渠道 | 类型 | 登录或鉴权方式 | 额度或用量 | 签到 | 模型目录来源 |
 |---|---|---|---|---|---|
@@ -72,8 +70,6 @@ dsh plugin --profile <profile> add <路径>
 | CodeArts | 自管账号 | 本机导入、浏览器授权或粘贴凭据 | 用量与免费日池 | 有 | 按账号合并内置模型、福利与教育权益目录 |
 | 千问办公 | 自管账号 | 浏览器设备码授权（打开系统浏览器授权后自动完成）；也可粘贴 device token | 个人版三档积分（每日 / 月度 / 长期）与剩余额度 | 无；[每日赠分并非普遍权益](https://docs.qwenwork.cn/benefits/personal) | 上游 `qwork` 模型目录（COSY 签名） |
 | [MiniMax Code（国内版）](docs/MANAGED-CHANNELS.md#6-minimax-code国内版) | 自管账号 | 官方 OAuth 浏览器登录（对齐 `mcode` 0.8.2），不需本机 CLI 或按量 Key | 积分、M Plan 档位与到期、5 小时 / 每周窗口 | 手动 / 自动 | 国内产品目录，仅 M3.1-Flash、M4 |
-| [TeleAgent](docs/TELEAGENT-LOGIN-FLOW.md) | 自管账号 | 浏览器登录官方页面；本机装过客户端也可导入本机登录态（Windows） | 积分余额、套餐档位与活动分池 | 无 | 预置 3 条（智能 / 旗舰 / 极速）+ 尝鲜 3 条 |
-| Loomy（讯飞） | 自管账号 | 官网浏览器登录、官方 Workspace 短信登录或粘贴 Cookie | 每日积分与永久积分（读官网 summary） | 每日积分领取（主动签到，默认自动） | 2.0 模型会话换票后读 `GET /desktop/models`，按 `protocol` 分流 OpenAI / Anthropic |
 | 商汤 Token Plan | API Key | 渠道页填 API Key；控制台额度用浏览器授权 | 配置控制台令牌后显示积分池、5 小时 / 7 天窗口与赠送额度 | 无 | 上游 `GET /v1/models`（`token.sensenova.cn`） |
 | Agnes | API Key | 渠道页填 API Key | New API 账单接口（`hard_limit_usd` / `total_usage`），实测返回无限额度 | 无 | 上游 `GET /v1/models` |
 | 云知声 | API Key | 渠道页填 API Key；控制台会话读 U Plan 额度 | U Plan 积分和窗口重置倒计时 | 无 | 上游 `GET /anthropic/v1/models`（Anthropic 兼容模型列表） |
@@ -102,7 +98,7 @@ dsh plugin --profile <profile> add <路径>
 
 通过 DSH 使用 Agent 渠道属于第三方接入，**极有可能触发平台风控、限制调用或封号**。即使某项操作由官方 CLI 执行，也不代表平台认可第三方集成。提供推理的 Agent 卡会在「模型提供方」开关下显示红色警示；API 组使用官方 API Key，不显示这条提示。
 
-**Loomy 2.0 注意事项：一旦桌面端领取每日积分需要人机验证，不建议继续在本插件中使用该账号。** 当前接入只是临时兼容方案（workaround），不保证账号不会触发风控。若平台继续收紧限制，本插件可能逐步停止对 Loomy 的支持。目前尚未停用。详见[三个渐进阶段的实测记录](docs/MANAGED-CHANNELS.md#注意事项桌面端风控的三个渐进阶段)。
+根据项目使用反馈，TeleAgent 严格检测系统提示词和工具集，使用非官方工具集会导致封号。Loomy 也有严格的风控和检测，曾出现模型降级、积分领取受限。项目已停止支持这两个渠道。详见[脱敏研究报告](docs/TELEAGENT-PARITY-REVIEW.md)。
 
 ## 安装
 

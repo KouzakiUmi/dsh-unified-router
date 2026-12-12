@@ -1,11 +1,11 @@
 {
   "name": "dsh-unified-router",
-  "version": "0.9.57",
+  "version": "0.9.58",
   "type": "module",
   "main": "lib/web-host.js",
   "license": "MIT",
   "displayName": "Unified Router",
-  "description": "统一管理国内 Agent 与十个 API 渠道；支持 MiniMax Code 账号登录、手动及自动签到，以及 M3.1-Flash、M4 模型路由。",
+  "description": "统一管理国内 7 个 Agent 与 11 个 API 渠道；支持 MiniMax Code 账号登录、手动及自动签到，以及 M3.1-Flash、M4 模型路由。",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -39,6 +39,11 @@
   },
   "files": [
     "lib",
+    "!lib/browser-relay-server.js",
+    "!lib/pack-slots.js",
+    "!lib/managed-providers/astudio*.js",
+    "!lib/managed-providers/loomy*.js",
+    "!lib/managed-providers/teleagent*.js",
     "vendor/sensenova-token-plan",
     "vendor/workbuddy",
     "vendor/channel-pack/LICENSE*",
@@ -50,6 +55,7 @@
     "LICENSE",
     "NOTICE.md",
     "docs/AGENT-PROVIDER-PROTOCOL-AUDIT.md",
+    "docs/TELEAGENT-PARITY-REVIEW.md",
     "docs/DESIGN-STANDARDS.md",
     "docs/APIKEY-CHANNELS.md",
     "docs/credentials.md",
@@ -118,7 +124,8 @@
     "node": ">=22.19.0"
   },
   "devDependencies": {
-    "esbuild": "0.25.12"
+    "esbuild": "0.25.12",
+    "ws": "^8.23.2"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=0.2.0-rc.1 <0.2.1-0 || >=0.2.1-0 <0.2.2-0 || >=0.2.2-0 <0.3.0-0 || >=4.0.5 <4.2.0-0 || >=4.2.0-alpha.1 <4.3.0-0",
@@ -133,8 +140,5 @@
     "@deepseek-ai/dsh-tools": {
       "optional": true
     }
-  },
-  "dependencies": {
-    "ws": "^8.23.2"
   }
 }

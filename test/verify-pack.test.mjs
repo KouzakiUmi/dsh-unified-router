@@ -26,5 +26,12 @@ test('scripts/ 只放行 files 显式列出的文件', () => {
   assert.doesNotThrow(() => verifyPack(pack(['scripts/check-client-releases.mjs']), declared))
   assert.throws(() => verifyPack(pack(['scripts/build.mjs']), declared), /must be excluded/)
   assert.throws(() => verifyPack(pack(['src/backend.ts']), declared), /must be excluded/)
+  assert.equal(pkg.dependencies?.ws, undefined)
+  for (const path of ['lib/browser-relay-server.js', 'lib/pack-slots.js']) {
+    assert.throws(() => verifyPack(pack([path]), declared), /must be excluded/)
+  }
+  for (const module of ['astudio.js', 'teleagent.js', 'teleagent-account.js', 'loomy.js', 'loomy-sms.js']) {
+    assert.throws(() => verifyPack(pack(['lib/managed-providers/' + module]), declared), /must be excluded/)
+  }
   assert.throws(() => verifyPack(pack([]).map(p => ({ ...p, files: p.files.slice(1) })), declared), /Missing packaged file/)
 })

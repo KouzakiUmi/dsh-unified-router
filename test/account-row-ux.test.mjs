@@ -54,26 +54,26 @@ const account = (id, extra = {}) => ({
   updatedAt: Date.now(), error: '', modelRateLimits: {}, ...extra,
 })
 const makeUi = (overrides = {}) => ({
-  providerId: 'loomy', loading: false, disabled: false, isPending: () => false, act: () => {}, invoke() {},
+  providerId: 'codearts', loading: false, disabled: false, isPending: () => false, act: () => {}, invoke() {},
   accountDisplayOrder: {}, more: {}, reorder: false, setReorder() {}, ...overrides,
 })
-const loomyState = (rows, checkinRows = []) => ({
-  managed: { loomy: { accounts: rows, enabled: true, registered: true } },
-  checkin: { enabled: true, providers: { loomy: { date: businessDate(), resetHour: 0, accounts: checkinRows } } },
+const managedState = (rows, checkinRows = []) => ({
+  managed: { codearts: { accounts: rows, enabled: true, registered: true } },
+  checkin: { enabled: true, providers: { codearts: { date: businessDate(), resetHour: 0, accounts: checkinRows } } },
 })
 const rowOf = (tree, name) => treeNodes(tree).find(node => node.props?.className === 'eac-row-item' && treeNodes(node).some(child => child.props?.className === 'eac-row-name' && child.children[0] === name))
 
 test('签到在行内：不必展开「管理」；已签到不再出现按钮；结果未确认时换成只读核实', () => {
   const react = reactHarness()
   const module = loadClient(react)
-  const state = loomyState(
+  const state = managedState(
     [account('待签'), account('已签'), account('未确认'), account('被拒')],
     [
       { accountId: '已签', kind: 'claimed', credit: 5000, retryable: false },
       { accountId: '未确认', kind: 'pending', pendingReason: 'no-response', retryable: false },
       { accountId: '被拒', kind: 'failed', rejected: true, retryable: false },
     ])
-  const tree = module.AccountsPanel(module.providerById('loomy').accounts(state), makeUi())
+  const tree = module.AccountsPanel(module.providerById('codearts').accounts(state), makeUi())
   const controls = name => treeNodes(rowOf(tree, name)).find(node => node.props?.className === 'eac-row-controls')
   const labels = name => buttonsOf(controls(name)).map(button => button.children[0])
 
@@ -98,8 +98,8 @@ test('签到在行内：不必展开「管理」；已签到不再出现按钮�
 test('确定失败且宿主允许重试：按钮直接叫「重试签到」；危险动作与维护动作分层', () => {
   const react = reactHarness()
   const module = loadClient(react)
-  const state = loomyState([account('失败号')], [{ accountId: '失败号', kind: 'failed', retryable: true }])
-  const row = rowOf(module.AccountsPanel(module.providerById('loomy').accounts(state), makeUi({ more: { 'loomy:account:失败号': true } })), '失败号')
+  const state = managedState([account('失败号')], [{ accountId: '失败号', kind: 'failed', retryable: true }])
+  const row = rowOf(module.AccountsPanel(module.providerById('codearts').accounts(state), makeUi({ more: { 'codearts:account:失败号': true } })), '失败号')
   const quick = buttonsOf(row).find(button => button.children[0] === '重试签到')
   assert.ok(quick, '可重试的失败直接叫「重试签到」')
   assert.notEqual(quick.props.disabled, true, '宿主允许重试时按钮可点')
@@ -115,8 +115,8 @@ test('确定失败且宿主允许重试：按钮直接叫「重试签到」；�
 test('调整顺序模式：一次点击把末位账号置顶，不必逐行展开', () => {
   const react = reactHarness()
   const module = loadClient(react)
-  const state = loomyState([account('甲'), account('乙'), account('丙')])
-  const view = module.providerById('loomy').accounts(state)
+  const state = managedState([account('甲'), account('乙'), account('丙')])
+  const view = module.providerById('codearts').accounts(state)
   const orders = []
   const ui = makeUi({ reorder: true, setAccountDisplayOrder: (provider, ids) => orders.push([provider, ids]) })
   const tree = module.AccountsPanel(view, ui)
@@ -127,7 +127,7 @@ test('调整顺序模式：一次点击把末位账号置顶，不必逐行展�
   assert.ok(top, '排序模式下每行直接给置顶 / 上移 / 下移')
   assert.equal(top.props['aria-label'], '置顶第 3 个账号：丙')
   top.props.onClick()
-  assert.deepEqual(orders, [['loomy', ['丙', '甲', '乙']]])
+  assert.deepEqual(orders, [['codearts', ['丙', '甲', '乙']]])
   // 第一行的置顶 / 上移不可点。
   const first = rowOf(tree, '甲')
   assert.equal(buttonsOf(first).find(button => button.children[0] === '置顶').props.disabled, true)

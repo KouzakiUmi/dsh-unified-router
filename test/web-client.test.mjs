@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
+import { archivedClient } from './archived-client.mjs'
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -475,9 +476,9 @@ test('渠道卡片按 Agent / API 分组排布：普通 API 与 Plan 独立，Ra
   const groups = treeNodes(tree).filter(n => n.props?.className === 'eac-provider-group')
   assert.deepEqual(groups.map(g => g.props['data-group']), ['agent', 'api'])
   const tabs = treeNodes(tree).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [9, 11])
+  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [7, 11])
   assert.deepEqual(tabs.map(n => n.props['aria-label'].replace('切换到 ', '')), [
-    'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'CodeArts', 'Loomy', '千问办公', 'MiniMax Code', 'TeleAgent',
+    'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'CodeArts', '千问办公', 'MiniMax Code',
     '商汤 Token Plan', 'Agnes', '云知声', '千帆 Token Plan', '阿里云百炼', 'Step Plan',
     'StepFun API · 按量', '千帆 API · 按量', '百炼 API · 按量', '白鹿 OpenAPI', '天翼 AI',
   ])
@@ -2165,7 +2166,7 @@ test('MiniMax Code 的登录指引仅来自本次明确点击的 localOnly 轮�
 })
 
 test('TeleAgent 转接登录忽略旧快照回环链接，浏览器按钮按宿主能力显示', () => {
-  const { providerById } = loadClient()
+  const { providerById } = loadClient(undefined, {}, archivedClient('teleagent'))
   const entry = { ready: true, accounts: [], authMethods: ['browser', 'credential'], loginUrl: 'http://127.0.0.1:1234/callback' }
   const view = providerById('teleagent').accounts({ managed: { teleagent: entry } })
   const actions = view.actions.filter(Boolean)
@@ -2212,7 +2213,7 @@ test('非临时 URL 自管登录按当前渠道流程暴露取消并终止 contr
 })
 
 test('真实默认设置拒绝已启用的归档缓存与快照，不选卡、不装动作、不探测', async t => {
-  const archived = ['astudio']
+  const archived = ['astudio', 'loomy', 'teleagent']
   const managed = Object.fromEntries(archived.map(id => [id, {
     enabled: true, registered: true, accounts: [{ id: `${id}-a`, name: '归档旧账号', signedIn: true, enabled: true, balance: 9876 }],
   }]))
@@ -2253,7 +2254,7 @@ test('真实默认设置拒绝已启用的归档缓存与快照，不选卡、�
       for (let i = 0; i < 2; i++) {
         const tree = render()
         assert.equal(treeNodes(tree).find(n => n.props.id === 'eac-provider-raccoon').props['aria-selected'], true)
-        assert.doesNotMatch(JSON.stringify(tree), /切换到 AStudio|归档旧账号|归档旧模型/)
+        assert.doesNotMatch(JSON.stringify(tree), /切换到 (?:AStudio|Loomy|TeleAgent)|归档旧账号|归档旧模型/)
         await tick()
       }
       treeNodes(render()).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
@@ -2744,7 +2745,7 @@ test('离线路由视图：旧后台复核相位丢弃，不影响已有结论�
 })
 
 test('Loomy 批量按此次证据分三组；权限拒绝、无台账和缺少 1017 不算降级', async () => {
-  const { module, providerById } = loadClient(); const host = routeHost()
+  const { module, providerById } = loadClient(undefined, {}, archivedClient('loomy')); const host = routeHost()
   const requestedModel = 'deepseek-v4.1-flash-1017', checkedAt = Date.now()
   const outcomes = {
     ledger: { status: 'ready', requestedModel, servedModel: 'spark-x2.6', reason: 'ledger-model' },
@@ -2769,7 +2770,7 @@ test('Loomy 批量按此次证据分三组；权限拒绝、无台账和缺少 1
 })
 
 test('Loomy 待重测摘要、批量按钮和实际目标一致；普通未知、新号、过期历史不入批', async () => {
-  const { module, providerById } = loadClient(); const host = routeHost(), checkedAt = Date.now()
+  const { module, providerById } = loadClient(undefined, {}, archivedClient('loomy')); const host = routeHost(), checkedAt = Date.now()
   const requestedModel = 'deepseek-v4.1-flash-1017'
   const previous = { status: 'unknown', reason: 'previous-detection', checkedAt, avoidanceUntil: checkedAt + 60_000 }
   const rows = Object.entries({ historical: previous,
@@ -2801,7 +2802,7 @@ test('Loomy 旧浏览器缓存和迟到的宿主快照不能复活无 1017 证�
   const cache = JSON.stringify({ managed: { loomy: managed } })
   const { module, providerById } = loadClient(reactHarness(), { localStorage: {
     getItem: key => key === 'eac-unified-router-cache-v1' ? cache : null, setItem() {},
-  } })
+  } }, archivedClient('loomy'))
   const host = routeHost(), gate = deferred(); let reads = 0
   const prior = { status: 'restricted', requestedModel, reportedModel: 'Spark', reason: 'self-report-spark', checkedAt: checkedAt - 1000 }
   const now = { status: 'unknown', requestedModel, reason: 'ledger-not-ready', checkedAt }

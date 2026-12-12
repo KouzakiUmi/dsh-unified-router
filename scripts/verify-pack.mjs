@@ -23,6 +23,8 @@ export function verifyPack(info, pkg) {
   for (const path of REQUIRED) if (!paths.has(path)) throw new Error(`Missing packaged file: ${path}`)
   const declared = new Set(Array.isArray(pkg.files) ? pkg.files : [])
   const excluded = pack.files.filter(file => /^(src|test)\//.test(file.path)
+    || ['lib/browser-relay-server.js', 'lib/pack-slots.js'].includes(file.path)
+    || /^lib\/managed-providers\/(?:astudio|teleagent|loomy)/i.test(file.path)
     || (/^scripts\//.test(file.path) && !declared.has(file.path))
     || /\.tgz$/.test(file.path) || /\.log$/.test(file.path))
   if (excluded.length) throw new Error(`Packaged files that must be excluded: ${excluded.map(file => file.path).join(', ')}`)

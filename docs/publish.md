@@ -53,7 +53,7 @@ CI 与 release 工作流使用同一个 `scripts/verify-pack.mjs` 校验脚本�
 | 包名与版本 | 包名必须是 `dsh-unified-router`，版本号匹配 `^\d+\.\d+\.\d+(-[\w.]+)?$` |
 | tarball 文件名 | 文件名不能含路径分隔符，且必须等于 `dsh-unified-router-<版本>.tgz` |
 | 必须包含的文件 | `package.json`、`README.md`、`LICENSE`、`NOTICE.md`、`cordis.patch.yml`、`lib/web-host.js`、`lib/client.js`、`lib/backend.js`、`vendor/sensenova-token-plan/index.js`、`vendor/workbuddy/index.mjs`、`vendor/channel-pack/LICENSE` |
-| 必须排除的文件 | 任何位于 `src/`、`test/` 下的文件；`scripts/` 仅放行 `package.json.files` 显式列出的文件；任何 `*.tgz`，任何 `*.log` |
+| 必须排除的文件 | 停用的 AStudio、Loomy、TeleAgent 实现、专用转接服务和已打入后端的构建期槽位表。任何位于 `src/`、`test/` 下的文件；`scripts/` 仅放行 `package.json.files` 显式列出的文件；任何 `*.tgz`，任何 `*.log` |
 
 两条工作流都会先运行[许可打包回归](../test/packed-notices.test.mjs)：它用 `npm pack --dry-run --ignore-scripts --json` 生成清单，交给[许可材料检查](../scripts/check-packed-notices.mjs)逐项核对。发布前也可将实际 `npm pack --json` 的输出交给同一检查。此检查只验证文件是否随包，不判断再分发授权。Release 在打包前额外运行 `npm run check:redistribution`；[NOTICE 中的三类第三方材料](../NOTICE.md) 必须单独声明“不适用本项目 MIT”、来源与版权归属，否则禁止公开上传/发布，但不阻塞本地开发或本地打包。`package.json` 的 `files` 白名单是打包内容的来源，改动发布内容时同步更新该白名单。
 

@@ -494,24 +494,24 @@ test('UTC+8 日界：旧预留不发次日 POST；提交回执只归请求日，
   assert.deepEqual(sent, [['POST', JSON.stringify({ businessDate: oldDay })], ['GET', undefined]])
 })
 
-test('签到安全验证原因透出到 RPC 与账号行状态', () => {
+test('离线投影显式注入归档 ID 时保留签到验证原因', () => {
   const projected = publicResult('managed.checkin', { provider: 'loomy', outcome: 'failed', actionRequired: true })
   assert.equal(projected.actionRequired, true)
   const businessDate = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
   const status = publicCheckinStatus({ enabled: true, providers: { loomy: {
     date: businessDate, resetHour: 0, accounts: [{ accountId: 'loomy-1', kind: 'failed', actionRequired: true, retryable: true }],
-  } } })
+  } } }, ['loomy'])
   assert.equal(status.providers.loomy.accounts[0].actionRequired, true)
   // 上游拒绝（账号风控）同样结构化透出，供账号行显示专门文案。
   const rejected = publicResult('managed.checkin', { provider: 'loomy', outcome: 'failed', rejected: true })
   assert.equal(rejected.rejected, true)
   const rejectedStatus = publicCheckinStatus({ enabled: true, providers: { loomy: {
     date: businessDate, resetHour: 0, accounts: [{ accountId: 'loomy-2', kind: 'failed', rejected: true, retryable: false }],
-  } } })
+  } } }, ['loomy'])
   assert.equal(rejectedStatus.providers.loomy.accounts[0].rejected, true)
 })
 
-test('真实签到账本保留 actionRequired，账号行能提示到官网领取', async t => {
+test('真实签到账本保留 actionRequired，默认投影不复活归档记录', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'loomy-checkin-action-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
   const checkin = createDailyCheckin({
@@ -525,7 +525,9 @@ test('真实签到账本保留 actionRequired，账号行能提示到官网领�
   })
   t.after(() => checkin.dispose())
   await checkin.claim('loomy', 'loomy-1')
-  const status = publicCheckinStatus(await checkin.status())
+  const raw = await checkin.status()
+  assert.equal(publicCheckinStatus(raw).providers.loomy, undefined, '生产投影拒绝归档账号')
+  const status = publicCheckinStatus(raw, ['loomy'])
   assert.equal(status.providers.loomy.accounts[0].actionRequired, true)
   assert.equal(status.providers.loomy.accounts[0].retryable, true)
 })

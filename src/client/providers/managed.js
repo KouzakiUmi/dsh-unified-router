@@ -315,13 +315,13 @@ export function managedChannel({
               ...(showRoute ? extraCaps.accountTags?.({ ...account, routeObservation }) ?? (routeTag ? [routeTag] : []) : []),
             ],
              metric,
-            groups: scoped ? ['套餐额度', '账号辅助信息'].map((title, index) => ({ title,
+            groups: [...(scoped ? ['套餐额度', '账号辅助信息'].map((title, index) => ({ title,
               items: scoped.details.filter(d => (d.primary === false) === (index === 1)).map(d => ({ ...d,
                 notes: [d.note, d.reset && `重置 ${displayTime(d.reset)}`].filter(Boolean) })),
             })).filter(g => g.items.length) : shownWindows.length ? [{
               title: isAStudio ? '额度包' : '额度窗口',
               items: shownWindows.map(window => quotaWindowItem(window, extraCaps.quotaWindow, !canRefreshQuota)),
-            }] : [],
+            }] : []), ...(extraCaps.accountGroups?.(account) ?? [])],
             consent: capabilities?.dataPolicyConsent ? {
               label: `我同意${title}的数据使用政策`,
               checked: account.dataPolicyAgreed === true,
@@ -397,7 +397,9 @@ export function managedChannel({
             ...model,
             key: modelKey(id, model.id),
             toggle: [`${id}SetModelEnabled`, model.id, !model.enabled],
-            defaults: id === 'codearts' ? [baseModelSummary(model),
+            defaults: model.maxInputLength && model.maxInputLength < model.contextWindow
+              ? [baseModelSummary(model), `输入上限 ${formatTokens(model.maxInputLength)}`].filter(Boolean).join(' · ')
+              : id === 'codearts' ? [baseModelSummary(model),
               model.output > 0 && model.output !== model.defaultMaxOutputLength ? `目录输出 ${formatTokens(model.output)}` : ''].filter(Boolean).join(' · ')
               : baseModelSummary(model),
             tags: [model.rate ? [model.rate.label, model.rate.tone] : model.free && ['免费', 'success']],
@@ -550,7 +552,9 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
     },
     [`${id}RefreshModels`]() {
       return saveModels('managed.refreshModels', {}, value =>
-        value?.policyBlocked?.length ? '有账号的目录请求被拒，请检查数据使用政策选项。' : '模型目录已刷新。')
+        value?.policyBlocked?.length ? '有账号的目录请求被拒，请检查数据使用政策选项。'
+          : value?.source === 'cached' ? '目录未完全更新，显示上次结果。'
+          : value?.source === 'fallback' ? '未取得账号目录，显示内置目录。' : '模型目录已刷新。')
     },
     [`${id}SetEnabled`](enabled) {
       return mutate('managed.setEnabled', { provider: id, enabled: enabled === true }, {
@@ -574,7 +578,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       return runLogin({}, {
         flow: 'browser',
         ...(relay ? { blocking: false, pollUrl: true } : {}),
-        progress: relay ? `正在启动 ${title} 登录转接…` : `正在打开 ${title} 浏览器登录…`,
+        progress: relay ? `正在启动 ${title} 登录…` : `正在打开 ${title} 浏览器登录…`,
         message: value => value?.signedIn === true ? `已添加 ${title} 账号。` : provider.caps.loginFailure || `${title} 登录未完成，请重试。`,
         failure: provider.caps.loginFailure,
         result: value => applyLoginResult(value, 'browser'),

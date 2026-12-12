@@ -141,7 +141,7 @@ test('额度推送撤回停服和已确认空账号的来源，保留其余陈�
   try {
     await host.call('settings.snapshot', {})
     assert.equal((await host.call('automation.setConfig', { quotaIngest: true })).result.ok, true)
-    assert.deepEqual(revoked.sort(), ['unified-router-astudio', 'unified-router-codearts'])
+    assert.deepEqual(revoked.sort(), ['unified-router-astudio', 'unified-router-codearts', 'unified-router-loomy', 'unified-router-teleagent'])
   } finally { host.dispose() }
 })
 
@@ -150,9 +150,9 @@ test('关闭渠道时旧额度推送仍在途：本次写后最终撤卡，不�
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 30 }))
   const entered = Promise.withResolvers(), release = Promise.withResolvers(), removed = Promise.withResolvers()
   const events = []; let enabled = true
-  const host = fixture({ snapshotFile, autoCollect: true, testDeps: { managedProviderIds: ['loomy'],
+  const host = fixture({ snapshotFile, autoCollect: true, testDeps: { managedProviderIds: ['qwenwork'],
     createManagedManager() { return {
-      async collectSnapshot() { return { provider: 'loomy', enabled, accounts: [{ id: 'a', signedIn: true, balance: 42, unit: '积分' }] } },
+      async collectSnapshot() { return { provider: 'qwenwork', enabled, accounts: [{ id: 'a', signedIn: true, balance: 42, unit: '积分' }] } },
       async listAccounts() { return [] },
       async call(method, payload) {
         if (method === 'managed.setEnabled') { enabled = payload.enabled; return { enabled } }
@@ -161,16 +161,16 @@ test('关闭渠道时旧额度推送仍在途：本次写后最终撤卡，不�
     } },
   }, subUsage: {
     async ingest(payload) {
-      if (payload.source === 'unified-router-loomy') { entered.resolve(); await release.promise; events.push('ingest') }
+      if (payload.source === 'unified-router-qwenwork') { entered.resolve(); await release.promise; events.push('ingest') }
       return { ok: true }
     },
-    async revokeIngest(source) { if (source === 'unified-router-loomy') { events.push('revoke'); removed.resolve() } return { ok: true } },
+    async revokeIngest(source) { if (source === 'unified-router-qwenwork') { events.push('revoke'); removed.resolve() } return { ok: true } },
   } })
   try {
-    await host.call('managed.snapshot', { provider: 'loomy', live: true })
+    await host.call('managed.snapshot', { provider: 'qwenwork', live: true })
     const reporting = host.call('automation.setConfig', { quotaIngest: true })
     await entered.promise
-    const close = await host.call('managed.setEnabled', { provider: 'loomy', enabled: false })
+    const close = await host.call('managed.setEnabled', { provider: 'qwenwork', enabled: false })
     assert.equal(close.result.ok, true); assert.deepEqual(events, [])
     release.resolve(); await reporting; await removed.promise
     assert.deepEqual(events, ['ingest', 'revoke'])
@@ -247,7 +247,7 @@ test('安装清单同时提供 Web 设置客户端与 DSH Go 原生额度面板'
 test('停服与退役渠道不恢复快照、不装配管理器，也不受理旧调用', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'router-retired-provider-'))
   const snapshotFile = join(dir, 'settings.json')
-  const unavailable = ['astudio', 'coze', 'doubaowork']
+  const unavailable = ['astudio', 'loomy', 'teleagent', 'coze', 'doubaowork']
   const oldRows = value => Object.fromEntries(unavailable.map(id => [id, value]))
   const prior = JSON.stringify({ version: 1, entries: {
     ...Object.fromEntries(unavailable.flatMap(provider => [
@@ -271,7 +271,7 @@ test('停服与退役渠道不恢复快照、不装配管理器，也不受理�
     for (const provider of unavailable) {
       assert.ok(!Object.keys(result.value.entries).some(key => key.startsWith(`${provider}/`)))
       assert.doesNotMatch(JSON.stringify(result.value.entries), new RegExp(`"${provider}"`))
-      for (const method of ['managed.models', 'managed.snapshot', 'managed.login', 'managed.importLocal', 'managed.setEnabled', 'managed.routeCheck', 'managed.checkin', 'automation.run', 'automation.setConfig', 'settings.refresh']) {
+      for (const method of ['managed.models', 'managed.snapshot', 'managed.login', 'managed.importLocal', 'managed.importCredential', 'managed.refreshModels', 'managed.setEnabled', 'managed.routeCheck', 'managed.checkin', 'automation.run', 'automation.setConfig', 'settings.refresh']) {
         assert.equal((await host.call(method, { provider, enabled: true, accountId: 'legacy' })).result.ok, false, method)
       }
       assert.equal((await host.call('managed.snapshot', { provider, localOnly: true })).result.ok, false)
