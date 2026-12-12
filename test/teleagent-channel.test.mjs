@@ -86,7 +86,7 @@ test('TeleAgent 八个头齐备，X-App-Version 不带 SuperAgent 前缀，insta
 // ── 目录与额度 ──────────────────────────────────────────────────────────────
 test('TeleAgent 目录按 category 分组，preset 用预设上下文覆盖，同名去重且不外泄上游私有字段', () => {
   const rows = teleAgentCatalog(catalog(), { presetContextLength: 1000000 })
-  assert.deepEqual(rows.map(r => [r.id, r.context]), [['chat-pro', 1000000], ['chat-flash', 1000000], ['qwen4-max', 200000]])
+  assert.deepEqual(rows.map(r => [r.id, r.contextWindow]), [['chat-pro', 1000000], ['chat-flash', 1000000], ['qwen4-max', 200000]])
   assert.equal(rows[0].rate, 0.6)
   assert.equal(rows[2].attachment, true)
   assert.equal(rows[2].rate, 2.1)
@@ -95,10 +95,10 @@ test('TeleAgent 目录按 category 分组，preset 用预设上下文覆盖，�
   assert.deepEqual(rows[0].contextOptions, [200000, 400000, 600000, 800000, 1000000])
   assert.equal(rows[2].contextOptions, undefined)
   // 未给预设长度时用模型自身声明，但档位仍在。
-  assert.equal(teleAgentCatalog(catalog())[0].context, 400000)
+  assert.equal(teleAgentCatalog(catalog())[0].contextWindow, 400000)
   assert.deepEqual(teleAgentCatalog(catalog())[0].contextOptions, [200000, 400000, 600000, 800000, 1000000])
   // 设定值不在官方档位内时回落模型声明，不编造档位。
-  assert.equal(teleAgentCatalog(catalog(), { presetContextLength: 123456 })[0].context, 400000)
+  assert.equal(teleAgentCatalog(catalog(), { presetContextLength: 123456 })[0].contextWindow, 400000)
   // 兜底表的预置条目同样带档位。
   assert.deepEqual(TELEAGENT_FALLBACK_MODELS[0].contextOptions, [200000, 400000, 600000, 800000, 1000000])
   assert.equal(TELEAGENT_FALLBACK_MODELS[3].contextOptions, undefined)
