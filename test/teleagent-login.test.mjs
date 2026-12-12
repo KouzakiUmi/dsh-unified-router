@@ -181,6 +181,20 @@ test('TeleAgent 转接登录取消后释放服务，不再读取会话', async t
   assert.equal(disposed, 1)
 })
 
+test('转接等待期间取消会释放会话，不等待第二次取消事件', async t => {
+  useFixtureBrowsers(t)
+  const controller = new AbortController()
+  let disposed = 0
+  __testing.setRelayFactory(async () => ({
+    url: relayUrl, dispose() { disposed++ },
+    session: { getCookies: async () => { controller.abort(); return [] } },
+  }))
+  await assert.rejects(loginTeleAgentWithRelay({
+    signal: controller.signal, fetch: async () => assert.fail('取消后不应请求'),
+  }), { name: 'AbortError' })
+  assert.equal(disposed, 1)
+})
+
 test('TeleAgent 网页登录取消不提交迟到的成功回执', async t => {
   useFixtureBrowsers(t)
   const controller = new AbortController()
