@@ -460,7 +460,7 @@ async function attemptDailyClaim(
   fetcher: typeof fetch,
 ): Promise<{ granted: true; credit: number } | { granted: false; reason: 'captcha' | 'failed' }> {
   const prepared = await requestJson(
-    `${product.apiBase}${RACCOON_POINTS_PREFIX}/v2/daily-claim/prepare`,
+    `${product.apiBase}${RACCOON_POINTS_V2_PREFIX}/daily-claim/prepare`,
     credential,
     product,
     { method: 'POST', body: '{}' },
@@ -471,7 +471,7 @@ async function attemptDailyClaim(
   const token = typeof rawToken === 'string' ? rawToken : undefined
   if (token === undefined || token.length === 0) return { granted: false, reason: 'failed' }
   const claimed = await requestJson(
-    `${product.apiBase}${RACCOON_POINTS_PREFIX}/v2/daily-claim`,
+    `${product.apiBase}${RACCOON_POINTS_V2_PREFIX}/daily-claim`,
     credential,
     product,
     { method: 'POST', body: JSON.stringify({ claim_token: token }) },
