@@ -40,22 +40,23 @@ function loadClient() {
 }
 const client = loadClient()
 
-test('Max 模式三段：跟随 / Max / 常规，缺省按下「跟随」', () => {
+test('Max 模式两档：常规与 Max 直接写上下文大小，未设时按全局默认高亮', () => {
   const segs = client.maxModeSegments({ value: undefined, global: true, maxContext: 1_000_000, regularContext: 200_000 })
-  assert.equal(JSON.stringify(segs.map(s => [s.label, s.value, s.pressed])), JSON.stringify([['跟随', null, true], ['Max', true, false], ['常规', false, false]]))
-  assert.match(segs[0].title, /当前开启/)
+  assert.equal(JSON.stringify(segs.map(s => [s.label, s.value, s.pressed])), JSON.stringify([['200K', false, false], ['1M', true, true]]))
+  assert.match(segs[0].title, /常规档/)
   assert.match(segs[1].title, /1M/)
   const off = client.maxModeSegments({ value: false, global: false })
-  assert.equal(JSON.stringify(off.map(s => s.pressed)), '[false,false,true]')
-  assert.match(off[0].title, /当前关闭/)
+  assert.equal(JSON.stringify(off.map(s => s.pressed)), '[true,false]')
+  assert.equal(off[0].label, '常规')
+  assert.equal(off[1].label, 'Max')
 })
 
 test('设置页字段点击写入对应值', () => {
   const writes = []
-  const tree = client.MaxModeField({ value: true, global: true, onChange: v => writes.push(v) })
+  const tree = client.MaxModeField({ value: true, global: true, maxContext: 1_000_000, regularContext: 200_000, onChange: v => writes.push(v) })
   const buttons = tree.children[1].children
   for (const b of buttons) b.props.onClick()
-  assert.deepEqual(writes, [null, false], '已按下的 Max 不重复写')
+  assert.deepEqual(writes, [false], '已按下的 Max 不重复写')
 })
 
 test('输入栏药丸：只对目录确认有 Max 档的模型读出视图，并带全局值', async () => {

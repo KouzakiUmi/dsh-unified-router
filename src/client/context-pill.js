@@ -229,8 +229,9 @@ function ContextTierPill({ directory, call, sessionId }) {
   })
 }
 
-// ── Max 模式药丸（TRAE 上下文扩展）：跟随 / Max / 常规 三段 ─────────────────────
+// ── 上下文药丸（TRAE 上下文扩展）：常规 / Max 两档，与其他渠道的档位药丸一致 ─────
 // 只在当前模型由账号池渠道提供、且目录确认有 Max 档时出现；写 `maxMode` 单字段。
+// 「跟随全局」不单列按钮：缺省选中由全局开关决定的生效档，点选写显式值。
 async function readMaxModePill(call, provider, modelId, signal) {
   const [catalog, params, automation] = await Promise.all([
     call('model.list', { provider, snapshot: true }, signal),
@@ -275,7 +276,7 @@ function MaxModeControl({ call, provider, modelId, selecting, directoryModels })
       if (operation.signal.aborted) return
       if (result?.ok !== true) throw new Error('模型参数保存失败')
       setView({ ...view, value: typeof next === 'boolean' ? next : undefined })
-      setFeedback({ text: 'Max 模式设置已保存' })
+      setFeedback({ text: '上下文设置已保存' })
     } catch {
       if (!operation.signal.aborted) setFeedback({ error: true, text: '保存失败 · 可重试' })
     } finally {
@@ -291,12 +292,12 @@ function MaxModeControl({ call, provider, modelId, selecting, directoryModels })
     onClick: () => { if (!item.pressed) void select(item.value) },
   }, item.label))
   return h('span', { className: 'eac-context-pill', 'data-disabled': busy || selecting, 'data-error': error,
-    'data-error-message': error ? feedback.text : undefined, title: error ? feedback.text : '此模型的 Max 模式设置在会话间共享' },
+    'data-error-message': error ? feedback.text : undefined, title: error ? feedback.text : '此模型的上下文设置在会话间共享' },
     h('span', { className: 'eac-context-control' },
-      h('span', { className: 'eac-context-caption' }, 'Max'),
-      h('span', { className: 'eac-context-tiers', role: 'group', 'aria-label': 'Max 模式', onKeyDown: moveContextFocus }, ...segments)),
+      h('span', { className: 'eac-context-caption' }, '上下文'),
+      h('span', { className: 'eac-context-tiers', role: 'group', 'aria-label': '上下文窗口', onKeyDown: moveContextFocus }, ...segments)),
     busy || feedback ? h('span', { className: 'eac-context-feedback', role: error ? 'alert' : 'status' },
-      busy ? '正在保存 Max 模式设置…' : feedback.text) : null)
+      busy ? '正在保存上下文设置…' : feedback.text) : null)
 }
 
 function MaxModePill({ directory, call, sessionId }) {

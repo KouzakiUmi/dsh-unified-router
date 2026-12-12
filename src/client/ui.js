@@ -191,7 +191,8 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
   }
   const set = (key, value) => { if (current[key] !== (value ?? undefined)) void save({ ...current, [key]: value ?? undefined }, key) }
   const vision = typeof model.supportsImage === 'boolean' ? model.supportsImage : null
-  // TRAE 支持 Max 的模型，上下文由「Max 模式」开关决定，这里不再给上下文档位，避免两套控件重复。
+  // TRAE 支持 Max 的模型：上下文是「常规 / Max」两档（写 maxMode），不走通用
+  // 上下文档位（那会写 contextWindow）；档位直接显示上下文大小，与其他模型一致。
   const showContextTiers = model.maxModeCapable !== true
   // 自定义输出上限：目录档位之外、在模型能力上限内取任意值（规范 §3）；失焦或回车才提交，
   // 避免每敲一位数字就写一次。
@@ -249,7 +250,7 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
           title: enabled === vision ? '恢复默认图片输入' : undefined,
           onClick: () => set('supportsImage', enabled === vision ? null : enabled),
         }, enabled ? '开' : '关')))) : null,
-    // Max 模式（TRAE 上下文扩展）：跟随全局 / 开 / 关 三段；只对目录确认有 Max 档的模型出现。
+    // 上下文两档（TRAE 上下文扩展）：只对目录确认有 Max 档的模型出现。
     model.maxModeCapable ? MaxModeField({ value: current.maxMode, global: model.globalMaxMode !== false,
       maxContext: model.maxModeContextWindow, regularContext: model.regularContextWindow,
       disabled: locked, onChange: value => set('maxMode', value) }) : null,
@@ -262,21 +263,25 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
       : null)
 }
 /**
- * Max 模式三段：跟随全局 / 开 / 关。`value` 缺省 = 跟随全局（`global`）。
- * 设置页与会话输入栏药丸共用，写入 `maxMode`（`null` 清除覆盖）。
+ * Max 模式两档：常规档与 Max 档，与其他渠道的上下文档位一致，直接写上下文大小。
+ * 「跟随全局」不再单列按钮：`value` 缺省时由全局开关决定选中哪一档（继承只作为
+ * 默认档位语义存在）；用户点选即写显式 `maxMode`（`false`=常规档 / `true`=Max 档）。
+ * 设置页与会话输入栏药丸共用。
  */
 export function maxModeSegments({ value, global, maxContext, regularContext }) {
-  const label = n => modelTokenValue(n) ? formatTokens(n) : ''
+  const size = n => modelTokenValue(n) ? formatTokens(n) : ''
+  const on = value === true || (value == null && global !== false)
   return [
-    { key: 'follow', value: null, label: '跟随', title: `跟随全局（当前${global ? '开启' : '关闭'}）` },
-    { key: 'on', value: true, label: 'Max', title: `Max 档${label(maxContext) ? ` · 上下文 ${label(maxContext)}` : ''} · 按 Max 档计费` },
-    { key: 'off', value: false, label: '常规', title: `常规档${label(regularContext) ? ` · 上下文 ${label(regularContext)}` : ''}` },
-  ].map(item => ({ ...item, pressed: item.value === null ? typeof value !== 'boolean' : value === item.value }))
+    { key: 'regular', value: false, label: size(regularContext) || '常规',
+      title: `常规档${size(regularContext) ? ` · ${size(regularContext)}` : ''}` },
+    { key: 'max', value: true, label: size(maxContext) || 'Max',
+      title: `Max 档${size(maxContext) ? ` · ${size(maxContext)}` : ''} · 按 Max 档计费` },
+  ].map(item => ({ ...item, pressed: item.key === 'max' ? on : !on }))
 }
 export function MaxModeField({ value, global, maxContext, regularContext, disabled, onChange }) {
   return h('div', { className: 'eac-param-group' },
-    h('p', { className: 'eac-group-title' }, 'Max 模式'),
-    h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': 'Max 模式' },
+    h('p', { className: 'eac-group-title' }, '上下文'),
+    h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '上下文窗口' },
       ...maxModeSegments({ value, global, maxContext, regularContext }).map(item => h('button', {
         key: item.key, type: 'button', className: 'eac-tier', disabled, 'aria-pressed': item.pressed, title: item.title,
         onClick: () => { if (!disabled && !item.pressed) onChange(item.value) },
