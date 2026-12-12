@@ -1,6 +1,6 @@
 # 自管多账号渠道契约与实测边界
 
-> CodeArts（华为云码道）、千问办公（QwenWork）和 MiniMax Code 国内版共用账号管理器。模型、额度、签到分别按渠道能力接入；WorkBuddy 使用独立管理器。
+> CodeArts（华为云码道）、千问办公（QwenWork）、MiniMax Code 国内版和 QuWork 共用账号管理器。模型、额度、签到分别按渠道能力接入。WorkBuddy 使用独立管理器。
 >
 > **AStudio、TeleAgent 和 Loomy 已停止支持。** 三者的代码仅供技术参考，运行时不注册，原有账号、凭据和设置保留。研究结论见[脱敏研究报告](TELEAGENT-PARITY-REVIEW.md)和[第 4 节](#4-loomy研究归档)。
 
@@ -22,6 +22,7 @@
 | **CodeArts** (`codearts`) | 本机导入（Windows 同用户 DPAPI + AES-256-GCM 解密 `%APPDATA%\codearts\secretStorage`，兼容 JSON 字符串形态的 DPoP JWK；导入与推理按账号单飞自动刷新）、浏览器 OAuth（PKCE 128-hex + ES256 DPoP，`127.0.0.1:>=10000/oauth/callback`，同时兼容 `code` 与 `secret` ticket 回调）、粘贴 JSON 凭据 | `GET /v1/model/builtin` + 免费权益 `opengw.../gateway/config`（`SDK-HMAC-SHA256` 签名）；推理走 `/api/v2/chat/completions`（输出上限按 v2 `RANGE_VALIDATOR` 夹取 `65536`、合并相邻同角色消息、免费模型带 `maas_type:benefit`，遇 `APIG.0602` 令牌过期自动刷新重签重试一次） | `snap-manager/v1/statistics/plugin` + 免费日池 `user/tokens/balance`；每日签到（`events/trigger user.login` + `ops/delivery?channel=DESKTOP` + `claim` + `confirm`）；`claimRewards` 领取可领活动福利 | `refresh_token` 为一次性轮换，与本机桌面端共用同一会话刷新会导致对端需要重新登录；本机导入账号在刷新失败或缺失 DPoP 密钥时回退重读本机 `secretStorage` 自愈 |
 | **千问办公** (`qwenwork`) | 浏览器设备码或用户提供的凭据 | 个人版 `qwork` 模型目录及原有流式传输，见[协议要点](#5-千问办公协议要点) | 确认为个人账号后才读取日 / 月 / 长期钱包。没有签到功能；日钱包不等于每日都有登录赠分。 | 无离线兜底目录；企业、商务或身份不明时，不调用个人钱包，也不把一次钱包失败当作整组账号都要重登。 |
 | **MiniMax Code 国内版** (`minimax-code`) | 官方 OAuth 设备码（对齐 `mcode` 0.8.2）；令牌存宿主凭据 | 国内公开目录只选 M3.1-Flash、M4；Anthropic Messages 直连托管网关；模型提供方默认关闭 | 积分、套餐档位与到期、5 小时 / 每周窗口；签到走官方签到面板与领取接口 | 两个型号的签到赠分与套餐适用范围不同，见[第 6 节](#6-minimax-code国内版) |
+| [**QuWork**](#7-quwork) (`quwork`) | 本人官网申请短信，回到 UR 主动确认 | 账号可用且产品已启用的模型，提供方默认关闭 | 积分总额与分项、套餐、手动与自动签到 | 非官方实验性接入，第三方授权及实际计费待核实 |
 
 ### AStudio 账号级失效（归档）
 
@@ -99,3 +100,14 @@
 - **如何读面板**：先看当前型号适用的套餐额度，再看积分明细。Build 的 5 小时已用尽、周剩 80% 时，不能把 M4 也标为用尽；套餐读数缺失不能用签到积分填补。只有总积分的旧快照显示为未拆分的积分，赠送余额也不一律当成签到所得。Go、Web 和额度推送只消费同一份宿主数据，不单独查询 MiniMax。
 
 **实测范围（2026-12-04）**：请求形态逐项对照官方 `@minimax-ai/code@0.8.2` 发布包源码（`chunk-KFDJUZHD` OAuth 核心、`chunk-NKM4MNXZ` 模型解析与签到、`chunk-ZD3UUY6A` 账号身份）并由离线测试锁定（`test/minimax-code-native.test.mjs`）。本次改动未用真实账号重新联调登录、推理与签到。
+
+## 7. QuWork
+
+`quwork` 是 Unified Router 原生实现的非官方实验性渠道，面向独立 DSH。无需安装 QuWork 桌面端或其他社区插件。平台对第三方调用的许可尚未确认，真实账号的登录、推理、订阅扣费和额外上报要求均待核实。见[接入审查](AGENT-PROVIDER-PROTOCOL-AUDIT.md#quwork-实验性接入)。
+
+- **登录。** 按[登录与启用步骤](../README.md#quwork-登录与启用)由本人在官网完成人机验证并申请短信。回到 UR 核对，主动同意后再提交。验证码仅供本人本次登录，不交给他人。跨端验证可能失败。若本次登录未获独立模型权限，明确提示失败。凭据按账号交给宿主保存。
+- **目录。** 每个账号只发布该账号有权使用、产品配置仍启用的模型。先取账号目录提供的上下文、输出和图片能力，缺项才从同型号的产品配置补齐。明确空目录撤回旧记录，读取失败保留上次成功记录。没有离线猜测表。
+- **推理。** 模型提供方默认关闭。用户开启后通过 `unified-router-quwork` 发布模型，避免与其他插件重名。按模型和规格筛选账号，发送前复核当前账号和开关。保留 DSH 的系统指令和工具，遇到限流或请求失败不自动改用其他账号重发。
+- **模型设置。** 公开配置第 11 版中，`deepseek-flash` 和 `deepseek-v4-pro` 支持 `off`、`low`、`high`、`max`，默认 `high`。只在配置与已核实的协议一致时使用这些档位。积分提示按产品配置显示，不据此推算账号的扣费倍率。
+- **积分。** 总额取账号当前读数。永久、限时和订阅分项可能重叠，不能相加推算总额。明确的零余额照实显示，缺失数值保持未知。仅在有依据时展示套餐名和到期日。
+- **签到。** 自动化开关与模型开关独立。先查状态，只有明确可领才提交。需要微信确认时由用户前往官网完成。只认已领状态或发放回执，未确认的提交保留待确认状态，后续核实只查状态，不靠余额变化判成功。

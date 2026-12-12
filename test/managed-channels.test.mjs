@@ -117,7 +117,7 @@ test('自管注册表与 RPC 同步；停服渠道保留规格但不装配、不
     assert.equal(managedProvider(id), undefined)
     assert.ok(!RETIRED_CHANNEL_IDS.includes(id))
   }
-  for (const id of ['codearts', 'qwenwork', 'minimax-code']) assert.equal(managedProvider(id)?.id, id)
+  for (const id of ['codearts', 'qwenwork', 'minimax-code', 'quwork']) assert.equal(managedProvider(id)?.id, id)
 })
 
 test('MiniMax Code：签到绑定不自动开推理，显式开启才发布，模型档位切换进入实际路由', async t => {

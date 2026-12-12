@@ -227,6 +227,10 @@ export const CLIENT_STYLES = `
 .eac-input:focus{border-color:var(--eac-accent)}
 .eac-input:disabled{opacity:.5;cursor:not-allowed}
 .eac-account-form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:var(--eac-s3)}
+.eac-website-sms{grid-template-columns:repeat(2,minmax(0,1fr))}
+.eac-website-sms > :not(.eac-field){grid-column:1/-1}
+.eac-website-sms .eac-checkbox input{flex-shrink:0}
+.eac-website-sms .eac-checkbox a{color:var(--eac-accent)}
 .eac-field{display:flex;flex-direction:column;gap:var(--eac-s1);color:var(--eac-muted);font-size:var(--eac-fs-xs);min-width:0}
 .eac-checkbox{display:flex;align-items:center;gap:var(--eac-s2);color:var(--eac-muted);font-size:var(--eac-fs-sm);cursor:pointer;user-select:none}
 .eac-checkbox input{width:14px;height:14px;accent-color:var(--eac-accent);cursor:pointer}

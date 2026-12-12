@@ -4,6 +4,7 @@
 //
 // 用法：node scripts/render-preview.mjs <light|dark> <宽度> <渠道 id> <分区 models|accounts|advanced> <输出名>
 // 例：  node scripts/render-preview.mjs dark 560 agnes models agnes-models-dark
+//       node scripts/render-preview.mjs light 360 quwork login quwork-login
 // 产物：assets/preview/<输出名>.png（环境变量 PREVIEW_KEEP_HTML=1 时同时保留 .html）
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -85,11 +86,20 @@ const hostEntries = () => {
     'agnes/apikey.snapshot': entry(apikeys.agnes), 'unisound/apikey.snapshot': entry(apikeys.unisound),
     'qwenwork/managed.snapshot': entry({ provider: 'qwenwork', enabled: true, registered: true, authMethods: ['browser', 'credential'],
       credentialHint: '粘贴含 device_token / refresh_token 的 JSON 凭据', accounts: [qwenworkAccount], loginUrl: '' }),
-    'qwenwork/managed.models': entry(qwenworkModels) }
+    'qwenwork/managed.models': entry(qwenworkModels),
+    'quwork/managed.snapshot': entry({ provider: 'quwork', enabled: false, registered: false, authMethods: ['sms'],
+      accounts: panelId === 'login' ? [] : [{ ...qwenworkAccount, id: 'quwork-1a2b3c4d', source: 'sms', plan: '示例套餐',
+        windows: [{ name: '永久积分', balance: 40, unit: '积分' }, { name: '限时积分', balance: 8.5, unit: '积分' },
+          { name: '订阅积分', balance: 25, limit: 50, unit: '积分' }] }], loginUrl: '' }),
+    'quwork/managed.models': entry({ models: [], source: 'remote' }) }
 }
 const host = async (method, payload) => {
   const p = payload.provider
   const ok = value => ({ ok: true, value })
+  if (p === 'quwork' && (method === 'managed.snapshot' || method === 'managed.models')) {
+    const entry = hostEntries()[p + '/' + method]
+    return ok({ ...entry.value, snapshot: { at: entry.at, stale: false } })
+  }
   if (method === 'apikey.snapshot') return ok(apikeys[p])
   if (method === 'provider.status') return ok(statuses)
   if (method === 'account.list') return ok({ accounts: [
@@ -133,11 +143,12 @@ for (let i = 0; i < 3; i++) { render(); await tick() }
 const click = predicate => { const node = nodes(render()).find(predicate); if (!node?.props.onClick) throw new Error('找不到可点击元素'); node.props.onClick() }
 click(node => node.props['aria-label'] === '切换到 ' + titleOf(providerId))
 for (let i = 0; i < 6; i++) { await tick(); render() }
-if (panelId !== 'models') { click(node => node.props.id === 'eac-tab-' + panelId); render() }
+if (panelId !== 'models') { click(node => node.props.id === 'eac-tab-' + (panelId === 'login' ? 'accounts' : panelId)); render() }
+if (panelId === 'login') click(node => node.props.key === '短信登录')
 for (let i = 0; i < 3; i++) { await tick(); render() }
 function titleOf(id) {
   return { raccoon: 'Raccoon', qodercn: 'Qoder 中国版', trae: 'TRAE', 'sensenova-token-plan': '商汤 Token Plan',
-    workbuddy: 'WorkBuddy', agnes: 'Agnes', unisound: '云知声', qwenwork: '千问办公' }[id] ?? id
+    workbuddy: 'WorkBuddy', agnes: 'Agnes', unisound: '云知声', qwenwork: '千问办公', quwork: 'QuWork' }[id] ?? id
 }
 
 // ---- 序列化 ----

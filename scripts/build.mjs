@@ -72,6 +72,7 @@ const clientModules = [
   'providers/codearts.js',   // CodeArts（华为云码道）
   'providers/qwenwork.js',   // 千问办公（QwenWork）
   'providers/minimax-code.js', // 国内 MiniMax Code 账号积分
+  'providers/quwork.js',
   'providers/index.js',      // 渠道注册表（顺序即卡片顺序）
   'context-pill.js',         // 会话输入栏上下文窗口药丸（conversation.input.right）
   'store/quota.js',           // 输入栏额度快照订阅与投影

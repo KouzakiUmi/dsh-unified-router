@@ -927,6 +927,7 @@ export function workbuddyAccountCredits(windows) {
 
 export function summarizePoolCredits(rows, providerId) {
   const validRows = Array.isArray(rows) ? rows : []
+  const totalsOnly = providerCaps(providerId)?.quotaAccount?.windowDetailsOnly === true
   let total = 0, knownCount = 0, temporary = 0, permanent = 0, packageCount = 0
   let unit = '积分'
   for (const row of validRows) {
@@ -936,6 +937,8 @@ export function summarizePoolCredits(rows, providerId) {
       total += rowAmount
       knownCount += 1
     }
+    // 窗口存在重叠时不能用窗口之和拆分总额，也不能由差额推算永久积分。
+    if (totalsOnly) continue
     const pkgs = Array.isArray(row?.packages) ? row.packages : []
     let rowPkgSum = 0, rowHasPkg = false
     for (const pkg of pkgs) {

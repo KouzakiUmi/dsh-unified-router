@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, publicResult } from '../lib/web-host.js'
+import { createManagedChannelManager } from '../lib/managed-channel.js'
 import { WORKBUDDY_ACCOUNTS_REF, WORKBUDDY_ACCOUNT_REF_PREFIX, WORKBUDDY_LEGACY_AUTH_REF } from '../lib/workbuddy.js'
 import { guardedRpc, PROVIDERS, loginUrl } from '../lib/rpc.js'
 import { createSettingsSnapshots, SNAPSHOT_INTERVAL_MS } from '../lib/settings-snapshots.js'
@@ -235,6 +236,54 @@ test('额度账号 RPC 仅返回命中的会话和模型，不写入设置快照
     assert.equal((await f.call('quota.account', route)).result.error.code, 'unified-router/forbidden')
   } finally { f.dispose(); await rm(dir, { recursive: true, force: true, maxRetries: 3 }) }
 })
+test('QuWork 宿主登录有独立授权检查，账号记录只关联 UR 自己的推理路由', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-quwork-rpc-'))
+  const provider = 'quwork'
+  const storage = new Map()
+  let note, blocked = 403, logins = 0
+  const f = fixture({
+    snapshotFile: join(dir, 'settings.json'), requestRejection: () => blocked,
+    credentials: {
+      async resolve(ref) { return storage.has(ref) ? { value: storage.get(ref) } : null },
+      async set(ref, value) { storage.set(ref, value) }, async delete(ref) { storage.delete(ref) },
+    },
+    testDeps: { managedProviderIds: [provider], createManagedManager(host, spec, deps) {
+      note = deps.noteQuotaAccount
+      return createManagedChannelManager(host, spec, { ...deps, fetch: async url => {
+        if (url.endsWith('/client/login')) {
+          logins++
+          return Response.json({ success: true, data: { user: { id: 11 }, token: 'fixture-session',
+            ...(logins === 2 ? { llm_token: 'fixture-model' } : {}) } })
+        }
+        if (url.endsWith('/models')) return Response.json({ data: [] })
+        if (url.endsWith('/self')) return Response.json({ data: { id: 11, points_entitlement: { total_points: 0 } } })
+        throw new Error('unexpected URL')
+      } })
+    } },
+  })
+  t.after(async () => { f.dispose(); await rm(dir, { recursive: true, force: true, maxRetries: 3 }) })
+  const login = async agreed => (await f.call('managed.login', { provider, sms: { phone: '13000000000', code: '054321', agreed } })).result
+  assert.equal((await login(true)).error.code, 'unified-router/forbidden')
+  blocked = undefined
+  assert.match((await login(false)).error.message, /同意/)
+  assert.equal(logins, 0)
+  assert.match((await login(true)).error.message, /未签发模型授权/)
+  assert.equal(storage.size, 0)
+  const { value } = await login(true)
+  assert.deepEqual([value.source, value.signedIn, value.enabled], ['sms', true, false])
+  const route = { provider, model: 'fixture', sessionId: 'offline' }
+  const record = async id => {
+    const stream = f.streamHooks[0]({ ...route, provider: id }, async function* () { note(provider, value.id, route.model); yield 1 })
+    await stream.next()
+    await stream.return()
+    return (await f.call('quota.account', route)).result.value
+  }
+  assert.equal(await record('quwork'), null)
+  assert.equal(await record('qurwork'), null)
+  assert.deepEqual(await record('unified-router-quwork'), { accountId: value.id, live: false })
+  assert.doesNotMatch(JSON.stringify([value, await f.call('settings.snapshot', {})]), /fixture-(model|session)|13000000000|054321/)
+})
+
 test('安装清单同时提供 Web 设置客户端与 DSH Go 原生额度面板', async () => {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(pkg.dshGo.v, 1); assert.equal(pkg.main, 'lib/web-host.js')

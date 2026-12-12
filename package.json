@@ -5,7 +5,7 @@
   "main": "lib/web-host.js",
   "license": "MIT",
   "displayName": "Unified Router",
-  "description": "统一管理国内 7 个 Agent 与 11 个 API 渠道；支持 MiniMax Code 账号登录、手动及自动签到，以及 M3.1-Flash、M4 模型路由。",
+  "description": "统一管理国内 8 个 Agent 与 11 个 API 渠道的账号、模型和额度，含 MiniMax Code 国内版及非官方实验性 QuWork 接入。",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -23,6 +23,7 @@
     "stepfun",
     "codearts",
     "qwenwork",
+    "quwork",
     "minimax-code"
   ],
   "repository": {

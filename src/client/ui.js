@@ -378,6 +378,70 @@ export function CredentialImportForm({ disabled, hint, onSave, onCancel }) {
       primary('导入凭据', undefined, disabled, { type: 'submit' }),
       onCancel ? button('取消', onCancel, disabled) : null))
 }
+// 官网负责发码，插件只按用户明确确认的手机号和本次验证码提交一次。
+// 两个输入框不绑定状态，组件卸载即丢弃；登录同意也仅限本次。
+function websiteSmsError({ phone, code, agreed }) {
+  if (agreed !== true) return '请先阅读并勾选登录授权。'
+  if (typeof phone !== 'string' || !/^1\d{10}$/.test(phone)) return '请输入正确的 11 位手机号。'
+  if (typeof code !== 'string' || !/^\d{4,8}$/.test(code)) return '请输入 4 至 8 位数字短信验证码。'
+  return ''
+}
+
+export function WebsiteSmsLoginForm({ website, autoCheckin, disabled, onSave, onCancel }) {
+  const phone = React.useRef(null)
+  const code = React.useRef(null)
+  const pending = React.useRef(false)
+  const [agreed, setAgreed] = React.useState(false)
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState('')
+  const locked = busy || disabled
+  const clear = () => {
+    if (phone.current) phone.current.value = ''
+    if (code.current) code.current.value = ''
+    setAgreed(false)
+    setError('')
+  }
+  const submit = async event => {
+    event.preventDefault()
+    if (locked || pending.current) return
+    const input = { phone: phone.current.value.trim(), code: code.current.value.trim(), agreed }
+    const issue = websiteSmsError(input)
+    if (issue) return setError(issue)
+    pending.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const result = await onSave(input)
+      if (result?.signedIn === true) clear()
+      else if (code.current) code.current.value = ''
+    } finally {
+      pending.current = false
+      setBusy(false)
+    }
+  }
+  const link = (href, label, className) => h('a', { href, className, target: '_blank', rel: 'noopener noreferrer' }, label)
+  return h('form', { className: 'eac-account-form eac-website-sms', autoComplete: 'off', onSubmit: submit },
+    h('p', { className: 'eac-muted' }, website.notice),
+    autoCheckin !== false && h('p', { className: 'eac-muted' }, autoCheckin === true
+      ? '自动签到已开启，登录后将按设置领取每日积分。可在「渠道」中关闭。'
+      : '登录后可能按已有设置自动签到。请在「渠道」中核对。'),
+    h('div', { className: 'eac-form-actions' }, link(website.url, '官网获取验证码', 'eac-button'),
+      h('span', { className: 'eac-params-note' }, '在官网点击登录，完成人机验证并获取短信。请勿在官网提交验证码，回到这里填写本人本次申请的验证码。')),
+    h('label', { className: 'eac-field' }, h('span', null, '手机号'),
+      h('input', { className: 'eac-input', ref: phone, type: 'tel', inputMode: 'tel', autoComplete: 'off',
+        placeholder: '11 位手机号', required: true, disabled: locked })),
+    h('label', { className: 'eac-field' }, h('span', null, '短信验证码'),
+      h('input', { className: 'eac-input', ref: code, type: 'password', inputMode: 'numeric', autoComplete: 'off',
+        placeholder: '4 至 8 位数字', required: true, disabled: locked })),
+    h('label', { className: 'eac-checkbox' },
+      h('input', { type: 'checkbox', required: true, disabled: locked, checked: agreed, onChange: event => setAgreed(event.target.checked) }),
+      h('span', null, '我已阅读并同意', link(website.terms, '用户协议'), '和', link(website.privacy, '隐私政策'),
+        '，授权 UR 提交本次登录并保存登录状态。')),
+    error ? h('p', { className: 'eac-model-reason', role: 'alert' }, error) : null,
+    h('div', { className: 'eac-form-actions' },
+      primary(busy ? '验证中…' : '验证并登录', undefined, locked || !agreed, { type: 'submit' }),
+      button('取消', () => { clear(); onCancel() }, false)))
+}
 export function SmsLoginForm({ disabled, onSave, onCancel }) {
   const [phone, setPhone] = React.useState('')
   const [code, setCode] = React.useState('')

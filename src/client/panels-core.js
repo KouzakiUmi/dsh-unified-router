@@ -261,8 +261,10 @@ function AccountsPanel(view, ui) {
           onCancel: () => ui.act('toggleImportForm', ''),
         })) : null,
       showSms ? h('div', { className: 'eac-callout' },
-        h(SmsLoginForm, {
+        h(view.smsForm.website ? WebsiteSmsLoginForm : SmsLoginForm, {
           key: `sms:${ui.providerId}`,
+          website: view.smsForm.website,
+          autoCheckin: view.autoCheckin,
           disabled: ui.loading || ui.isPending(`login:${ui.providerId}`),
           onSave: async input => {
             const result = await ui.invoke(...view.smsForm.call, input)
@@ -406,7 +408,7 @@ function emptyModelList(group, ui) {
   return EmptyState({
     loading: missing && ui.loading, failed: missing && ui.failed,
     onRetry: () => ui.act(...(group?.retry ?? ['refreshSettings'])),
-    emptyText: ui.query.trim() ? '没有匹配的模型。' : '暂无模型。', loadingText: '正在读取模型…',
+    emptyText: ui.query.trim() ? '没有匹配的模型。' : group?.emptyText ?? '暂无模型。', loadingText: '正在读取模型…',
   })
 }
 

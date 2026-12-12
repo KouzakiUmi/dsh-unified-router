@@ -207,10 +207,11 @@ export function managedChannel({
       // 长轮询登录（Loomy 短信人机验证）使用非阻塞 pending：只锁重复提交，
       // 不锁整页；因此这里按登录状态本身判断，不能再用 pending 作为链接/取消按钮的显示条件。
       const deviceLogin = state.login?.provider === id ? state.login : null
-      const loginUrl = ephemeralLoginUrl ? deviceLogin?.url : current.loginUrl
+      const loginUrl = extraCaps.websiteSms ? '' : ephemeralLoginUrl ? deviceLogin?.url : current.loginUrl
       // 非临时 URL（CodeArts / 千问办公）只写 entry.loginUrl，按本渠道登录 pending
       // 也能暴露取消；动作层只终止当前渠道的 activeLogin controller。
       const loginCancellable = deviceLogin || state.pending?.[`login:${id}`] === true
+      const detailsOnly = extraCaps.quotaAccount?.windowDetailsOnly === true
       // 套餐百分比不能与辅助积分相加，也不能算成临时/永久积分包。
       const pool = extraCaps.accountQuotaView ? null : summarizePoolCredits(
         current.accounts
@@ -230,7 +231,7 @@ export function managedChannel({
         canRefreshQuota,
         notice: accountNotice,
         emptyText: accountSetup,
-        relay: state.relay?.image ? state.relay : null,
+        relay: !extraCaps.websiteSms && state.relay?.image ? state.relay : null,
         poolSummary: pool?.known ? `总计 ${pool.summary}` : '',
         autoCheckin: checkin ? automationEffective(state, id, 'autoCheckin') : undefined,
         // 路由检测（只有声明 `routeCheck` 的渠道会用到）：批量入口 + 实时进度。
@@ -241,11 +242,13 @@ export function managedChannel({
           hint: current.credentialHint || credentialHint,
           call: [`${id}ImportCredential`],
         } : null,
-        smsForm: methods.includes('sms') ? { call: [`${id}SmsLogin`], cancel: [`${id}CancelSmsLogin`] } : null,
+        smsForm: methods.includes('sms') ? {
+          call: [`${id}SmsLogin`], cancel: [`${id}CancelSmsLogin`], website: extraCaps.websiteSms,
+        } : null,
         actions: [
           methods.includes('local') && { label: '导入本机登录', call: [`${id}ImportLocal`], primary: !methods.includes('browser') },
           methods.includes('browser') && { label: '浏览器登录', call: [`${id}Login`], primary: true },
-          methods.includes('sms') && { label: '短信登录', call: ['toggleSmsForm', id] },
+          methods.includes('sms') && { label: '短信登录', call: ['toggleSmsForm', id], primary: !methods.includes('browser') },
           methods.includes('credential') && { label: '粘贴凭据', call: ['toggleImportForm', id] },
           ...accountLinks,
         ],
@@ -253,10 +256,10 @@ export function managedChannel({
           const name = account.name || account.uid || account.id
           // 纯余额窗口（无上限、剩余恰等于账号余额）只是把余额行又说一遍，不单独成条。
           const scoped = extraCaps.accountQuotaView?.(account)
-          const shownWindows = scoped ? [] : account.windows.filter(window => !isBalanceEchoWindow(window, account.balance))
+          const shownWindows = scoped ? [] : detailsOnly ? account.windows : account.windows.filter(window => !isBalanceEchoWindow(window, account.balance))
           const windows = scoped?.details ?? shownWindows.map(window => quotaWindow(window, extraCaps.quotaWindow, !canRefreshQuota))
           const remaining = windows.map(window => window.fraction).filter(Number.isFinite)
-          const lowest = remaining.length ? Math.min(...remaining) : null
+          const lowest = !detailsOnly && remaining.length ? Math.min(...remaining) : null
           const confirmation = state.pendingDelete?.accountId === account.id && state.pendingDelete.provider === id
           const ck = checkin ? checkinEntry(state, id, account.id) : null
           const rw = claimRewards ? taskEntry(state, id, 'claimRewards', account.id) : null
@@ -296,6 +299,7 @@ export function managedChannel({
               ...(showRoute && diagnostic ? { checkedAt: routeObservation.checkedAt } : {}),
               note: current.policyBlocked?.includes(account.id)
                 ? (account.dataPolicyAgreed ? '上次目录请求被拒，已勾选同意。刷新后仍失败可核对官方授权' : '目录请求被拒，服务端要求同意数据使用政策')
+                : ck?.actionRequired && extraCaps.checkinActionNote ? extraCaps.checkinActionNote
                 : showRoute && routeTag ? routeNote : undefined,
             tags: [
                account.plan && [account.plan, 'info'],
@@ -379,10 +383,12 @@ export function managedChannel({
       const current = entry(state) ?? EMPTY_MANAGED
       const models = current.models ?? []
       const blocked = current.accounts.filter(account => current.policyBlocked?.includes(account.id))
+      const emptyText = !models.length && current.ready && extraCaps.emptyCatalog?.(current)
       return {
         groups: [{
           id,
-          source: current.modelSource,
+          source: emptyText && current.modelSource === 'fallback' ? undefined : current.modelSource,
+          ...(emptyText ? { emptyText } : {}),
           notice: blocked.length
             ? `${title}要求确认数据使用政策，以下账号上次获取目录被拒。${blocked.map(a => a.name || a.id).join('、')}`
             : extraCaps.modelNotice,
@@ -553,6 +559,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
     [`${id}RefreshModels`]() {
       return saveModels('managed.refreshModels', {}, value =>
         value?.policyBlocked?.length ? '有账号的目录请求被拒，请检查数据使用政策选项。'
+          : provider.caps.emptyCatalog && !value?.models?.length ? provider.caps.emptyCatalog(entry(getState()))
           : value?.source === 'cached' ? '目录未完全更新，显示上次结果。'
           : value?.source === 'fallback' ? '未取得账号目录，显示内置目录。' : '模型目录已刷新。')
     },
@@ -586,10 +593,18 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
     },
     [`${id}SmsLogin`](input) {
       const sms = input && typeof input === 'object' ? input : {}
-      const complete = typeof sms.code === 'string'
-      const payload = complete
-        ? { sms: { challengeId: text(sms.challengeId, 64), code: text(sms.code, 16) } }
-        : { sms: { phone: text(sms.phone, 32) } }
+      const website = provider.caps.websiteSms
+      const issue = website && websiteSmsError(sms)
+      if (issue) {
+        publish({ notice: issue })
+        return Promise.resolve(false)
+      }
+      const complete = !!website || typeof sms.code === 'string'
+      const payload = website
+        ? { sms: { phone: sms.phone, code: sms.code, agreed: sms.agreed } }
+        : complete
+          ? { sms: { challengeId: text(sms.challengeId, 64), code: text(sms.code, 16) } }
+          : { sms: { phone: text(sms.phone, 32) } }
       return runLogin(payload, {
         flow: 'sms',
         returnResult: true,
@@ -600,7 +615,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         ...(!complete ? { blocking: false } : {}),
         progress: complete ? `正在验证 ${title} 短信验证码…` : `正在获取 ${title} 短信验证码…`,
         message: value => value?.signedIn === true ? `已添加 ${title} 账号。`
-          : value?.challengeId ? '验证码已发送，请查收短信。'
+          : !website && value?.challengeId ? '验证码已发送，请查收短信。'
             : provider.caps.loginFailure || `${title} 登录未完成，请重试。`,
         failure: provider.caps.loginFailure,
         result: value => applyLoginResult(value, 'sms'),

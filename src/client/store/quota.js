@@ -212,12 +212,12 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
       // 选中的那几条 + 非参考窗口（比例窗口等仍然是独立额度）。
       const shownWindows = (wbCredits?.selected?.length
         ? windows.filter(window => wbCredits.selected.includes(window) || window.aside !== true)
-        : windows).filter(window => !isBalanceEchoWindow(window, account.balance))
+        : windows).filter(window => accountStyle.windowDetailsOnly || !isBalanceEchoWindow(window, account.balance))
       const details = shownWindows.map(window => quotaWindow(window, caps, noQuotaQuery))
       // `windowsAsCredits`：窗口本身就是积分包（没有独立的 packages 数组），
       // 因此不占详情主位、金额按窗口求和、packages 直接用窗口列表。
       const windowsAsCredits = accountStyle.windowsAsCredits === true
-      if (windowsAsCredits || wbCredits) for (const detail of details) detail.primary = false
+      if (windowsAsCredits || wbCredits || accountStyle.windowDetailsOnly) for (const detail of details) detail.primary = false
       if (gatedModel && !gatedModel.free) {
         for (const detail of details) detail.primary = detail.label === '总积分包'
       }

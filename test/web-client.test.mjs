@@ -476,9 +476,9 @@ test('渠道卡片按 Agent / API 分组排布：普通 API 与 Plan 独立，Ra
   const groups = treeNodes(tree).filter(n => n.props?.className === 'eac-provider-group')
   assert.deepEqual(groups.map(g => g.props['data-group']), ['agent', 'api'])
   const tabs = treeNodes(tree).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [7, 11])
+  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [8, 11])
   assert.deepEqual(tabs.map(n => n.props['aria-label'].replace('切换到 ', '')), [
-    'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'CodeArts', '千问办公', 'MiniMax Code',
+    'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'CodeArts', '千问办公', 'MiniMax Code', 'QuWork',
     '商汤 Token Plan', 'Agnes', '云知声', '千帆 Token Plan', '阿里云百炼', 'Step Plan',
     'StepFun API · 按量', '千帆 API · 按量', '百炼 API · 按量', '白鹿 OpenAPI', '天翼 AI',
   ])

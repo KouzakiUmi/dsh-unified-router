@@ -2,7 +2,7 @@
 
 # Unified Router
 
-**一个设置页管理国内渠道的模型、账号与额度，包含 7 张 Agent 卡片和 11 张 API 卡片。**
+**一个设置页管理国内渠道的模型、账号与额度，包含 8 张 Agent 卡片和 11 张 API 卡片。**
 
 [![license](https://img.shields.io/badge/license-MIT-64748b)](#来源与许可证)
 [![DSH Core](https://img.shields.io/badge/DSH_Core-0.2.x-64748b)](#兼容性)
@@ -59,7 +59,7 @@ dsh plugin --profile <profile> add <路径>
 
 > **TeleAgent、Loomy 和 AStudio 已停止支持。** 三个渠道仅保留代码供技术参考。升级后不再显示卡片，也不执行登录、推理或后台任务。原有账号、凭据和本地设置保留，旧开关不会恢复这些渠道。
 >
-当前 **Agent** 组七张卡片，**API** 组十一张卡片（含四张独立按量卡与白鹿 OpenAPI 平台卡）。
+当前 **Agent** 组八张卡片，**API** 组十一张卡片（含四张独立按量卡与白鹿 OpenAPI 平台卡）。
 
 | 渠道 | 类型 | 登录或鉴权方式 | 额度或用量 | 签到 | 模型目录来源 |
 |---|---|---|---|---|---|
@@ -70,6 +70,7 @@ dsh plugin --profile <profile> add <路径>
 | CodeArts | 自管账号 | 本机导入、浏览器授权或粘贴凭据 | 用量与免费日池 | 有 | 按账号合并内置模型、福利与教育权益目录 |
 | 千问办公 | 自管账号 | 浏览器设备码授权（打开系统浏览器授权后自动完成）；也可粘贴 device token | 个人版三档积分（每日 / 月度 / 长期）与剩余额度 | 无；[每日赠分并非普遍权益](https://docs.qwenwork.cn/benefits/personal) | 上游 `qwork` 模型目录（COSY 签名） |
 | [MiniMax Code（国内版）](docs/MANAGED-CHANNELS.md#6-minimax-code国内版) | 自管账号 | 官方 OAuth 浏览器登录（对齐 `mcode` 0.8.2），不需本机 CLI 或按量 Key | 积分、M Plan 档位与到期、5 小时 / 每周窗口 | 手动 / 自动 | 国内产品目录，仅 M3.1-Flash、M4 |
+| [QuWork（实验性）](docs/MANAGED-CHANNELS.md#7-quwork) | 自管账号 | 本人在官网申请短信，回到插件确认并登录 | 总积分、永久与限时积分、订阅余额 | 手动 / 自动 | 账号目录与产品启用清单的交集 |
 | 商汤 Token Plan | API Key | 渠道页填 API Key；控制台额度用浏览器授权 | 配置控制台令牌后显示积分池、5 小时 / 7 天窗口与赠送额度 | 无 | 上游 `GET /v1/models`（`token.sensenova.cn`） |
 | Agnes | API Key | 渠道页填 API Key | New API 账单接口（`hard_limit_usd` / `total_usage`），实测返回无限额度 | 无 | 上游 `GET /v1/models` |
 | 云知声 | API Key | 渠道页填 API Key；控制台会话读 U Plan 额度 | U Plan 积分和窗口重置倒计时 | 无 | 上游 `GET /anthropic/v1/models`（Anthropic 兼容模型列表） |
@@ -89,6 +90,15 @@ dsh plugin --profile <profile> add <路径>
 **签到赠分只适用于这两个型号中的 M3.1-Flash，不适用于 M4。** [国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)规定赠分自到账日起 30 天有效；[国内网页版](https://agent.minimax.cn/)的签到赠分排除 M4、H3 和 H3 Image。M Plan 是另一种额度：Go / Explore / Build 的 M3.1-Flash 用 5 小时和周窗口，M4 仅用周窗口；Scale 的所有模型仅用周窗口。[套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md) · [模型、赠分与用量对照](docs/MANAGED-CHANNELS.md#6-minimax-code国内版)
 
 设置页、Go 额度和会话药丸按这个口径显示：例如 Build 的 5 小时剩 0%、本周剩 80% 时，**M4 仍显示周额度 80%**；账号里的签到赠分不会被显示成 M4 的可用额度。Go 的「全部渠道」不计已关闭的模型提供方，无需为了隐藏旧余额而删除账号。
+
+### QuWork 登录与启用
+
+QuWork 是 Unified Router 原生实现的**非官方实验性渠道**，可在独立 DSH 中使用，无需安装 QuWork 桌面端。尚未确认平台允许第三方接入，也未用真实账号验证登录、推理和计费。请先核对[使用范围与风险](docs/AGENT-PROVIDER-PROTOCOL-AUDIT.md#quwork-实验性接入)。
+
+1. 在 QuWork 卡片的「渠道」中核对自动签到设置。它默认继承全局设置，模型提供方关闭时也可能执行。进入「账号与额度」点「短信登录」和「官网获取验证码」。在[QuWork 官网](https://quwork.cn/)用本人已注册的手机号完成人机验证并申请短信。未注册的手机号可能自动创建账号。
+2. 回到自己信任的 Unified Router，核对手机号，填写本次验证码。阅读用户协议和隐私政策，确认同意并授权本次登录及保存登录状态后，点「验证并登录」。**不要把验证码交给他人。**
+3. 登录凭据由 DSH 宿主保管。跨端验证码可能不被接受。本次登录未获独立模型权限时，插件会提示登录失败，请到官网核对账号权限。
+4. 「模型提供方」默认关闭。需要对话时在「渠道」中手动开启，再核对「模型」分区。自动签到另受自动化设置控制。
 
 ## 风险提示
 
@@ -164,7 +174,7 @@ dsh plugin --profile <profile> remove dsh-unified-router
 | [设计规范](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/DESIGN-STANDARDS.md) | 设置页信息架构、数据加载、模型目录与命名、文案与视觉的完整规则 |
 | [渠道接入架构](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/CHANNEL-ARCHITECTURE.md) | 声明式规格、统一契约与持久化中间层 |
 | [API Key 渠道契约](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/APIKEY-CHANNELS.md) | 商汤、Agnes、云知声、千帆、百炼、Step Plan 的接口契约、实测与官方文档事实、管理器与 RPC 投影 |
-| [自管多账号渠道契约](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/MANAGED-CHANNELS.md) | CodeArts、千问办公、MiniMax Code 的多账号框架与协议边界 |
+| [自管多账号渠道契约](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/MANAGED-CHANNELS.md) | CodeArts、千问办公、MiniMax Code、QuWork 的多账号框架与协议边界 |
 | [Qoder 加密推理请求协议](docs/QODER-REQUEST-PROTOCOL.md) | 纯 JS 复现的请求体编码、COSY 签名与鉴权字段（原官方客户端 WASM 已移除） |
 | [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md) | 各渠道的目录来源、思考档位方言、模型参数、额度 / 用量与限制 |
 | [凭据获取指引](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md) | 各渠道凭据的获取位置、设置页填写位置与引用名 |
