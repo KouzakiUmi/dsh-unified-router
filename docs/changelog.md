@@ -2,6 +2,10 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.38（2026-12-12）
+
+- **兼容 DSH 0.3.0-alpha.1**：`engines.dsh` 上界由 `<0.3.0-0` 放宽到 `<0.3.1-0`，0.3.0 线（含当前 0.3.0-alpha.1，其预发布号小于 `0.3.1-0`）不再被判 `incompatible-version`；下界与节点要求不变。对照 `v0.2.3-alpha.4 → 0.3.0-alpha.1` 的升级指南逐项核对：唯一可能触及本插件目录的是 pi-ai 1.9.0 模型目录变更，而本插件不消费 pi-ai 目录（`lib/pi-ai-catalog.js` 是自带快照）；`ctx.llm`、`ctx.credentials`、`ctx.sessionTitle`、`ctx.attachments` 与客户端 `settings.section` 槽在 0.3.0-alpha.1 均保留原形状。`node --test` 全部 1319 条通过。
+
 ## 0.9.37（2026-12-12）
 
 - **新增天翼 AI 开放平台（按量）渠道**：接口基址 `https://api-maas.teleai.com.cn/v1`，OpenAI 兼容 chat/completions。目录 `GET /v1/models` 逐模型给 `protocols` 数组，只发布能走 OpenAI 协议的模型并排除生成类与 OCR 专用服务；实测发布 4 个 —— `xing4.1-preview`、`xing4.0-29b-a4b`、`xing4.0-29b-intent`（文本）与 `xing-vl2.0`（视觉理解）。思考方言是 OpenAI 的 `reasoning_effort`（`off` 出站映射 `none`）：实测 `xing4.1-preview` 与 `xing4.0-29b-intent` 的 low/medium/high 均产出 `reasoning_tokens`，另外两个在 OpenAI 协议下不思考，故不给档位。目录不给上下文与输出上限且不在 pi-ai 目录内，记 0 不编造；不写兜底 id。
