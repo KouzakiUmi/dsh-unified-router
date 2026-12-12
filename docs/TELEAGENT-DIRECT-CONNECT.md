@@ -115,9 +115,65 @@ sig = hex(HMAC-SHA256(h1, join([
 
 两次真实请求之间至少间隔 60 秒。连续高频失败会触发 `40105`（疑似攻击），届时需等待冷却。
 
+## 计费实测（2026-12-12）
+
+直连请求**确实由服务端扣减积分**，不是客户端上报模式。
+
+### 额度查询接口
+
+```text
+GET https://agent.teleai.com.cn/meter/super-agent/user/portal/companyStore/userCenter
+Header: X-Token: <完整 token>
+```
+
+**只需 token，不需要 `x-sa-*` 也不需要 `X-SuperAgent-*` 签名。**
+
+返回：
+
+```jsonc
+{
+  "code": 200,
+  "data": {
+    "plan_display_name": "个人标准版",
+    "current_points_balance": "11229.46",
+    "max_concurrent_tasks": 7,
+    "activities": [
+      { "name": "积分福利社", "remaining_activity_points": "5229.46", "total_activity_points": 6300, "usage_percent": "83.01%" },
+      { "name": "订阅套餐",   "remaining_activity_points": "6000.00", "total_activity_points": 6000, "usage_percent": "100.00%" }
+    ]
+  }
+}
+```
+
+`current_points_balance` 等于各 activity 的 `remaining_activity_points` 之和。
+
+**路径分工要注意**：
+- `/enterprise/console/points/summary` 是**企业**端点，个人账号返回 `{"businessCode":10001,"message":"暂无企业套餐"}`
+- `/teleai-api/upms/user/points/summary` 是**主站**端点，不接受 agent 域的 token（返回 `4001 令牌不能为空`）
+- 个人额度只在 `/meter/super-agent/user/portal/companyStore/userCenter`
+
+### 实测数据
+
+用 `chat-pro` 发一次中等长度推理（要求完整推导 + 枚举，实际输出约 6KB 含 `reasoning_content`）：
+
+| | 积分福利社 | 订阅套餐 | 总计 |
+| --- | --- | --- | --- |
+| 推理前 | 5229.46 | 6000.00 | 11229.46 |
+| 推理后 | 5228.67 | 6000.00 | 11228.67 |
+| 变化 | **−0.79** | 0 | **−0.79** |
+
+结论：
+
+1. **扣减速率为客户端不可控** —— 走的是服务端计量，和官方客户端同一条路
+2. **扣减顺序**：先扣活动积分池（积分福利社），订阅套餐额度不动
+3. 一次中等推理 ≈ 0.79 积分
+
+### 计量延迟
+
+额度读取建议在推理结束后**等 8 秒以上**。实测立即读取时可能尚未反映，8 秒后稳定。
+
 ## 尚未验证的部分
 
 - 流式响应（SSE）的格式与终止条件
 - token 续期完整周期（`POST /superCowork/sapi/cowork/auth/token-refresh` 端点可用，但未做跨过期验证）
-- 计费确认：已确认 `metering_billing_enabled` 默认 `true`（服务端计量），但未实测积分扣减
-- 额度查询入口
+- 各模型的具体计费差异（只测了 `chat-pro`）
