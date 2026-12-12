@@ -84,10 +84,14 @@ function isCustomContext(override, tiers) {
 function declaredContextView(model) {
   const capacity = model.defaultContextWindow ?? model.contextWindow
   const exact = modelContextOptions(model.contextOptions, capacity)
-  if (!exact?.length) return null
+  // defaultValue 不在可选档位中时仍显示可选档位（预置模型的默认上下文可能随上游变化），
+  // 让用户能重选；没有 contextOptions 才返回 null。
+  if (!exact?.length && !Array.isArray(model.contextOptions)) return null
+  const options = exact?.length ? exact : model.contextOptions.filter(n => Number.isSafeInteger(n) && n > 0 && n <= 10_000_000).sort((a, b) => a - b)
+  if (!options.length) return null
   const saved = model.params?.contextWindow
-  const unavailable = model.contextUnavailable === true && modelTokenValue(saved) && !exact.includes(saved)
-  return { capacity, exact, explicit: true, unavailable, override: unavailable || exact.includes(saved) ? saved : null }
+  const unavailable = model.contextUnavailable === true && modelTokenValue(saved) && !options.includes(saved)
+  return { capacity, exact: options, explicit: true, unavailable, override: unavailable || options.includes(saved) ? saved : null }
 }
 
 function ContextWindowField(props) {
