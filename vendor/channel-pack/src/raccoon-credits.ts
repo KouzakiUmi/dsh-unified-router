@@ -441,49 +441,6 @@ function readDailyClaimState(
   return 'unknown'
 }
 
-/**
- * 尝试**直接领取**当日积分：`v2/daily-claim/prepare` 取 `claim_token` →
- * `v2/daily-claim` 提交。
- *
- * ## 为什么不带 `captcha_param`
- *
- * 官方客户端的完整流程是「prepare → 阿里云滑块 → 带 `captcha_param` 提交」，
- * 但服务端并非每次都要验证（用户实测：点「领取积分」直接到账）。所以这里
- * **不带验证结果**发一次：服务端认为可信就直接发放，要求人机验证则由它拒绝。
- *
- * 插件不伪造验证结论，也不模拟滑块 —— 被要求验证就返回 `captcha`，由界面
- * 引导用户到官方页面自行完成。
- */
-async function attemptDailyClaim(
-  product: RaccoonProduct,
-  credential: RaccoonCredential,
-  fetcher: typeof fetch,
-): Promise<{ granted: true; credit: number } | { granted: false; reason: 'captcha' | 'failed' }> {
-  const prepared = await requestJson(
-    `${product.apiBase}${RACCOON_POINTS_V2_PREFIX}/daily-claim/prepare`,
-    credential,
-    product,
-    { method: 'POST', body: '{}' },
-    fetcher,
-  )
-  if (!prepared.ok) return { granted: false, reason: 'failed' }
-  const rawToken = (prepared.data as Record<string, unknown> | undefined)?.claim_token
-  const token = typeof rawToken === 'string' ? rawToken : undefined
-  if (token === undefined || token.length === 0) return { granted: false, reason: 'failed' }
-  const claimed = await requestJson(
-    `${product.apiBase}${RACCOON_POINTS_V2_PREFIX}/daily-claim`,
-    credential,
-    product,
-    { method: 'POST', body: JSON.stringify({ claim_token: token }) },
-    fetcher,
-  )
-  if (!claimed.ok) return { granted: false, reason: 'captcha' }
-  const data = claimed.data as Record<string, unknown> | undefined
-  // 成功判据与官方一致：status 必须是 claimed，金额以 granted_points 为准。
-  if (data?.status !== 'claimed') return { granted: false, reason: 'captcha' }
-  return { granted: true, credit: readNumber(data.granted_points) ?? 0 }
-}
-
 /** 触发回包自带的发放提示金额（`point_grant_popups`；当日已结算过则为空）。 */
 function popupPoints(data: Record<string, unknown>): number {
   let total = 0
@@ -539,11 +496,9 @@ export async function checkInRaccoon(
   const claimState = readDailyClaimState(triggerData, today)
   if (claimState === 'claimed') return { kind: 'already-claimed', message: '今日积分已领取' }
   if (claimState === 'claimable') {
-    // 服务端不一定强制人机验证：先按 `claim_token` 直接领一次，被要求验证才算需要手动。
-    const attempt = await attemptDailyClaim(product, credential, fetcher)
-    if (attempt.granted) {
-      return { kind: 'claimed', credit: attempt.credit, streakDays: 0, isStreakDay: false }
-    }
+    // 2026-12-09 起上游强制阿里云滑块，无头环境无法通过设备指纹，直接领取与
+    // 转接领取均不可用。不再尝试 attemptDailyClaim（服务端必回 captcha_invalid），
+    // 直接标记为需手动。
     return {
       kind: 'inactive',
       actionRequired: true,

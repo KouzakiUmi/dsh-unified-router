@@ -515,10 +515,10 @@ test('渠道卡片按 Agent / API 分组排布：普通 API 与 Plan 独立，Ra
     const channel = treeNodes(render()).find(n => n.props.id === 'eac-panel-advanced')
     const checkin = treeNodes(channel).find(n => n.props.role === 'group' && n.props['aria-label'] === '自动每日签到')
     assert.equal(checkin, undefined, 'Raccoon 不做自动签到，不应出现该分组')
-    // 手动领取的两个能力位：关掉自动签到调度，并给出官方积分页（账号行据此渲染链接）。
+    // 手动领取能力位已移除（2026-12-09 上游改滑块，无头环境不可用）；只保留关掉自动签到调度。
     const raccoonCaps = loadClient().providerById('raccoon').caps
     assert.equal(raccoonCaps.autoCheckin, false)
-    assert.equal(raccoonCaps.claimPageUrl, 'https://office-console.xiaohuanxiong.com/points')
+    assert.equal(raccoonCaps.claimPageUrl, undefined)
   } finally { store.dispose(); react.dispose() }
 })
 

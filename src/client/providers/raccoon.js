@@ -14,14 +14,13 @@ export const raccoon = {
   //   `daily_point_claim.{enabled,status}`；真正领取要走 `v2/daily-claim/prepare`
   //   → 阿里云滑块 → `v2/daily-claim`，滑块是人机验证，插件不代做。
   //   所以这里改成「打开官方积分页让用户自己滑」，不参与自动签到调度。
-  // `claimPageUrl`：官方网页控制台的积分页，用户在那里完成手动领取。
-  // 额度药丸要多读一份自动化配置：统一模型开关决定药丸显示全部账号还是按套餐分侧。
-  // 领取结果里带 actionRequired 时给的提示文案；「奖励积分」这类包算永久积分。
+  // `claimPageUrl` 已移除：2026-12-09 起上游每日积分改为「手动领取 + 阿里云滑块」，
+  // 无头环境无法通过设备指纹，直接领取与转接领取均不可用。只保留余额查询与旧版
+  // `setting_info` 自动发放（若账号仍是旧规则）。
   // `familySide` 声明本 provider 代表家族的哪一侧（账号按 plan 分流用）。
   caps: {
     accountPlan: true, onboarding: true, rewardLabel: '领登录奖励',
     unifiedModels: true, dailyReward: false, autoCheckin: false,
-    claimPageUrl: 'https://office-console.xiaohuanxiong.com/points',
     // 统一模型模式下的卡片标题（去掉「体验版」后缀）。
     unifiedTitle: 'Raccoon',
     familySide: 'free',
