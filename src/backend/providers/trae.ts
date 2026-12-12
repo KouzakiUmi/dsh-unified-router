@@ -17,6 +17,8 @@ export function mountTrae(context: ProviderContext, isMaxModeEnabled?: () => boo
     accountPool: pool,
     product: TRAE,
     ...(isMaxModeEnabled ? { isMaxModeEnabled } : {}),
+    // 低余额换号：出错时该账号已知余额 < 50 即立即冷却换号（不等 5 次兜底）。
+    ...(context.lowBalanceAccount ? { lowBalanceAccount: context.lowBalanceAccount } : {}),
   })
 
   return { auth: trae, adapters: { [TRAE.id]: traeAdapter }, maintain: () => trae.refreshAll(pool) }

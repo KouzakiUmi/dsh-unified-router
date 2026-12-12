@@ -19,8 +19,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { registerHooks, stripTypeScriptTypes } from 'node:module'
+import { registerHooks } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { transformTsSource } from './ts-source.mjs'
 
 /**
  * 让单测能直接 import `vendor/channel-pack/src/*.ts`。
@@ -45,12 +46,11 @@ function installSourceHooks() {
       return next(specifier, context)
     },
     /**
-     * `.ts` 源文件走 Node 内置 amaro 的 transform 模式，而不是默认 strip-only。
-     *
-     * 为什么：`raccoon-auth.ts` 用了 TS 的 constructor parameter properties
-     *（`constructor(ctx, private readonly options)`），Node 默认 strip-only
-     * 直接抛 `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`；生产构建走 esbuild（完整
-     * transform），单测必须与产物的语义一致，否则集成层（Auth 类）根本加载不了。
+     * `.ts` 源文件走 esbuild 的完整 transform（`test/ts-source.mjs`），而不是
+     * 默认 strip-only：`raccoon-auth.ts` 用了 TS 的 constructor parameter
+     * properties（`constructor(ctx, private readonly options)`），strip-only
+     * 直接抛 `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`；Node 26 又移除了内置
+     * transform 模式。生产构建走 esbuild，单测与产物同源同语义。
      */
     load(url, context, nextLoad) {
       if (!url.endsWith('.ts')) return nextLoad(url, context)
@@ -60,7 +60,7 @@ function installSourceHooks() {
         : Buffer.from(loaded.source).toString('utf8')
       return {
         format: loaded.format,
-        source: stripTypeScriptTypes(source, { mode: 'transform' }),
+        source: transformTsSource(source, fileURLToPath(url)),
         shortCircuit: true,
       }
     },

@@ -55,7 +55,7 @@ export function mergeUnifiedRaccoonCatalogs(
 }
 
 export function mountRaccoon(
-  { ctx, pool, throwIfAllAccountsRateLimited, readImage, readImageRequest, catalogFile, noteQuotaAccount }: ProviderContext,
+  { ctx, pool, throwIfAllAccountsRateLimited, readImage, readImageRequest, catalogFile, noteQuotaAccount, lowBalanceAccount }: ProviderContext,
   /** 「统一免费与订阅模型」开关（live getter：切换即时生效，无需重启）。 */
   isUnifiedModels?: () => boolean,
 ) {
@@ -268,6 +268,8 @@ export function mountRaccoon(
     proRemoteFetch?: () => Promise<RaccoonRemoteModel[]>,
   ): ReturnType<typeof registerRaccoonLlm> => registerRaccoonLlm(ctx, {
     catalogFile: catalogFile(product.id),
+    // 低余额换号：出错时该账号已知余额 < 50 即立即冷却换号（不等 5 次兜底）。
+    ...(lowBalanceAccount ? { lowBalanceAccount } : {}),
     // 会话关联头注入：免费/订阅两面共用同一宿主会话域（turn 号与标题
     // 都是会话属性，不是账号/套餐属性）。宿主服务缺席时该字段为
     // undefined，适配器回退「不发」。

@@ -249,6 +249,11 @@ export interface TraeAdapterOptions {
   /** 多账号池（用于限流时切换账号）。 */
   accountPool?: AccountPool
   /**
+   * 低余额换号判据（宿主注入，只读已采集快照）：出错时该账号已知余额 < 50
+   * 即立即冷却换号，不等「连续 5 次未识别失败」的兜底阈值（经 withQueueAccountRotation）。
+   */
+  lowBalanceAccount?: (provider: string, accountId: string) => boolean
+  /**
    * 读取图片附件的原始字节（内联为 `data:` URL 用）。
    *
    * 由调用方桥接 `ctx.attachments.readImage(ref)`。未提供时收到图片会报

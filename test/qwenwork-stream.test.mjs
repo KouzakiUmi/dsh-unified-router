@@ -8,7 +8,7 @@ const frame = (body, statusCodeValue = 200) => event({ statusCodeValue, headers:
   body: typeof body === 'string' ? body : JSON.stringify(body) })
 const sse = body => new Response(body, { headers: { 'content-type': 'text/event-stream', 'x-internal': 'fixture-private' } })
 const chunk = (delta, finish_reason = null) => ({ id: 'fixture', choices: [{ index: 0, delta, finish_reason }] })
-const dataOf = text => text.trim().split('\n\n').map(line => line.slice(6)).map(value => value === '[DONE]' ? value : JSON.parse(value))
+const dataOf = text => text.trim().split(/\r?\n\r?\n/).map(line => line.replace(/^data: /, '')).map(value => value === '[DONE]' ? value : JSON.parse(value))
 
 test('千问办公流解封保留分片文字、思考、原生工具、用量与结束帧', async () => {
   const packets = [chunk({ reasoning_content: '思考' }), chunk({ content: '你好' }),
@@ -110,6 +110,57 @@ test('千问办公流取消会释放上游读取器', async () => {
   await assert.rejects(pending, { name: 'AbortError' })
   assert.equal(cancelled, true)
   assert.equal(upstream.locked, false)
+})
+
+// 真实事故回归：点数不够时上游以 HTTP 200 的流内拒绝事件收尾（可能不带额度码），
+// 旧实现一律判成「流式请求错误」，账号不冷却也不换号，坏号一直报错。
+test('千问办公流内额度拒单：识别为账号级事实，未投递时可换号续读新流', async () => {
+  const okBody = frame(chunk({ content: '新账号回复' })) + frame(chunk({}, 'stop')) + 'data: [DONE]\n\n'
+  for (const refusal of [
+    frame({ code: '110', message: 'quota' }, 402),
+    frame({ message: '积分不足，请充值' }),
+    event({ statusCodeValue: 403, body: JSON.stringify({ message: '点数已用尽' }) }),
+    'event: error\n' + event({ error: { message: 'insufficient credits' } }),
+    'event: error\n' + event('额度不足'),
+  ]) {
+    let reports = 0
+    const out = dataOf(await normalizeQwenWorkStream(sse(refusal), {
+      onQuotaRefusal: () => { reports += 1; return sse(okBody) },
+    }).text())
+    assert.equal(reports, 1, '额度拒单必须报告给传输层')
+    assert.equal(out.some(packet => packet?.error), false, '换号成功后不得留下错误帧')
+    assert.match(JSON.stringify(out), /新账号回复/)
+    assert.equal(out.at(-1), '[DONE]')
+  }
+
+  // 不换号（回调缺席 / 返回 null）：按额度拒单收尾，不再是笼统的「流式请求错误」。
+  for (const options of [{}, { onQuotaRefusal: () => null }]) {
+    const out = dataOf(await normalizeQwenWorkStream(sse(frame({ message: '积分不足' })), options).text())
+    assert.equal(out.length, 1)
+    assert.match(out[0].error.message, /积分不足或额度受限/)
+  }
+
+  // 已投递正文后拒单：绝不重放（不能把已开始的流换成另一个账号续写）。
+  let reports = 0
+  const out = dataOf(await normalizeQwenWorkStream(sse(
+    frame(chunk({ content: '已输出' })) + frame({ message: '积分不足' }),
+  ), { onQuotaRefusal: () => { reports += 1; return sse(okBody) } }).text())
+  assert.equal(reports, 0)
+  assert.match(JSON.stringify(out), /已输出/)
+  assert.match(out.at(-1).error.message, /积分不足或额度受限/)
+
+  // 非额度拒绝不换号、不冷却；正文里出现「积分不足」字样不是拒单证据。
+  let called = 0
+  const plain = dataOf(await normalizeQwenWorkStream(sse(frame({ code: '999', message: 'fixture-private' }, 503)), {
+    onQuotaRefusal: () => { called += 1; return null },
+  }).text())
+  assert.equal(called, 0)
+  assert.match(plain[0].error.message, /流式请求错误/)
+  const chat = dataOf(await normalizeQwenWorkStream(sse(
+    frame(chunk({ content: '积分不足时请充值' })) + frame(chunk({}, 'stop')) + frame('[DONE]'),
+  ), { onQuotaRefusal: () => { called += 1; return null } }).text())
+  assert.equal(called, 0)
+  assert.match(JSON.stringify(chat), /积分不足时请充值/)
 })
 
 // 真实事故回归：上游以 `stop`/`length`/`function_call` 收尾但工具参数完整时，

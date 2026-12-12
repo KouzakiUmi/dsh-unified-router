@@ -19,6 +19,8 @@ export function mountQoderCN(context: ProviderContext, cliCatalogFile?: string) 
     accountPool: pool,
     product: QODER_CN,
     cliCatalogFile,
+    // 低余额换号：出错时该账号已知余额 < 50 即立即冷却换号（不等 5 次兜底）。
+    ...(context.lowBalanceAccount ? { lowBalanceAccount: context.lowBalanceAccount } : {}),
     // 额度受限时用它标记「当前账号」（见 `QoderAdapter.switchAccountOnQuota`）。
     // ⚠️ 取「**本次实际使用**的账号」而非池里默认那一个：池的默认账号可能与之
     // 不同（例如本账号被限流、池已切到别的账号），标错就会让标记落在无辜账号上。

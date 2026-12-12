@@ -3,12 +3,17 @@ import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { AccountPool } from './account-pool.js'
 import { ModelQueuedError, QUEUE_MAX_ATTEMPTS, QUEUE_MAX_DELAY_MS } from './model-queue.js'
 import { reportLedgerAccount } from './token-ledger.js'
-import { accountCredentialContextOf, isDefaultCredentialContext, withAccountCredentialContext, FALLBACK_EXCLUDED_CODES } from './account-pool.js'
+import { accountCredentialContextOf, isDefaultCredentialContext, withAccountCredentialContext, FALLBACK_EXCLUDED_CODES, FALLBACK_COOLDOWN_MS } from './account-pool.js'
 
 interface QueueOptions {
   accountPool?: AccountPool
   /** false: 排队只允许持原租约等待，不能借其他账号的配额重发。 */
   rotateQueuedAccounts?: boolean
+  /**
+   * 低余额换号判据（宿主注入，只读已采集快照）：出错时该账号已知余额 < 50
+   * 即立即冷却换号，不等「连续 5 次未识别失败」的兜底阈值。
+   */
+  lowBalanceAccount?: (provider: string, accountId: string) => boolean
   resolveCredential?: (model?: string) => Promise<unknown>
   refresh?: (accountId?: string, reason?: 'auth', expectedGeneration?: number) => Promise<unknown>
   refreshAccount?: (
@@ -213,12 +218,17 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
           // 兜底：未识别失败（尚未产出、非取消、非专属错误码）按账号×模型累计；
           // 连续到阈值即冷却该号并强制切到下一个可用账号。已有专属路径的错误
           // （限流/额度/认证/风控/排队）不在此计数，避免与适配器内部换号重复。
+          // 例外（用户要求 2026-12-13）：该账号**已知余额 < 50** 时不等阈值，
+          // 立即冷却换号 —— 低余额是快照证实的账号事实，不是盲目重放。
+          const lowBalance = !delivered && !signal?.aborted && request.account !== undefined
+            && options.lowBalanceAccount?.(provider, request.account.entry.id) === true
           if (!delivered && !signal?.aborted && pool !== undefined && request.account !== undefined
-            && typeof pool.noteInferenceFailure === 'function'
-            && error instanceof LlmError && !FALLBACK_EXCLUDED_CODES.has(error.code)
+            && (lowBalance || (typeof pool.noteInferenceFailure === 'function'
+              && error instanceof LlmError && !FALLBACK_EXCLUDED_CODES.has(error.code)))
             && fallbackRotations < FALLBACK_MAX_ROTATIONS) {
-            const cooled = await pool.noteInferenceFailure(provider, request.account.entry.id, model)
+            const cooled = lowBalance || await pool.noteInferenceFailure(provider, request.account.entry.id, model)
             if (cooled) {
+              if (lowBalance) await pool.updateModelRateLimit(request.account.entry.id, model, Date.now() + FALLBACK_COOLDOWN_MS)
               const next = await pool.getAvailableAccount(provider, model, request.tried)
               if (next !== null) {
                 fallbackRotations += 1

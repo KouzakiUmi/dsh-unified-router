@@ -540,6 +540,113 @@ test('千问办公错误信封解析', () => {
   assert.equal(parseErrorBody('not json'), null)
 })
 
+test('千问办公：无错误码但正文明确额度耗尽的拒单同样账号级 429，未知码不猜', async () => {
+  const ask = async response => {
+    const handle = makeHandle(() => response)
+    const transport = await qwenworkSpec.createTransport(handle)
+    return transport.fetch('https://gateway.qwenwork.cn/v1/chat/completions', {
+      method: 'POST', body: JSON.stringify({ model: 'flash', messages: [] }),
+    }, { row: { id: 'flash' } })
+  }
+  const textual = await ask(Response.json({ message: '积分不足，请充值后重试' }, { status: 400 }))
+  assert.equal(textual.status, 429)
+  assert.equal(qwenworkSpec.rateLimitScope(textual), 'account')
+  assert.match((await textual.json()).error.message, /积分不足或额度受限/)
+
+  const unknown = await ask(Response.json({ code: '999', message: '积分不足' }, { status: 429 }))
+  assert.equal(unknown.status, 429)
+  assert.equal(qwenworkSpec.rateLimitScope(unknown), 'provider', '有未知码不按文案猜成账号耗尽')
+  await unknown.body?.cancel()
+
+  const other = await ask(Response.json({ message: 'permission denied' }, { status: 400 }))
+  assert.equal(other.status, 502)
+  await other.body?.cancel()
+})
+
+// 真实事故回归：点数不够时上游以 HTTP 200 的流内拒绝收尾（不带额度码），
+// 旧实现判成「流式请求错误」，账号不冷却也不换号，坏号一直报错。
+test('千问办公流内额度拒单经适配器立即换号重试；单账号冷却该号供下次选号', async () => {
+  const peers = () => {
+    let capturedFetch = null
+    return {
+      getFetch: () => capturedFetch,
+      assemblePiAiAdapter: ({ api }) => ({ providerIds: ['qwenwork'], adapter: { api } }),
+      openAICompletionsApi: () => ({
+        stream: (_m, _c, opts) => { capturedFetch = opts.fetch; return [] },
+        streamSimple: (_m, _c, opts) => { capturedFetch = opts.fetch; return [] },
+      }),
+      anthropicMessagesApi: () => ({}),
+      openAIResponsesApi: null,
+    }
+  }
+  const rows = [{ id: 'flash', name: '标准', enabled: true, contextWindow: 200_000, maxOutputLength: 8192, efforts: [] }]
+  const refusalSse = () => sse(`data: ${envelope(JSON.stringify({ message: '积分不足' }))}\n\n`)
+  const okSse = () => sse(
+    `data: ${envelope(chunk({ content: '来自B' }))}\n\n`
+    + `data: ${envelope(chunk({}, 'stop'))}\n\n`
+    + 'data: [DONE]\n\n',
+  )
+  const makeTransport = async (id, factory, marked) => {
+    const handle = makeHandle(factory)
+    handle.entry.id = id
+    const base = await qwenworkSpec.createTransport(handle)
+    return {
+      accountId: id,
+      markRateLimited(ms, scope) { marked.push([id, ms, scope]) },
+      noteSuccess() {},
+      fetch: base.fetch,
+    }
+  }
+
+  // 双账号：A 流内额度拒单 → 冷却 A（账号级、到每日重置）并重放，B 正常回复。
+  const marked = []
+  const triedOrder = []
+  const trA = await makeTransport('acc-A', () => { triedOrder.push('A'); return refusalSse() }, marked)
+  const trB = await makeTransport('acc-B', () => { triedOrder.push('B'); return okSse() }, marked)
+  const p1 = peers()
+  const built = await createManagedAdapter({
+    spec: qwenworkSpec, rows,
+    selectTransport: async (_m, _r, exclude) => {
+      const pick = [trA, trB].find(t => !exclude?.has(t.accountId))
+      if (!pick) throw new Error('exhausted')
+      return pick
+    },
+  }, p1)
+  built.adapter.api.stream({ id: 'flash', api: 'openai-completions' }, {}, {})
+  const res = await p1.getFetch()('https://gateway.qwenwork.cn/v1/chat/completions', {
+    method: 'POST', body: JSON.stringify({ model: 'flash', messages: [{ role: 'user', content: 'hi' }], stream: true }),
+  })
+  assert.equal(res.status, 200)
+  const text = await res.text()
+  assert.match(text, /来自B/, '换号后必须续读新账号的回复')
+  assert.doesNotMatch(text, /积分不足|流式请求错误/, '换号成功不得留下拒单错误帧')
+  assert.deepEqual(triedOrder, ['A', 'B'])
+  assert.equal(marked.length, 1)
+  assert.equal(marked[0][0], 'acc-A')
+  assert.equal(marked[0][2], 'account')
+  assert.ok(marked[0][1] > 0 && marked[0][1] <= 86_400_000, '冷却到每日重置，不超过一天')
+
+  // 单账号：不换号，按拒单帧收尾，但账号已冷却（下一次请求选号避开）。
+  const markedSingle = []
+  const trOnly = await makeTransport('acc-A', () => refusalSse(), markedSingle)
+  const p2 = peers()
+  const builtSingle = await createManagedAdapter({
+    spec: qwenworkSpec, rows,
+    selectTransport: async (_m, _r, exclude) => {
+      if (exclude?.has('acc-A')) throw new Error('exhausted')
+      return trOnly
+    },
+  }, p2)
+  builtSingle.adapter.api.stream({ id: 'flash', api: 'openai-completions' }, {}, {})
+  const single = await p2.getFetch()('https://gateway.qwenwork.cn/v1/chat/completions', {
+    method: 'POST', body: JSON.stringify({ model: 'flash', messages: [], stream: true }),
+  })
+  assert.equal(single.status, 200)
+  assert.match(await single.text(), /积分不足或额度受限/)
+  assert.equal(markedSingle.length, 1)
+  assert.equal(markedSingle[0][2], 'account')
+})
+
 test('千问办公凭据临期自动续期，回写新令牌并保留设备标识', async () => {
   const expired = { ...CREDENTIAL, expiresAt: Date.now() - 1_000 }
   let saved = null

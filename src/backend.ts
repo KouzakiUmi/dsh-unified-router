@@ -87,6 +87,8 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   /** TRAE「上下文扩展」（Max 模式）实时开关。 */
   isTraeMaxMode?: () => boolean
   noteQuotaAccount?: (provider: string, accountId: string, model?: string) => void
+  /** 低余额换号判据（宿主注入，只读已采集快照）：出错时余额 < 50 即换号。 */
+  lowBalanceAccount?: (provider: string, accountId: string) => boolean
 } = {}) {
   const pool = new AccountPool(ctx, options.quotaAccountOrder, (provider, accountId, model) => {
     if (provider === 'trae' || provider === 'qodercn') options.noteQuotaAccount?.(provider, accountId, model)
@@ -211,6 +213,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   }
   const providerContext: ProviderContext = {
     ctx, pool, accountForRefresh, throwIfAllAccountsRateLimited, noteQuotaAccount: options.noteQuotaAccount,
+    lowBalanceAccount: options.lowBalanceAccount,
     readImage: makeReadImage(ctx), readImageRequest: makeReadImageRequest(ctx),
     catalogFile: provider => options.catalogDir && join(options.catalogDir, `${provider}-catalog.json`),
   }

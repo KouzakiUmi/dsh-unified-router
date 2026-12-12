@@ -330,6 +330,11 @@ export interface RaccoonAdapterOptions {
   ) => Promise<{ data: Uint8Array; mediaType: string } | undefined>
   /** 账号池（目录门控与黑名单）。 */
   accountPool?: AccountPool
+  /**
+   * 低余额换号判据（宿主注入，只读已采集快照）：出错时该账号已知余额 < 50
+   * 即立即冷却换号，不等「连续 5 次未识别失败」的兜底阈值（经 withQueueAccountRotation）。
+   */
+  lowBalanceAccount?: (provider: string, accountId: string) => boolean
   /** 产品配置；默认 {@link RACCOON}。 */
   product?: RaccoonProduct
   /** 注入的 fetch（测试用）。 */

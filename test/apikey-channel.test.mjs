@@ -103,7 +103,10 @@ for (const id of ['stepfun', 'stepfun-api']) {
     await builds[0].onRateLimit({ ...hit, until: hit.until + 2000 })
     assert.deepEqual(llm.registrations.filter(r => !r.released).map(r => r.adapter.listModels()), [['step-3.7-flash']])
     assert.equal((await manager.collectSnapshot()).rateLimit, null)
-    assert.deepEqual([...new Set(requests)].sort(), id === 'stepfun' ? ['/step_plan/v1/models', '/step_plan/v1/usage'] : ['/v1/models'])
+    assert.deepEqual([...new Set(requests)].sort(),
+      id === 'stepfun' ? ['/step_plan/v1/models', '/step_plan/v1/usage']
+        : id === 'stepfun-api' ? ['/v1/accounts', '/v1/models'] // 按量卡多读一次余额
+          : ['/v1/models'])
   })
 }
 

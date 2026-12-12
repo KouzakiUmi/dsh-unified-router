@@ -1109,3 +1109,75 @@ test('百炼 mint NoPermission 映射为可读授权指引（第①层缺失）'
     },
   )
 })
+
+test('天翼 AI：目录缺上下文/输出时按官方值补齐，上游给值不覆盖', () => {
+  const spec = apikeyProvider('teleai')
+  const rows = spec.catalog.parse({ data: [
+    { id: 'xing4.1-preview', protocols: ['openai'] },
+    { id: 'xing4.0-29b-a4b', protocols: ['openai'] },
+    { id: 'xing4.0-29b-intent', protocols: ['openai'] },
+    { id: 'xing-vl2.0', protocols: ['openai'] },
+  ] })
+  const byId = new Map(rows.map(row => [row.id, row]))
+  // 官方文档（2026-12-04）：Xing4.1-Preview 1M/128K，其余文本模型 256K/64K。
+  assert.equal(byId.get('xing4.1-preview').context, 1024000)
+  assert.equal(byId.get('xing4.1-preview').output, 128000)
+  assert.equal(byId.get('xing4.0-29b-a4b').context, 256000)
+  assert.equal(byId.get('xing4.0-29b-a4b').output, 64000)
+  assert.equal(byId.get('xing4.0-29b-intent').context, 256000)
+  assert.equal(byId.get('xing4.0-29b-intent').output, 64000)
+  // 官方未给 xing-vl2.0 的上下文/输出，记 0 不编造。
+  assert.equal(byId.get('xing-vl2.0').context, 0)
+  assert.equal(byId.get('xing-vl2.0').output, 0)
+  // 上游真给值时原样采用，不被策展值覆盖。
+  const [override] = spec.catalog.parse({ data: [
+    { id: 'xing4.1-preview', protocols: ['openai'], context_length: 500000, max_tokens: 64000 },
+  ] })
+  assert.equal(override.context, 500000)
+  assert.equal(override.output, 64000)
+  // 兜底表与真拉目录同源：拉不到目录时数值一致。
+  assert.equal(spec.fallback.find(row => row.id === 'Xing4.1-Preview').contextWindow, 1024000)
+})
+
+test('StepFun 按量：余额用 /v1/accounts 直读 Key（可用余额 + 累计充值/赠送）', () => {
+  const spec = apikeyProvider('stepfun-api')
+  const requests = spec.balance.requests('sk-fixture')
+  assert.deepEqual(requests, [{ url: 'https://api.stepfun.com/v1/accounts', headers: { authorization: 'Bearer sk-fixture' } }])
+  // 官方示例：可用余额 0、赠送 26 → 已用 26 / 总额 26。
+  assert.deepEqual(spec.balance.parse([{ object: 'account', type: 'prepaid', balance: 0, total_cash_balance: 0, total_voucher_balance: 26 }]),
+    { used: 26, limit: 26, unlimited: false, unit: 'CNY' })
+  // 部分消费：可用 13.5、累计 26.5 → 已用 13。
+  assert.deepEqual(spec.balance.parse([{ balance: 13.5, total_cash_balance: 20, total_voucher_balance: 6.5 }]),
+    { used: 13, limit: 26.5, unlimited: false, unit: 'CNY' })
+  // 无 balance 字段 → 不产出余额。
+  assert.equal(spec.balance.parse([{}]), null)
+})
+
+test('白鹿：额度走门户会话 check_session（credits/tokens/定向包），失败不填 0', async () => {
+  const spec = apikeyProvider('bailu')
+  const sample = { success: true, user: {
+    credits_quota: 8000, credits_used: 0, credits_remaining: 8000,
+    credits_addon_remaining: 25500, api_tokens_quota: 320000000, api_tokens_used: 1201157,
+    api_directed_packs: '{"openclaw":{"c":"2026-12-06","q":0,"u":0},"anthropic":{"c":"2026-12-06","q":25000000,"u":0}}',
+  } }
+  let seen
+  const fetchJson = async req => { seen = req; return sample }
+  const out = await spec.consoleQuota.fetch('白鹿通行证=xyz', fetchJson, undefined)
+  assert.equal(seen.method, 'POST')
+  assert.equal(seen.url, 'https://bailucode.com/api/auth')
+  assert.deepEqual(JSON.parse(seen.body), { action: 'check_session' })
+  const byId = new Map(out.windows.map(row => [row.id, row]))
+  assert.equal(byId.get('monthly-credits').remaining, 8000)
+  assert.equal(byId.get('pack-credits').remaining, 25500)
+  assert.equal(byId.get('monthly-tokens').remaining, 318798843)
+  assert.deepEqual(out.gifts.map(g => [g.modelId, g.remaining, g.unit]),
+    [['openclaw', 0, 'Token'], ['anthropic', 25000000, 'Token']])
+  // 会话有效 / 失效判据。
+  assert.equal(await spec.consoleLogin.verify('白鹿通行证=xyz', async () => sample, undefined), true)
+  assert.equal(await spec.consoleLogin.verify('x', async () => ({ success: false }), undefined), false)
+  // 失败（success:false）→ null（执行器转 unavailable/error），绝不产出 0 余额。
+  assert.equal(await spec.consoleQuota.fetch('x', async () => ({ success: false }), undefined), null)
+  // 403 → 抛错，执行器转 expired。
+  await assert.rejects(spec.consoleQuota.fetch('x', async () => { throw Object.assign(new Error('upstream'), { status: 403 }) }, undefined),
+    error => error.status === 403)
+})

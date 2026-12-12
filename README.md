@@ -76,10 +76,10 @@ dsh plugin --profile <profile> add <路径>
 | 千帆 Token Plan | API Key | 渠道页填 API Key；控制台会话读额度 | 控制台按月度积分 / Token 制展示 | 无 | 上游 `GET /v2/tokenplan/personal/models`（OpenAI 兼容） |
 | 阿里云百炼 | API Key | 渠道页填 API Key；控制台会话读额度 | 5 小时 / 周 / 月度百分比窗口 | 无 | 上游 `GET /compatible-mode/v1/models`（OpenAI 兼容） |
 | Step Plan | API Key | 渠道页填 API Key；推理 Key 直接读额度 | M Credits 与百分比；详情显示完整数字 | 无 | 上游 `GET /step_plan/v1/models`（OpenAI 兼容） |
-| StepFun API（按量） | API Key | 平台 API Key，与 Step Plan 分开 | 不显示套餐额度 | 无 | `api.stepfun.com/v1/models` |
+| StepFun API（按量） | API Key | 平台 API Key，与 Step Plan 分开 | 推理 Key 直读账户余额（`GET /v1/accounts`） | 无 | `api.stepfun.com/v1/models` |
 | 千帆 API（按量） | API Key | 平台 API Key，与千帆 Token Plan 分开 | 不显示套餐额度 | 无 | `qianfan.baidubce.com/v2/models` |
 | 百炼 API（按量） | API Key | 百炼普通 API Key，与百炼 Token Plan 分开 | 不显示套餐额度 | 无 | 百炼工作空间的文本生成模型目录 |
-| 白鹿 OpenAPI | API Key | 平台 API Key（bailucode.com/api_platform 签发） | 官网控制台查看 | 无 | `GET /openapi/v1/models` 提供模型规格与思考档位；推理走 OpenAI 兼容 chat/completions |
+| 白鹿 OpenAPI | API Key | 平台 API Key（bailucode.com/api_platform 签发）；控制台会话读额度 | 门户会话 Cookie 读 credits / tokens 额度与定向包 | 无 | `GET /openapi/v1/models` 提供模型规格与思考档位；推理走 OpenAI 兼容 chat/completions |
 | 天翼 AI（按量） | API Key | 开放平台 API Key（www.teleai.com.cn 签发） | 不显示套餐额度 | 无 | `GET /v1/models` 逐模型声明支持的协议，发布文本与视觉理解模型；推理走 OpenAI 兼容 chat/completions，思考经 `reasoning_effort` |
 
 只做 CN 版：WorkBuddy AI、Trae Global、Qoder 国际版、Step Plan 海外版不接入。各渠道的目录来源、思考档位方言、模型参数与限制见 [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md)。

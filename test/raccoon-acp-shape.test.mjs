@@ -27,8 +27,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { registerHooks, stripTypeScriptTypes } from 'node:module'
+import { registerHooks } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { transformTsSource } from './ts-source.mjs'
 
 /**
  * 让单测能直接 import `vendor/channel-pack/src/*.ts`。
@@ -36,9 +37,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
  * 三项映射缺一不可（同 `raccoon-thinking.test.mjs` / `raccoon-loopback-login.test.mjs`）：
  * - `@deepseek-ai/*` → 测试内核桩 `test/kernel.mjs`（本工作区不安装 peer 依赖）；
  * - channel-pack 源码目录内的 `./*.js` → 同名 `.ts`（源码按 TS 惯例写 `.js`）；
- * - `.ts` 走 amaro 的 **transform** 模式而非默认 strip-only：`raccoon-auth.ts`
- *   用了 constructor parameter properties，strip-only 直接抛
- *   `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`，而生产构建走 esbuild（完整 transform）。
+ * - `.ts` 走 esbuild 的完整 transform（`test/ts-source.mjs`）而非 strip-only：
+ *   `raccoon-auth.ts` 用了 constructor parameter properties，strip-only 直接抛
+ *   `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`；Node 26 又移除了内置 transform 模式。
+ *   生产构建走 esbuild，这里同源同语义。
  */
 function installSourceHooks() {
   const kernel = new URL('./kernel.mjs', import.meta.url).href
@@ -62,7 +64,7 @@ function installSourceHooks() {
         : Buffer.from(loaded.source).toString('utf8')
       return {
         format: loaded.format,
-        source: stripTypeScriptTypes(source, { mode: 'transform' }),
+        source: transformTsSource(source, fileURLToPath(url)),
         shortCircuit: true,
       }
     },

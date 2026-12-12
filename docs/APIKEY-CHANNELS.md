@@ -9,7 +9,7 @@
 
 推理走 OpenAI 兼容 `POST /openapi/v1/chat/completions`（2026-12-11 复测后由 Anthropic Messages 切换）。**为什么不用 Messages**：`POST /openapi/v1/messages` 是严格请求体白名单，拒绝一切思考字段（`thinking` / `effort` / `reasoning_effort` / `reasoning` / `output_config` 实测均 400 `Unsupported Messages request`），物理上无法提供思考档位；chat 端点是能力超集——思考档位逐请求真实生效（low 与 max 的 `reasoning_content` 长度可对照）、标准 `tool_calls`、视觉 data URL、标准 SSE 流。
 
-思考档位按上游 `supported_efforts` 发布为规范名（low/medium/high/xhigh/max），`off` 恒可选、出站映射 `reasoning_effort:'none'`（实测 `none` 关思考、字面量 `off` 回 503）；默认尊重上游 `default_effort`（`preserveDeclaredEffort`）。`reasoning` 为 null 的模型不发布档位；非规范值（如 `bailu-2.7-lite` 的 `instant`）不发布，思考交服务端。原 Messages 端点 404 的 `bailu-2.8-free`、`bailu-apex-2.8` 在 chat 实测可用，恢复发布。未找到可用的额度接口，余额在官网控制台查看。
+思考档位按上游 `supported_efforts` 发布为规范名（low/medium/high/xhigh/max），`off` 恒可选、出站映射 `reasoning_effort:'none'`（实测 `none` 关思考、字面量 `off` 回 503）；默认尊重上游 `default_effort`（`preserveDeclaredEffort`）。`reasoning` 为 null 的模型不发布档位；非规范值（如 `bailu-2.7-lite` 的 `instant`）不发布，思考交服务端。原 Messages 端点 404 的 `bailu-2.8-free`、`bailu-apex-2.8` 在 chat 实测可用，恢复发布。网关无 per-key 额度接口；额度走**门户会话 Cookie**（`POST /api/auth` 的 `check_session`，见 `consoleQuota`），设置页「控制台会话」行浏览器登录后读取 credits / tokens 额度与定向包。⚠️ 该额度契约来源为**社区实现**（magpie-community/plugins PR #2021），**非白鹿官方文档**（官网无公开 API 文档）；上游变更导致失败时按读取失败处理、不当 0。
 
 ### 天翼 AI 开放平台（`teleai`）
 
@@ -34,7 +34,7 @@
 
 后两条在 OpenAI 协议下四档都不产出思考，故**不发布档位**（即使它们的 `protocols` 里另有 `anthropic`/`responses`——那属于别的协议面，本渠道不切换）。视觉能力上游未给结构化字段，`xing-vl2.0` 按纯文本发布，需要时可在模型参数里手动开 `supportsImage`。
 
-目录不给上下文与输出上限，且 `xing*` 型号不在 pi-ai 内置目录里，一律记 0（不编造）。**不写兜底 id**：拉不到目录时留空，避免发布未经上游目录确认的模型。未找到可用的额度接口。
+目录不给上下文与输出上限，且 `xing*` 型号不在 pi-ai 内置目录里，真拉时两字段都是 0。按官方文档值（2026-12-04）在规格里策展补齐：`Xing4.1-Preview` 1M/128K，`Xing4.0-29B-A4B` / `TeleChat3-438B-A24B` / `Xing4.0-29B-Intent` 256K/64K；上游真给值时原样采用、不覆盖，官方未给值的（如 `xing-vl2.0`）记 0 不编造。兜底表与真拉目录共用同一份策展值（`teleaiCurated`），拉不到目录时数值一致。网关无 per-key 额度接口，官方「支付与计费」文档亦无余额/账单 API，额度需在控制台/财务中心查看。
 
 ## 1. 渠道事实（实测与官方文档）
 
@@ -157,6 +157,8 @@
 | 百炼 API | 北京工作空间域名；[原生模型目录](https://help.aliyun.com/zh/model-studio/list-models)分页，推理使用该工作空间的 OpenAI 兼容接口 | 同一工作空间的 `llm-…:sk-…`（工作空间 ID:普通 API Key） |
 
 三个按量渠道的目录端点普遍只回 id（千帆回 `type`/`status`/`endpoints`，百炼回 `model_info`，StepFun 只回 id），缺上下文/输出是常态而非异常。解析结果一律过 `lib/pi-ai-catalog.js` 的 `withPiAiModelSpec()`：用宿主自带的 `@earendil-works/pi-ai`（`dist/providers/data/*.json`）按**原厂口径**补齐上游缺的字段，上游给了值的不覆盖，表里也没有的记 0 不编造。该表由 `scripts/gen-pi-ai-catalog.cjs` 从本机 asar 生成（一行 = 一个真实 endpoint 的完整规格，**不跨 provider 逐字段取最大**，避免拼出没有任何 endpoint 真在提供的组合）。
+
+**额度读取**：StepFun 按量用推理 Key 直读 `GET /v1/accounts`（`balance` 可用余额，`total_cash_balance` / `total_voucher_balance` 为累计充值/赠送，单位 CNY）；白鹿走门户会话 Cookie（见上「白鹿 OpenAPI」）。千帆 / 百炼按量只有 AK/SK 签名的账单接口（百炼 `GetBillingOverview` / `GetBillingTrend`，千帆量包 `DescribePackageResources` 与账户级 `cash/balance`），均为**已发生费用或账户级财务**、非「剩余额度」，Bearer Key 读不到，故两者不配 `balance` / `consoleQuota`。
 
 三个已修的解析缺陷（都会表现为「拉不到模型」）：
 

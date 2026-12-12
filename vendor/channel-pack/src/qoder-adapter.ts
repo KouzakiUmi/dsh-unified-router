@@ -27,7 +27,7 @@ import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { randomUUID } from 'node:crypto'
-import { AccountPool, accountCredentialContextOf, providerCatalogVisible, withAccountCredentialContext, FALLBACK_EXCLUDED_CODES, type AccountCredentialLease } from './account-pool.js'
+import { AccountPool, accountCredentialContextOf, providerCatalogVisible, withAccountCredentialContext, FALLBACK_EXCLUDED_CODES, FALLBACK_COOLDOWN_MS, type AccountCredentialLease } from './account-pool.js'
 import { isModelDisabled } from './model-selection.js'
 import { isQoderExpired, type QoderCredential } from './qoder.js'
 import { QoderEncryptedInfer, type QoderInferMessage, type QoderInferRequest, type QoderInferTool, type QoderInferToolCall } from './qoder-request.js'
@@ -491,6 +491,11 @@ export interface QoderAdapterOptions {
   ) => Promise<unknown>
   /** 多账号池（用于限流时切换账号与模型黑名单）。 */
   accountPool?: AccountPool
+  /**
+   * 低余额换号判据（宿主注入，只读已采集快照）：出错时该账号已知余额 < 50
+   * 即立即冷却换号，不等「连续 5 次未识别失败」的兜底阈值。
+   */
+  lowBalanceAccount?: (provider: string, accountId: string) => boolean
   /**
    * 补齐凭据缺失的 **`uid`**（加密推理必需）。
    *
@@ -1411,11 +1416,18 @@ export class QoderAdapter extends LlmAdapter {
   ): Promise<{ credential: QoderCredential; accountId: string } | undefined> {
     const pool = this.options.accountPool
     if (pool === undefined || !activeAccountId || emittedAnyChunk) return undefined
-    if (!(error instanceof LlmError) || FALLBACK_EXCLUDED_CODES.has(error.code)) return undefined
-    // 能力检测：测试替身与共用模式的外部池可能没有该方法。
-    if (typeof pool.noteInferenceFailure !== 'function') return undefined
-    const cooled = await pool.noteInferenceFailure(this.product.id, activeAccountId, options.model)
+    // 例外（用户要求 2026-12-13）：该账号**已知余额 < 50** 时不等阈值，
+    // 立即冷却换号 —— 低余额是快照证实的账号事实，不是盲目重放。
+    const lowBalance = this.options.lowBalanceAccount?.(this.product.id, activeAccountId) === true
+    let cooled = lowBalance
+    if (!lowBalance) {
+      if (!(error instanceof LlmError) || FALLBACK_EXCLUDED_CODES.has(error.code)) return undefined
+      // 能力检测：测试替身与共用模式的外部池可能没有该方法。
+      if (typeof pool.noteInferenceFailure !== 'function') return undefined
+      cooled = await pool.noteInferenceFailure(this.product.id, activeAccountId, options.model)
+    }
     if (!cooled) return undefined
+    if (lowBalance) await pool.updateModelRateLimit(activeAccountId, options.model, Date.now() + FALLBACK_COOLDOWN_MS)
     tried.add(activeAccountId)
     const next = await pool.getAvailableAccount(this.product.id, options.model, tried)
     if (next === null || tried.has(next.entry.id)) return undefined
