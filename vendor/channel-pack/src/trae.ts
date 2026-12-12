@@ -67,7 +67,7 @@ export const TRAE_ENT_USAGE_PATH = '/trae/api/v2/pay/ide_user_ent_usage'
  * 付费/订阅状态（账号的 `user_pay_identity_str`：`Free` / `Pro` / …）。
  *
  * body：`{ trae_client: 'IDE', device_id }`，`device_id` 与签到头 `X-Device-Id`
- * 同源（基于 uid 确定性派生）。
+ * 同源（使用账号保存的设备号）。
  */
 export const TRAE_PAY_STATUS_PATH = '/trae/api/v2/pay/ide_user_pay_status'
 /** 登录回调路径（对齐 Go 端 `authorizeCallback` 与 TRAE 登录页强制回传）。 */
@@ -261,67 +261,27 @@ export function traeSOLOHeaders(
   return headers
 }
 
-/**
- * 构造签到专用完整请求头（对齐 trae-mate 的 `build_headers`）。
- *
- * ## 与简化 Ug 头（`headers.go:48-57`）的关键区别
- *
- * trae-mate 实际签到成功使用的是一套**非常完整的客户端请求头**（约 20 个），
- * 而不仅仅是简化的 Ug 头。具体差异：
- *
- * - `X-Device-Id`：使用**基于 user_id 确定性派生的 15 位数字**，而非基于
- *   credential.device_id 的 32 hex。每个账号独享一套稳定设备身份。
- * - 新增 `X-Market-User-ID` / `X-Lscbd-Aid` / `X-Lgw-Req-Sdk-Type` /
- *   `Package-Type` / `X-Tt-Trace-Id` / `Vscode-Sessionid` 等头
- * - 每次请求生成独立的 `X-Request-Id` 与 `X-Tt-Trace-Id`
- *
- * @param userId 账号 user_id，用于确定性派生设备身份（每个账号独立）
- */
-export function traeCheckinHeaders(
-  credential: TraeCredential,
-  product: TraeProduct,
-  userId: string,
-): Record<string, string> {
-  // 与推理、付费状态共用同一个设备号：同一账号在不同请求里必须是同一台设备，
-  // 否则服务端看到的是设备漂移（每账号仍各自独立，互不共用）。
-  const deviceId = traeWireDeviceId(credential)
-  const marketUserId = deriveMarketUserId(userId)
-  const sessionId = deriveSessionId(userId)
-  const traceId = `00-${randomHex(16)}-01`
-  const requestId = uuidV4()
+// TRAE CN 3.4.32 的 _buildRequestConfig 供付费状态与额度使用。
+// _requestCheckinCredits 另加 _applyUgDeviceHeaders，版本缺失时省略。
+export function traeCreditHeaders(credential: TraeCredential): Record<string, string> {
   return {
     'Content-Type': 'application/json',
-    Accept: '*/*',
-    'Accept-Encoding': 'gzip, deflate',
-    'Accept-Language': 'zh-CN',
-    'User-Agent': 'VSCode 1.107.1 (TRAE SOLO CN)',
     Authorization: `Cloud-IDE-JWT ${credential.access_token}`,
-    'X-Market-Client-Id': 'VSCode 1.107.1',
-    'X-Market-User-Id': marketUserId,
-    'X-User-Region': 'CN',
-    'X-Device-Id': deviceId,
-    'X-Lgw-Req-Sdk-Type': '3',
-    'Package-Type': 'stable_cn',
-    'X-Lscbd-Aid': '787976',
-    'X-Lscbd-Platform': 'windows',
-    'App-Version': product.ideVersion,
-    'X-Tt-Trace-Id': traceId,
-    'Vscode-Sessionid': sessionId,
-    'X-Request-Id': requestId,
-    'Sec-Fetch-Dest': 'empty',
-    'Sec-Fetch-Mode': 'no-cors',
-    'Sec-Fetch-Site': 'none',
   }
 }
 
-// ── 签到设备身份确定性派生（对齐 trae-mate `device_map.rs`）──
+export function traeCheckinHeaders(
+  credential: TraeCredential,
+  product: TraeProduct,
+): Record<string, string> {
+  return {
+    ...traeCreditHeaders(credential),
+    'X-Device-Id': traeWireDeviceId(credential),
+    ...(product.ideVersion ? { 'X-App-Version': product.ideVersion } : {}),
+  }
+}
 
-/**
- * 确定性派生 15 位数字设备 ID（基于 user_id）。
- *
- * 每个账号基于其 user_id 永远得到同一套设备标识，使多账号签到各自携带独立
- * 设备身份，规避服务端"每设备每天一次"配额。
- */
+// 兼容旧凭据。这里只保留推理、签到和付费状态共用的存档转换。
 function deriveDeviceId15(userId: string): string {
   return seededDigits(15, userId, 'devid')
 }
@@ -337,25 +297,6 @@ export function traePayStatusDeviceId(
   credential: Pick<TraeCredential, 'uid' | 'device_id'>,
 ): string {
   return traeWireDeviceId(credential)
-}
-
-/**
- * 确定性派生 Market User ID（UUID v4，基于 user_id）。
- */
-function deriveMarketUserId(userId: string): string {
-  const bs = seededStream(userId, 'market', 16)
-  bs[6] = (bs[6] & 0x0F) | 0x40   // version 4
-  bs[8] = (bs[8] & 0x3F) | 0x80   // variant RFC 4122
-  const hex = bs.map((b) => b.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
-
-/**
- * 确定性派生 Session ID（64 位 hex，基于 user_id）。
- */
-function deriveSessionId(userId: string): string {
-  const bytes = seededStream(userId, 'sess', 32)
-  return bytes.map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 /**
@@ -392,25 +333,6 @@ function seededStream(seed: string, salt: string, nbytes: number): number[] {
 function seededDigits(n: number, seed: string, salt: string): string {
   const bs = seededStream(seed, salt, n)
   return bs.map((b) => (b % 10).toString()).join('')
-}
-
-/**
- * 生成 UUID v4（随机，非确定性）。
- */
-function uuidV4(): string {
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0
-    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
-  })
-}
-
-/**
- * 生成 N 位随机 hex 字符串。
- */
-function randomHex(n: number): string {
-  const buf = new Uint8Array(Math.ceil(n / 2))
-  crypto.getRandomValues(buf)
-  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('').slice(0, n)
 }
 
 /**

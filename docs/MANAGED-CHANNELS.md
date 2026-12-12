@@ -29,6 +29,8 @@
 
 ### CodeArts 模型积分倍率
 
+- **调用权益与倍率分开判定**。按账号读取普通、福利及教育目录。只有相应开关已启用、网关目录业务成功才合入独立权益模型。普通目录排除 `model_type: third`。优先识别 `maas_type: education`，其余以 `is_free_benefit === true` 确认福利。普通模型即使零倍率也省略权益头。
+- **同名模型按已发布的权益类型选号**。合并时保留首条，换号和出站复核均要求账号目录中的模型 ID、权益类型匹配。有效空目录撤回旧模型，目录整体不可读时保留上次记录。见[本机客户端对照](AGENT-PROVIDER-PROTOCOL-AUDIT.md#本机客户端对照与修复结果)。
 - 倍率直接读取 `GET /v1/model/builtin` 的 `builtinModels[].credit[].ratio_display`，兼容旧版的单对象 `credit`。2026-11-27 只读实测 12 个模型均返回倍率数组；同一倍率可能因输入或输出区间重复出现。
 - 所有档位的倍率相同就显示单值；倍率不同就显示上游值的范围。比如 DeepSeek-V4.1-Flash 显示 `x0.09–x0.18`，DeepSeek-V4.1-Flash-1017 显示 `x0.12–x0.18`。范围不是某一时刻的生效价，不作为单一倍率参与推荐比较。峰谷时段见[华为云积分计费说明](https://support.huaweicloud.com/price-codeartsagent/codeartsagent_billing_0028.html)。
 - 设置页和选择器共用解析后的模型目录；档位不全不挂倍率，仅在上游明确标免费或所有档位都是零时标「免费」。倍率随现有目录刷新更新，不新增请求。双入口见 [倍率回归](../test/model-rate-badge-paths.test.mjs)。
@@ -166,6 +168,7 @@ GPT-4o 自报与同笔 1017 台账并存，说明这类回答不宜直接判为�
 
 ## 5. 千问办公协议要点
 
+- **数据偏好**。仅由用户在本插件内按账号勾选。账号索引中的 `dataPolicyAgreed` 默认关闭，勾选或撤回通过 `managed.updateAccount` 单独保存。目录和推理只在已勾选时发 `agree`，否则发 `disagree`。凭据与登录、续期响应都不能改写选择。出站复核防止旧请求沿用已撤回的同意。目录被明确拒绝时 `policyBlocked` 只记录受影响的账号 ID。推理和流式拒绝使用本地文案，见[同意选项与失败提示](AGENT-PROVIDER-PROTOCOL-AUDIT.md#千问办公的同意选项与失败提示)。
 - **登录**：与 Qoder 同族的设备码流程，但 `machine_id` 必填、`redirect_uri` 为 `qwenwork-cn://`。轮询响应不带昵称/身份类型，登录后用 `account-context` 补齐 uid、名称与套餐。续期只发 `refresh_token`（不带身份头、不带 `machine_id`）。
 - **版本**：个人版钱包、账号的现有实现取样于桌面 2.1.0-26111906，并非对当前安装版本的探测。当前国内桌面、内置办公工具和企业开放平台分别维护；见[发行依据与边界](AGENT-PROVIDER-PROTOCOL-AUDIT.md#国内客户端发行与接入版本)。
 - **推理**：请求体由纯 JS 的 `lib/managed-providers/qwenwork-request.js` 生成（2026-12 复现原 WASM 行为：body 只是 base64 三段倒序编码，不是加密），身份参数为 `Cosy-ClientType: 6`、`business.product: qoder_work`、`session_type: qoder_work`、`Cosy-Version: 1.1.32`。`business` 必须带 `product/version/type/stage`，`parameters.context_length` 恒发，`tools` 恒发空数组（无工具时）。响应是 `data:{"headers":…,"body":"<OpenAI chunk JSON>","statusCodeValue":200}` 嵌套信封。

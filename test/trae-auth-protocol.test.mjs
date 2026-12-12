@@ -609,7 +609,7 @@ test('TRAE 出站设备号是 15 位数字：存档原样、旧 hex 与缺失按
 
   // 同一账号在推理 / 签到 / 付费状态三处必须同源，否则服务端看到设备漂移。
   assert.equal(traePayStatusDeviceId(legacy), derived)
-  assert.equal(traeCheckinHeaders(legacy, TRAE, legacy.uid)['X-Device-Id'], derived)
+  assert.equal(traeCheckinHeaders(legacy, TRAE)['X-Device-Id'], derived)
 
   // 不同账号互不相同：同一设备号被多账号共用会互相干扰签到与风控。
   const other = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: '', uid: 'uid-other' })
@@ -624,6 +624,37 @@ test('TRAE 出站设备号是 15 位数字：存档原样、旧 hex 与缺失按
   assert.equal('deriveRotatingMachineId' in mod, false)
   assert.equal('deriveCheckinDeviceId' in mod, false)
   assert.equal('traeUgHeaders' in mod, false)
+})
+
+test('TRAE CN IDE 四个积分接口按主进程区分签到与付费请求，包装函数保留产品版本', async () => {
+  const api = await load('trae-credits.ts')
+  const credential = fixtureCredential({ uid: 'credits-version-fixture', device_id: '123456789012345' })
+  const product = { ...TRAE, ideVersion: 'fixture-version' }
+  const sent = []
+  const capture = async (url, init) => {
+    sent.push({ path: new URL(url).pathname.split('/').at(-1), headers: new Headers(init.headers), body: JSON.parse(init.body) })
+    return Response.json({ code: 9074 })
+  }
+  const original = globalThis.fetch
+  try {
+    globalThis.fetch = capture
+    await api.makeTraeCheckinStatusHandler(product)(credential)
+    await api.makeTraeClaimHandler(product)(credential)
+    await api.makeTraeBalanceHandler(product)(credential)
+    await api.fetchTraePayStatus(credential, product, capture, { force: true })
+    await api.fetchTraeCheckinStatus(credential, { ...product, ideVersion: undefined }, capture)
+  } finally { globalThis.fetch = original }
+  assert.deepEqual(sent.map(r => r.path), ['status', 'claim', 'ide_user_ent_usage', 'ide_user_pay_status', 'status'])
+  for (const { headers } of sent) {
+    assert.ok(headers.has('authorization'))
+    assert.equal(headers.has('app-version'), false)
+    assert.equal(headers.has('x-market-user-id'), false)
+    assert.ok(![...headers.values()].includes('undefined'))
+  }
+  assert.deepEqual(sent.map(r => r.headers.get('x-app-version')), ['fixture-version', 'fixture-version', null, null, null])
+  assert.deepEqual(sent.map(r => r.headers.has('x-device-id')), [true, true, false, false, true])
+  assert.deepEqual(sent.map(r => r.body), [{ req_source: 1 }, { req_source: 1 },
+    { require_usage: true, req_source: 1 }, { trae_client: 'IDE', device_id: credential.device_id }, { req_source: 1 }])
 })
 
 test('TRAE 旧身份凭据判定：只认设备材料版本差异，32 hex device_id 不算需要重授权', async () => {

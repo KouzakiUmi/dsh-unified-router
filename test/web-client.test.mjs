@@ -475,9 +475,9 @@ test('渠道卡片按 Agent / API 分组排布：普通 API 与 Plan 独立，Ra
   const groups = treeNodes(tree).filter(n => n.props?.className === 'eac-provider-group')
   assert.deepEqual(groups.map(g => g.props['data-group']), ['agent', 'api'])
   const tabs = treeNodes(tree).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [8, 11])
+  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [9, 11])
   assert.deepEqual(tabs.map(n => n.props['aria-label'].replace('切换到 ', '')), [
-    'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'CodeArts', 'Loomy', '千问办公', 'MiniMax Code',
+    'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'CodeArts', 'Loomy', '千问办公', 'MiniMax Code', 'TeleAgent',
     '商汤 Token Plan', 'Agnes', '云知声', '千帆 Token Plan', '阿里云百炼', 'Step Plan',
     'StepFun API · 按量', '千帆 API · 按量', '百炼 API · 按量', '白鹿 OpenAPI', '天翼 AI',
   ])
@@ -2491,6 +2491,50 @@ test('签到汇总区分已领、未确认积分和未收到回包', () => {
     { outcome: { kind: 'claimed', pendingReason: 'response-unconfirmed' } },
   ] }, 'qodercn')
   for (const part of ['1 个已领', '已收到回包 · 积分未确认', '签到未收到结果', '签到结果未核实', '其中 1 个积分未确认']) assert.ok(result.includes(part), part)
+})
+
+test('千问办公账号管理主动勾选与撤回，目录拒绝显示原因，保存失败不回显同意', async () => {
+  const host = hostFixture(), provider = 'qwenwork', id = 'qwenwork-aaaaaaaa'
+  const localStorage = { getItem: key => key === 'eac-unified-router-last-provider' ? provider : null, setItem() {} }
+  const account = { id, name: '办公账号', enabled: true, signedIn: true }
+  host.overrides.set('managed.snapshot', async () => ({ ok: true, value: { provider, accounts: [account] } }))
+  host.overrides.set('managed.models', async () => ({ ok: true, value: { provider, models: [], policyBlocked: [id] } }))
+  const patches = []
+  host.overrides.set('managed.updateAccount', async payload => {
+    patches.push(JSON.parse(JSON.stringify(payload)))
+    return { ok: true, value: { ...account, ...payload.patch } }
+  })
+  const { module, react } = loadClient(reactHarness(), { localStorage })
+  let Settings
+  const ctx = {
+    slots: { inject(slot, run) { if (slot === 'settings.section') run() }, register(_spec, view) { Settings = view } },
+    connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } },
+  }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return treeNodes(tree) }
+  const hasText = s => render().some(n => n.children.some(c => typeof c === 'string' && c.includes(s)))
+  const box = () => render().find(n => n.children.includes('我同意千问办公的数据使用政策')).children[0]
+  try {
+    render(); await tick()
+    render().find(n => n.props.id === 'eac-tab-models').props.onClick()
+    assert.ok(hasText('要求确认数据使用政策'))
+    render().find(n => n.props.id === 'eac-tab-accounts').props.onClick()
+    assert.ok(hasText('服务端要求同意数据使用政策'))
+    render().find(n => n.props.className === 'eac-more').props.onClick()
+    assert.equal(box().props.checked, false)
+    for (const checked of [true, false]) {
+      box().props.onChange({ target: { checked } })
+      await tick()
+      assert.deepEqual(patches.at(-1), { provider, accountId: id, patch: { dataPolicyAgreed: checked } })
+      assert.equal(box().props.checked, checked)
+    }
+    host.overrides.set('managed.updateAccount', async () => ({ ok: false, error: { message: 'NEVER_DISPLAY' } }))
+    box().props.onChange({ target: { checked: true } })
+    await tick()
+    assert.equal(box().props.checked, false)
+    assert.ok(hasText('数据使用偏好保存失败'))
+    assert.equal(hasText('NEVER_DISPLAY'), false)
+  } finally { react.dispose() }
 })
 
 test('账号管理仅调整显示顺序：同名账号可移动，刷新或重开设置后保留，新账号追加', async () => {

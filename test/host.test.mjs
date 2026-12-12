@@ -744,6 +744,21 @@ test('WorkBuddy 投影逐账号白名单：错误码、窗口与登录地址过�
   assert.deepEqual(publicResult('workbuddy.logout', { signedIn: false, access: 'NEVER_DISPLAY' }), { signedIn: false })
 })
 
+test('数据政策投影只保留已声明渠道的布尔选择与受影响账号，写后快照保持其他账号', async () => {
+  const { updateSettingsSnapshots } = await import('../lib/settings-providers.js')
+  const provider = 'qwenwork', id = 'qwenwork-aaaaaaaa'
+  const account = { provider, id, enabled: true, name: '测试账号', dataPolicyAgreed: true }
+  const saved = publicResult('managed.updateAccount', account)
+  assert.equal(saved.dataPolicyAgreed, true)
+  const snapshot = publicResult('managed.snapshot', { provider, accounts: [{ ...account, dataPolicyAgreed: false }, { id: 'second' }] })
+  let next
+  await updateSettingsSnapshots({ changed(key, patch) { next = patch(snapshot) } }, 'managed.updateAccount', { provider, accountId: id }, saved)
+  assert.equal(next.accounts[0].dataPolicyAgreed, true)
+  assert.equal(next.accounts[1].dataPolicyAgreed, undefined)
+  assert.equal(publicResult('managed.updateAccount', { ...account, provider: 'codearts' }).dataPolicyAgreed, undefined)
+  assert.deepEqual(publicResult('managed.models', { provider, policyBlocked: [id, 'NEVER_DISPLAY', 'qwenwork-NEVER_DISPLAY'] }).policyBlocked, [id])
+})
+
 test('账号备注公开投影按码点限长，41 个 emoji 不在 RPC 出口截断', () => {
   const name = '😀'.repeat(41)
   const projected = [

@@ -49,3 +49,7 @@ pack.json
 
 # Local architecture snapshots (may embed a nested git repo and package caches)
 .archify/
+
+# 逆向分析的临时产物（二进制反汇编脚本与中间导出）
+.tmp-*
+_teleagent_strings.py

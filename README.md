@@ -2,7 +2,7 @@
 
 # Unified Router
 
-**一个设置页管理国内渠道的模型、账号与额度：8 张 Agent 卡片，10 张 API 卡片。**
+**一个设置页管理国内渠道的模型、账号与额度，包含 9 张 Agent 卡片和 11 张 API 卡片。**
 
 [![license](https://img.shields.io/badge/license-MIT-64748b)](#来源与许可证)
 [![DSH Core](https://img.shields.io/badge/DSH_Core-0.2.x-64748b)](#兼容性)
@@ -42,6 +42,7 @@ dsh plugin --profile <profile> add <路径>
 
 - **统一设置页**：账号渠道按实际能力提供「模型」「账号与额度」「渠道」分区，API Key 渠道提供模型和渠道设置。
 - **DSH Go 原生额度面板**：安装后在下拉出的「插件」面板、对话详情与全部功能中提供「统一额度」，聊天中默认显示当前模型的剩余额度；全部功能中按渠道查看，可点进明细或复制带更新时间的摘要。重读失败保留上次结果，只读当前 Profile 的公开快照，不额外请求上游。
+- **千问办公数据使用政策**。在「账号与额度」展开对应账号的「管理」，可勾选或取消「我同意千问办公的数据使用政策」。默认不勾选，修改后自动保存，只影响该账号在插件中的模型目录和对话请求。若服务端明确要求同意，插件会显示受影响的账号与原因。
 - **多账号与每日签到**：Raccoon、Qoder 中国版、TRAE 各自使用账号池，提供方开关、额度与目录分渠道管理。支持签到的渠道见下表；自动签到与手动签到共用同一份记录。
 - **账号订阅类型**：账号行与额度药丸展示每个账号的订阅类型（TRAE 的 `Free` / `Pro` / `Pro+` / `Ultra` / `Express`，WorkBuddy 与自管渠道的上游套餐文案，Raccoon 的体验版/订阅）。无数据源的渠道不显示，不编造。
 - **付费专用模型标注**：仅付费订阅可用的模型挂「订阅限定」徽标，与倍率/免费徽标并存。TRAE 的 Qwen4、GLM-5.4、Kimi-K3.1 系列已核实为付费专用。
@@ -68,9 +69,10 @@ dsh plugin --profile <profile> add <路径>
 | Qoder 中国版 | 账号池 | 浏览器授权登录；备用的官方 CLI 目录使用 CLI 自己的登录 | 账号积分 | 有（每日 10:00 UTC+8 进入新周期） | 优先账号的结构化目录，其次本机官方 CLI、上次目录或策展表 |
 | TRAE | 账号池 | 浏览器 OAuth 登录（本机回调） | 积分与余额；订阅类型读自付费状态接口 | 有 | 上游 `POST /api/ide/v1/batch_get_detail_param`（`solo_agent` 通道） |
 | WorkBuddy | 自管账号 | 官方浏览器授权（主机轮询授权结果，最长约 5 分钟） | 套餐与积分窗口（Credits / Extra credits） | 有 | 上游 `GET /v3/config` 的 `agents[cli].models` |
-| CodeArts | 自管账号 | 本机导入、浏览器授权或粘贴凭据 | 用量与免费日池 | 有 | 上游内置模型与免费权益目录 |
+| CodeArts | 自管账号 | 本机导入、浏览器授权或粘贴凭据 | 用量与免费日池 | 有 | 按账号合并内置模型、福利与教育权益目录 |
 | 千问办公 | 自管账号 | 浏览器设备码授权（打开系统浏览器授权后自动完成）；也可粘贴 device token | 个人版三档积分（每日 / 月度 / 长期）与剩余额度 | 无；[每日赠分并非普遍权益](https://docs.qwenwork.cn/benefits/personal) | 上游 `qwork` 模型目录（COSY 签名） |
 | [MiniMax Code（国内版）](docs/MANAGED-CHANNELS.md#6-minimax-code国内版) | 自管账号 | 官方 OAuth 浏览器登录（对齐 `mcode` 0.8.2），不需本机 CLI 或按量 Key | 积分、M Plan 档位与到期、5 小时 / 每周窗口 | 手动 / 自动 | 国内产品目录，仅 M3.1-Flash、M4 |
+| [TeleAgent](docs/TELEAGENT-LOGIN-FLOW.md) | 自管账号 | 浏览器登录官方页面；本机装过客户端也可导入本机登录态（Windows） | 积分余额、套餐档位与活动分池 | 无 | 预置 3 条（智能 / 旗舰 / 极速）+ 尝鲜 3 条 |
 | Loomy（讯飞） | 自管账号 | 官网浏览器登录、官方 Workspace 短信登录或粘贴 Cookie | 每日积分与永久积分（读官网 summary） | 每日积分领取（主动签到，默认自动） | 2.0 模型会话换票后读 `GET /desktop/models`，按 `protocol` 分流 OpenAI / Anthropic |
 | 商汤 Token Plan | API Key | 渠道页填 API Key；控制台额度用浏览器授权 | 配置控制台令牌后显示积分池、5 小时 / 7 天窗口与赠送额度 | 无 | 上游 `GET /v1/models`（`token.sensenova.cn`） |
 | Agnes | API Key | 渠道页填 API Key | New API 账单接口（`hard_limit_usd` / `total_usage`），实测返回无限额度 | 无 | 上游 `GET /v1/models` |
@@ -93,6 +95,10 @@ dsh plugin --profile <profile> add <路径>
 设置页、Go 额度和会话药丸按这个口径显示：例如 Build 的 5 小时剩 0%、本周剩 80% 时，**M4 仍显示周额度 80%**；账号里的签到赠分不会被显示成 M4 的可用额度。Go 的「全部渠道」不计已关闭的模型提供方，无需为了隐藏旧余额而删除账号。
 
 ## 风险提示
+
+本插件供本人在 DSH 客户端使用，以本人授权的账号、订阅或 API Key 正常计费。插件不提供面向公众的推理代理或共享账号池 API。请另行检查宿主和部署环境的访问范围。
+
+渠道适配允许改写客户端标识、删除官方客户端不发送的内容。**不添加异常字段**，不伪造凭证或权益，不绕过鉴权和计费。社区实现适用相同标准。已知问题与待核实项见[渠道实现边界与字段审查](docs/AGENT-PROVIDER-PROTOCOL-AUDIT.md#实现边界)。
 
 通过 DSH 使用 Agent 渠道属于第三方接入，**极有可能触发平台风控、限制调用或封号**。即使某项操作由官方 CLI 执行，也不代表平台认可第三方集成。提供推理的 Agent 卡会在「模型提供方」开关下显示红色警示；API 组使用官方 API Key，不显示这条提示。
 

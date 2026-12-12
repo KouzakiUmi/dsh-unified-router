@@ -616,6 +616,48 @@ test('cleanupPending 行保持不可用：拒绝启用且不参与选号', async
   } finally { manager.dispose() }
 })
 
+test('千问办公同意按账号保存，拒绝原因随目录发布，撤回阻止已选请求沿用旧同意', async t => {
+  const host = memoryHost(), provider = 'qwenwork'
+  let seq = 0, sent = 0
+  const spec = {
+    id: provider, title: '千问办公', authMethods: ['browser'], sanitizeCredential: c => c,
+    async loginWithBrowser() { return { uid: String(++seq), credential: { dataPolicyAgreed: true } } },
+    async fetchModels(handle) {
+      if (handle.entry.uid === '1' && !handle.entry.dataPolicyAgreed) {
+        throw Object.assign(new Error('fixture'), { code: 'data_policy_required' })
+      }
+      return [{ id: 'model', name: 'model' }]
+    },
+    async createTransport(handle) { return { fetch: () => handle.fetch('https://fixture.invalid') } },
+  }
+  const open = () => createManagedChannelManager(host, spec, {
+    createAdapter: async ({ selectTransport }) => ({ adapter: { selectTransport } }),
+    fetch: async () => { sent++; return Response.json({}) },
+  })
+  let manager = open()
+  t.after(() => manager.dispose())
+  const first = await manager.call('managed.login', { provider })
+  await manager.call('managed.login', { provider })
+  const update = patch => manager.call('managed.updateAccount', { provider, accountId: first.id, patch })
+  const choices = async () => (await manager.collectSnapshot()).accounts.map(a => a.dataPolicyAgreed)
+  assert.deepEqual(await choices(), [false, false])
+  assert.deepEqual((await manager.call('managed.refreshModels', { provider })).policyBlocked, [first.id])
+  await assert.rejects(update({ dataPolicyAgreed: 'true' }), /选项无效/)
+  assert.equal((await update({ dataPolicyAgreed: true })).dataPolicyAgreed, true)
+  await update({ nickname: '新备注' })
+  manager.dispose()
+  manager = open()
+  assert.deepEqual(await choices(), [true, false])
+  assert.deepEqual((await manager.call('managed.refreshModels', { provider })).policyBlocked, [])
+  await manager.call('managed.setEnabled', { provider, enabled: true })
+  const route = await host.registered.at(-1).adapter.selectTransport('model', {})
+  assert.equal(route.accountId, first.id)
+  await update({ dataPolicyAgreed: false })
+  await assert.rejects(route.fetch(), /数据使用偏好已更改/)
+  assert.equal(sent, 0)
+  assert.deepEqual(await choices(), [false, false])
+})
+
 test('自管备注按码点往返，41 个 emoji 不被截断或误报', async () => {
   const host = memoryHost()
   const accountId = 'demo-aaaaaaaa', credentialRef = 'UNIFIED_ROUTER_DEMO_ACCOUNT_AAAAAA'
@@ -623,6 +665,7 @@ test('自管备注按码点往返，41 个 emoji 不被截断或误报', async (
   host.store.set(credentialRef, '{"tok":"FIXTURE"}')
   const manager = createManagedChannelManager(host, { id: 'demo', title: 'Demo', fallbackModels: [] })
   try {
+    await assert.rejects(manager.call('managed.updateAccount', { provider: 'demo', accountId, patch: { dataPolicyAgreed: true } }), /选项无效/)
     const nickname = '😀'.repeat(41)
     const updated = await manager.call('managed.updateAccount', { provider: 'demo', accountId, patch: { nickname } })
     assert.equal(updated.name, nickname)
@@ -1285,7 +1328,7 @@ test('CodeArts：按模型发布思考档位并应用输出硬上限', async () 
         { model_id: 'glm-5.3-flash', display_name: 'GLM-5.3-Flash', context_window: 1_048_576, max_tokens: 131_072 },
         { model_id: 'openpangu-2.1-pro', think_level: 'high', context_window: 200_000, max_tokens: 32_000 },
       ] })
-      if (url.endsWith('/api/v1/gateway/config')) return Response.json({ result: { models: [] } })
+      if (url.endsWith('-gateway-config')) return Response.json({ enabled: false })
       assert.match(url, /\/v1\/model\/thinking-variants$/)
       assert.equal(init.method, 'POST')
       assert.deepEqual(JSON.parse(init.body), { model_names: ['glm-5.3-flash', 'openpangu-2.1-pro'] })
@@ -1974,6 +2017,94 @@ test('AStudio 额度：只有网页会话（无推理 Token）也能读积分', 
 
 const codeartsInferUrl = `${codeartsSpec.baseUrl}/chat/completions`
 const codeartsCutName = name => `${name.slice(0, 55)}_${createHash('sha256').update(name).digest('hex').slice(0, 8)}`
+
+test('CodeArts 出站权益按目录声明，倍率与 free 展示标记不能添加权益头', async () => {
+  const rows = parseCodeArtsBuiltinModels({ builtinModels: [
+    { model_id: 'zero', credit: { ratio_display: 0 }, maas_type: 'standard', is_free_benefit: false },
+    { model_id: 'promotion', credit: { ratio_display: '0' } },
+    { model_id: 'unconfirmed', maas_type: 'benefit', is_free_benefit: 'false' },
+    { model_id: 'benefit', is_free_benefit: true },
+    { model_id: 'edu', is_free_benefit: true, maas_type: 'education' },
+    { model_id: 'other', model_type: 'third' },
+  ] })
+  assert.equal(rows[0].rate, 0)
+  const sent = []
+  const transport = await codeartsSpec.createTransport(codeartsMockHandle({ account: 'fixture', scope: {},
+    chat: async (_, init) => {
+      sent.push(new Headers(init.headers).get('maas_type'))
+      return Response.json({}, { status: 400 })
+    },
+  }))
+  for (const row of rows) {
+    const response = await transport.fetch(codeartsInferUrl, {
+      method: 'POST', body: JSON.stringify({ model: row.id, messages: [] }),
+    }, { row, request: { sessionId: 'fixture', model: row.id } })
+    await response.body?.cancel()
+  }
+  assert.deepEqual(sent, [null, null, null, 'benefit', 'education'])
+})
+
+test('CodeArts 福利与教育分别查开关、校验业务回执，同名普通模型不升级为权益', async () => {
+  for (const enabled of [false, true, 'true']) {
+    const requests = []
+    const models = await codeartsSpec.fetchModels({
+      getCredential: async () => ({ accessKey: 'a', secretKey: 's', securityToken: 't' }),
+      async fetch(url) {
+        const { pathname, search } = new URL(url)
+        if (pathname.endsWith('/builtin')) return Response.json({ builtinModels: [{ model_id: 'standard' }] })
+        if (pathname.endsWith('/benefit-gateway-config')) return Response.json({ enabled })
+        if (pathname.endsWith('/education-gateway-config')) return Response.json({ result: { enabled: true } })
+        if (pathname.endsWith('/gateway/config')) {
+          requests.push(search)
+          return Response.json({ error_code: enabled === 'true' ? 'failed' : '0000',
+            result: { models: [{ modelId: search ? 'edu' : 'gift' }, { model_id: 'standard' }] } })
+        }
+        return Response.json({ variants: {} })
+      },
+    }, {})
+    assert.deepEqual(requests.sort(), enabled === true ? ['', '?channel=education'] : ['?channel=education'])
+    assert.deepEqual(models.map(row => [row.id, row.meta.maasType]), [
+      ['standard', ''], ...(enabled === true ? [['gift', 'benefit']] : []),
+      ...(enabled !== 'true' ? [['edu', 'education']] : []),
+    ])
+  }
+})
+
+test('CodeArts 正常空目录撤回旧权益，查询失败与空目录分开处理', async () => {
+  assert.equal(codeartsSpec.acceptEmptyCatalog, true)
+  const read = builtin => codeartsSpec.fetchModels({
+    getCredential: async () => ({ accessKey: 'a', secretKey: 's', securityToken: 't' }),
+    fetch: async url => url.endsWith('/builtin') ? Response.json(builtin) : Response.json({ enabled: false }),
+  }, {})
+  assert.deepEqual(await read({ data: { builtinModels: [] } }), [])
+  assert.equal(await read({ error: true }), null)
+})
+
+test('CodeArts 同名模型权益按账号隔离，换号与已选传输不能沿用他号或旧目录的权益', async t => {
+  const host = memoryHost(), provider = 'codearts'
+  let sequence = 0, firstType = 'education'
+  const manager = createManagedChannelManager(host, {
+    ...codeartsSpec, sanitizeCredential: c => c, fetchUsage: undefined,
+    async loginWithBrowser() { return { uid: String(++sequence), credential: { test: true } } },
+    async fetchModels(handle) {
+      return [{ id: 'same', name: 'same', meta: { maasType: handle.entry.uid === '1' ? firstType : '' } }]
+    },
+    async createTransport(handle) { return { fetch: () => handle.fetch('https://fixture.invalid') } },
+  }, { createAdapter: async ({ rows, selectTransport }) => ({ adapter: { rows, selectTransport } }),
+    fetch: async () => { throw new Error('unexpected request') } })
+  t.after(() => manager.dispose())
+  const first = await manager.call('managed.login', { provider })
+  await manager.call('managed.login', { provider })
+  await manager.call('managed.refreshModels', { provider })
+  await manager.call('managed.setEnabled', { provider, enabled: true })
+  const { adapter } = host.registered.at(-1)
+  const route = await adapter.selectTransport('same', {})
+  assert.equal(route.accountId, first.id)
+  await assert.rejects(adapter.selectTransport('same', {}, new Set([first.id])), /不提供该模型/)
+  firstType = ''
+  await manager.call('managed.refreshModels', { provider })
+  await assert.rejects(route.fetch(), /权益已变更/)
+})
 
 function codeartsMockHandle({ account, scope, chat }) {
   return {

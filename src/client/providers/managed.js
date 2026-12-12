@@ -145,7 +145,7 @@ export function managedChannel({
       readFailed: state => withEntry(state, { ...(entry(state) ?? EMPTY_MANAGED), ready: entry(state)?.ready === true, stale: true, error: true }),
       fromRead([snapshot, models], state) {
         const previous = entry(state) ?? EMPTY_MANAGED
-        const { managed, stale } = managedSnapshotFrom({ ...snapshot, models: models?.models, modelSource: models?.source }, previous, id)
+        const { managed, stale } = managedSnapshotFrom({ ...snapshot, models: models?.models, modelSource: models?.source, policyBlocked: models?.policyBlocked }, previous, id)
         return withEntry(state, { ...managed, loginUrl: ephemeralLoginUrl ? '' : previous.loginUrl || managed.loginUrl, ready: true, stale: stale || snapshot?.snapshot?.stale === true, usageStale: snapshot?.snapshot?.stale === true, error: false, liveAt: Date.now() })
       },
       apply(get, state) {
@@ -162,6 +162,7 @@ export function managedChannel({
           accounts: freshUsage?.value?.accounts ?? previous.accounts,
           models: freshModels?.value?.models,
           modelSource: freshModels?.value?.source,
+          policyBlocked: freshModels?.value?.policyBlocked,
           loginUrl: ephemeralLoginUrl ? '' : previous.loginUrl,
         }, previous, id)
         return {
@@ -292,7 +293,9 @@ export function managedChannel({
               updatedAt: account.updatedAt,
               updatedLabel: extraCaps.accountUpdatedLabel,
               ...(showRoute && diagnostic ? { checkedAt: routeObservation.checkedAt } : {}),
-              note: showRoute && routeTag ? routeNote : undefined,
+              note: current.policyBlocked?.includes(account.id)
+                ? (account.dataPolicyAgreed ? '上次目录请求被拒，已勾选同意。刷新后仍失败可核对官方授权' : '目录请求被拒，服务端要求同意数据使用政策')
+                : showRoute && routeTag ? routeNote : undefined,
             tags: [
                account.plan && [account.plan, 'info'],
                account.source && SOURCE_LABELS[account.source] && [SOURCE_LABELS[account.source]],
@@ -318,6 +321,11 @@ export function managedChannel({
               title: isAStudio ? '额度包' : '额度窗口',
               items: shownWindows.map(window => quotaWindowItem(window, extraCaps.quotaWindow, !canRefreshQuota)),
             }] : [],
+            consent: capabilities?.dataPolicyConsent ? {
+              label: `我同意${title}的数据使用政策`,
+              checked: account.dataPolicyAgreed === true,
+              call: [`${id}SetDataPolicy`, account.id],
+            } : undefined,
             form: { kind: 'account', account: { id: account.id, nickname: name, enabled: account.enabled !== false }, call: [`${id}UpdateAccount`] },
             // 行内快捷：只放「这一刻最该点的一步」。已签到不再出现；结果未确认时换成只读核实
             // （核实不会重放提交），不让用户对着一个灰按钮猜原因。
@@ -332,6 +340,9 @@ export function managedChannel({
               },
             ],
             actions: [
+              ...(current.policyBlocked?.includes(account.id) ? [{
+                label: '刷新目录', call: [`${id}RefreshModels`], scope: `models:${id}`,
+              }] : []),
                extraCaps.routeCheck && account.signedIn && account.enabled !== false && {
                  label: routeChecking ? '检测中…' : routeQueued ? '等待检测' : '检测路由',
                  call: [`${id}RouteCheck`, account.id],
@@ -366,12 +377,15 @@ export function managedChannel({
     models(state) {
       const current = entry(state) ?? EMPTY_MANAGED
       const models = current.models ?? []
+      const blocked = current.accounts.filter(account => current.policyBlocked?.includes(account.id))
       return {
         groups: [{
           id,
           source: current.modelSource,
-          notice: extraCaps.modelNotice,
-          hint: accountSetup && current.ready && !current.error && !current.stale && !current.accounts.length
+          notice: blocked.length
+            ? `${title}要求确认数据使用政策，以下账号上次获取目录被拒。${blocked.map(a => a.name || a.id).join('、')}`
+            : extraCaps.modelNotice,
+          hint: blocked.length ? { label: '管理账号', panel: 'accounts' } : accountSetup && current.ready && !current.error && !current.stale && !current.accounts.length
             ? { label: '添加账号', panel: 'accounts' } : undefined,
           retry: [`${id}RefreshModels`],
           actions: [
@@ -434,7 +448,10 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
     message,
     result(value) {
       if (Array.isArray(value?.models)) {
-        patchEntry(cur => ({ ...cur, models: workbuddyModelsFrom(value.models), modelSource: value.source || cur.modelSource }))
+        patchEntry(cur => ({
+          ...cur, models: workbuddyModelsFrom(value.models), modelSource: value.source || cur.modelSource,
+          ...(capabilities?.dataPolicyConsent && Array.isArray(value.policyBlocked) ? { policyBlocked: value.policyBlocked } : {}),
+        }))
       }
     },
   })
@@ -506,7 +523,8 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       return saveModels('managed.resetModels', {}, '已恢复推荐模型。')
     },
     [`${id}RefreshModels`]() {
-      return saveModels('managed.refreshModels', {}, '模型目录已刷新。')
+      return saveModels('managed.refreshModels', {}, value =>
+        value?.policyBlocked?.length ? '有账号的目录请求被拒，请检查数据使用政策选项。' : '模型目录已刷新。')
     },
     [`${id}SetEnabled`](enabled) {
       return mutate('managed.setEnabled', { provider: id, enabled: enabled === true }, {
@@ -571,6 +589,21 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         progress: `正在验证 ${title} 凭据…`,
         message: `已导入 ${title} 账号。`,
         result: value => applyLoginResult(value, 'credential'),
+      })
+    },
+    [`${id}SetDataPolicy`](accountId, dataPolicyAgreed) {
+      if (!capabilities?.dataPolicyConsent || typeof dataPolicyAgreed !== 'boolean') return Promise.resolve(false)
+      return mutate('managed.updateAccount', { provider: id, accountId, patch: { dataPolicyAgreed } }, {
+        refresh: false,
+        scope: `account:${accountId}`,
+        message: dataPolicyAgreed ? '已同意此账号的数据使用政策。' : '已取消同意，后续请求不再声明同意。',
+        failure: '数据使用偏好保存失败，请刷新核对后重试。',
+        result(value) {
+          if (value?.id !== accountId || value.dataPolicyAgreed !== dataPolicyAgreed) throw new Error('未确认数据使用偏好')
+          patchEntry(cur => ({
+            ...cur, accounts: cur.accounts.map(a => a.id === accountId ? { ...a, dataPolicyAgreed } : a),
+          }))
+        },
       })
     },
     [`${id}UpdateAccount`](accountId, nickname, enabled) {

@@ -226,7 +226,7 @@ function AccountsPanel(view, ui) {
           ui.setAccountDisplayOrder(ui.providerId, order)
         }
         const move = offset => moveTo(index + offset)
-        const manageable = !!(sortable || row.groups?.length || row.form || row.actions?.length)
+        const manageable = !!(sortable || row.groups?.length || row.form || row.consent || row.actions?.length)
         // 动作分层（由渠道声明，共享层只按声明渲染）：
         //   行内快捷 = 这一刻最该点的那一步（签到 / 查询状态 / 领新手任务）；
         //   展开区   = 维护动作；危险动作独占最后一行并弱化，和排序、上移下移不再同权重混排。
@@ -258,6 +258,10 @@ function AccountsPanel(view, ui) {
           onToggle: () => ui.act('toggleMore', key),
           detail: [
             ...(row.groups ?? []).map(renderQuotaGroup),
+            row.consent ? h('label', { className: 'eac-checkbox', key: 'account-consent' },
+              h('input', { type: 'checkbox', checked: row.consent.checked, disabled: rowDisabled,
+                onChange: e => ui.act(...row.consent.call, e.target.checked) }),
+              row.consent.label) : null,
             row.form ? h('div', { key: 'form' }, renderForm({ ...row.form, enabledLabel: row.enabledLabel }, ui, `${ui.providerId}:${row.id}`, accountScope)) : null,
             maintenance.length ? h('div', { className: 'eac-row-links', key: 'actions' }, ...renderActions(maintenance, ui, accountScope)) : null,
             sortable ? h('div', { className: 'eac-row-links', key: 'account-order', role: 'group', 'aria-label': '账号显示顺序' },

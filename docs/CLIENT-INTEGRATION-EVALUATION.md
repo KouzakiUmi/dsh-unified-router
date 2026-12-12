@@ -1,25 +1,25 @@
 # 本机桌面客户端接入评估记录
 
-> 这份文档记录**已经评估过、结论是不接入**的桌面客户端，目的是避免重复研究。
-> 只写实测与静态取证的结论；每一条都能按给出的路径、端点或偏移复核。
-> 已接入的渠道协议见 [Agent 渠道协议核查](AGENT-PROVIDER-PROTOCOL-AUDIT.md)。
+> 这份文档记录已评估、尚未发布的桌面客户端，供后续开发复核。已接入渠道见 [Agent 渠道协议核查](AGENT-PROVIDER-PROTOCOL-AUDIT.md)。
 
-评估日期：2026-12-11。本机安装的三个客户端全部实测，另有三个顺带排查。
+初评于 2026-12-11。2026-12-12 根据最新交接更新 TeleAgent，其余客户端保留初评结论。
 
 ## 结论速查
 
 | 客户端 | 版本 / 厂商 | 结论 | 决定性原因 |
 | --- | --- | --- | --- |
-| TeleAgent | 3.2.0 / 中电信 AI | **目录可用，推理不可接入** | 推理只走本地 gRPC 到云端，HTTP 面没有独立聊天入口 |
+| TeleAgent | 3.2.0 / 中电信 AI | **独立推理已有成功样本，插件尚未接入** | 已观察到活动积分扣减。目录合并与渠道装配通过离线验证。生产授权、真实续期、订阅池与逐笔对账仍待验证。 |
 | WPS 灵犀 | 1.3.65 / 金山 | **目录与鉴权已通，推理不可接入** | 推理要运行期 `session_id`；建会话的 JSON-RPC 需 Electron 启动期认证 |
 | DuMate | 1.0.101 / 百度千帆 | **不可行** | 模型入口在本地回环，进程间 `inapp-key` 每次启动随机 |
 | DeepAI Code | 0.3.58 / Deep AI, Inc | **未深入**（形态可接，境外服务） | OAuth 设备码 + OpenAI 兼容端点，但服务在境外，不符合 CN 版定位 |
 | LobsterAI | — | 排除 | 安装目录为空，卸载残留 |
 | Motion Assistant | 1.2.0.8 / Frank Dong | 排除 | 鼠标辅助工具，不是模型客户端 |
 
-三者接不了的共同点：**模型调用被锁在客户端进程内部**，而不是像 TRAE 那样对外暴露「账号票据 + 可自行构造的 HTTP 请求」。
+本地进程间通信只能说明已观察到的客户端实现。TeleAgent 的后续实测表明，不能仅凭这一点排除独立调用的可行性。
 
 ## TeleAgent
+
+**2026-12-12 更新。** [最新交接](TELEAGENT-HANDOFF.md)记录了独立云端推理与流式返回。一次 `chat-pro` 样本中活动积分和总余额均减少 0.79，订阅池不变。跨平台方案选用直连，原有本地实验保留为历史证据。交接方的续期请求返回 `40115`。自管渠道已完成模拟服务测试，未在 DSH 正式注册。详见[交接复核与计费保护](AGENT-PROVIDER-PROTOCOL-AUDIT.md#teleagent-交接复核)。
 
 安装目录 `C:\Program Files\TeleAgent`，Electron，更新源 `https://agent.teleai.com.cn/superCowork/sapi/downloads`。
 
@@ -55,15 +55,9 @@ message = "local-v1\n" + ToUpper(method) + "\n" + target + "\n" + timestamp + "\
 - `SA` 是 SuperAgent 缩写；分隔符是单字节 LF，nonce 后无换行
 - 验收：离线固定样例字节数 48/63 与摘要逐字一致；自建实例 `GET /session`、`GET /provider`、`POST /session` 均 200；篡改签名末字符 → `signature_invalid`，签名与路径不符 → `signature_invalid`，过期时间戳 → `timestamp_invalid`，重放 → `replay_detected`
 
-### 云端推理仍不可达
+### 早期实验的适用范围
 
-- 官方三个路由档（`chat-pro` / `chat-flagship` / `chat-flash`）与尝鲜组的 `qwen4-max` / `kimi-k3.1-pro-a` 走**内置 `NewApi` provider**（`resolveModel, return direct model: NewApi/chat-pro`，见 `super-agent-server-*.log`），不是 BYOK
-- `NewApi` 不在 `auth.json` / `provider-catalog-mirror.json`（那里只有 `stepfun-step-plan` 与 `teleai` 两个 BYOK），也不在 modellink 缓存；二进制里有 `missing provider.NewApi.options.baseURL` 与 `provider.BuiltinCatalog`，说明其 `baseURL` + 凭据由启动期配置注入，**不落盘**
-- 用真实 `token.json`（DPAPI 可解，AES-256-GCM `v10`）构造 `SUPER_AGENT_AUTH_STATE` 后自建实例能通过本地鉴权、能建会话，但发消息返回 `401 Invalid API Key` —— 缺的正是这份注入的 `NewApi` 配置
-- 真实客户端同一时刻跑 `chat-pro` 正常（日志可见 `[tool] truncate tool=exec_command`），所以不是账号或 token 失效
-- `SUPER_AGENT_AUTH_STATE` 的凭证链：`Local State` 的 `os_crypt.encrypted_key`（DPAPI）→ AES key → 解 `v10` 的 `encryptedToken` → `{token, deviceId, installId}` 用 `sha256(localSessionKey)` + AES-256-GCM 加密
-
-**结论**：本地鉴权与本地 API 是可复用的既有成果；但要拿到 `chat-*` 这些官方模型，必须拿到启动期注入的 `NewApi` 配置，而它只存在于客户端进程内，等价于注入或调试真实进程。这条不做。
+早期实验（见仓库版本 `0fed0a9`）中，自建本地实例曾通过本地鉴权和会话创建，随后模型请求失败。同一时期官方桌面端的内置模型可用。该对照只能说明这套本地实验未完成推理。后续独立调用已成功，撤回“必须注入或调试真实进程才能调用”的推断。早期失败记录不用于推断新样本的扣费归属。
 
 ## WPS 灵犀
 
@@ -173,6 +167,7 @@ run/start {session_id, agent_input:{text:{chars}, files, file_ids, expect_model,
 | --- | --- | --- |
 | 票据 + HTTP，服务端自足 | TRAE | 能 |
 | 票据 + HTTP，但需运行期会话上下文 | 灵犀 | 只有在能合规创建会话时才可能 |
-| 本地进程间通信（gRPC / 回环 + 随机 key） | TeleAgent、DuMate | 不能 |
+| 本地进程间通信（gRPC / 回环 + 随机 key） | DuMate | 目前没有可用的独立接入证据 |
+| 独立云端请求与扣分样本已取得 | TeleAgent | 技术可行性已有证据，长期会话、计费归属和插件实现分别验收 |
 
 任一环节必须**伪造客户端身份或冒用他人凭证**才能打通时，直接判不可接——判据见[实现边界](AGENT-PROVIDER-PROTOCOL-AUDIT.md#实现边界)。

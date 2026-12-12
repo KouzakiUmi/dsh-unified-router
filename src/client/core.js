@@ -441,6 +441,7 @@ export function managedAccountFrom(value, provider) {
   return {
     id, name: textPoints(value.name, 80) || id, uid: text(value.uid, 120),
     enabled: value.enabled !== false,
+    ...(channelSpec(provider)?.capabilities.dataPolicyConsent ? { dataPolicyAgreed: value.dataPolicyAgreed === true } : {}),
     source: ['browser', 'sms', 'local', 'credential'].includes(value.source) ? value.source : 'browser',
     signedIn: value.signedIn === true, plan: text(value.plan, 120),
     balance: number(value.balance), unit: text(value.unit, 24),
@@ -486,6 +487,9 @@ export function managedSnapshotFrom(value, previous, provider = value?.provider)
       accounts: merged,
       models,
       modelSource,
+      ...(channelSpec(provider)?.capabilities.dataPolicyConsent ? {
+        policyBlocked: Array.isArray(source.policyBlocked) ? source.policyBlocked.slice(0, 16) : previous?.policyBlocked ?? [],
+      } : {}),
       loginUrl: text(source.loginUrl, 4096),
     },
     stale,

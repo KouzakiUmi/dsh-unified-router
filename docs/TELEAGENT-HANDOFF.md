@@ -99,7 +99,11 @@ Header: X-Token: <完整 token>          ← 不需要签名
 
 ## 三、凭证获取
 
-**位置**：`%LOCALAPPDATA%\.local\share\TeleAgent\users\v1_public_<id>\app-auth\token.json`
+**位置**：`%USERPROFILE%\.local\share\TeleAgent\users\v1_public_<id>\app-auth\token.json`
+
+> 2026-12-12 更正：根目录是用户主目录下的 `.local\share`，**不是** `%LOCALAPPDATA%`（后者不存在）。
+> `installId` / `deviceId` 在同级的 `app-auth\device-meta.json`。
+> 本文第四节的续期卡点已查明根因，见 [登录链路与续期根因](TELEAGENT-LOGIN-FLOW.md)。
 
 **结构**：
 

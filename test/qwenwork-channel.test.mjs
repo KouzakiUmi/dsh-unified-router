@@ -419,6 +419,60 @@ function makeHandle(responseFactory) {
   }
 }
 
+test('千问办公目录与推理仅采信用户勾选，登录、续期和粘贴字段不能替用户同意', async () => {
+  for (const policy of [undefined, 'true', null, false, true]) {
+    const { credential } = await qwenworkSpec.parseCredential(JSON.stringify({ ...CREDENTIAL, dataPolicyAgreed: true }), {
+      fetch: async () => Response.json({ data: { user: { id: CREDENTIAL.uid, data_policy_agreed: true } } }),
+    })
+    const h = makeHandle(url => url.includes('/model/list') ? Response.json({ qwork: [] }) : sse('data: [DONE]\n\n'))
+    assert.equal(credential.dataPolicyAgreed, undefined)
+    h.entry.dataPolicyAgreed = policy
+    h.getCredential = async () => credential
+    await qwenworkSpec.fetchModels(h, {})
+    const transport = await qwenworkSpec.createTransport(h)
+    const res = await transport.fetch('https://gateway.qwenwork.cn/v1/chat/completions', {
+      method: 'POST', body: JSON.stringify({ model: 'flash', messages: [{ role: 'user', content: 'fixture' }] }),
+    }, { row: { id: 'flash' } })
+    await res.body?.cancel()
+    const expected = policy === true ? 'agree' : 'disagree'
+    assert.deepEqual(h.captured.map(({ init }) => new Headers(init.headers).get('cosy-data-policy')), [expected, expected])
+  }
+  const yes = applyRefresh(CREDENTIAL, parseTokenPayload({ token: 'next', data_policy_agreed: true }))
+  assert.equal(yes.dataPolicyAgreed, undefined)
+  assert.equal(applyRefresh(yes, parseTokenPayload({ token: 'other', user_id: 'other' })), yes)
+  await assert.rejects(qwenworkSpec.parseCredential(JSON.stringify(CREDENTIAL), {
+    fetch: async () => Response.json({ user: { id: 'other', data_policy_agreed: true } }),
+  }), /身份不一致/)
+})
+
+test('千问办公明确要求数据政策时，目录、推理及流式拒绝提示原因，拒绝不触发续期或泄漏原文', async () => {
+  const denied = { message: '请先同意数据使用政策 NEVER_DISPLAY' }
+  const h = makeHandle(() => Response.json(denied, { status: 403 }))
+  await assert.rejects(qwenworkSpec.fetchModels(h, {}), { code: 'data_policy_required' })
+  assert.equal(h.captured.length, 1)
+  const ask = async (response, agreed = false) => {
+    const handle = makeHandle(() => response)
+    handle.entry.name = '测试账号'
+    handle.entry.dataPolicyAgreed = agreed
+    const transport = await qwenworkSpec.createTransport(handle)
+    const result = await transport.fetch('https://gateway.qwenwork.cn/v1/chat/completions', {
+      method: 'POST', body: JSON.stringify({ model: 'flash', messages: [] }),
+    }, { row: { id: 'flash' } })
+    const body = await result.text()
+    assert.doesNotMatch(body, /NEVER_DISPLAY/)
+    assert.equal(handle.captured.length, 1)
+    return body
+  }
+  assert.match(await ask(new Response('请先同意数据使用政策', { status: 403 })), /未勾选/)
+  assert.match(await ask(Response.json(denied, { status: 403 })), /测试账号.*未勾选.*数据使用政策.*管理/)
+  assert.match(await ask(Response.json({ error: { code: 'DATA_POLICY_NOT_AGREED' } }), true), /已勾选.*仍要求确认/)
+  assert.match(await ask(sse('data: ' + envelope(JSON.stringify({ error: denied })) + '\n\n')), /数据使用政策/)
+  assert.match(await ask(sse('event: error\ndata: 请先同意数据使用政策 NEVER_DISPLAY\n\n')), /数据使用政策/)
+  assert.doesNotMatch(await ask(Response.json({ message: 'permission denied' }, { status: 400 })), /数据使用政策/)
+  assert.doesNotMatch(await ask(Response.json({ message: '不需要同意数据使用政策' }, { status: 400 })), /数据使用政策/)
+  assert.match(await ask(Response.json({ code: '110', ...denied })), /积分不足/)
+})
+
 test('千问办公推理传输：生成签名加密请求并解包嵌套信封流', async () => {
   const handle = makeHandle(() => sse(
     `data: ${envelope(chunk({ content: '你好' }))}\n\n`
