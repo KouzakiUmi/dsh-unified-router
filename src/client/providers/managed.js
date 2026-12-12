@@ -212,7 +212,7 @@ export function managedChannel({
       // 也能暴露取消；动作层只终止当前渠道的 activeLogin controller。
       const loginCancellable = deviceLogin || state.pending?.[`login:${id}`] === true
       // 套餐百分比不能与辅助积分相加，也不能算成临时/永久积分包。
-      const pool = extraCaps.accountQuotaView ? null : summarizePoolCredits(
+      const pool = extraCaps.singleAccount || extraCaps.accountQuotaView ? null : summarizePoolCredits(
         current.accounts
           .filter(account => account.enabled !== false && account.signedIn && (isAStudio || account.balance !== null))
           .map(account => ({
@@ -244,7 +244,10 @@ export function managedChannel({
         smsForm: methods.includes('sms') ? { call: [`${id}SmsLogin`], cancel: [`${id}CancelSmsLogin`] } : null,
         actions: [
           methods.includes('local') && { label: '导入本机登录', call: [`${id}ImportLocal`], primary: !methods.includes('browser') },
-          methods.includes('browser') && { label: '浏览器登录', call: [`${id}Login`], primary: true },
+          methods.includes('browser') && {
+            label: current.accounts.length && extraCaps.reloginLabel ? extraCaps.reloginLabel : extraCaps.loginLabel || '浏览器登录',
+            call: [`${id}Login`], primary: true,
+          },
           methods.includes('sms') && { label: '短信登录', call: ['toggleSmsForm', id] },
           methods.includes('credential') && { label: '粘贴凭据', call: ['toggleImportForm', id] },
           ...accountLinks,
@@ -289,7 +292,7 @@ export function managedChannel({
             id: account.id,
             name,
             enabled: account.enabled !== false,
-              enabledLabel: !hasModels ? '启用账号' : undefined,
+              enabledLabel: !hasModels || extraCaps.singleAccount ? '启用账号' : undefined,
               toggle: [`${id}UpdateAccount`, account.id, name, account.enabled === false],
               updatedAt: account.updatedAt,
               updatedLabel: extraCaps.accountUpdatedLabel,
@@ -299,7 +302,7 @@ export function managedChannel({
                 : showRoute && routeTag ? routeNote : undefined,
             tags: [
                account.plan && [account.plan, 'info'],
-               account.source && SOURCE_LABELS[account.source] && [SOURCE_LABELS[account.source]],
+               account.source && SOURCE_LABELS[account.source] && [extraCaps.sourceLabel || SOURCE_LABELS[account.source]],
               account.enabled === false && ['已停用'],
                !account.signedIn && ['凭据失效', 'warn'],
               // `no_web_session` 不是故障：账号能推理，只是没有网页会话因而读不到积分。
@@ -382,10 +385,10 @@ export function managedChannel({
       return {
         groups: [{
           id,
-          source: current.modelSource,
+          source: capabilities?.offlineTest ? (models.length ? 'fixture' : null) : current.modelSource,
           notice: blocked.length
             ? `${title}要求确认数据使用政策，以下账号上次获取目录被拒。${blocked.map(a => a.name || a.id).join('、')}`
-            : extraCaps.modelNotice,
+            : (!models.length && extraCaps.emptyModelNotice) || extraCaps.modelNotice,
           hint: blocked.length ? { label: '管理账号', panel: 'accounts' } : accountSetup && current.ready && !current.error && !current.stale && !current.accounts.length
             ? { label: '添加账号', panel: 'accounts' } : undefined,
           retry: [`${id}RefreshModels`],
@@ -574,7 +577,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       return runLogin({}, {
         flow: 'browser',
         ...(relay ? { blocking: false, pollUrl: true } : {}),
-        progress: relay ? `正在启动 ${title} 登录转接…` : `正在打开 ${title} 浏览器登录…`,
+        progress: provider.caps.loginProgress || (relay ? `正在启动 ${title} 登录转接…` : `正在打开 ${title} 浏览器登录…`),
         message: value => value?.signedIn === true ? `已添加 ${title} 账号。` : provider.caps.loginFailure || `${title} 登录未完成，请重试。`,
         failure: provider.caps.loginFailure,
         result: value => applyLoginResult(value, 'browser'),

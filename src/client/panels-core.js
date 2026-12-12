@@ -394,6 +394,7 @@ function ModelRow(model, ui, modelDisabled) {
 }
 
 function catalogSourceTag(source) {
+  if (source === 'fixture') return tag('离线样例', 'info')
   if (source === 'remote') return tag('远端目录', 'success')
   if (source === 'fallback') return tag('内置目录', 'warn')
   if (source === 'cached') return tag('上次目录', 'warn')
