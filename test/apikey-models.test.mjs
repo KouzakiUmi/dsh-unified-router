@@ -78,12 +78,12 @@ test('list 推导默认值：开关全开、能力默认值与 reasoning 标记'
     assert.equal(flash.defaultEffort, 'off')
     assert.equal(flash.reasoning, true)
     assert.deepEqual(flash.params, {})
-    // context/output 为 0 的行：上下文回退 128K、输出回退 32K，无思考档位
+    // context/output 为 0 的行：上下文回退 128K，输出按窗口级别取 16K 档（不超过 1/4），无思考档位
     const lite = models[2]
     assert.equal(lite.defaultContextWindow, 128_000)
-    assert.equal(lite.defaultMaxOutputLength, 32_768)
+    assert.equal(lite.defaultMaxOutputLength, 16_384)
     assert.equal(lite.contextWindow, 128_000)
-    assert.equal(lite.maxOutputLength, 32_768)
+    assert.equal(lite.maxOutputLength, 16_384)
     assert.equal(lite.vision, false)
     assert.equal(lite.reasoning, false)
     assert.equal(lite.effectiveEffort, undefined)
@@ -272,7 +272,7 @@ test('并发写入串行化，最终状态一致', async () => {
     assert.deepEqual(restored.map(model => [model.id, model.enabled, model.maxOutputLength]), [
       ['agnes-3.0-flash', false, 1111],
       ['agnes-3.0-pro', false, 2222],
-      ['agnes-3.0-lite', true, 32_768],
+      ['agnes-3.0-lite', true, 16_384],
     ])
   } finally { await f.cleanup() }
 })

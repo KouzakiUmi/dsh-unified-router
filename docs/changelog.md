@@ -6,6 +6,37 @@
 
 - 为 DSH `0.3.0-alpha.1` 补全宿主包的 peer 范围，保留 0.2.x 原有支持与开发依赖锁定；宿主通过版本检查后，包解析器仍须独立满足这些 peer 声明。尚未在实机宿主验证。
 
+## 0.9.44–0.9.48（2026-12-12）
+
+- TeleAgent 登录改为**系统浏览器转接**：插件起本地 HTTP+WebSocket 转发服务器，用户在系统浏览器中打开 `http://127.0.0.1:<port>` 即可看到官方登录页并正常操作（触摸、键盘、滑块均为原生交互），输入经 CDP 转发到无头 Chrome，插件检测会话 Cookie 后自动换 token 并保存账号。不再在设置面板内嵌画面。
+- 转发页用 canvas 绘制截图避免 Android Chrome 图片全屏预览；CDP 输入用 `Input.dispatchTouchEvent` 匹配移动视口；WebSocket 用 `ws` 库替代手写握手以兼容 Node 26 undici 客户端。
+- 新增运行时依赖 `ws`。
+
+## 0.9.43（2026-12-12）
+
+- 修复小浣熊「领取积分」按钮始终失败：`automation.run` 的 mode 校验缺少 `checkin` 分派，导致每日领取请求被拒（"任务类型无效"）。现直接走 `checkin.claim` → `raccoon.checkin` → `attemptDailyClaim`，服务端不要求滑块时直接到账。
+- 小浣熊「去领取积分」外链改为「在插件内领取」转接面板：被要求人机验证时，在插件内打开官方积分页完成滑块，不再跳外部浏览器登录页。
+- 浏览器转接升级为全局能力（`relay.start/frame/input/cancel`），TeleAgent 登录与小浣熊领取共用同一个转接会话管理器。
+
+## 0.9.42（2026-12-12）
+
+- TeleAgent 浏览器转接登录：proot 无 DISPLAY 时，用本机无头 Chrome 打开官方登录页，通过 CDP 把画面和输入转发到 DSH 设置页。用户在转接面板中完成本人账号登录（含滑块），插件检测会话 Cookie 后自动换 token 并保存账号。全程 127.0.0.1 回环，不记录键入内容，不自动解题。去掉无效的回环回调及其等待；按宿主能力显示浏览器授权及 Windows 导入。
+
+## 0.9.41（2026-12-12）
+
+- **TeleAgent 回跳端点改为官方 `callback/redirect`**：实测 `cowork/auth`（OAuth 换码端点）登录成功后只建立会话并跳官方网页版，**不按 `state` 回跳本机**，所以回环登录一直收不到回调。改用官方前端自己用的 `…/superCowork/sapi/cowork/callback/redirect?state=<本机回环>`（形状与前端 `rj()` 一致，不带 `source`），由它把浏览器带回 `127.0.0.1`。
+- **文档补充 189 侧硬闸**：手机号登录的「手机号 tab」是 `open.e.189.cn` 的 iframe；189 会话可纯 HTTP 建立，但发码前 `smsNeedcaptcha.do` 恒要求验证码，且验证码是 21cn 行为滑块（需真实 canvas 指纹 + 真人轨迹），无浏览器无法 genuine 产生。teleai 侧 `smsLoginAndRegistrations` / `sendSmsNoVerificationCode` / `sendLoginSmsCode` 三个常量在全部 66 个 chunk 里零调用点（真发码只在注册与重置/绑定分支）。见 [docs/TELEAGENT-LOGIN-FLOW.md](docs/TELEAGENT-LOGIN-FLOW.md)。
+
+## 0.9.40（2026-12-12）
+
+- **TeleAgent 回环登录改用官方 `redirect_uri`**（修实机报「redirectUri不正确」）：`master-auth` 会校验 `redirect_uri` 白名单，直接填本机回环会被拒。改为与官方 `cowork/callback/redirect` 自己拼出的地址一致 —— `redirect_uri = https://agent.teleai.com.cn/superCowork/sapi/cowork/auth?source=4&state=<本机回环>`，登录完成后由官方端点逐层跳回 `127.0.0.1`。
+- **回环回调交出整份 query**：不同官方入口带的票据名不同（`code` / `tokenCode` / `operationToken` / `token`），由调用方挑能用的那个；`state` / `source` 等纯路由参数被滤掉，避免「跳回来了但没有票据」被当成登录成功。
+
+## 0.9.39（2026-12-12）
+
+- **默认输出预算按上下文级别收口**（修「一直在异常触发上下文压缩」）：目录/上游声明的输出是**能力上限**，默认值不再直接取最大值，改为按窗口级别给合理档（1M 级含 960K → 128K、512K → 64K、256K → 32K、128K → 16K，更小窗口按 1/8），且一律不超过窗口 1/4；`≥250K` 的输出档只在 1M 级上下文出现。设置页的渠道默认输出同样受 1/4 约束。改动落在共享推导 `lib/model-catalog.js` 与全部渠道（自管、API Key、WorkBuddy、TRAE Max、Loomy、CodeArts、TeleAgent、Qoder、Raccoon、MiniMax Code）：1M 窗口模型的默认输出由 384K 降到 128K，DSH 的输入预算（窗口 − 输出 − 压缩保留量）随之回升，压缩阈值回到窗口的 80%。
+- **TeleAgent 登录改为回环回调**（修「点浏览器登录却提示导入未完成」）：原先只走隔离浏览器 + CDP 收 Cookie，手机 proot 无图形桌面必然失败，真实原因又被渠道固定文案吞掉。现在 `launchLoopbackRedirectLogin` 在本机起 `127.0.0.1:<随机端口>/callback`，把官方授权地址交给设置页「打开登录页」，用户在**自己的浏览器**用官方任一方式登录，授权页把一次性 `code` 带回回环，插件再用 `GET /superCowork/sapi/api/v1/auth/session?code=` 换 `operationToken`，最后走既有 `token-refresh` 换 agent 域 token——不依赖图形浏览器、也不要用户复制 Cookie；CDP 只在回环失败时兜底。`SAFE_PUBLIC_ERROR_PREFIXES` 增 TeleAgent 前缀，失败原因不再被替换。
+
 ## 0.9.38（2026-12-12）
 
 - **兼容 DSH 0.3.0-alpha.1**：`engines.dsh` 上界由 `<0.3.0-0` 放宽到 `<0.3.1-0`，0.3.0 线（含当前 0.3.0-alpha.1，其预发布号小于 `0.3.1-0`）不再被判 `incompatible-version`；下界与节点要求不变。对照 `v0.2.3-alpha.4 → 0.3.0-alpha.1` 的升级指南逐项核对：唯一可能触及本插件目录的是 pi-ai 1.9.0 模型目录变更，而本插件不消费 pi-ai 目录（`lib/pi-ai-catalog.js` 是自带快照）；`ctx.llm`、`ctx.credentials`、`ctx.sessionTitle`、`ctx.attachments` 与客户端 `settings.section` 槽在 0.3.0-alpha.1 均保留原形状。`node --test` 全部 1319 条通过。

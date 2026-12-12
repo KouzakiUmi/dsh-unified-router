@@ -595,7 +595,8 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       // 上游 default_level=off → 默认档取该模型支持的中档（level_3 → medium），
       // 既不是「关思考」也不是最低档 minimal。
       assert.equal(model.defaultEffort, 'medium')
-      assert.equal(model.defaultMaxTokens, 63999)
+      // 256K 窗口的默认输出按级别取 32K 档（上游 63,999 是能力上限，不作默认值）。
+      assert.equal(model.defaultMaxTokens, 32_768)
       const listed = (await services.llm.listModels(provider)).find(m => m.id === modelId)
       assert.equal(listed.inputModalities.includes('image'), false)
       await rpc('model.setParams', { provider, modelId, params: {} })
@@ -664,7 +665,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         assert.equal(await context('trae-missing'), 256_000)
         assert.equal(await context('trae-equal'), 256_000)
         assert.equal(await context('trae-flag-off'), 256_000)
-        assert.equal((await adapter.resolveModel('trae', 'trae-regular-large')).defaultMaxTokens, 64_000, 'regular 发布值服从实际出站安全上限')
+        assert.equal((await adapter.resolveModel('trae', 'trae-regular-large')).defaultMaxTokens, 32_768, 'regular 默认预算按 256K 窗口取 32K 档；显式请求仍受 64K 出站安全上限约束')
         assert.equal((await request('trae-regular-large', 128_000)).max_tokens, 64_000)
         adapter.options.readImage = async () => ({ data: Uint8Array.of(1, 2, 3), mediaType: 'image/png' })
         const requestMessages = async (model, messages) => {

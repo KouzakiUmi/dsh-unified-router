@@ -230,6 +230,7 @@ export function managedChannel({
         canRefreshQuota,
         notice: accountNotice,
         emptyText: accountSetup,
+        relay: state.relay?.image ? state.relay : null,
         poolSummary: pool?.known ? `总计 ${pool.summary}` : '',
         autoCheckin: checkin ? automationEffective(state, id, 'autoCheckin') : undefined,
         // 路由检测（只有声明 `routeCheck` 的渠道会用到）：批量入口 + 实时进度。
@@ -500,6 +501,29 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       loginUrlTimers.add(timer)
     }
     if (polling) schedule(250)
+    // 浏览器转接：轮询画面帧，发布到 state.relay 供面板渲染。
+    const isRelay = options.relay === true
+    let relayTimer = null
+    const fetchFrame = async () => {
+      if (!isRelay || controller.signal.aborted || isDisposed() || getState().provider !== id) return
+      try {
+        const frame = await request('managed.relayFrame', { provider: id }, controller.signal)
+        if (!controller.signal.aborted && !isDisposed() && getState().provider === id) {
+          publish({ relay: frame?.image ? frame : null })
+        }
+      } catch {}
+    }
+    const scheduleRelay = (delay = 500) => {
+      if (!isRelay || controller.signal.aborted || isDisposed() || typeof setTimeout !== 'function') return
+      relayTimer = setTimeout(async () => {
+        loginUrlTimers.delete(relayTimer)
+        relayTimer = null
+        await fetchFrame()
+        scheduleRelay(400)
+      }, delay)
+      loginUrlTimers.add(relayTimer)
+    }
+    if (isRelay) scheduleRelay(800)
     return login.finally(() => {
       if (activeLogin === controller) {
         activeLogin = null
@@ -508,6 +532,8 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       controller.abort()
       writes.delete(controller)
       if (timer !== null) { clearTimeout(timer); loginUrlTimers.delete(timer) }
+      if (relayTimer !== null) { clearTimeout(relayTimer); loginUrlTimers.delete(relayTimer) }
+      if (isRelay && !isDisposed()) publish({ relay: null })
       if (ephemeralLoginUrl) clearDeviceLogin()
       else if (!isDisposed()) patchEntry(cur => ({ ...cur, loginUrl: '' }))
     })
@@ -538,12 +564,17 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       })
     },
     [`${id}CancelLogin`]() { activeLogin?.abort() },
+    [`${id}RelayInput`](event) {
+      return request('managed.relayInput', { provider: id, ...event }).catch(() => ({ ok: false }))
+    },
     // 短信表单可能只是空着打开；取消不能误终止同渠道正在进行的浏览器授权。
     [`${id}CancelSmsLogin`]() { if (activeLoginFlow === 'sms') activeLogin?.abort() },
     [`${id}Login`]() {
+      const relay = capabilities?.relayLogin === true
       return runLogin({}, {
         flow: 'browser',
-        progress: `正在打开 ${title} 浏览器登录…`,
+        ...(relay ? { blocking: false, pollUrl: true } : {}),
+        progress: relay ? `正在启动 ${title} 登录转接…` : `正在打开 ${title} 浏览器登录…`,
         message: value => value?.signedIn === true ? `已添加 ${title} 账号。` : provider.caps.loginFailure || `${title} 登录未完成，请重试。`,
         failure: provider.caps.loginFailure,
         result: value => applyLoginResult(value, 'browser'),

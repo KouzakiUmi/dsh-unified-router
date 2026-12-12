@@ -39,6 +39,7 @@ export function packSettings(provider) {
       return {
         ready: !state.loading || state.accounts.length > 0,
         failed: state.loadFailed,
+        relay: state.relay?.url ? state.relay : null,
         poolSummary: pool.known ? `总计 ${pool.summary}` : '',
         autoCheckin: checkinEnabled(state, id),
         actions: [
@@ -100,8 +101,9 @@ export function packSettings(provider) {
               // 服务端不一定要求人机验证，能直接到账就不必打扰用户。
               caps.claimPageUrl && { label: '领取积分', accessible: `为 ${nickname} 领取今日积分`, quick: true,
                 call: ['runAutomationTask', id, 'checkin', accountId], scope: taskScope(id, 'checkin') },
-              // 被要求人机验证时的出路：打开官方积分页，由用户自己完成滑块。
-              caps.claimPageUrl && { label: '去领取积分', accessible: `打开 ${nickname} 的积分领取页`, href: caps.claimPageUrl, quick: true },
+              // 被要求人机验证时的出路：在插件转接面板中打开官方积分页，由用户自己完成滑块。
+              caps.claimPageUrl && { label: '在插件内领取', accessible: `在转接面板中为 ${nickname} 完成积分领取`, quick: true,
+                call: ['startClaimRelay', caps.claimPageUrl] },
               checkin && !checkinAction.hidden && !checkin.rejected && { label: '查询状态', accessible: `查询 ${nickname} 的签到状态`, quick: true,
                 call: ['queryAutomationTask', id, 'checkin', accountId], scope: taskScope(id, 'checkin') },
             ],

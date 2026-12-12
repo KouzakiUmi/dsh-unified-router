@@ -92,6 +92,66 @@ function renderLogin(login, ui) {
       login.canCheck ? button('取消', () => ui.act('forgetLogin'), ui.disabled) : null))
 }
 
+// 浏览器转接面板：proot 无头 Chrome 画面 ↔ GUI 输入，全程本地回环。
+let relayDrag = null
+function RelayPanel({ frame, ui }) {
+  if (!frame?.image && !frame?.url) return null
+  const send = event => ui.act('relayInput', event)
+  const coords = e => {
+    const rect = e.currentTarget.getBoundingClientRect()
+    return { x: (e.clientX - rect.left) / rect.width * (frame.width || 390), y: (e.clientY - rect.top) / rect.height * (frame.height || 844) }
+  }
+  const onDown = e => {
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+    const { x, y } = coords(e)
+    relayDrag = { x, y }
+    send({ type: 'mousePressed', x, y })
+  }
+  const onMove = e => {
+    if (!relayDrag) return
+    const { x, y } = coords(e)
+    send({ type: 'mouseMoved', x, y })
+  }
+  const onUp = e => {
+    if (!relayDrag) return
+    const { x, y } = coords(e)
+    relayDrag = null
+    send({ type: 'mouseReleased', x, y })
+  }
+  const onClick = e => {
+    // 短按（无拖动）视为点击
+    const { x, y } = coords(e)
+    send({ type: 'click', x, y })
+  }
+  let inputRef = null
+  const sendText = () => {
+    const value = inputRef?.value?.trim()
+    if (!value) return
+    send({ type: 'insertText', text: value })
+    if (inputRef) inputRef.value = ''
+  }
+  return h('div', { className: 'eac-relay-panel', key: 'relay' },
+    h('p', { className: 'eac-muted eac-relay-url' }, frame.url || '官方登录页'),
+    h('img', {
+      src: frame.image, className: 'eac-relay-frame', alt: 'TeleAgent 官方登录页',
+      style: { width: '100%', maxWidth: 420, touchAction: 'none', cursor: 'pointer', borderRadius: 8, border: '1px solid var(--eac-border)' },
+      onPointerDown: onDown, onPointerMove: onMove, onPointerUp: onUp, onClick,
+      draggable: false,
+    }),
+    h('div', { className: 'eac-relay-input', style: { display: 'flex', gap: 8, marginTop: 8 } },
+      h('input', {
+        type: 'text', placeholder: '点击页面输入框后，在此输入文字',
+        ref: el => { inputRef = el },
+        style: { flex: 1 },
+        onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); sendText() } },
+      }),
+      button('发送', sendText, false, { key: 'relay-send' }),
+      button('取消登录', () => ui.act(`${providerId}CancelLogin`), false, { key: 'relay-cancel' }),
+    ),
+    h('p', { className: 'eac-muted', style: { fontSize: 12, marginTop: 4 } }, '画面来自本机无头浏览器，输入直接转发到官方页面。滑块请直接在画面上拖动。'),
+  )
+}
+
 // Display preferences are deliberately separate from account priority and quota routing.
 const ACCOUNT_DISPLAY_ORDER_KEY = 'eac-unified-router-account-display-order'
 const accountOrderIds = value => Array.isArray(value)
@@ -184,6 +244,7 @@ function AccountsPanel(view, ui) {
     children: [
       view.notice ? h('p', { className: 'eac-muted' }, view.notice) : null,
       renderLogin(view.login, ui),
+      view.relay ? RelayPanel({ frame: view.relay, ui, providerId: ui.providerId }) : null,
       routeBar,
       quotaNotice,
       reorderHint,

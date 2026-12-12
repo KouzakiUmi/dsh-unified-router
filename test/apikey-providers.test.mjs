@@ -641,10 +641,12 @@ test('分渠道默认输出上限：只在上游缺输出规格时生效，上�
   const none = await createApiKeyModelSettings(null, 'unisound').list(remote)
   assert.equal(none.find(r => r.id === 'u2-med').maxOutputLength, 32_768, '未配置时按上下文推导')
   const capped = await createApiKeyModelSettings(null, 'unisound', { defaultMaxOutput: () => 131_072 }).list(remote)
-  assert.equal(capped.find(r => r.id === 'u2-flash').maxOutputLength, 262_144, '上游有值不覆盖')
-  assert.equal(capped.find(r => r.id === 'u2-med').maxOutputLength, 131_072, '上游缺失时用渠道默认')
+  // 上游声明的输出是「能力上限」；默认预算按窗口级别取合理档（1M 级 → 128K），不用最大值。
+  assert.equal(capped.find(r => r.id === 'u2-flash').maxOutputLength, 131_072, '上游声明只作上限，默认取窗口级别合理值')
+  // 渠道默认配置同样受窗口级别上限约束（256K 窗口 → 64K 档）。
+  assert.equal(capped.find(r => r.id === 'u2-med').maxOutputLength, 65_536, '上游缺失时用渠道默认并按 1/4 收口')
   // modelTokenBudget 始终保留「输出 < 上下文」的保护，故取 context - 1。
-  assert.equal(capped.find(r => r.id === 'small').maxOutputLength, 40_959, '不超过上下文窗口')
+  assert.equal(capped.find(r => r.id === 'small').maxOutputLength, 10_240, '不超过上下文窗口的 1/4')
   // 设置清除后回到推导
   const cleared = await createApiKeyModelSettings(null, 'unisound', { defaultMaxOutput: () => undefined }).list(remote)
   assert.equal(cleared.find(r => r.id === 'u2-med').maxOutputLength, 32_768)

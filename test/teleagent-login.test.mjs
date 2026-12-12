@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { loginTeleAgentWithBrowser, rolledSession, exchangeTeleAgentToken, __testing } from '../lib/managed-providers/teleagent-login.js'
-import { teleagentSpec } from '../lib/managed-providers/teleagent.js'
+import { teleagentSpec, teleAgentAuthMethods } from '../lib/managed-providers/teleagent.js'
 
 const b64url = value => Buffer.from(JSON.stringify(value)).toString('base64url')
 const payload = { exp: Math.floor(Date.now() / 1000) + 604799, userId: 'u-fixture', accountId: 'a-fixture', tenant: 't-fixture' }
@@ -92,7 +92,7 @@ test('TeleAgent 网页登录在浏览器不可用时给可操作提示，不静�
     onUnavailable(__testing.LOGIN_URL, '未找到本机 Chrome 或 Edge 浏览器')
     throw new Error('unused')
   })
-  await assert.rejects(loginTeleAgentWithBrowser({ fetch: async () => assert.fail('不应请求') }), /导入本机登录/)
+  await assert.rejects(loginTeleAgentWithBrowser({ fetch: async () => assert.fail('不应请求') }), /当前环境不支持浏览器授权/)
 })
 
 const withCookies = rows => new Response('{}', { headers: rows.map(r => ['set-cookie', r]) })
@@ -130,12 +130,44 @@ test('TeleAgent 续期回执带新会话就换新的，没带则保留原会话'
 
 test('TeleAgent 规格把网页登录回执组装成凭据，身份取自 JWT，网页登录是首选入口', async t => {
   useFixtureLocal(t)
-  __testing.setCookieLogin(async ({ matchCookies }) => matchCookies([{ name: 'operationToken', value: 'session-fixture' }]))
+  __testing.setRelayFactory(async () => ({
+    url: 'http://127.0.0.1:9999', dispose() {},
+    session: { getCookies: async () => [{ name: 'operationToken', value: 'session-fixture' }], getFrame: async () => null, sendInput: async () => ({ ok: true }), dispose() {}, disposed: false },
+  }))
+  t.after(() => __testing.setRelayFactory(null))
   const account = await teleagentSpec.loginWithBrowser({ fetch: async () => okReply() })
   assert.equal(account.uid, 'u-fixture')
   assert.equal(account.credential.tenantId, 't-fixture')
   assert.equal(account.credential.userId, 'u-fixture')
   assert.equal(account.credential.installId, INSTALL)
   assert.ok(account.credential.expiresAt > Date.now())
-  assert.deepEqual(teleagentSpec.authMethods, ['browser', 'local', 'credential'])
+})
+
+test('TeleAgent 只发布当前宿主能完成的插件授权方式', () => {
+  assert.deepEqual(teleAgentAuthMethods('linux', false, false), ['credential'])
+  assert.deepEqual(teleAgentAuthMethods('linux', false, true), ['browser', 'credential'])
+  assert.deepEqual(teleAgentAuthMethods('linux', true, false), ['browser', 'credential'])
+  assert.deepEqual(teleAgentAuthMethods('win32', true, true), ['browser', 'local', 'credential'])
+})
+
+test('TeleAgent 转接登录取消不提交迟到的结果', async t => {
+  useFixtureLocal(t)
+  const controller = new AbortController()
+  const seen = []
+  __testing.setRelayFactory(async () => {
+    controller.abort()
+    return { url: 'http://127.0.0.1:9999', dispose() {}, session: { getCookies: async () => [], getFrame: async () => null, sendInput: async () => ({ ok: true }), dispose() {}, disposed: false } }
+  })
+  t.after(() => __testing.setRelayFactory(null))
+  await assert.rejects(teleagentSpec.loginWithBrowser({ signal: controller.signal, onUrl: url => seen.push(url) }), { name: 'AbortError' })
+  assert.deepEqual(seen, ['http://127.0.0.1:9999'])
+})
+
+test('TeleAgent 初始化时取消不再拉起浏览器', async t => {
+  useFixtureLocal(t)
+  const controller = new AbortController()
+  __testing.setLocalReader(async () => { controller.abort(); return null })
+  __testing.setRelayFactory(() => assert.fail('不应启动'))
+  t.after(() => __testing.setRelayFactory(null))
+  await assert.rejects(teleagentSpec.loginWithBrowser({ signal: controller.signal }), { name: 'AbortError' })
 })

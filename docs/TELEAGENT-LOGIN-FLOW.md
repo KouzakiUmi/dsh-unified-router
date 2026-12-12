@@ -150,15 +150,9 @@ body: {}
 
 ## 四、对接入的影响
 
-网页登录可在插件内完整实现，且跨平台、不依赖官方客户端已安装：
-
-1. 取 `session-code`；
-2. 用隔离浏览器打开登录页（项目已有 `launchIsolatedBrowserCookieLogin` 的 CDP 收割能力）；
-3. 收割 `operationToken` Cookie；
-4. 用它换 agent 域 accessToken（形态待实测，见上）。
-
-本机导入是另一条独立入口：官方客户端已登录时直接读 `token.json` 与 `device-meta.json`，
-无需再登录。两条入口产出同一份凭据。
+0.9.42 起，手机「官网登录（仅网页）」直接打开 [官方登录页](https://agent.teleai.com.cn/meter/teleagent-login/login)。
+该链接不调用插件登录方法，不等待回跳，不在插件内转发图像、键盘或验证码，不新增账号。
+现有账号与续期保持不变。插件的浏览器授权按钮仅在有对应浏览器能力时显示，本机导入仅限 Windows。
 
 `installId` 参与签名消息，且字节码有 `Install generation changed, forcing re-login`
 ——代次变化会强制重登，说明服务端对安装代次有绑定。因此优先用本机真实 `installId`，
@@ -207,3 +201,52 @@ body: {}
 计费由服务端完成」这条口径：本地不做计费核实，也不重发已出站请求。
 
 `chat-flash` 对这种极短提示仍产生 78 个思考 token，属上游行为，不是传输层问题。
+
+## 七、为什么「插件内直接用手机号登录」不做（2026-12-12 实测）
+
+官方的「手机号登录」不是 teleai 自己的接口，页面把它交给**天翼账号（189.cn）的统一登录框**
+（`https://open.e.189.cn/api/logbox/separate/web/index.html?appId=9393352539` 与
+`.../oauth2/separate/unifyAccountLogin.do`，以 iframe 嵌入 `master-auth`）。三条实测结论：
+
+1. `POST /teleai-api/upms/public/sms/sendSmsNoVerificationCode`（名字像"免验证码"）
+   实际仍要求 `图形验证码不能为空`；
+2. `POST /teleai-api/upms/public/user/smsLoginAndRegistrations`（手机号+验证码一步登录/注册）
+   匿名一律 `401 令牌不能为空`，令牌由前端 `accountEncrypt`（RSA-OAEP(SHA-256) 包裹
+   AES-128-GCM 密钥，AAD = `loginName& keyId & timestamp & requestId & clientId`）算出；
+3. 真实号码（用户本人账号）实测：发码请求在图形验证码这一步被拒，没有发出短信；
+   验证码形态经用户确认是**滑块拼图**（必须人工拖拽，插件既不能代为拖动也不能伪造轨迹）。
+
+上述接口不属于当前手机号登录入口，不能据此推断正常登录需要哪些额外步骤。
+
+**补充（2026-12-12 二次取证，登录页 bundle 级）**：`master-auth` 的「手机号登录」tab 根本不在 teleai
+自己的接口里——它把 `GET /teleai-api/upms/public/auth/getOpenLoginUrl`（`openType=TYID`、
+`redirectUri=同源 /transfer`、`type=1`、`clientId`）返回的 `data` 直接塞进 `<iframe src>`，
+实测落到 `https://open.e.189.cn/api/logbox/separate/web/index.html?appId=9393352539`（天翼 189
+统一登录框），发码发生在那个跨域框内部。`ma-auth.js` 里唯一用 `captchaVerification` 发码的
+是**重置密码/绑定账号名**分支（`POST /upms/public/auth/bindAccountNameRegisterSendMsg`），
+`accountEncrypt` + `publicKey` 也同属该分支。所以 `sms/sendSmsNoVerificationCode`、
+`sms/sendLoginSmsCode`、`user/smsLoginAndRegistrations` 都不是手机号登录该走的门
+（前者报「手机号不能为空」正是敲错分支后的表现，与验证码无关）。
+
+**再补充（同日第三次取证：189 侧的硬闸）**：189 的会话本身可以纯 HTTP 建立 ——
+`GET .../logbox/oauth2/separate/unifyAccountLogin.do?appId=9393352539&clientType=10010&format=redirect&version=v2.0`
+匿名就能 302 并下发 `lt`/`reqId`/`GUID`，再用它打 `appConf.do` 能拿到完整配置
+（`loginSort: "Sms|Qr"`、`returnUrl=.../transfer?...`）；`encryptConf.do` 匿名可取 RSA 公钥
+（`pre: {NRP}`）。但发码前必须先过 `smsNeedcaptcha.do`：对未登录号码返回 `"0"` = **需要验证码**，
+而验证码是 **21cn ecaptch 行为滑块**（`gw/captcha/get.do` / `check.do`，JSONP + AES/RSA 信封），
+其 `pb` 明文要求 `points` / `rates` / `dragTime`（真人拖动轨迹）与 `finger`（Fingerprint.js 的
+canvas 指纹）。无浏览器环境既产生不了真实 canvas/WebGL 指纹，也产生不了真人轨迹；
+伪造这两样就是绕第三方风控，属插件边界禁止项。**结论：纯 HTTP + 无浏览器，
+「手机号 → 滑块 → 短信 → 登录态」走不通。**
+
+同时复核了 teleai 侧的三个短信端点：`request.46754f2d.js` 里虽然定义了
+`LOGIN_URL`（`smsLoginAndRegistrations`）、`SEND_SMS_URL`、`SEND_SMS_CODE`，
+但在全部 66 个 chunk 里**零调用点**，现有界面里真正发码的只有注册
+（`accountNameRegister` 的 `step:"smsVCode"`）与重置/绑定
+（`bindAccountNameRegisterSendMsg`）两个分支 —— 这也解释了此前「验证码过了却报手机号为空」的假象。
+
+**回跳三态都试过（2026-12-12 实机）**：① `redirect_uri` 直接填本机回环 → `master-auth` 判
+「redirectUri不正确」；② `redirect_uri=…/cowork/auth?source=4&state=<回环>` → 登录成功但只建立
+会话并跳官方网页版，**不按 `state` 回跳**；③ `redirect_uri=…/cowork/callback/redirect?state=<回环>`
+→ 浏览器显示返回的 JSON，目标是官方登录页。官方脚本先 fetch 该地址再按响应进行导航或展示登录框。
+这个响应既不能证明已登录，也不能证明跨子域导致失败。三条路径均未取得能交回插件的授权结果。

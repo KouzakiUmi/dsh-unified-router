@@ -1,6 +1,6 @@
 {
   "name": "dsh-unified-router",
-  "version": "0.9.38",
+  "version": "0.9.48",
   "type": "module",
   "main": "lib/web-host.js",
   "license": "MIT",
@@ -133,5 +133,8 @@
     "@deepseek-ai/dsh-tools": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
   }
 }

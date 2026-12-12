@@ -858,6 +858,16 @@ export class TraeAdapter extends LlmAdapter {
   }
 
   /**
+   * 该模型的**默认输出预算**：声明的输出是上游允许的最大值，默认值按本次生效的
+   * 上下文级别取合理档（不超过窗口 1/4，≥250K 档只在 1M 级出现）。
+   */
+  private defaultOutputTokensFor(model: string): number | undefined {
+    const maxOutput = this.maxOutputTokensFor(model)
+    if (maxOutput === undefined) return undefined
+    return defaultModelOutputTokens(maxOutput, this.contextWindowFor(model))
+  }
+
+  /**
    * 静态兜底模型目录。
    *
    * 始终过滤 `isHidden === true` 的条目（这些是上游内部/隐藏模型，不应出现在
@@ -914,6 +924,7 @@ export class TraeAdapter extends LlmAdapter {
       const curated = this.fallbackIndex.get(model.id)
       const reasoning = this.reasoningFor(model.id)
       const maxOutput = this.maxOutputTokensFor(model.id)
+      const defaultOutput = this.defaultOutputTokensFor(model.id)
       const supportContext = this.maxModeSupportFor(model.id)
       const maxContext = this.maxModeContextFor(model.id)
       const regularContext = this.regularContextFor(model.id)
@@ -931,7 +942,10 @@ export class TraeAdapter extends LlmAdapter {
           maxModeContextWindow: supportContext,
           ...(regularContext !== undefined ? { regularContextWindow: regularContext } : {}),
         } : {}),
-        ...(maxOutput !== undefined ? { maxTokens: maxOutput, defaultMaxTokens: maxOutput } : {}),
+        ...(maxOutput !== undefined ? {
+          maxTokens: maxOutput,
+          ...(defaultOutput !== undefined ? { defaultMaxTokens: defaultOutput } : {}),
+        } : {}),
         ...(supportsImage !== undefined ? { supportsImage } : {}),
         rateBadge: this.rateBadgeFor(model.id),
         ...(reasoning?.efforts?.length ? {
@@ -1012,7 +1026,8 @@ export class TraeAdapter extends LlmAdapter {
     const maxTokens = this.maxOutputTokensFor(model)
     const savedOutput = this.options.accountPool?.modelParamsFor?.(provider, model)?.maxTokens
     if (maxTokens !== undefined) {
-      resolved.defaultMaxTokens = Math.min(savedOutput ?? maxTokens, maxTokens, contextWindow !== undefined ? contextWindow - 1 : Infinity)
+      const defaultOutput = this.defaultOutputTokensFor(model) ?? maxTokens
+      resolved.defaultMaxTokens = Math.min(savedOutput ?? defaultOutput, maxTokens, contextWindow !== undefined ? contextWindow - 1 : Infinity)
     }
     // 推理强度档位：远端 `reasoning_effort_config` 权威（见 reasoningFor）。
     const reasoning = this.reasoningFor(model)

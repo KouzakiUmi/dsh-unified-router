@@ -2164,6 +2164,17 @@ test('MiniMax Code 的登录指引仅来自本次明确点击的 localOnly 轮�
   } finally { store.dispose() }
 })
 
+test('TeleAgent 转接登录忽略旧快照回环链接，浏览器按钮按宿主能力显示', () => {
+  const { providerById } = loadClient()
+  const entry = { ready: true, accounts: [], authMethods: ['browser', 'credential'], loginUrl: 'http://127.0.0.1:1234/callback' }
+  const view = providerById('teleagent').accounts({ managed: { teleagent: entry } })
+  const actions = view.actions.filter(Boolean)
+  assert.ok(actions.some(a => a.label === '浏览器登录'))
+  assert.equal(view.login, null)
+  assert.equal(view.relay, null)
+  assert.ok(!actions.some(a => a.label === '导入本机登录'))
+})
+
 test('非临时 URL 自管登录按当前渠道流程暴露取消并终止 controller', async () => {
   const anchor = "  return { name: 'dsh-unified-router',"
   const client = source.replace(anchor, "  return { __providerById: providerById, name: 'dsh-unified-router',")
