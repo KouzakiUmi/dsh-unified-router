@@ -2,6 +2,15 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.63（2026-12-13）
+
+- **全面审计整改（正确性与权限）**：修复模型开关写后乐观补丁与快照回弹、目录/参数分资源水位（自管 `liveAt`）、账号启停与数据政策变化连带失效模型目录、Qoder 诊断更新；转接画面/输入（`managed.relayFrame` / `relayInput`）纳入明确权限保护，API Key 仅缓存读取公开、实时读取走授权。
+- **Raccoon 双面家族换号修复**：按共享池套餐策略与实际出站型号执行兜底换号，冷却与失败计数记在实际出站 ID 上，专属错误（需重登等）不重放；新增低余额/连续失败/统一模式组合回归 9 条。
+- **关键 UX 与可访问性**：自定义输出保存失败保留草稿、WorkBuddy 登录改局部非阻塞锁、警告徽标 tone、RelayPanel 跨帧拖动、禁用原因与账号 stale 隔离、目录刷新统一锁/等待/读回、暗色与 ARIA/键盘/额度刷新行为统一。
+- **契约防回归**：公开投影幂等往返（含 Qwenwork thinkingToggle）、pack 账号备注按码点限长不截半个字符；新增隔离发布包入口/客户端工厂 import 闭包测试（防「仓库全绿、装后加载失败」），文档数量与清单同步、预览工具全渠道覆盖。
+- **模块化重构（行为不变）**：模型参数统一为即时保存交互并抽出纯计算模块 `model-params.js`；客户端路由检测状态机拆到 `store/route-checks.js`；上下文档位控件前移 `context-controls.js` 消除反向依赖；通用 provider 工厂改能力声明、移除渠道特判并新增零渠道分支守护；自管渠道公开契约与共享账号写队列拆到 `managed-contract.js` / `managed-account-store.js`。审计与整改记录见 [AUDIT-2026-12-13](AUDIT-2026-12-13.md)。
+- 回归：`npm test` 1476/1476 通过，`check:residue` 0 残留，`check:redistribution` 与打包校验（136 文件、21 份许可材料）通过。
+
 ## 0.9.62（2026-12-13）
 
 - **MiniMax Code 接入 `DeepSeek-Flash`（官方 DeepSeek V4.1 Flash）**：2026-12-13 真拉国内正式目录核对，行形状与 M4 完全一致（`forced_on` + 低/中/高/极高/最大 effort + `default_effort: default`，输入含图片，400K 默认 / 1M 高用量档），走同一条已核对的托管路由（删 `thinking`、effort 进 `output_config`）。上游 `whitelist` 暂缺该 id 但 `models` 与 `model_order` 已列出：whitelist 只约束 MiniMax 自家型号，第三方型号以 `models` 显式条目为准（`enabled: false` 仍撤回）。套餐矩阵按官方 [M Plan 规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md)：各档位仅周额度；签到赠分不适用（官方网页排除清单含 DeepSeek Flash）。目录缓存 revision 升为 `code-cn-v3-deepseek`。回归：minimax-code-models / minimax-quota-contract / minimax-code-native / quota-pill。
