@@ -51,6 +51,7 @@ const clientModules = [
   'store/index.js',          // createRouterStore：RPC 校验与请求生命周期
   'styles.js',               // CLIENT_STYLES 与样式安装
   'model-params.js',         // 模型参数纯计算（档位/摘要/校验）
+  'context-controls.js',     // 设置页/输入栏共用上下文档位
   'ui.js',                   // UI 原语、格式化与表单组件
   'kit/index.js',            // 共用设置原语
   'panels-core.js',          // 账号、模型、渠道视图
