@@ -651,6 +651,65 @@ test('千问办公流内额度拒单经适配器立即换号重试；单账号�
   assert.equal(markedSingle[0][2], 'account')
 })
 
+test('千问办公备号非 SSE 额度拒单继续冷却并切换第三账号', async () => {
+  const peers = () => {
+    let capturedFetch = null
+    return {
+      getFetch: () => capturedFetch,
+      assemblePiAiAdapter: ({ api }) => ({ providerIds: ['qwenwork'], adapter: { api } }),
+      openAICompletionsApi: () => ({
+        stream: (_m, _c, opts) => { capturedFetch = opts.fetch; return [] },
+        streamSimple: (_m, _c, opts) => { capturedFetch = opts.fetch; return [] },
+      }),
+      anthropicMessagesApi: () => ({}),
+      openAIResponsesApi: null,
+    }
+  }
+  const rows = [{ id: 'flash', name: '标准', enabled: true, contextWindow: 200_000, maxOutputLength: 8192, efforts: [] }]
+  const refusalSse = () => sse(
+    `data: ${envelope(chunk({ role: 'assistant' }))}\n\n`
+    + `data: ${envelope(JSON.stringify({ message: '积分不足' }))}\n\n`,
+  )
+  const okSse = () => sse(
+    `data: ${envelope(chunk({ content: '来自C' }))}\n\n`
+    + `data: ${envelope(chunk({}, 'stop'))}\n\n`
+    + 'data: [DONE]\n\n',
+  )
+  const marked = [], triedOrder = []
+  const makeTransport = async (id, factory) => {
+    const handle = makeHandle(factory)
+    handle.entry.id = id
+    const base = await qwenworkSpec.createTransport(handle)
+    return {
+      accountId: id,
+      markRateLimited(ms, scope) { marked.push([id, ms, scope]) },
+      noteSuccess() {},
+      fetch: base.fetch,
+    }
+  }
+  const trA = await makeTransport('acc-A', () => { triedOrder.push('A'); return refusalSse() })
+  const trB = await makeTransport('acc-B', () => { triedOrder.push('B'); return Response.json({ code: '110', message: 'quota' }, { status: 402 }) })
+  const trC = await makeTransport('acc-C', () => { triedOrder.push('C'); return okSse() })
+  const p = peers()
+  const built = await createManagedAdapter({
+    spec: qwenworkSpec, rows,
+    selectTransport: async (_m, _r, exclude) => {
+      const pick = [trA, trB, trC].find(t => !exclude?.has(t.accountId))
+      if (!pick) throw new Error('exhausted')
+      return pick
+    },
+  }, p)
+  built.adapter.api.stream({ id: 'flash', api: 'openai-completions' }, {}, {})
+  const res = await p.getFetch()('https://gateway.qwenwork.cn/v1/chat/completions', {
+    method: 'POST', body: JSON.stringify({ model: 'flash', messages: [{ role: 'user', content: 'hi' }], stream: true }),
+  })
+  const text = await res.text()
+  assert.match(text, /来自C/)
+  assert.doesNotMatch(text, /积分不足|流式请求错误/)
+  assert.deepEqual(triedOrder, ['A', 'B', 'C'])
+  assert.deepEqual(marked.map(([id, , scope]) => [id, scope]), [['acc-A', 'account'], ['acc-B', 'account']])
+})
+
 test('千问办公凭据临期自动续期，回写新令牌并保留设备标识', async () => {
   const expired = { ...CREDENTIAL, expiresAt: Date.now() - 1_000 }
   let saved = null

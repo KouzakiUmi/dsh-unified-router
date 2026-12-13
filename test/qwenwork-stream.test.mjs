@@ -112,6 +112,59 @@ test('千问办公流取消会释放上游读取器', async () => {
   assert.equal(upstream.locked, false)
 })
 
+test('下游取消不等迟到额度拒单，不触发换号', async () => {
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  let upstreamController, cancelled = false, reports = 0
+  const upstream = new ReadableStream({
+    start(controller) {
+      upstreamController = controller
+      controller.enqueue(encoder.encode(frame(chunk({ role: 'assistant' }))))
+    },
+    cancel() { cancelled = true },
+  })
+  const normalized = normalizeQwenWorkStream(sse(upstream), {
+    onQuotaRefusal: () => { reports += 1; return null },
+  })
+  const reader = normalized.body.getReader()
+  const pending = reader.read()
+  await tick()
+  await reader.cancel()
+  await pending.catch(() => {})
+  try { upstreamController.enqueue(encoder.encode(frame({ message: '积分不足' }))) } catch {}
+  await tick()
+  assert.equal(cancelled, true)
+  assert.equal(reports, 0, '取消后迟到的拒单不得再触发换号')
+})
+
+test('从未读取即取消也会释放原上游流', async () => {
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  let cancelled = false
+  const upstream = new ReadableStream({ cancel() { cancelled = true } })
+  const normalized = normalizeQwenWorkStream(sse(upstream))
+  await normalized.body.cancel()
+  await tick()
+  assert.equal(cancelled, true)
+})
+
+test('换号后取消外层流会释放备号上游', async () => {
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  let cancelled = false
+  const replacement = new ReadableStream({
+    start(controller) { controller.enqueue(encoder.encode(frame(chunk({ role: 'assistant' })))) },
+    cancel() { cancelled = true },
+  })
+  const normalized = normalizeQwenWorkStream(sse(frame({ message: '积分不足' })), {
+    onQuotaRefusal: () => sse(replacement),
+  })
+  const reader = normalized.body.getReader()
+  const first = await reader.read()
+  assert.ok(first.value)
+  await reader.cancel()
+  await tick()
+  assert.equal(cancelled, true)
+  assert.equal(replacement.locked, false)
+})
+
 // 真实事故回归：点数不够时上游以 HTTP 200 的流内拒绝事件收尾（可能不带额度码），
 // 旧实现一律判成「流式请求错误」，账号不冷却也不换号，坏号一直报错。
 test('千问办公流内额度拒单：识别为账号级事实，未投递时可换号续读新流', async () => {
@@ -187,6 +240,37 @@ test('千问办公未分类错误前的空元数据帧仍可请求低余额换�
   assert.equal(reports, 1, '元数据帧不是实际输出，未分类错误仍可走低余额换号')
   assert.equal(out.some(packet => packet?.error), false)
   assert.match(JSON.stringify(out), /低余额账号已切换/)
+})
+
+test('实际输出后的尾部元数据在 EOF 前仍完整透传', async () => {
+  const tail = frame({ choices: [] })
+  const out = dataOf(await normalizeQwenWorkStream(sse(
+    frame(chunk({ content: '正文' })) + frame(chunk({}, 'stop')) + tail,
+  )).text())
+  assert.equal(out.length, 3)
+  assert.equal(out[0].choices[0].delta.content, '正文')
+  assert.equal(out[1].choices[0].finish_reason, 'stop')
+  assert.deepEqual(out[2], { choices: [] })
+})
+
+test('空元数据缓冲有上限，退化透传后不无限积累', async () => {
+  const metadata = frame({ choices: [] }).repeat(70)
+  let reports = 0
+  const out = dataOf(await normalizeQwenWorkStream(sse(metadata + frame({ message: '积分不足' })), {
+    onQuotaRefusal: () => { reports += 1; return null },
+  }).text())
+  assert.equal(reports, 0, '缓冲超限并已透传元数据后，不再重放')
+  assert.equal(out.length, 71)
+  assert.match(out.at(-1).error.message, /积分不足或额度受限/)
+})
+
+test('备号返回非 SSE 拒绝时不透传裸 JSON，退回合法 SSE 错误帧', async () => {
+  const refusal = frame({ message: '积分不足' })
+  const out = dataOf(await normalizeQwenWorkStream(sse(refusal), {
+    onQuotaRefusal: () => Response.json({ error: { message: '备号额度不足' } }, { status: 429 }),
+  }).text())
+  assert.equal(out.length, 1)
+  assert.match(out[0].error.message, /积分不足或额度受限/)
 })
 
 // 真实事故回归：上游以 `stop`/`length`/`function_call` 收尾但工具参数完整时，
