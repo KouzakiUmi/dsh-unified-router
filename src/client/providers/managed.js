@@ -204,7 +204,8 @@ export function managedChannel({
     },
     accounts(state) {
       const current = entry(state) ?? EMPTY_MANAGED
-      const isAStudio = id === 'astudio'
+      const windowsAsCredits = extraCaps.quotaAccount?.windowsAsCredits === true
+      const summaryEchoWindows = new Set(extraCaps.quotaAccount?.summaryEchoWindows ?? [])
       // 宿主快照可以收窄当前登录方式，不能添加此渠道不支持的导入入口。
       const methods = current.authMethods?.length ? authMethods.filter(method => current.authMethods.includes(method)) : authMethods
       // 浏览器转接渠道：短信只是备用入口，画面面板不能被短信表单声明压掉。
@@ -223,13 +224,13 @@ export function managedChannel({
       // 套餐百分比不能与辅助积分相加，也不能算成临时/永久积分包。
       const pool = extraCaps.accountQuotaView ? null : summarizePoolCredits(
         current.accounts
-          .filter(account => account.enabled !== false && account.signedIn && (isAStudio || account.balance !== null))
+          .filter(account => account.enabled !== false && account.signedIn && (windowsAsCredits || account.balance !== null))
           .map(account => ({
             amount: account.balance,
             unit: account.unit || '积分',
-            packages: isAStudio
+            packages: windowsAsCredits
               ? account.windows
-              : account.windows.filter(w => w.name !== '总积分包' && w.name !== '免费日额度'),
+              : account.windows.filter(w => !summaryEchoWindows.has(w.name)),
           })),
         id,
       )
@@ -331,7 +332,7 @@ export function managedChannel({
               items: scoped.details.filter(d => (d.primary === false) === (index === 1)).map(d => ({ ...d,
                 notes: [d.note, d.reset && `重置 ${displayTime(d.reset)}`].filter(Boolean) })),
             })).filter(g => g.items.length) : shownWindows.length ? [{
-              title: isAStudio ? '额度包' : '额度窗口',
+              title: windowsAsCredits ? '额度包' : '额度窗口',
               items: shownWindows.map(window => quotaWindowItem(window, extraCaps.quotaWindow, !canRefreshQuota)),
             }] : []), ...(extraCaps.accountGroups?.(account) ?? [])],
             consent: capabilities?.dataPolicyConsent ? {
@@ -759,7 +760,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
           if (value?.rejected === true) return '该账号无权限领取每日积分（账号风控或活动已结束），无需重试。'
           if (outcome === 'claimed') return `签到成功${typeof value?.credit === 'number' ? `，领取 ${value.credit} 积分` : ''}。`
           if (outcome === 'done' || outcome === 'already-claimed') return '今日已签到。'
-           if (outcome === 'inactive') return id === 'codearts' ? '未查到今日签到记录。' : '今日签到活动未开启。'
+            if (outcome === 'inactive') return provider.caps?.checkinLabels?.inactive ?? '今日签到活动未开启。'
           if (outcome === 'ineligible') return '当前账号暂不支持签到。'
           if (outcome === 'pending') return '签到待确认。'
           return '签到未完成。'

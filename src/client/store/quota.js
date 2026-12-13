@@ -203,6 +203,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
     // 当成免费额度报给用户（真实缺陷：用户以为有免费额度却调不动）。
     const accountStyle = caps?.quotaAccount ?? {}
     const gateByModel = accountStyle.gateWindowsByModelFree === true
+    const freeWindowName = accountStyle.freeWindowName
     const gatedModel = gateByModel && Array.isArray(catalog) ? catalog.find(row => row?.id === model) : null
     const modelUnknown = gateByModel && model && typeof gatedModel?.free !== 'boolean'
     rows = raw.slice(0, 8).map(row => project(row, id)).filter(account => account?.signedIn && account.enabled !== false).map(account => {
@@ -210,7 +211,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
       if (scoped) return { id: account.id, label: account.name, plan: account.plan, at: account.updatedAt, stale: Boolean(account.error),
         amount: null, scopedSummary: scoped.summary, details: scoped.details }
       const windows = (modelUnknown ? [] : account.windows).filter(window => !model || (!window.models.length || window.models.includes(model)) && !window.notModels.includes(model))
-        .filter(window => !gatedModel || (window.name === '免费日额度') === (gatedModel.free === true))
+        .filter(window => !gatedModel || !freeWindowName || (window.name === freeWindowName) === (gatedModel.free === true))
       const wbCredits = type === 'buddy' ? workbuddyAccountCredits(windows) : null
       // WorkBuddy 的 Credits / Extra credits 是 Total credits 的**组成部分**（Total = 两者之和），
       // 三条并列只会把同一个数说三遍：参考窗口（`aside`）不再单独成条，详情只留 `workbuddyAccountCredits`
@@ -223,8 +224,8 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
       // 因此不占详情主位、金额按窗口求和、packages 直接用窗口列表。
       const windowsAsCredits = accountStyle.windowsAsCredits === true
       if (windowsAsCredits || wbCredits || accountStyle.windowDetailsOnly) for (const detail of details) detail.primary = false
-      if (gatedModel && !gatedModel.free) {
-        for (const detail of details) detail.primary = detail.label === '总积分包'
+      if (gatedModel && !gatedModel.free && accountStyle.paidPrimaryWindowName) {
+        for (const detail of details) detail.primary = detail.label === accountStyle.paidPrimaryWindowName
       }
       const pkgBalances = windows.map(windowRemainingAmount).filter(value => Number.isFinite(value))
       const derivedAmount = wbCredits?.amount ?? account.balance ?? (windowsAsCredits && pkgBalances.length ? pkgBalances.reduce((a, b) => a + b, 0) : null)

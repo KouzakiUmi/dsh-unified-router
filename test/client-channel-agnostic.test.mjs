@@ -170,6 +170,19 @@ test('存量债务清单只能收缩：登记项在代码里已不存在就应�
   assert.deepEqual(stale, [], `以下债务已收敛，请从 KNOWN_DEBT 删除（清单要能忠实反映现状）：\n${stale.join('\n')}`)
 })
 
+test('通用 provider 工厂不得按渠道名分支', () => {
+  const aliases = channelAliases()
+  const found = []
+  for (const rel of ['providers/managed.js', 'providers/apikey.js', 'providers/pack.js']) {
+    const source = readFileSync(join(CLIENT_ROOT, rel), 'utf8')
+    source.split('\n').forEach((line, index) => {
+      if (isComment(line)) return
+      for (const name of dispatchIds(line, aliases)) found.push(`${rel}:${name}:${index + 1}`)
+    })
+  }
+  assert.deepEqual(found, [])
+})
+
 test('反向校验：用例认得三种分派写法，也放行按 kind 分派的常量', () => {
   const aliases = new Map([
     ['WORKBUDDY_ID', 'workbuddy'],

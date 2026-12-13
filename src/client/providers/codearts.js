@@ -16,6 +16,10 @@ export const codearts = managedChannel({
     // 窗口的重置时刻在 CodeArts 语义上是「周期结束」，不是通用的「重置」。
     quotaWindow: { resetKind: 'cycleEnd' },
     // 账号额度行按模型的免费/付费属性挑窗口；模型额度属性未知时宁可不显示窗口。
-    quotaAccount: { gateWindowsByModelFree: true, summaryMode: 'modelAmount', poolMode: 'sumAmounts' },
+    quotaAccount: {
+      gateWindowsByModelFree: true, summaryMode: 'modelAmount', poolMode: 'sumAmounts',
+      freeWindowName: '免费日额度', paidPrimaryWindowName: '总积分包',
+      summaryEchoWindows: ['总积分包', '免费日额度'],
+    },
   },
 })
