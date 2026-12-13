@@ -3,7 +3,7 @@ import test from 'node:test'
 import { fetchModels, miniMaxModelWindow } from '../lib/managed-providers/minimax-code-models.js'
 
 const url = 'https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod'
-const flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4', m3 = 'MiniMax-M3'
+const flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4', m3 = 'MiniMax-M3', ds = 'DeepSeek-Flash'
 
 // Minimal CN/prod response fixture. The provider's options/other providers are never public model fields.
 // Both published rows distinguish limit.context from the optional, higher-usage 1M tier.
@@ -16,8 +16,9 @@ function fixture() {
     effort_options: ['low', 'medium', 'high', 'xhigh', 'max', 'default'], default_effort: 'default',
   })
   return { version: '1.0', ttlSeconds: 300, providers: [{ providerId: 'minimax', config: {
-    models: { [m3]: { name: 'M3' }, [flash]: model('M3.1-Flash', 512_000), [m4]: model('M4', 400_000) },
-    model_order: [m4, flash, m3], whitelist: [m4, m3, flash],
+    models: { [m3]: { name: 'M3' }, [flash]: model('M3.1-Flash', 512_000), [m4]: model('M4', 400_000), [ds]: model('DeepSeek-Flash', 400_000) },
+    // 2026-12-13 真拉形状：DeepSeek-Flash 在 models 与 model_order 里，whitelist 暂缺。
+    model_order: [m4, ds, flash, m3], whitelist: [m4, m3, flash],
     options: { apiKey: 'fixture-never-expose', baseURL: 'https://unrelated.invalid' },
   } }] }
 }
@@ -45,6 +46,8 @@ test('匿名读取固定 CN/prod 目录；上下文默认值不是最大档，DS
   assert.deepEqual(rows, [
     { id: m4, name: 'M4', context: 400_000, contextOptions: [400_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages',
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoning: true, serverDefaultEffort: true },
+    { id: ds, name: 'DeepSeek-Flash', context: 400_000, contextOptions: [400_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages',
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoning: true, serverDefaultEffort: true },
     { id: flash, name: 'M3.1-Flash', context: 512_000, contextOptions: [512_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages',
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoning: true, serverDefaultEffort: true },
   ])
@@ -58,19 +61,31 @@ test('只认已启用的国内官方模型键，不从 M Plan、BYOK、别名或
   delete conf.models[m4]
   conf.model_order.push('MPlan')
   conf.whitelist.push('MPlan')
+  // MPlan 别名不发布；DeepSeek-Flash 是 models 里的显式第三方条目，仍按目录发布。
+  assert.deepEqual((await catalog(snapshot)).map(row => row.id), [ds])
+  conf.models[ds].enabled = false
   assert.deepEqual(await catalog(snapshot), [])
+  conf.models[ds].enabled = true
   conf.models[flash].enabled = true
   conf.models[flash].name = 'M4'
   conf.model_order.push(flash, flash)
-  assert.deepEqual((await catalog(snapshot)).map(row => [row.id, row.name]), [[flash, 'M4']])
+  assert.deepEqual((await catalog(snapshot)).map(row => [row.id, row.name]), [[ds, 'DeepSeek-Flash'], [flash, 'M4']])
   conf.whitelist = [m4]
+  // whitelist 只约束 MiniMax 自家型号；DeepSeek-Flash 以 models 显式条目为准。
+  assert.deepEqual((await catalog(snapshot)).map(row => row.id), [ds])
+  conf.models[ds].enabled = false
   assert.deepEqual(await catalog(snapshot), [])
+  conf.models[ds].enabled = true
   conf.enabled = false
   delete conf.whitelist
   assert.deepEqual(await catalog(snapshot), [])
   for (const id of [m3, 'M4', 'MiniMax-M3.1', `minimax/${m4}`, `${m4}#1m`, `${flash} `, m4.toLowerCase(), null, '__proto__']) {
     assert.throws(() => miniMaxModelWindow(id, 400_000), { message: 'MiniMax Code 模型不受支持' })
   }
+  // DeepSeek-Flash 与 M4 同档：400K 默认 / 1M 高用量，其余值拒绝。
+  assert.equal(miniMaxModelWindow(ds, 400_000), 400_000)
+  assert.equal(miniMaxModelWindow(ds, 1_000_000), 1_000_000)
+  assert.throws(() => miniMaxModelWindow(ds, 512_000), { message: 'MiniMax Code 上下文档位无效' })
 })
 
 test('未公布或已撤回的长窗口不从变体、提示、套餐或已知型号补齐；未审核的新默认不发布', async () => {
@@ -80,12 +95,17 @@ test('未公布或已撤回的长窗口不从变体、提示、套餐或已知�
   models[flash].limit.output = 65_536
   models[flash].context_window_options = [512_000]
   const rows = await catalog(snapshot)
-  assert.deepEqual(rows.map(r => [r.id, r.contextOptions, r.output]), [[m4, [400_000], 128_000], [flash, [512_000], 65_536]])
+  assert.deepEqual(rows.map(r => [r.id, r.contextOptions, r.output]), [[m4, [400_000], 128_000], [ds, [400_000, 1_000_000], 128_000], [flash, [512_000], 65_536]])
   models[m4].limit.context = 1_000_000
-  assert.deepEqual((await catalog(snapshot)).map(r => r.id), [flash])
+  assert.deepEqual((await catalog(snapshot)).map(r => r.id), [ds, flash])
   delete models[flash].context_window_options
+  assert.deepEqual((await catalog(snapshot)).map(r => r.id), [ds])
+  delete models[ds].context_window_options
   assert.deepEqual(await catalog(snapshot), [])
   models[flash].context_window_options = [1_000_000]
+  models[ds].context_window_options = [400_000, 1_000_000]
+  // ds 的 limit.context 仍是默认 400K；把默认改成未审核的 1M 才应整组撤回。
+  models[ds].limit.context = 1_000_000
   assert.deepEqual(await catalog(snapshot), [])
 })
 
@@ -145,5 +165,5 @@ test('调用前取消不发请求；请求或读流期间取消会传播，并�
 test('只发布官方托管路由会删掉 thinking 的强制思考模型', async () => {
   const snapshot = fixture()
   snapshot.providers[0].config.models[m4].thinking_config = { mode: 'switchable', default_value: 'true' }
-  assert.deepEqual((await catalog(snapshot)).map(row => row.id), [flash])
+  assert.deepEqual((await catalog(snapshot)).map(row => row.id), [ds, flash])
 })

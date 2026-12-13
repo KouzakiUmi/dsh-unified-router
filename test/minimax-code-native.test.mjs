@@ -434,6 +434,27 @@ test('思考深度：目录档位可写、未声明档位与其它参数仍拒�
   assert.equal(cleared.params.reasoningEffort, undefined)
 })
 
+test('DeepSeek-Flash 与 M4 同形出站：托管路由删 thinking、effort 进 output_config，不改用其他型号', async () => {
+  const sent = []
+  const h = handle(async (url, init) => {
+    sent.push([String(url), init])
+    return new Response('data: {}\n\n', { headers: { 'content-type': 'text/event-stream' } })
+  })
+  const transport = createMiniMaxTransport(h, { modelId: 'DeepSeek-Flash' })
+  const body = { model: 'DeepSeek-Flash', stream: true, max_tokens: 8, thinking: { type: 'adaptive' }, output_config: { effort: 'high' },
+    messages: [{ role: 'user', content: 'hi' }] }
+  const response = await transport.fetch(transportTesting.ENDPOINT, { method: 'POST', body: JSON.stringify(body) },
+    { request: { sessionId: 'session-ds' }, row: { id: 'DeepSeek-Flash' } })
+  assert.equal(response.status, 200)
+  const [url, init] = sent[0]
+  assert.equal(url, 'https://agent.minimax.cn/mavis/api/v1/llm/v1/messages')
+  const outgoing = JSON.parse(init.body)
+  assert.equal(outgoing.model, 'DeepSeek-Flash')
+  assert.equal(outgoing.thinking, undefined)
+  assert.deepEqual(outgoing.output_config, { effort: 'high' })
+  assert.equal((await transport.fetch(transportTesting.ENDPOINT, { method: 'POST', body: JSON.stringify({ ...body, model: 'MiniMax-M4' }) })).status, 400, '不得改用其他型号')
+})
+
 test('手机无系统浏览器可执行时：不注入 openBrowser 也不报错，登录链接仍经 onUrl 回传', async () => {
   const notified = []
   const fetchImpl = async url => {

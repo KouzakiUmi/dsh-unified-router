@@ -4,7 +4,7 @@ import { miniMaxQuotaView } from '../lib/channel-contract.js'
 import { publicManagedWindow } from '../lib/managed-channel.js'
 import { publicResult } from '../lib/web-host.js'
 
-const flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4'
+const flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4', ds = 'DeepSeek-Flash'
 const reset = new Date(Date.now() + 5 * 3_600_000).toISOString()
 // 已发布的快照，没写 period/models/主辅角色；旧人读积分行的 display 丢过购买零值，也经过舍入。
 const legacy = { id: 'fixture', signedIn: true, plan: 'M Plan Build', balance: 400, unit: '积分', windows: [
@@ -18,13 +18,16 @@ test('旧快照：按套餐和当前模型还原窗口；积分属于账号，�
     const account = { ...legacy, plan: `M Plan ${tier}` }
     const summary = miniMaxQuotaView(account, flash)
     assert.equal(summary.summary, '5 小时 0% · 周 80%')
-    assert.deepEqual(summary.windows.map(w => w.models), [[flash], [flash, m4]])
+    assert.deepEqual(summary.windows.map(w => w.models), [[flash], [flash, m4, ds]])
     assert.equal(summary.windows[0].resetsAt, reset)
     assert.deepEqual(summary.credits, { total: 400, free: null, purchased: null, checkin: null })
     assert.equal(miniMaxQuotaView(account, m4).summary, '周 80%')
+    // DeepSeek V4.1 Flash 与 M4 同规则：仅周额度，签到赠分不适用（官方排除清单）。
+    assert.equal(miniMaxQuotaView(account, ds).summary, '周 80%')
+    assert.equal(miniMaxQuotaView(account, ds).credits.checkin, null)
     assert.equal(miniMaxQuotaView(account).summary, summary.summary)
   }
-  for (const model of ['', m4, flash]) assert.equal(miniMaxQuotaView({ ...legacy, plan: 'M Plan Scale' }, model).summary, '周 80%')
+  for (const model of ['', m4, ds, flash]) assert.equal(miniMaxQuotaView({ ...legacy, plan: 'M Plan Scale' }, model).summary, '周 80%')
 })
 
 test('未订阅、未知、缺读数、无限、耗尽分别表达；辅助积分不能变成主额度', () => {
@@ -61,7 +64,7 @@ test('已过可信重置点/套餐到期：旧零值、非零或不限量都不�
 
 test('新窗口：管理器和宿主的双重白名单保留适用范围、余额零值和主辅角色', () => {
   const raw = [
-    { name: '每周额度', period: '7d', quotaRole: 'primary', models: [flash, m4], unit: '%', unlimited: true },
+    { name: '每周额度', period: '7d', quotaRole: 'primary', models: [flash, m4, ds], unit: '%', unlimited: true },
     { name: '赠送积分', creditKind: 'free', quotaRole: 'reference', balance: 400, unit: '积分' },
     { name: '已购积分', creditKind: 'purchased', quotaRole: 'reference', balance: 0, unit: '积分' },
     { name: '签到赠分', creditKind: 'checkin', quotaRole: 'reference', balance: 50, unit: '积分', models: [flash] },
@@ -69,15 +72,17 @@ test('新窗口：管理器和宿主的双重白名单保留适用范围、余�
   const account = { ...legacy, balance: 987654, windows: raw.map(publicManagedWindow) }
   const projected = publicResult('managed.snapshot', { provider: 'minimax-code', accounts: [account] }).accounts[0]
   assert.doesNotMatch(JSON.stringify(projected), /must-not-appear|upstreamPrivate/)
-  assert.deepEqual(projected.windows[0].models, [flash, m4])
+  assert.deepEqual(projected.windows[0].models, [flash, m4, ds])
   assert.equal(projected.windows[0].period, '7d')
   assert.equal(projected.windows[0].quotaRole, 'primary')
   assert.equal(projected.windows[0].unlimited, true)
   assert.equal(miniMaxQuotaView(projected, flash).credits.checkin, 50)
   assert.deepEqual(miniMaxQuotaView(projected, m4).credits, { total: null, free: 400, purchased: 0, checkin: null })
+  assert.equal(miniMaxQuotaView(projected, ds).credits.checkin, null)
+  assert.equal(miniMaxQuotaView(projected, ds).windows[0].unlimited, true)
   const narrowed = { ...projected, windows: [{ ...projected.windows[0], models: [m4] }] }
   assert.equal(miniMaxQuotaView(narrowed, flash).windows.some(w => w.unlimited), false)
   assert.equal(miniMaxQuotaView(narrowed, m4).windows[0].unlimited, true)
   const excluded = { ...projected, windows: [{ ...projected.windows[3], notModels: [flash] }] }
-  for (const model of ['', flash, m4]) assert.equal(miniMaxQuotaView(excluded, model).credits.checkin, null)
+  for (const model of ['', flash, m4, ds]) assert.equal(miniMaxQuotaView(excluded, model).credits.checkin, null)
 })

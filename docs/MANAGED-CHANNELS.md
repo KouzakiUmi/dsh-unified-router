@@ -21,7 +21,7 @@
 |---|---|---|---|---|
 | **CodeArts** (`codearts`) | 本机导入（Windows 同用户 DPAPI + AES-256-GCM 解密 `%APPDATA%\codearts\secretStorage`，兼容 JSON 字符串形态的 DPoP JWK；导入与推理按账号单飞自动刷新）、浏览器 OAuth（PKCE 128-hex + ES256 DPoP，`127.0.0.1:>=10000/oauth/callback`，同时兼容 `code` 与 `secret` ticket 回调）、粘贴 JSON 凭据 | `GET /v1/model/builtin` + 免费权益 `opengw.../gateway/config`（`SDK-HMAC-SHA256` 签名）；推理走 `/api/v2/chat/completions`（输出上限按 v2 `RANGE_VALIDATOR` 夹取 `65536`、合并相邻同角色消息、免费模型带 `maas_type:benefit`，遇 `APIG.0602` 令牌过期自动刷新重签重试一次） | `snap-manager/v1/statistics/plugin` + 免费日池 `user/tokens/balance`；每日签到（`events/trigger user.login` + `ops/delivery?channel=DESKTOP` + `claim` + `confirm`）；`claimRewards` 领取可领活动福利 | `refresh_token` 为一次性轮换，与本机桌面端共用同一会话刷新会导致对端需要重新登录；本机导入账号在刷新失败或缺失 DPoP 密钥时回退重读本机 `secretStorage` 自愈 |
 | **千问办公** (`qwenwork`) | 浏览器设备码或用户提供的凭据 | 个人版 `qwork` 模型目录及原有流式传输，见[协议要点](#5-千问办公协议要点) | 确认为个人账号后才读取日 / 月 / 长期钱包。没有签到功能；日钱包不等于每日都有登录赠分。 | 无离线兜底目录；企业、商务或身份不明时，不调用个人钱包，也不把一次钱包失败当作整组账号都要重登。 |
-| **MiniMax Code 国内版** (`minimax-code`) | 官方 OAuth 设备码（对齐 `mcode` 0.8.2）；令牌存宿主凭据 | 国内公开目录只选 M3.1-Flash、M4；Anthropic Messages 直连托管网关；模型提供方默认关闭 | 积分、套餐档位与到期、5 小时 / 每周窗口；签到走官方签到面板与领取接口 | 两个型号的签到赠分与套餐适用范围不同，见[第 6 节](#6-minimax-code国内版) |
+| **MiniMax Code 国内版** (`minimax-code`) | 官方 OAuth 设备码（对齐 `mcode` 0.8.2）；令牌存宿主凭据 | 国内公开目录只选 M3.1-Flash、M4、DeepSeek-Flash；Anthropic Messages 直连托管网关；模型提供方默认关闭 | 积分、套餐档位与到期、5 小时 / 每周窗口；签到走官方签到面板与领取接口 | 各型号的签到赠分与套餐适用范围不同，见[第 6 节](#6-minimax-code国内版) |
 | [**QuWork**](#7-quwork) (`quwork`) | 本人官网申请短信，回到 UR 主动确认 | 账号可用且产品已启用的模型，提供方默认关闭 | 积分总额与分项、套餐、手动与自动签到 | 非官方实验性接入，第三方授权及实际计费待核实 |
 
 ### AStudio 账号级失效（归档）
@@ -93,11 +93,13 @@
 |---|---:|---:|---|---|---|
 | `MiniMax-M3.1-Flash` | 512,000 | 1,000,000 | 可用 | 5 小时额度和周额度 | 仅周额度 |
 | `MiniMax-M4` | 400,000 | 1,000,000 | 不可用 | 仅周额度 | 仅周额度 |
+| `DeepSeek-Flash` | 400,000 | 1,000,000 | 不可用 | 仅周额度 | 仅周额度 |
 
-- **上下文是运行选项**：[国内正式目录](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)用 `limit.context` 给出默认值，`context_window_options` 列出可选值。两个型号的 1M 档均标 `higher_usage`（用量较高），未给出精确倍率。只采用可以实际传给运行时的档位，不补任意长度，也不把 1M 另列为模型。目录里还有 `MiniMax-M3`，不在本插件发布范围。
-- **签到赠分**：[国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)写明自到账日起 **30 天**有效，正文列出 H3、H3 Image 不适用；[国内网页版](https://agent.minimax.cn/)的 `free_credit_excluded_models_signin` 还列出 **M4**。在本插件的两个型号中，仅 **M3.1-Flash** 适用签到赠分；这不是「免费模型」标记。
+- **上下文是运行选项**：[国内正式目录](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)用 `limit.context` 给出默认值，`context_window_options` 列出可选值。各型号的 1M 档均标 `higher_usage`（用量较高），未给出精确倍率。只采用可以实际传给运行时的档位，不补任意长度，也不把 1M 另列为模型。目录里还有 `MiniMax-M3`，不在本插件发布范围。
+- **DeepSeek-Flash（2026-12-13 接入）**：即官方 M Plan 文档里的 **DeepSeek V4.1 Flash**。真拉目录行与 M4 形状完全一致（`forced_on` + `effort_options` 低/中/高/极高/最大 + `default_effort: default` + `variants.thinking.type: adaptive`，输入含图片），走同一条已核对的托管路由与出站形态（删 `thinking`、effort 进 `output_config`）。上游 `whitelist` 暂缺该 id，但 `models` 映射与 `model_order` 均已列出——whitelist 只约束 MiniMax 自家型号，第三方型号以 `models` 显式条目为准（`enabled: false` 仍撤回）。官方 [M Plan 概览](https://platform.minimax.cn/docs/m-plan/intro)确认四个档位都可用该模型。
+- **签到赠分**：[国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)写明自到账日起 **30 天**有效，正文列出 H3、H3 Image 不适用；[国内网页版](https://agent.minimax.cn/)的 `free_credit_excluded_models_signin` 为「M4、DeepSeek Flash、H3、H3 Image 模型」（2026-12-13 复核）。在本插件发布的型号中，仅 **M3.1-Flash** 适用签到赠分；这不是「免费模型」标记。
 - **M Plan 订阅额度**：[国内套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md)按档位和模型规定上表的时间窗口；双窗口分别刷新。该页的「先用套餐、超出再扣」针对**已购积分包**，不说明签到赠分与套餐之间的扣除顺序。插件只展示账号当前的积分与窗口剩余，不判断某次调用实际扣了哪项。
-- **如何读面板**：先看当前型号适用的套餐额度，再看积分明细。Build 的 5 小时已用尽、周剩 80% 时，不能把 M4 也标为用尽；套餐读数缺失不能用签到积分填补。只有总积分的旧快照显示为未拆分的积分，赠送余额也不一律当成签到所得。Go、Web 和额度推送只消费同一份宿主数据，不单独查询 MiniMax。
+- **如何读面板**：先看当前型号适用的套餐额度，再看积分明细。Build 的 5 小时已用尽、周剩 80% 时，不能把 M4 / DeepSeek-Flash 也标为用尽；套餐读数缺失不能用签到积分填补。只有总积分的旧快照显示为未拆分的积分，赠送余额也不一律当成签到所得。Go、Web 和额度推送只消费同一份宿主数据，不单独查询 MiniMax。
 
 **实测范围（2026-12-04）**：请求形态逐项对照官方 `@minimax-ai/code@0.8.2` 发布包源码（`chunk-KFDJUZHD` OAuth 核心、`chunk-NKM4MNXZ` 模型解析与签到、`chunk-ZD3UUY6A` 账号身份）并由离线测试锁定（`test/minimax-code-native.test.mjs`）。本次改动未用真实账号重新联调登录、推理与签到。
 

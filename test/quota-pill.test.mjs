@@ -560,7 +560,7 @@ test('千问办公优先显示真实积分，多账号汇总并取最旧更新�
 })
 
 test('MiniMax Code 药丸与设置：旧快照按模型并列套餐窗；辅助积分绝不顶替缺窗', () => {
-  const id = 'minimax-code', flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4'
+  const id = 'minimax-code', flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4', ds = 'DeepSeek-Flash'
   const base = { id: 'cn', name: '测试账号', signedIn: true, enabled: true }
   const sample = (model, values) => modelData(id, model, { value: { accounts: [{ ...base, ...values }] } })
   const missing = sample(m4, { plan: 'M Plan', balance: 400, windows: [] })
@@ -598,12 +598,17 @@ test('MiniMax Code 药丸与设置：旧快照按模型并列套餐窗；辅助�
   assert.equal(view.rows[0].metric.value, '5 小时 0% · 周 80%')
   const [main, info] = view.rows[0].groups
   assert.equal(main.items[0].notes[0], flash)
-  assert.equal(main.items[1].notes[0], `${flash} / ${m4}`)
+  assert.equal(main.items[1].notes[0], `${flash} / ${m4} / ${ds}`)
   assert.equal(info.items[0].value, '400 积分')
   assert.equal(info.items[0].notes[0], '适用范围未核实')
   const scope = { name: '签到赠分', creditKind: 'checkin', quotaRole: 'reference', models: [flash], balance: 52, unit: '积分' }
   assert.ok(sample(flash, { ...old, windows: [scope] }).viewed.details.some(d => d.label === '签到赠分' && d.value === '52 积分'))
   assert.ok(!sample(m4, { ...old, windows: [scope] }).viewed.details.some(d => d.label === '签到赠分'))
+  // DeepSeek-Flash 与 M4 同规则：仅周窗，签到赠分不适用。
+  const dsView = sample(ds, old)
+  assert.equal(dsView.summary, '周 80%')
+  assert.equal(dsView.viewed.details.some(d => d.label === '5 小时额度' || d.label === '签到赠分'), false)
+  assert.ok(!sample(ds, { ...old, windows: [scope] }).viewed.details.some(d => d.label === '签到赠分'))
 })
 
 test('比例窗口只说比例，说明性窗口不当额度', () => {

@@ -20,7 +20,7 @@ export const minimaxCode = managedChannel({
   accountSetup: '还没有账号。点「浏览器登录」，在官方页面注册或登录国内账号并确认授权。',
   extraCaps: {
     accountQuotaView: miniMaxAccountQuota,
-    modelNotice: '签到赠分只适用于 M3.1-Flash；Go / Explore / Build：M3.1-Flash 用 5 小时及每周额度，M4 仅每周；Scale 仅每周。',
+    modelNotice: '签到赠分只适用于 M3.1-Flash；Go / Explore / Build：M3.1-Flash 用 5 小时及每周额度，M4 与 DeepSeek-Flash 仅每周；Scale 仅每周。',
     loginFailure: '登录未完成。请点「浏览器登录」，在官方页面重新授权。',
   },
   accountLinks: [

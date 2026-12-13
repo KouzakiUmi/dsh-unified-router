@@ -69,7 +69,7 @@ dsh plugin --profile <profile> add <路径>
 | WorkBuddy | 自管账号 | 官方浏览器授权（主机轮询授权结果，最长约 5 分钟） | 套餐与积分窗口（Credits / Extra credits） | 有 | 上游 `GET /v3/config` 的 `agents[cli].models` |
 | CodeArts | 自管账号 | 本机导入、浏览器授权或粘贴凭据 | 用量与免费日池 | 有 | 按账号合并内置模型、福利与教育权益目录 |
 | 千问办公 | 自管账号 | 浏览器设备码授权（打开系统浏览器授权后自动完成）；也可粘贴 device token | 个人版三档积分（每日 / 月度 / 长期）与剩余额度 | 无；[每日赠分并非普遍权益](https://docs.qwenwork.cn/benefits/personal) | 上游 `qwork` 模型目录（COSY 签名） |
-| [MiniMax Code（国内版）](docs/MANAGED-CHANNELS.md#6-minimax-code国内版) | 自管账号 | 官方 OAuth 浏览器登录（对齐 `mcode` 0.8.2），不需本机 CLI 或按量 Key | 积分、M Plan 档位与到期、5 小时 / 每周窗口 | 手动 / 自动 | 国内产品目录，仅 M3.1-Flash、M4 |
+| [MiniMax Code（国内版）](docs/MANAGED-CHANNELS.md#6-minimax-code国内版) | 自管账号 | 官方 OAuth 浏览器登录（对齐 `mcode` 0.8.2），不需本机 CLI 或按量 Key | 积分、M Plan 档位与到期、5 小时 / 每周窗口 | 手动 / 自动 | 国内产品目录，仅 M3.1-Flash、M4、DeepSeek-Flash |
 | [QuWork（实验性）](docs/MANAGED-CHANNELS.md#7-quwork) | 自管账号 | QuWork Chat 登录页申请短信，回到插件确认并登录 | 总积分、永久与限时积分、订阅余额 | 手动 / 自动 | 账号目录与产品启用清单的交集 |
 | 商汤 Token Plan | API Key | 渠道页填 API Key；控制台额度用浏览器授权 | 配置控制台令牌后显示积分池、5 小时 / 7 天窗口与赠送额度 | 无 | 上游 `GET /v1/models`（`token.sensenova.cn`） |
 | Agnes | API Key | 渠道页填 API Key | New API 账单接口（`hard_limit_usd` / `total_usage`），实测返回无限额度 | 无 | 上游 `GET /v1/models` |
@@ -85,11 +85,11 @@ dsh plugin --profile <profile> add <路径>
 
 只做 CN 版：WorkBuddy AI、Trae Global、Qoder 国际版、Step Plan 海外版不接入。各渠道的目录来源、思考档位方言、模型参数与限制见 [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md)。
 
-**MiniMax Code 怎么选？** 在 DSH 对话的模型选择器中选 **MiniMax Code → M3.1-Flash 或 M4**。M3.1-Flash 默认上下文为 512,000，M4 为 400,000；如需 1,000,000，在卡片「模型 → 参数」选 `1M`。官方将该档标为用量较高，未公布精确倍率。
+**MiniMax Code 怎么选？** 在 DSH 对话的模型选择器中选 **MiniMax Code → M3.1-Flash、M4 或 DeepSeek-Flash**。M3.1-Flash 默认上下文为 512,000，M4 与 DeepSeek-Flash 为 400,000；如需 1,000,000，在卡片「模型 → 参数」选 `1M`。官方将该档标为用量较高，未公布精确倍率。
 
-**签到赠分只适用于这两个型号中的 M3.1-Flash，不适用于 M4。** [国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)规定赠分自到账日起 30 天有效；[国内网页版](https://agent.minimax.cn/)的签到赠分排除 M4、H3 和 H3 Image。M Plan 是另一种额度：Go / Explore / Build 的 M3.1-Flash 用 5 小时和周窗口，M4 仅用周窗口；Scale 的所有模型仅用周窗口。[套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md) · [模型、赠分与用量对照](docs/MANAGED-CHANNELS.md#6-minimax-code国内版)
+**签到赠分只适用于已发布型号中的 M3.1-Flash，不适用于 M4 与 DeepSeek-Flash。** [国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)规定赠分自到账日起 30 天有效；[国内网页版](https://agent.minimax.cn/)的签到赠分排除 M4、DeepSeek Flash、H3 和 H3 Image。M Plan 是另一种额度：Go / Explore / Build 的 M3.1-Flash 用 5 小时和周窗口，M4 与 DeepSeek V4.1 Flash 仅用周窗口；Scale 的所有模型仅用周窗口。[套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md) · [模型、赠分与用量对照](docs/MANAGED-CHANNELS.md#6-minimax-code国内版)
 
-设置页、Go 额度和会话药丸按这个口径显示：例如 Build 的 5 小时剩 0%、本周剩 80% 时，**M4 仍显示周额度 80%**；账号里的签到赠分不会被显示成 M4 的可用额度。Go 的「全部渠道」不计已关闭的模型提供方，无需为了隐藏旧余额而删除账号。
+设置页、Go 额度和会话药丸按这个口径显示：例如 Build 的 5 小时剩 0%、本周剩 80% 时，**M4 / DeepSeek-Flash 仍显示周额度 80%**；账号里的签到赠分不会被显示成它们的可用额度。Go 的「全部渠道」不计已关闭的模型提供方，无需为了隐藏旧余额而删除账号。
 
 ### QuWork 登录与启用
 
