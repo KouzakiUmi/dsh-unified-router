@@ -49,6 +49,7 @@ const clientModules = [
   'store/sync.js',           // Host 快照增量同步
   'store/index.js',          // createRouterStore：RPC 校验与请求生命周期
   'styles.js',               // CLIENT_STYLES 与样式安装
+  'model-params.js',         // 模型参数纯计算（档位/摘要/校验）
   'ui.js',                   // UI 原语、格式化与表单组件
   'kit/index.js',            // 共用设置原语
   'panels-core.js',          // 账号、模型、渠道视图
