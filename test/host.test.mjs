@@ -522,7 +522,8 @@ test('公开写方法与敏感读方法均服从主机授权；内部调度方�
   try {
     const gated = new Set([...Object.values(KIND_METHODS).flatMap(group => group.write),
       'automation.setConfig', 'automation.run', 'automation.query', 'settings.refresh',
-      'plan.snapshot', 'workbuddy.snapshot', 'managed.snapshot', 'managed.models', 'quota.account'])
+      'plan.snapshot', 'workbuddy.snapshot', 'managed.snapshot', 'managed.models', 'quota.account',
+      'managed.relayFrame', 'managed.relayInput', 'apikey.snapshot'])
     for (const method of gated) {
       assert.equal((await f.call(method, {})).result.error?.code, 'unified-router/forbidden', method)
     }

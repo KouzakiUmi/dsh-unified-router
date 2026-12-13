@@ -157,10 +157,15 @@ test('apikey 写操作拒绝跨 Origin 请求且不进管理器', async () => {
       assert.deepEqual(body.result.error.details, {}, '失败信封须符合 DSH 客户端 RPC 协议')
     }
     assert.equal(f.created.size, 0, '跨源写不得触发管理器加载')
-    // apikey.snapshot 是纯读，不做同源门禁（但跨源请求仍走同一 RPC 校验）。
+    // 实时 apikey.snapshot 可能刷新路由/工具并读取上游，必须经过同源与主机授权。
     const snap = await forbiddenCall(f, 'apikey.snapshot', { provider: 'agnes' })
-    assert.equal(snap.result.ok, true)
-    assert.equal(snap.result.value.provider, 'agnes')
+    assert.equal(snap.result.ok, false)
+    assert.equal(snap.result.error.code, 'unified-router/forbidden')
+    assert.equal(f.created.size, 0, '跨源实时读取不得触发管理器加载')
+    // 仅缓存快照读取保持公开，供设置页首屏消费。
+    const cached = await forbiddenCall(f, 'apikey.snapshot', { provider: 'agnes', snapshot: true })
+    assert.equal(cached.result.ok, true)
+    assert.ok(cached.result.value.snapshot)
   } finally { f.dispose() }
 })
 
