@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { channelSpec } from '../lib/channel-specs.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const [theme = 'light', widthArg = '560', providerId = 'raccoon', panelId = 'models', outName = 'preview'] = process.argv.slice(2)
@@ -100,7 +101,19 @@ const host = async (method, payload) => {
     const entry = hostEntries()[p + '/' + method]
     return ok({ ...entry.value, snapshot: { at: entry.at, stale: false } })
   }
-  if (method === 'apikey.snapshot') return ok(apikeys[p])
+  if (method === 'apikey.snapshot') return ok(apikeys[p] ?? {
+    provider: p, hasApiKey: true, registerProvider: true, providerRegistered: true,
+    catalogSource: 'remote', catalogError: false, updatedAt: NOW, balance: null,
+    models: [model(`${p}-preview`, '预览模型', { vision: true, defaultVision: true })],
+  })
+  if (method === 'managed.snapshot') return ok({
+    provider: p, enabled: true, registered: true, authMethods: ['browser'], loginUrl: '',
+    accounts: [{ ...qwenworkAccount, id: `${p}-preview`, name: '预览账号', source: 'browser' }],
+  })
+  if (method === 'managed.models') return ok({ provider: p, models: [{
+    id: `${p}-preview`, name: '预览模型', context: 1_000_000, output: 65_536,
+    attachment: true, reasoning: true, efforts: ['off', 'medium', 'high'], defaultEffort: 'medium', enabled: true,
+  }], source: 'remote' })
   if (method === 'provider.status') return ok(statuses)
   if (method === 'account.list') return ok({ accounts: [
     { id: `${p}-a`, provider: p, nickname: '主力账号', enabled: true, plan: 'pro' },
@@ -147,8 +160,7 @@ if (panelId !== 'models') { click(node => node.props.id === 'eac-tab-' + (panelI
 if (panelId === 'login') click(node => node.props.key === '短信登录')
 for (let i = 0; i < 3; i++) { await tick(); render() }
 function titleOf(id) {
-  return { raccoon: 'Raccoon', qodercn: 'Qoder 中国版', trae: 'TRAE', 'sensenova-token-plan': '商汤 Token Plan',
-    workbuddy: 'WorkBuddy', agnes: 'Agnes', unisound: '云知声', qwenwork: '千问办公', quwork: 'QuWork' }[id] ?? id
+  return channelSpec(id)?.title ?? id
 }
 
 // ---- 序列化 ----

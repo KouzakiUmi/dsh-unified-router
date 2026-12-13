@@ -58,14 +58,14 @@ node --check lib/web-host.js
 | 商汤 | `sensenova-manager.test.mjs`、`sensenova-models.test.mjs` | 独立管理器安全空快照、凭据只写引用、状态目录搬迁与并发、模型白名单与非法 ID、目录与参数跨重启 |
 | WorkBuddy | `workbuddy.test.mjs` | 多账号索引、浏览器登录、续期不串号、按账号签到/退出、目录选择、凭据不外泄 |
 | 自管渠道 | `managed-channels.test.mjs` | 多账号框架、登录、目录、额度与推理装配；对保留实现的隔离回归不表示渠道在运行时注册 |
-| MiniMax Code | `minimax-code-native.test.mjs`、`minimax-code-models.test.mjs` | 官方 OAuth 设备码与续期、托管网关请求头、签到签名与回执；回执不明不重放；只从国内目录选两种 `forced_on` 型号与精确上下文档位 |
+| MiniMax Code | `minimax-code-native.test.mjs`、`minimax-code-models.test.mjs` | 官方 OAuth 设备码与续期、托管网关请求头、签到签名与回执；回执不明不重放；只从国内目录选三种 `forced_on` 型号与精确上下文档位 |
 | 倍率徽标 | `model-rate-badge.test.mjs`、`model-rate-badge-paths.test.mjs` | 倍率徽标四态、订阅限定徽标、四渠道选择器与设置页共享同一徽标、路径归一 |
 | 公开发行 | `client-releases.test.mjs` | 用离线样本区分国内正式组件、灰度、不同产品与格式不明的来源；不下载安装包 |
 | Qoder | `qoder-cli.test.mjs` | 纯名称与显式 key 的文本表、未知或歧义项、CLI 入口、完整缓存与部分目录不剪枝 |
 | Raccoon | `raccoon-thinking.test.mjs`、`raccoon-onboarding.test.mjs`、`raccoon-unified.test.mjs` | 思考档位、登录奖励与余额只读（每日领取已移除）、免费/订阅统一目录；跳过刷新或仅一侧可见时保留原有开关 |
 | 思考默认 | `thinking-defaults.test.mjs` | 思考默认档位发布与解析 |
 | 目录卫生 | `model-blacklist-hygiene.test.mjs` | 黑名单 id 不复活幽灵模型、远端目录成功后剪枝并落盘、刷新失败不剪枝 |
-| API Key 渠道 | `apikey-providers.test.mjs`、`apikey-new-channel.test.mjs`、`apikey-llm.test.mjs`、`apikey-models.test.mjs`、`apikey-channel.test.mjs`、`apikey-host.test.mjs`、`apikey-client.test.mjs` | 五家渠道的规格、目录/思考/用量/兜底、`fixture-key` 虚构渠道全链路（共享层零改动守护）、适配器装配、模型设置、管理器、投影、客户端视图 |
+| API Key 渠道 | `apikey-providers.test.mjs`、`apikey-new-channel.test.mjs`、`apikey-llm.test.mjs`、`apikey-models.test.mjs`、`apikey-channel.test.mjs`、`apikey-host.test.mjs`、`apikey-client.test.mjs` | 十家渠道的规格、目录/思考/用量/兜底、`fixture-key` 虚构渠道全链路（共享层零改动守护）、适配器装配、模型设置、管理器、投影、客户端视图 |
 | 工具 | `unisound-tools.test.mjs`、`agnes-image-tool.test.mjs` | 云知声多模态工具、Agnes 生图工具的端到端装配 |
 | 退役清理 | `retired-channels.test.mjs`、`cleanup-loomy.test.mjs` | 退役渠道磁盘清扫幂等性与手动脚本 |
 | 静态核验工具 | `strip-comments.test.mjs`、`vendor-residue.test.mjs` | 注释剥离只吃真注释、模块说明符不算引用、1.x Loomy 模块确已移除 |
@@ -85,7 +85,7 @@ node --check lib/web-host.js
 
 ## 新增一个 API Key 渠道
 
-对照 [APIKEY-CHANNELS.md](APIKEY-CHANNELS.md) 与 [DESIGN-STANDARDS.md](DESIGN-STANDARDS.md)。六家现有渠道共用管理器、模型设置、推理适配器，新增渠道的改动集中在规格与登记点，**共享层零改动**：
+对照 [APIKEY-CHANNELS.md](APIKEY-CHANNELS.md) 与 [DESIGN-STANDARDS.md](DESIGN-STANDARDS.md)。十家现有渠道共用管理器、模型设置、推理适配器，新增渠道的改动集中在规格与登记点，**共享层零改动**：
 
 1. **渠道规格**：在 `lib/apikey-providers.js` 新增 spec 对象并加进 `APIKEY_PROVIDERS`，提供端点、`chatPath`、`baseUrl`、`credentialRef`、`catalog.request/parse`、`fallback`、`effortBody`、`balance`、可选 `consoleQuota` / `rateLimit` / `tools`。上游事实需有实测或官方文档依据；未确认的上下文/输出记 0，未确认的能力不声明。
 2. **渠道清单**：在 `lib/channel-specs.js` 加规格（`kind: 'apikey'`）。

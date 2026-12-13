@@ -69,7 +69,7 @@ src/client/
 | `capabilities` | 能力声明（`accounts` / `models` / `quota` / `checkin` / `onboarding` / 月卡标签 / 统一模型…） |
 | `methods.extra` | 该渠道专属方法（`<渠道>.<动作>` 形式），归属由声明它的渠道决定；当前没有渠道使用 |
 
-MiniMax Code 分别声明模型、签到和额度能力：`models: true`、`modelParams: 'context-only'`、`quota: false`。`requireExplicitModelEnable` 要求首次推理前单独开启模型提供方；签到账号不参与旧渠道开关的升级采纳。关闭提供方不影响手动、自动签到，也不增加余额读取入口。
+MiniMax Code 分别声明模型、签到和额度能力：`models: true`、`modelParams: 'context-only'`、`quota: true`。`requireExplicitModelEnable` 要求首次推理前单独开启模型提供方；签到账号不参与旧渠道开关的升级采纳。关闭提供方不影响手动、自动签到，也不增加余额读取入口。
 
 同文件导出的其它事实源：
 

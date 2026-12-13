@@ -2,9 +2,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import vm from 'node:vm'
 import { verifyPack } from '../scripts/verify-pack.mjs'
 
 const cwd = fileURLToPath(new URL('../', import.meta.url))
@@ -34,4 +36,30 @@ test('scripts/ 只放行 files 显式列出的文件', () => {
     assert.throws(() => verifyPack(pack(['lib/managed-providers/' + module]), declared), /must be excluded/)
   }
   assert.throws(() => verifyPack(pack([]).map(p => ({ ...p, files: p.files.slice(1) })), declared), /Missing packaged file/)
+})
+
+test('隔离发布包可加载宿主入口与客户端工厂，不依赖源码树补文件', async t => {
+  const cli = process.env.npm_execpath || (process.platform === 'win32' ? join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js') : '')
+  const args = ['pack', '--dry-run', '--offline', '--ignore-scripts', '--json']
+  const out = cli ? execFileSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' }) : execFileSync('npm', args, { cwd, encoding: 'utf8' })
+  const files = verifyPack(JSON.parse(out), pkg).files.map(file => file.path)
+  const dir = mkdtempSync(join(tmpdir(), 'unified-router-pack-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const file of files) {
+    const target = join(dir, file)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(join(cwd, file), target)
+  }
+  const host = await import(pathToFileURL(join(dir, 'lib/web-host.js')).href)
+  assert.equal(host.name, 'dsh-unified-router')
+  assert.equal(typeof host.apply, 'function')
+  let client
+  const react = { createElement: () => ({}), useState: () => [], useRef: () => ({}), useEffect: () => {} }
+  vm.runInNewContext(readFileSync(join(dir, 'lib/client.js'), 'utf8'), {
+    URL, AbortController, AbortSignal, navigator: {},
+    window: { __ModuleLoader__: { load(spec) { client = spec.factory(() => react) } } },
+  })
+  assert.equal(client.name, 'dsh-unified-router')
+  assert.equal(typeof client.apply, 'function')
+  assert.equal(typeof client.createRouterStore, 'function')
 })
