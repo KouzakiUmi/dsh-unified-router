@@ -13,6 +13,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { createLowBalanceCheck, balanceOf, LOW_BALANCE_THRESHOLD } from '../lib/low-balance.js'
+import { createQuotaCallAccounts } from '../lib/quota-call-account.js'
 import { createManagedAdapter } from '../lib/managed-llm.js'
 import { qwenworkSpec } from '../lib/managed-providers/qwenwork.js'
 
@@ -23,6 +24,7 @@ const bundled = await build({
     contents: `
       export { AccountPool, FALLBACK_COOLDOWN_MS } from './vendor/channel-pack/src/account-pool.ts'
       export { withQueueAccountRotation } from './vendor/channel-pack/src/queue-rotation.ts'
+      export { mountRaccoon } from './src/backend/providers/raccoon.ts'
       export { LlmError } from '@deepseek-ai/dsh-llm'
     `,
     resolveDir: root, sourcefile: 'low-balance-entry.ts', loader: 'ts',
@@ -35,7 +37,7 @@ const bundled = await build({
   },
   bundle: true, platform: 'node', format: 'esm', write: false,
 })
-const { AccountPool, FALLBACK_COOLDOWN_MS, withQueueAccountRotation, LlmError } =
+const { AccountPool, FALLBACK_COOLDOWN_MS, withQueueAccountRotation, mountRaccoon, LlmError } =
   await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`)
 
 // ── 判据本身 ────────────────────────────────────────────────────────────────
@@ -57,6 +59,7 @@ test('低余额判据：阈值 50，只认新鲜快照；未知余额/过期/sta
   // 账号池渠道：balance 是 { total } 对象；credits.balances 优先。
   put('raccoon/credits.balances', [{ accountId: 'a', balance: { total: 12 } }])
   assert.equal(check('raccoon', 'a'), true)
+  assert.equal(check('raccoon-pro', 'a'), true, '家族子面复用主卡片的账号余额快照')
   put('raccoon/credits.balances', [{ accountId: 'a', balance: { total: 300 } }])
   assert.equal(check('raccoon', 'a'), false)
 
@@ -269,4 +272,138 @@ test('queue-rotation：余额 < 50 时首次未识别失败即冷却换号，不
   const limited = pool2.listAccountsByProvider('raccoon').find(a => a.id === 'acct-a')
   assert.ok((limited.modelRateLimits?.m1 ?? 0) > Date.now(), 'A 写入冷却标记')
   assert.ok((limited.modelRateLimits?.m1 ?? 0) <= Date.now() + FALLBACK_COOLDOWN_MS + 1000)
+})
+
+// 真实装配的家族双面 + 单池 + 统一目录 + 排队包装；只替换上游与宿主服务。
+// 池内故意交错套餐，直接按真池顺序换号会挑到不符合策略的另一侧。
+async function raccoonFixture({ low = [], unified = false } = {}) {
+  const { ctx, pool } = fixturePool()
+  ctx.llm = { registerAdapter() {} }
+  const calls = createQuotaCallAccounts(new Set(['raccoon', 'raccoon-pro']))
+  const snapshot = { at: Date.now(), value: { accounts: [] } }
+  const accounts = ['pro-a', 'free-a', 'pro-b', 'free-b']
+  for (const [index, id] of accounts.entries()) {
+    const credentialRef = `REF_${index}`
+    await ctx.credentials.set(credentialRef, JSON.stringify({ access_token: id }))
+    await pool.addAccount({ id, credentialRef, nickname: id, provider: 'raccoon', enabled: true,
+      plan: id.startsWith('pro-') ? 'pro' : 'free', createdAt: index + 1 })
+    snapshot.value.accounts.push({ accountId: id, balance: { total: low.includes(id) ? 12 : 500 } })
+  }
+  const seen = []
+  const fixture = { pool, calls, seen, unified, reject: () => new Response('', { status: 503 }) }
+  const original = globalThis.fetch
+  // 适配器在构造时捕获 fetch；目录另用两侧不同的远端结果，绝不访问真实上游。
+  globalThis.fetch = async (_url, init) => {
+    const id = init.headers.Authorization.slice('Bearer '.length)
+    seen.push([id, JSON.parse(init.body).model])
+    if (id.endsWith('-a')) {
+      const failure = await fixture.reject()
+      if (failure) return failure
+    }
+    return sse(`data: ${chunk({ content: 'ok' })}\n\ndata: [DONE]\n\n`)
+  }
+  let mounted
+  try {
+    mounted = mountRaccoon({ ctx, pool, catalogFile: () => undefined, noteQuotaAccount: calls.note,
+      lowBalanceAccount: createLowBalanceCheck({ read: key => key === 'raccoon/credits.balances' ? snapshot : null }),
+    }, () => fixture.unified)
+  } finally { globalThis.fetch = original }
+  mounted.auth.fetchModelsWithCredential = async () => [{ id: 'sn-free', name: 'Free' }]
+  mounted.subscriptionAuth.fetchModelsWithCredential = async () => [{ id: 'sn-paid-p', name: 'Paid' }]
+  fixture.run = async (provider, model) => {
+    const input = { sessionId: 'test', provider, model, messages: [] }
+    const call = await mounted.adapters[provider].prepareCall(provider, model)
+    return Array.fromAsync(calls.track(input, () => call.stream(input)))
+  }
+  return fixture
+}
+
+test('独立订阅面：低余额首次失败按主卡片快照换到下一个订阅号', async () => {
+  const { run, seen, pool, calls } = await raccoonFixture({ low: ['pro-a'] })
+  await run('raccoon-pro', 'sn-paid-p')
+  assert.deepEqual(seen, [['pro-a', 'sn-paid-p'], ['pro-b', 'sn-paid-p']])
+  assert.ok(pool.findAccount('pro-a').modelRateLimits['sn-paid-p'] > Date.now())
+  assert.equal(calls.lastFor('raccoon-pro', 'sn-paid-p'), 'pro-b')
+})
+
+test('独立订阅面：余额充足，连续第五次未识别失败才冷却换号', async () => {
+  const { run, seen, pool } = await raccoonFixture()
+  for (let i = 0; i < 4; i++) await assert.rejects(run('raccoon-pro', 'sn-paid-p'), { code: 'SERVER' })
+  assert.equal(pool.findAccount('pro-a').modelRateLimits, undefined)
+  await run('raccoon-pro', 'sn-paid-p')
+  assert.deepEqual(seen.map(([id]) => id), ['pro-a', 'pro-a', 'pro-a', 'pro-a', 'pro-a', 'pro-b'])
+  assert.ok(pool.findAccount('pro-a').modelRateLimits['sn-paid-p'] > Date.now())
+})
+
+test('独立免费面：低余额跳过排在前面的订阅号，不把免费备号排除后误报 QUEUE', async () => {
+  const { run, seen } = await raccoonFixture({ low: ['free-a'] })
+  await run('raccoon', 'sn-free')
+  assert.deepEqual(seen, [['free-a', 'sn-free'], ['free-b', 'sn-free']])
+})
+
+test('统一模式：订阅独有模型低余额只换订阅号，限流写入、重试复核都按出站 ID', async () => {
+  const { run, seen, pool, calls } = await raccoonFixture({ unified: true, low: ['pro-a'] })
+  await pool.updateModelRateLimit('pro-b', 'sn-paid', Date.now() + 60_000) // 历史错误键不能挡住实际型号
+  await run('raccoon', 'sn-paid')
+  assert.deepEqual(seen, [['pro-a', 'sn-paid-p'], ['pro-b', 'sn-paid-p']])
+  assert.ok(pool.findAccount('pro-a').modelRateLimits['sn-paid-p'] > Date.now())
+  assert.equal(pool.findAccount('pro-a').modelRateLimits['sn-paid'], undefined)
+  assert.equal(calls.lastFor('raccoon', 'sn-paid'), 'pro-b')
+  assert.equal(calls.lastFor('raccoon', 'sn-paid-p'), null)
+})
+
+test('统一模式：另有免费号、订阅备号实际型号受限，第五次失败也不冷却唯一可用号', async () => {
+  const { run, seen, pool } = await raccoonFixture({ unified: true })
+  await pool.updateModelRateLimit('pro-b', 'sn-paid-p', Date.now() + 60_000)
+  for (let i = 0; i < 5; i++) await assert.rejects(run('raccoon', 'sn-paid'), { code: 'SERVER' })
+  assert.equal(pool.findAccount('pro-a').modelRateLimits, undefined)
+  assert.deepEqual(seen.map(([id]) => id), Array(5).fill('pro-a'))
+})
+
+test('统一模式：订阅号的成功清零与连续失败均按实际出站 ID 跨面累计', async () => {
+  const f = await raccoonFixture()
+  const failFour = async () => {
+    f.unified = false
+    for (let i = 0; i < 4; i++) await assert.rejects(f.run('raccoon-pro', 'sn-paid-p'), { code: 'SERVER' })
+    f.unified = true
+  }
+  await failFour()
+  const refuse = f.reject
+  f.reject = () => null
+  await f.run('raccoon', 'sn-paid')
+  f.reject = refuse
+  await failFour()
+  await f.run('raccoon', 'sn-paid')
+  assert.deepEqual(f.seen.slice(-2), [['pro-a', 'sn-paid-p'], ['pro-b', 'sn-paid-p']])
+  assert.ok(f.pool.findAccount('pro-a').modelRateLimits['sn-paid-p'] > Date.now())
+})
+
+test('Raccoon 低余额不能重放风控、权限拒绝或范围不明的频控与额度错误', async () => {
+  for (const [status, code, expected] of [[429, 200109, 'PERMISSION_DENIED'], [403, 403, 'PERMISSION_DENIED'],
+    [429, 429, 'RATE_LIMIT'], [402, 402, 'QUOTA_EXCEEDED']]) {
+    const f = await raccoonFixture({ low: ['free-a'] })
+    f.reject = () => Response.json({ error: { code } }, { status })
+    await assert.rejects(f.run('raccoon', 'sn-free'), { code: expected })
+    assert.deepEqual(f.seen, [['free-a', 'sn-free']])
+    assert.equal(f.pool.findAccount('free-a').modelRateLimits, undefined)
+  }
+})
+
+test('Raccoon 低余额排队只能续原租约，原号不可用时停止，不换到备号', async () => {
+  const f = await raccoonFixture({ low: ['free-a'] })
+  f.reject = async () => {
+    await f.pool.updateAccount('free-a', { enabled: false })
+    return Response.json({ isQueued: true, retryAfterMs: 1 }, { status: 503 })
+  }
+  await assert.rejects(f.run('raccoon', 'sn-free'), { code: 'QUEUE' })
+  assert.deepEqual(f.seen, [['free-a', 'sn-free']])
+  assert.equal(f.pool.findAccount('free-a').modelRateLimits, undefined)
+})
+
+test('Raccoon 低余额不得重放有输出证据的拒单，即使尚未向宿主交付首块', async () => {
+  const f = await raccoonFixture({ low: ['pro-a'] })
+  f.reject = () => Response.json({ usage: { completion_tokens: 1 }, error: { code: 'unknown' } }, { status: 503 })
+  await assert.rejects(f.run('raccoon-pro', 'sn-paid-p'), { code: 'SERVER' })
+  assert.deepEqual(f.seen, [['pro-a', 'sn-paid-p']])
+  assert.equal(f.pool.findAccount('pro-a').modelRateLimits, undefined)
 })

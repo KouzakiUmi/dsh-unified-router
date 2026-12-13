@@ -1,4 +1,4 @@
-import { withQueueAccountRotation } from './queue-rotation.js'
+import { notePossibleInferenceOutput, withQueueAccountRotation } from './queue-rotation.js'
 import { ModelQueuedError, throwIfModelQueued } from './model-queue.js'
 /**
  * Raccoon Work LLM 适配器。
@@ -907,6 +907,7 @@ export class RaccoonAdapter extends LlmAdapter {
           }
         }
       } catch (error) {
+        if (outputPossible) notePossibleInferenceOutput()
         if (error instanceof ModelQueuedError) {
           // 不把 queueInfo 中的上游字符串传到宿主；只有未产出的同号请求可以等待。
           if (outputPossible) throw new LlmError('raccoon: 有输出后收到排队通知，未重放', 'QUEUE')
@@ -1028,8 +1029,10 @@ function resolveChunkTimeoutMs(): number {
  */
 export function registerRaccoonLlm(ctx: Context, options: RaccoonAdapterOptions): RaccoonAdapter {
   const product = options.product ?? RACCOON
-  // 服务端排队没有证明同一账号/模型被单独限流，不能靠改账号消除排队。
-  const adapter = withQueueAccountRotation(product.id, { ...options, rotateQueuedAccounts: false }, scoped => new RaccoonAdapter(scoped))
+  // 排队只续原租约；风控、权限、频控等已有专属处理，不能因余额低而额外重放。
+  const adapter = withQueueAccountRotation(product.id, {
+    ...options, rotateQueuedAccounts: false, lowBalanceOnlyOnUnclassifiedError: true,
+  }, scoped => new RaccoonAdapter(scoped))
   registerAdapterIdempotent(ctx.llm, [product.id], adapter, undefined, options.accountPool && (() => options.accountPool!.isProviderEnabled(product.id)))
   return adapter
 }

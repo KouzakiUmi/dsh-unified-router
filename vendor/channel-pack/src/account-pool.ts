@@ -1377,10 +1377,15 @@ export class AccountPool {
    * ⚠️ 仅当池内还有 **其它启用账号** 时才触发：单账号保持原行为（冷却会造成
    * 「无号可用」，比重试更糟）。调用方负责只对未识别错误调用（见
    * {@link FALLBACK_EXCLUDED_CODES}）；限流/额度/认证等已有专属路径，不走这里。
+   * 共享池的启用账号未必能服务当前模型面；可注入 acquireAlternative，在达到阈值后
+   * 按渠道策略先选好备号，成功才冷却旧租约。不注入时保留单提供方的同步判据。
    *
    * @returns 是否触发了兜底冷却（调用方据此强制换号）。
    */
-  async noteInferenceFailure(provider: string, accountId: string, modelId: string): Promise<boolean> {
+  async noteInferenceFailure(
+    provider: string, accountId: string, modelId: string,
+    policy?: { acquireAlternative: () => Promise<boolean>; expectedGeneration?: number },
+  ): Promise<boolean> {
     if (!accountId || !modelId) return false
     const key = `${accountId}\0${modelId}`
     const next = (this.inferenceFailures.get(key) ?? 0) + 1
@@ -1389,9 +1394,10 @@ export class AccountPool {
       return false
     }
     this.inferenceFailures.delete(key)
-    const hasAlternative = this.readAccounts().some(a => a.provider === provider && a.enabled && a.id !== accountId)
+    const hasAlternative = policy ? await policy.acquireAlternative()
+      : this.readAccounts().some(a => a.provider === provider && a.enabled && a.id !== accountId)
     if (!hasAlternative) return false
-    await this.updateModelRateLimit(accountId, modelId, Date.now() + FALLBACK_COOLDOWN_MS)
+    await this.updateModelRateLimit(accountId, modelId, Date.now() + FALLBACK_COOLDOWN_MS, policy?.expectedGeneration)
     this.ctx.logger?.warn?.(
       `[channel-pack] 兜底：账号 ${accountId} 模型 ${modelId} 连续 ${FALLBACK_FAILURE_THRESHOLD} 次未识别失败，`
       + `冷却 ${FALLBACK_COOLDOWN_MS / 60_000} 分钟并强制换号`,

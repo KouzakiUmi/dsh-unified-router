@@ -14,6 +14,10 @@ interface QueueOptions {
    * 即立即冷却换号，不等「连续 5 次未识别失败」的兜底阈值。
    */
   lowBalanceAccount?: (provider: string, accountId: string) => boolean
+  /** 渠道已有专属错误处理时，低余额只缩短未识别错误的换号阈值，不扩大重放范围。 */
+  lowBalanceOnlyOnUnclassifiedError?: boolean
+  /** 共享模型面可将会话型号翻译为账号实际出站型号；冷却和连续失败按后者记。 */
+  outboundModelId?: (model: string, accountId: string | undefined) => string
   resolveCredential?: (model?: string) => Promise<unknown>
   refresh?: (accountId?: string, reason?: 'auth', expectedGeneration?: number) => Promise<unknown>
   refreshAccount?: (
@@ -23,6 +27,7 @@ interface QueueOptions {
     reason?: 'auth',
   ) => Promise<unknown>
   currentAccountId?: () => string | undefined
+  /** 提供后，排队、低余额与连续失败都只能走该策略；返回空不再回退到真池。 */
   nextAccount?: (model: string, tried: ReadonlySet<string>) => Promise<{ accountId: string; credential: unknown } | undefined>
 }
 
@@ -34,10 +39,17 @@ interface QueueRequest {
   tried: Set<string>
   credentialRefreshes: Set<string | undefined>
   authRefreshes: Set<string | undefined>
-  account?: Account
+  outputPossible?: boolean
+  account?: Account & { wireModel: string }
 }
 
 const requests = new AsyncLocalStorage<QueueRequest>()
+
+/** 适配器在首块交付前已发现生成证据（如 usage 或缓冲分片），外层也必须禁止重放。 */
+export function notePossibleInferenceOutput(): void {
+  const request = requests.getStore()
+  if (request) request.outputPossible = true
+}
 
 /** 单请求内兜底强制换号的上限，防止在所有坏号之间无限循环。 */
 const FALLBACK_MAX_ROTATIONS = 3
@@ -68,16 +80,27 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
   }
   const remember = (request: QueueRequest, account: Account) => {
     const lease = accountCredentialContextOf(account.credential)
-    if (lease === undefined || pool === undefined || !pool.isAccountCredentialLeaseCurrent(lease)) {
+    if (lease === undefined || lease.accountId !== account.entry.id || pool === undefined || !pool.isAccountCredentialLeaseCurrent(lease)) {
       throw new LlmError(`${provider}: 选中账号缺少有效租约或已删除`, 'MISSING_CREDENTIAL')
     }
     withAccountCredentialContext(account.credential as object, lease)
-    request.account = account
+    request.account = { ...account, wireModel: request.model }
     request.tried.add(account.entry.id)
     reportLedgerAccount(provider, account.entry.id)
   }
   const scoped: QueueOptions = { ...options }
   if (pool !== undefined) {
+    if (options.outboundModelId !== undefined) {
+      scoped.outboundModelId = (model, accountId) => {
+        const wireModel = options.outboundModelId!(model, accountId)
+        const request = active()
+        // 记录适配器构造请求时实际用的 ID，不在回执到达时用可能已切换的目录重新推断。
+        if (request?.account && request.model === model && request.account.entry.id === accountId) {
+          request.account.wireModel = wireModel
+        }
+        return wireModel
+      }
+    }
     scoped.accountPool = new Proxy(pool, {
       get(target, prop) {
         if (prop === 'getAvailableAccount') {
@@ -100,8 +123,10 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
         const relevant = request !== undefined && model === request.model
         const next = await options.nextAccount!(model, relevant ? new Set([...tried, ...request.tried]) : tried)
         if (next !== undefined && relevant) {
-          const entry = pool.listAccountsByProvider(provider).find(account => account.id === next.accountId)
-          if (entry !== undefined) remember(request, { entry, credential: next.credential as Account['credential'] })
+          if (request.tried.has(next.accountId) || tried.has(next.accountId)) return undefined
+          const entry = pool.listAccountsByProvider(provider).find(account => account.id === next.accountId && account.enabled)
+          if (!entry) return undefined
+          remember(request, { entry, credential: next.credential as Account['credential'] })
         }
         return next
       }
@@ -126,8 +151,9 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
             if (next === undefined) {
               throw new LlmError(`${provider}: 当前账号不可用或无法确认余额，且没有符合渠道策略的备用账号`, 'QUEUE')
             }
+            const wireModel = options.outboundModelId?.(request.model, next.accountId) ?? request.model
             const entry = pool.listAccountsByProvider(provider).find(account => account.id === next.accountId && account.enabled
-              && !((account.modelRateLimits?.[request.model] ?? 0) > Date.now()))
+              && !((account.modelRateLimits?.[wireModel] ?? 0) > Date.now()))
             if (entry === undefined) throw new LlmError(`${provider}: 当前请求的账号已移除、停用或受限`, 'QUEUE')
             assertPinned(next.credential)
             remember(request, { entry, credential: next.credential as Account['credential'] })
@@ -189,12 +215,45 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
   }
   const adapter = create(scoped as O)
 
+  const rotate = async (request: QueueRequest): Promise<boolean> => {
+    if (scoped.nextAccount) {
+      const next = await requests.run(request, () => scoped.nextAccount!(request.model, request.tried))
+      return next !== undefined
+    }
+    if (!pool) return false
+    const next = await pool.getAvailableAccount(provider, request.model, request.tried)
+    if (!next) return false
+    remember(request, next)
+    return true
+  }
+
+  const fallback = async (request: QueueRequest, error: unknown): Promise<boolean> => {
+    const account = request.account
+    if (!pool || !account) return false
+    const { entry, wireModel } = account
+    const unclassified = error instanceof LlmError && !FALLBACK_EXCLUDED_CODES.has(error.code)
+    const expectedGeneration = accountCredentialContextOf(account.credential)?.generation
+    if ((unclassified || !options.lowBalanceOnlyOnUnclassifiedError) && options.lowBalanceAccount?.(provider, entry.id) === true) {
+      await pool.updateModelRateLimit(entry.id, wireModel, Date.now() + FALLBACK_COOLDOWN_MS, expectedGeneration)
+      return rotate(request)
+    }
+    if (!unclassified || typeof pool.noteInferenceFailure !== 'function') return false
+    // 账号所属池、会话提供方和余额快照的归属可以不同。达到阈值时才按策略选备号；
+    // 成功后 request 已经指向备号，冷却仍写入上面捕获的旧账号与真实出站型号。
+    const cooled = options.nextAccount
+      ? await pool.noteInferenceFailure(entry.provider, entry.id, wireModel, {
+          acquireAlternative: () => rotate(request), expectedGeneration,
+        })
+      : await pool.noteInferenceFailure(provider, entry.id, wireModel)
+    // 单提供方与只支持旧签名的外部池只负责冷却，仍需在此执行选号。
+    return cooled && (request.account !== account || rotate(request))
+  }
+
   const stream = async function* (input: unknown, open: () => AsyncIterable<unknown>): AsyncIterable<unknown> {
     const { model, signal } = input as { model: string; signal?: AbortSignal }
     const request: QueueRequest = { owner: options, provider, model, tried: new Set(), credentialRefreshes: new Set(), authRefreshes: new Set() }
     const deadline = now() + 30 * 60_000
     let attempts = 0, queued = 0, fallbackRotations = 0, since: number | undefined
-    let delivered = false
     for (;;) {
       signal?.throwIfAborted()
       if (now() >= deadline) throw new LlmError(`${provider}: 排队等待超时`, 'QUEUE')
@@ -206,36 +265,19 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
             // 成功送达即清零该账号的兜底失败计数（未识别失败是「连续」的）。
             // 能力检测：测试替身与共用模式的外部池可能没有该方法。
             if (pool !== undefined && request.account !== undefined && typeof pool.noteInferenceSuccess === 'function') {
-              pool.noteInferenceSuccess(request.account.entry.id, model)
+              pool.noteInferenceSuccess(request.account.entry.id, request.account.wireModel)
             }
             return
           }
-          delivered = true
+          request.outputPossible = true
           yield step.value
         }
       } catch (error) {
-        if (!(error instanceof ModelQueuedError) || delivered) {
-          // 兜底：未识别失败（尚未产出、非取消、非专属错误码）按账号×模型累计；
-          // 连续到阈值即冷却该号并强制切到下一个可用账号。已有专属路径的错误
-          // （限流/额度/认证/风控/排队）不在此计数，避免与适配器内部换号重复。
-          // 例外（用户要求 2026-12-13）：该账号**已知余额 < 50** 时不等阈值，
-          // 立即冷却换号 —— 低余额是快照证实的账号事实，不是盲目重放。
-          const lowBalance = !delivered && !signal?.aborted && request.account !== undefined
-            && options.lowBalanceAccount?.(provider, request.account.entry.id) === true
-          if (!delivered && !signal?.aborted && pool !== undefined && request.account !== undefined
-            && (lowBalance || (typeof pool.noteInferenceFailure === 'function'
-              && error instanceof LlmError && !FALLBACK_EXCLUDED_CODES.has(error.code)))
-            && fallbackRotations < FALLBACK_MAX_ROTATIONS) {
-            const cooled = lowBalance || await pool.noteInferenceFailure(provider, request.account.entry.id, model)
-            if (cooled) {
-              if (lowBalance) await pool.updateModelRateLimit(request.account.entry.id, model, Date.now() + FALLBACK_COOLDOWN_MS)
-              const next = await pool.getAvailableAccount(provider, model, request.tried)
-              if (next !== null) {
-                fallbackRotations += 1
-                remember(request, next)
-                continue
-              }
-            }
+        if (request.outputPossible) throw error
+        if (!(error instanceof ModelQueuedError)) {
+          if (!signal?.aborted && fallbackRotations < FALLBACK_MAX_ROTATIONS && await fallback(request, error)) {
+            fallbackRotations += 1
+            continue
           }
           throw error
         }
@@ -250,17 +292,7 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
         if (options.rotateQueuedAccounts !== false && (queued >= 3 || now() - since >= 20_000)) {
           queued = 0
           since = now()
-          if (scoped.nextAccount !== undefined) {
-            // Loomy 的永久积分锁定等策略属于渠道选号入口，不能退回通用池绕过它。
-            const next = await requests.run(request, () => scoped.nextAccount!(model, request.tried))
-            if (next !== undefined) continue
-          } else if (pool !== undefined) {
-            const next = await pool.getAvailableAccount(provider, model, request.tried)
-            if (next !== null) {
-              remember(request, next)
-              continue
-            }
-          }
+          if (await rotate(request)) continue
         }
         await sleep(Math.min(Math.max(100, error.retryAfterMs ?? 1_000), QUEUE_MAX_DELAY_MS, deadline - now()), signal)
       } finally {
