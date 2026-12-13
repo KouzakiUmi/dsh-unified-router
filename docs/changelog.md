@@ -2,7 +2,7 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
-## 未发布
+## 0.9.62（2026-12-13）
 
 - **MiniMax Code 接入 `DeepSeek-Flash`（官方 DeepSeek V4.1 Flash）**：2026-12-13 真拉国内正式目录核对，行形状与 M4 完全一致（`forced_on` + 低/中/高/极高/最大 effort + `default_effort: default`，输入含图片，400K 默认 / 1M 高用量档），走同一条已核对的托管路由（删 `thinking`、effort 进 `output_config`）。上游 `whitelist` 暂缺该 id 但 `models` 与 `model_order` 已列出：whitelist 只约束 MiniMax 自家型号，第三方型号以 `models` 显式条目为准（`enabled: false` 仍撤回）。套餐矩阵按官方 [M Plan 规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md)：各档位仅周额度；签到赠分不适用（官方网页排除清单含 DeepSeek Flash）。目录缓存 revision 升为 `code-cn-v3-deepseek`。回归：minimax-code-models / minimax-quota-contract / minimax-code-native / quota-pill。
 
