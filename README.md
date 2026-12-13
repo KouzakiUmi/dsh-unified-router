@@ -70,7 +70,7 @@ dsh plugin --profile <profile> add <路径>
 | CodeArts | 自管账号 | 本机导入、浏览器授权或粘贴凭据 | 用量与免费日池 | 有 | 按账号合并内置模型、福利与教育权益目录 |
 | 千问办公 | 自管账号 | 浏览器设备码授权（打开系统浏览器授权后自动完成）；也可粘贴 device token | 个人版三档积分（每日 / 月度 / 长期）与剩余额度 | 无；[每日赠分并非普遍权益](https://docs.qwenwork.cn/benefits/personal) | 上游 `qwork` 模型目录（COSY 签名） |
 | [MiniMax Code（国内版）](docs/MANAGED-CHANNELS.md#6-minimax-code国内版) | 自管账号 | 官方 OAuth 浏览器登录（对齐 `mcode` 0.8.2），不需本机 CLI 或按量 Key | 积分、M Plan 档位与到期、5 小时 / 每周窗口 | 手动 / 自动 | 国内产品目录，仅 M3.1-Flash、M4 |
-| [QuWork（实验性）](docs/MANAGED-CHANNELS.md#7-quwork) | 自管账号 | 本人在官网申请短信，回到插件确认并登录 | 总积分、永久与限时积分、订阅余额 | 手动 / 自动 | 账号目录与产品启用清单的交集 |
+| [QuWork（实验性）](docs/MANAGED-CHANNELS.md#7-quwork) | 自管账号 | QuWork Chat 登录页申请短信，回到插件确认并登录 | 总积分、永久与限时积分、订阅余额 | 手动 / 自动 | 账号目录与产品启用清单的交集 |
 | 商汤 Token Plan | API Key | 渠道页填 API Key；控制台额度用浏览器授权 | 配置控制台令牌后显示积分池、5 小时 / 7 天窗口与赠送额度 | 无 | 上游 `GET /v1/models`（`token.sensenova.cn`） |
 | Agnes | API Key | 渠道页填 API Key | New API 账单接口（`hard_limit_usd` / `total_usage`），实测返回无限额度 | 无 | 上游 `GET /v1/models` |
 | 云知声 | API Key | 渠道页填 API Key；控制台会话读 U Plan 额度 | U Plan 积分和窗口重置倒计时 | 无 | 上游 `GET /anthropic/v1/models`（Anthropic 兼容模型列表） |
@@ -95,9 +95,9 @@ dsh plugin --profile <profile> add <路径>
 
 QuWork 是 Unified Router 原生实现的**非官方实验性渠道**，可在独立 DSH 中使用，无需安装 QuWork 桌面端。尚未确认平台允许第三方接入，也未用真实账号验证登录、推理和计费。请先核对[使用范围与风险](docs/AGENT-PROVIDER-PROTOCOL-AUDIT.md#quwork-实验性接入)。
 
-1. 在 QuWork 卡片的「渠道」中核对自动签到设置。它默认继承全局设置，模型提供方关闭时也可能执行。进入「账号与额度」点「短信登录」和「官网获取验证码」。在[QuWork 官网](https://quwork.cn/)用本人已注册的手机号完成人机验证并申请短信。未注册的手机号可能自动创建账号。
-2. 回到自己信任的 Unified Router，核对手机号，填写本次验证码。阅读用户协议和隐私政策，确认同意并授权本次登录及保存登录状态后，点「验证并登录」。**不要把验证码交给他人。**
-3. 登录凭据由 DSH 宿主保管。跨端验证码可能不被接受。本次登录未获独立模型权限时，插件会提示登录失败，请到官网核对账号权限。
+1. 在 QuWork 卡片的「渠道」中核对自动签到设置。它默认继承全局设置，模型提供方关闭时也可能执行。进入「账号与额度」，点「短信登录」和「打开 QuWork Chat 登录页」。
+2. 在 [QuWork Chat 登录页](https://quwork.cn/chat/login)用本人已注册的手机号完成人机验证并申请登录短信。未注册的手机号可能自动创建账号。官网首页、注册页面或此前已用过的验证码不适用于本流程。
+3. 在自己的 Unified Router 核对同一手机号，填写本次验证码，阅读协议并授权本次登录及保存登录状态，点「验证并登录」。只提交一次，**不要把验证码交给他人**。跨端校验仍待真机确认。登录凭据由 DSH 宿主保管。未获模型授权时，插件会说明原因。
 4. 「模型提供方」默认关闭。需要对话时在「渠道」中手动开启，再核对「模型」分区。自动签到另受自动化设置控制。
 
 ## 风险提示

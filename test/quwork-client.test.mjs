@@ -87,13 +87,13 @@ test('QuWork 独立账号卡只提供短信入口，链接固定，同意默认�
   assert.equal(client.PROVIDER_GROUPS.find(group => group.id === 'agent').providers.at(-1).title, 'QuWork')
   assert.doesNotMatch(content(panel()), /浏览器登录|粘贴凭据|本机登录|密码|打开登录页/)
   const form = open()
-  assert.match(content(form), /非官方.*本人.*llm\.rrzu\.com.*标识.*跨端.*自动创建账号/)
+  assert.match(content(form), /非官方.*本人.*platform\.quwork\.cn.*标识.*自动创建账号/)
   assert.match(content(form), /自动签到.*「渠道」/)
-  assert.match(content(form), /人机验证.*请勿在官网提交验证码.*保存登录状态/)
+  assert.match(content(form), /人机验证.*只在 UR 提交一次.*保存登录状态/)
   const links = flatten(form).filter(node => node.type === 'a')
-  assert.deepEqual(links.map(link => link.props.href), ['https://quwork.cn/', 'https://quwork.cn/terms', 'https://quwork.cn/privacy'])
+  assert.deepEqual(links.map(link => link.props.href), ['https://quwork.cn/chat/login', 'https://quwork.cn/terms', 'https://quwork.cn/privacy'])
   assert.ok(links.every(link => link.props.target === '_blank' && link.props.rel === 'noopener noreferrer'))
-  assert.equal(byText(form, '官网获取验证码').type, 'a')
+  assert.equal(byText(form, '打开 QuWork Chat 登录页').type, 'a')
   assert.equal(byType(form, 'checkbox').props.checked, false)
   assert.equal(byType(form, 'submit').props.disabled, true)
   const { phone, code } = fill(form)
@@ -107,7 +107,7 @@ test('QuWork 独立账号卡只提供短信入口，链接固定，同意默认�
   code.value = '123456789'
   await submit(render())
   assert.match(content(render()), /请输入 4 至 8 位数字/)
-  for (const bad of [{ phone: input.phone }, { ...input, agreed: 1 }, { ...input, code: '123' }, { ...input, code: 4567 }]) {
+  for (const bad of [{ phone: input.phone }, { ...input, phone: '12000000000' }, { ...input, agreed: 1 }, { ...input, code: '123' }, { ...input, code: 4567 }]) {
     assert.equal(await store.quworkSmsLogin(bad), false)
   }
   assert.equal(calls.some(call => call.method === 'managed.login'), false)

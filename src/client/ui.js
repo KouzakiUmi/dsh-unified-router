@@ -382,7 +382,7 @@ export function CredentialImportForm({ disabled, hint, onSave, onCancel }) {
 // 两个输入框不绑定状态，组件卸载即丢弃；登录同意也仅限本次。
 function websiteSmsError({ phone, code, agreed }) {
   if (agreed !== true) return '请先阅读并勾选登录授权。'
-  if (typeof phone !== 'string' || !/^1\d{10}$/.test(phone)) return '请输入正确的 11 位手机号。'
+  if (typeof phone !== 'string' || !/^1[3-9]\d{9}$/.test(phone)) return '请输入正确的 11 位手机号。'
   if (typeof code !== 'string' || !/^\d{4,8}$/.test(code)) return '请输入 4 至 8 位数字短信验证码。'
   return ''
 }
@@ -425,8 +425,8 @@ export function WebsiteSmsLoginForm({ website, autoCheckin, disabled, onSave, on
     autoCheckin !== false && h('p', { className: 'eac-muted' }, autoCheckin === true
       ? '自动签到已开启，登录后将按设置领取每日积分。可在「渠道」中关闭。'
       : '登录后可能按已有设置自动签到。请在「渠道」中核对。'),
-    h('div', { className: 'eac-form-actions' }, link(website.url, '官网获取验证码', 'eac-button'),
-      h('span', { className: 'eac-params-note' }, '在官网点击登录，完成人机验证并获取短信。请勿在官网提交验证码，回到这里填写本人本次申请的验证码。')),
+    h('div', { className: 'eac-form-actions' }, link(website.url, website.label, 'eac-button'),
+      h('span', { className: 'eac-params-note' }, website.hint)),
     h('label', { className: 'eac-field' }, h('span', null, '手机号'),
       h('input', { className: 'eac-input', ref: phone, type: 'tel', inputMode: 'tel', autoComplete: 'off',
         placeholder: '11 位手机号', required: true, disabled: locked })),

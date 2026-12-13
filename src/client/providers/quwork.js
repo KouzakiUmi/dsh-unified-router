@@ -18,8 +18,10 @@ export const quwork = managedChannel({
     quotaAccount: { summaryMode: 'amount', poolMode: 'sumAmounts', windowDetailsOnly: true },
     emptyCatalog: quWorkEmptyCatalog,
     websiteSms: {
-      notice: '这是非官方接入，仅限本人获授权账号。UR 将向 QuWork 登录服务（llm.rrzu.com）提交手机号、验证码和本次安装生成的标识。跨端验证码可能无法使用，未注册的手机号可能自动创建账号。',
-      url: 'https://quwork.cn/',
+      notice: '非官方接入，仅限本人获授权账号。UR 向 QuWork Chat（platform.quwork.cn）提交手机号、验证码和安装标识。未注册的手机号可能自动创建账号。',
+      url: 'https://quwork.cn/chat/login',
+      label: '打开 QuWork Chat 登录页',
+      hint: '完成人机验证并获取登录短信。验证码只在 UR 提交一次，官网首页的短信可能无法使用。',
       terms: 'https://quwork.cn/terms',
       privacy: 'https://quwork.cn/privacy',
     },

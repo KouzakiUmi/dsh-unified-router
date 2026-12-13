@@ -12,6 +12,7 @@ import { safePublicErrorMessage } from '../lib/channel-contract.js'
 const sms = { phone: '13000000000', code: '098765', agreed: true }
 const provider = 'quwork'
 const api = 'https://llm.rrzu.com/api/user/'
+const chatApi = 'https://platform.quwork.cn/api/user/'
 const self = '/api/user/self'
 const claim = '/api/user/daily-reward/claim'
 const success = data => Response.json({ success: true, data })
@@ -25,12 +26,12 @@ const temporary = async t => {
 test('QuWork 登录须本人显式同意，输入错误或取消时无请求，不向页面返回上游原文', async () => {
   let requests = 0
   const fetch = async () => { requests++; return Response.json({ success: false, message: 'raw-failure' }) }
-  for (const override of [{ agreed: false }, { agreed: 'true' }, { agreed: undefined }, { phone: 'x' }, { code: '1234x' }]) {
+  for (const override of [{ agreed: false }, { agreed: 'true' }, { agreed: undefined }, { phone: 'x' }, { phone: '12000000000' }, { code: '1234x' }]) {
     await assert.rejects(loginQuWork({ ...sms, ...override, fetch }), err => safePublicErrorMessage(err.message) === err.message)
   }
   await assert.rejects(loginQuWork({ ...sms, fetch, signal: AbortSignal.abort() }), { name: 'AbortError' })
   assert.equal(requests, 0)
-  await assert.rejects(loginQuWork({ ...sms, fetch }), err => !err.message.includes('raw-failure') && /重新获取/.test(err.message))
+  await assert.rejects(loginQuWork({ ...sms, fetch }), err => !err.message.includes('raw-failure') && /拒绝登录/.test(err.message))
   assert.equal(requests, 1)
   await assert.rejects(loginQuWork({ ...sms, fetch: () => new Response(null, { status: 429 }) }), /过于频繁/)
   for (const llm_token of [undefined, 'bad\nkey', session(1).token]) {
@@ -40,7 +41,29 @@ test('QuWork 登录须本人显式同意，输入错误或取消时无请求，�
   assert.equal(sanitizeQuWorkCredential({ modelKey: 'abc' }), null)
 })
 
-test('QuWork 独立登录使用同一安装标识，缺少用户 ID 时只用账号授权确认本人身份', async t => {
+test('QuWork Chat 登录拒绝时区分校验、过期、限流与网络失败，不换域重放、不返回原文', async () => {
+  for (const [reply, expected] of [
+    [() => Response.json({ success: false, message: '验证码错误 ' + sms.code }), /验证码校验失败/],
+    [() => Response.json({ success: 0, message: '验证码已过期 ' + sms.phone }), /验证码已过期/],
+    [() => Response.json({ message: '验证码校验失败 ' + sms.code }, { status: 400 }), /验证码校验失败/],
+    [() => Response.json({ success: true, data: session(1) }, { status: 401 }), /拒绝登录/],
+    [() => Response.json({ success: 'false', message: 'private' }), /拒绝登录/],
+    [() => Response.json({ success: false, code: 429 }), /过于频繁/],
+    [() => new Response(null, { status: 403 }), /拒绝登录/],
+    [() => { throw new Error('private') }, /检查网络/],
+  ]) {
+    const calls = []
+    const fetch = url => { calls.push(url); return reply() }
+    await assert.rejects(loginQuWork({ ...sms, fetch }), error => {
+      assert.match(safePublicErrorMessage(error.message), expected)
+      assert.doesNotMatch(error.message, /private|13000000000|098765/)
+      return true
+    })
+    assert.deepEqual(calls, [chatApi + 'client/login'])
+  }
+})
+
+test('QuWork Chat 独立登录使用同一安装标识，缺少用户 ID 时只用同源账号授权确认身份', async t => {
   const stateDir = await temporary(t)
   const devices = new Set()
   const requests = []
@@ -49,25 +72,25 @@ test('QuWork 独立登录使用同一安装标识，缺少用户 ID 时只用账
     assert.equal(init.redirect, 'error')
     assert.equal(init.credentials, 'omit')
     requests.push(url)
-    if (url === api + 'self') {
+    if (url === chatApi + 'self') {
       assert.equal(headers.get('authorization'), 'Bearer account-fixture-1')
       return success({ id: 42, display_name: '测试账号' })
     }
-    assert.equal(url, api + 'client/login')
+    assert.equal(url, chatApi + 'client/login')
     assert.equal(init.method, 'POST')
-    assert.deepEqual([...headers], [['content-type', 'application/json']])
+    assert.deepEqual([...headers], [['accept', 'application/json'], ['content-type', 'application/json']])
     const { device_identifier, ...body } = JSON.parse(init.body)
     assert.match(device_identifier, /^[a-f0-9]{64}$/)
     devices.add(device_identifier)
     assert.deepEqual(body, {
-      phone: sms.phone, verification_code: sms.code, platform: 'qurvis', type: 'login', device_uuid: '',
+      phone: sms.phone, verification_code: sms.code, platform: 'qurvis', channelId: 'quwork_chat', device_uuid: '',
     })
     return success({ ...session(1), expire: 2_000_000_000, user: {}, phone: sms.phone })
   }
   for (let i = 0; i < 2; i++) {
     const result = await loginQuWork({ ...sms, stateDir, fetch })
     assert.deepEqual(result, { name: '测试账号', uid: '42',
-      credential: { accessToken: 'account-fixture-1', modelKey: 'model-fixture-1', expiresAt: 2_000_000_000_000 } })
+      credential: { accessToken: 'account-fixture-1', modelKey: 'model-fixture-1', accountService: 'chat', expiresAt: 2_000_000_000_000 } })
   }
   assert.equal(devices.size, 1)
   assert.equal(requests.length, 4)
@@ -77,7 +100,7 @@ test('QuWork 独立登录使用同一安装标识，缺少用户 ID 时只用账
 
 test('QuWork 接受直接对象与 data 包装，拒绝显式失败和公开字段中回显的敏感值', async () => {
   const payload = { ...session(1), user: { id: 1, nickname: '用户 130 0000 0000' } }
-  for (const wire of [payload, { data: payload }, { code: 0, data: payload }]) {
+  for (const wire of [payload, { data: payload }, { code: 0, data: payload }, { success: 1, data: payload }, { success: 'true', data: payload }]) {
     const result = await loginQuWork({ ...sms, fetch: () => Response.json(wire) })
     assert.equal(result.uid, '1')
     assert.equal(result.name, 'QuWork 用户 1')
@@ -129,6 +152,22 @@ test('QuWork 两个并发读取只续期一次，账号授权轮换不能覆盖�
   }
 })
 
+test('QuWork Chat 账号授权续期后仍只用原账号服务，未知来源拒绝发送', async () => {
+  const calls = []
+  const handle = account(async (url, init) => {
+    calls.push([url, init.headers.Authorization])
+    if (url.endsWith('/refresh')) return success({ token: 'new', expire: 2_000_000_000 })
+    return success({ id: 42 })
+  }, { accountService: 'chat', expiresAt: 1 })
+  await quWorkAccountRequest(handle, self)
+  await quWorkAccountRequest(handle, '/api/user/daily-reward/status')
+  assert.equal((await handle.getCredential()).accountService, 'chat')
+  assert.deepEqual(calls, [[chatApi + 'refresh', 'Bearer old'], [chatApi + 'self', 'Bearer new'],
+    [chatApi + 'daily-reward/status', 'Bearer new']])
+  const bad = account(assert.fail, { accountService: 'https://untrusted.invalid' })
+  await assert.rejects(quWorkAccountRequest(bad, self), { code: 'auth_expired' })
+})
+
 test('QuWork 身份不匹配、过时的续期和非白名单请求被拒绝，签到写入无重放', async () => {
   const calls = []
   const handle = account(async (url, init) => {
@@ -176,8 +215,8 @@ test('QuWork 普通 DSH 两账号端到端模拟，显式启用、账号和模�
   }
   const fetch = async (url, init) => {
     const auth = new Headers(init.headers).get('authorization')
-    if (url === api + 'client/login') return success(session(JSON.parse(init.body).phone === sms.phone ? 1 : 2))
-    if (url === api + 'self') return success({ id: Number(auth.at(-1)), points_entitlement: { total_points: 27 } })
+    if (url === chatApi + 'client/login') return success(session(JSON.parse(init.body).phone === sms.phone ? 1 : 2))
+    if (url === chatApi + 'self') return success({ id: Number(auth.at(-1)), points_entitlement: { total_points: 27 } })
     if (url === quWorkSpec.baseUrl + '/models') {
       return Response.json({ data: models.get(auth.at(-1)).map(id => ({ id })) })
     }
