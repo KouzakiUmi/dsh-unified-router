@@ -151,21 +151,21 @@ test('QuWork SDK 停止消费时释放等待中的上游流', { timeout: 2000 },
   assert.ok(cancelled)
 })
 
-for (const status of [429, 502]) test('QuWork 低余额遇到 ' + status + ' 只冷却，SDK、宿主与账号池均不自动重放', async () => {
+test('QuWork 429 仍只冷却，SDK、宿主与账号池均不自动重放', async () => {
   const spec = quWorkSpec
   const marked = []
   let attempts = 0, sent = 0
   const { adapter } = await createManagedAdapter({
     spec, providerId: 'unified-router-quwork', rows: [{ id: modelId, name: 'Test', enabled: true }],
     lowBalanceAccount: (id, account) => id === 'quwork' && account === 'test-1',
-    selectTransport() {
+    async selectTransport() {
       attempts++
       return {
         accountId: 'test-' + attempts,
         markRateLimited: (...args) => marked.push(args),
         ...fixture({ fetch: () => {
           sent++
-          return new Response('private', { status, headers: { 'retry-after': '5' } })
+          return new Response('private', { status: 429, headers: { 'retry-after': '5' } })
         } }),
       }
     },
@@ -178,8 +178,74 @@ for (const status of [429, 502]) test('QuWork 低余额遇到 ' + status + ' 只
   const sdk = adapter.api.stream(adapter.models[0], {}, {})
   assert.equal(sdk.maxRetries, 0)
   const response = await sdk.fetch(endpoint, init)
-  assert.equal(response.status, status)
-  assert.deepEqual(marked, status === 429 ? [[5000, 'provider']] : [[300_000, 'account']])
+  assert.equal(response.status, 429)
+  assert.deepEqual(marked, [[5000, 'provider']])
   assert.equal(attempts, 1)
   assert.equal(sent, 1)
+})
+
+test('QuWork 502 在输出前按账号切换重试，第二个账号成功', async () => {
+  const marked = []
+  let attempts = 0, sent = 0
+  const { adapter } = await createManagedAdapter({
+    spec: quWorkSpec, providerId: 'unified-router-quwork', rows: [{ id: modelId, name: 'Test', enabled: true }],
+    async selectTransport() {
+      attempts++
+      const first = attempts === 1
+      return {
+        accountId: 'test-' + attempts,
+        markRateLimited: (...args) => marked.push(args),
+        ...fixture({ fetch: () => {
+          sent++
+          return first
+            ? new Response('private', { status: 502 })
+            : sse('data: {"choices":[{"index":0,"delta":{"content":"来自第二个账号"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+        } }),
+      }
+    },
+  }, {
+    assemblePiAiAdapter: options => ({ adapter: options }),
+    openAICompletionsApi: () => ({ stream: (_model, _ctx, options) => options }),
+    anthropicMessagesApi: () => ({}),
+  })
+  const sdk = adapter.api.stream(adapter.models[0], {}, {})
+  const response = await sdk.fetch(endpoint, init)
+  assert.equal(response.status, 200)
+  assert.match(await response.text(), /来自第二个账号/)
+  assert.equal(attempts, 2)
+  assert.equal(sent, 2)
+  assert.deepEqual(marked, [[60_000, 'account']])
+})
+
+test('QuWork 合成 502 与本地 503 不换号重发', async () => {
+  const cases = [
+    { name: '200 完整 JSON', factory: () => Response.json({ choices: [{ message: { content: '已有正文' } }], usage: { total_tokens: 1 } }), status: 502 },
+    { name: '网络抛错', factory: () => { throw new Error('private') }, status: 502 },
+    { name: '跳转', factory: () => new Response('private', { status: 307 }), status: 502 },
+    { name: '本地路由拒绝', factory: () => Response.json({ choices: [] }), status: 503, route: () => { throw new Error('private') } },
+  ]
+  for (const item of cases) {
+    let attempts = 0
+    const marked = []
+    const { adapter } = await createManagedAdapter({
+      spec: quWorkSpec, providerId: 'unified-router-quwork', rows: [{ id: modelId, name: 'Test', enabled: true }],
+      async selectTransport() {
+        attempts++
+        return {
+          accountId: 'test-' + attempts,
+          markRateLimited: (...args) => marked.push(args),
+          ...fixture({ fetch: item.factory, ...(item.route ? { isRouteCurrent: item.route } : {}) }),
+        }
+      },
+    }, {
+      assemblePiAiAdapter: options => ({ adapter: options }),
+      openAICompletionsApi: () => ({ stream: (_model, _ctx, options) => options }),
+      anthropicMessagesApi: () => ({}),
+    })
+    const sdk = adapter.api.stream(adapter.models[0], {}, {})
+    const response = await sdk.fetch(endpoint, init)
+    assert.equal(response.status, item.status, item.name)
+    assert.equal(attempts, 1, item.name + ' 不得换号')
+    assert.deepEqual(marked, [], item.name + ' 不得冷却后重放')
+  }
 })
