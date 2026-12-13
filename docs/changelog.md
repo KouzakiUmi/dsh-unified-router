@@ -4,6 +4,7 @@
 
 ## 0.9.61（2026-12-13）
 
+- **修复 CI 上转接登录测试挂起导致发布失败**（0.9.60 / 0.9.61 两次 Release 均因此红灯）：`loginQuWorkWithRelay` 等待循环的 `delay(…, { ref: false })` 不撑事件循环，进程没有其它活跃句柄时（CI 测试 runner 正是如此）循环先于定时器排空，登录 Promise 永远挂起，Node 报 "Promise resolution is still pending but the event loop has already resolved"。去掉 `ref: false`：等待期间保持循环存活，取消仍经 `signal` 立即退出。已用最小复现验证旧代码挂起、新代码正常收割。
 - **QuWork 模型行显示「目录输出」**：目录允许输出高于默认预算时（DeepSeek 两型号目录 384K、默认按上下文收口 128K），行摘要标出目录允许值。原实现按 `id === 'codearts'` 硬编码，改为 `catalogOutputHint` 能力声明（CodeArts / QuWork 各自声明），共享层不再按渠道名分支。思考档位保持现状：产品配置 v11 只给两个 DeepSeek 型号声明档位，其余型号上游未开放，不补齐。
 - **MiniMax-M4 官方规格兜底**：`OFFICIAL_MODEL_SPECS` 补 `minimax-m4`（上下文 1,000,000 / 输出 128,000，取 MiniMax Code 国内正式目录的 `context_window_options` 最大档与 `limit.output`）。只作上游缺字段时的兜底，各渠道目录值仍优先。
 
