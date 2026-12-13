@@ -817,11 +817,24 @@ test('账号备注公开投影按码点限长，41 个 emoji 不在 RPC 出口�
     publicResult('managed.snapshot', { accounts: [{ id: 'demo-aaaaaaaa', name }] }).accounts[0],
     publicResult('workbuddy.updateAccount', { name }),
     publicResult('workbuddy.snapshot', { accounts: [{ id: 'workbuddy-aaaaaaaa', name }] }).accounts[0],
+    { name: publicResult('account.list', { accounts: [{ id: 'trae-a', provider: 'trae', nickname: name }] }).accounts[0].nickname },
   ]
   for (const row of projected) {
     assert.equal(row.name, name)
     assert.equal([...row.name].length, 41)
   }
+})
+
+test('模型公开投影可重复恢复，旧式思考开关与自动档不丢失', () => {
+  const once = publicResult('managed.models', { provider: 'qwenwork', models: [{
+    id: 'qwenwork-aaaaaaaa', name: '旧式思考模型', enabled: true,
+    thinkingPolicy: { toggle: true, automatic: true },
+  }] })
+  const twice = publicResult('managed.models', once)
+  assert.equal(once.models[0].thinkingToggle, true)
+  assert.equal(once.models[0].thinkingAutomatic, true)
+  assert.equal(twice.models[0].thinkingToggle, true)
+  assert.equal(twice.models[0].thinkingAutomatic, true)
 })
 
 test('模型开关写后乐观补丁立即更新公开目录，不等后台重采', async () => {
