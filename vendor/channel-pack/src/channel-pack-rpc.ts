@@ -1349,79 +1349,6 @@ function registerChannelPackEndpoints(
         }
       }
 
-      // ── 每日签到（Raccoon 家族）：触发服务端当日积分发放 ──
-      case 'raccoon.checkin': {
-        const req = payload as { provider?: string; accountId?: string }
-        if (req.provider !== undefined && !isRaccoonFamily(req.provider)) {
-          return { ok: false, error: { code: 'bad-request', message: `unsupported provider: ${req.provider}` } }
-        }
-        if (typeof req.accountId !== 'string' || req.accountId.length === 0) {
-          return { ok: false, error: { code: 'bad-request', message: '缺少账号' } }
-        }
-        const account = pool.findAccount(req.accountId)
-        if (account === undefined || !isRaccoonFamily(account.provider)) {
-          return { ok: false, error: { code: 'bad-request', message: '账号不存在' } }
-        }
-        if (account.enabled === false) {
-          return { ok: false, error: { code: 'bad-request', message: '账号已停用' } }
-        }
-        const resolved = await ctx.credentials.resolve(credentialRef(account.credentialRef))
-        if (!resolved) {
-          return { ok: false, error: { code: 'bad-request', message: '凭据未配置' } }
-        }
-        // ⚠️ 签到是**账号级**：同一账号池只有 `raccoon` 一方代表签到。
-        // `raccoon-pro` 只是同一账号的订阅面视图，两侧各跑一次会重复调度
-        // 同一账号（服务端虽幂等，但账本会记两条）。
-        const raccoonAuth = requireRaccoonFamily(req.provider ?? account.provider).auth
-        const credential = JSON.parse(resolved.value) as RaccoonCredential
-        const outcome = await raccoonAuth.checkIn(credential)
-        if (outcome.kind === 'failed') {
-          return { ok: false, error: { code: 'upstream-error', message: outcome.message } }
-        }
-        return {
-          ok: true,
-          value: outcome.kind === 'claimed'
-            ? { outcome: 'claimed', credit: outcome.credit, message: outcome.delayedMessage ?? '' }
-            : { outcome: outcome.kind === 'already-claimed' ? 'done' : outcome.kind, message: outcome.message, ...outcome.pendingReason ? { pendingReason: outcome.pendingReason } : {} },
-        }
-      }
-
-      // 只读核实今日签到（宿主调度器 verify / 查询状态）：只看当日发放账单，
-      // 不触发 setting_info（那是领取动作）。停用账号也可读（只读不写）。
-      case 'raccoon.checkinStatus': {
-        const req = payload as { provider?: string; accountId?: string }
-        if (req.provider !== undefined && !isRaccoonFamily(req.provider)) {
-          return { ok: false, error: { code: 'bad-request', message: `unsupported provider: ${req.provider}` } }
-        }
-        if (typeof req.accountId !== 'string' || req.accountId.length === 0) {
-          return { ok: false, error: { code: 'bad-request', message: '缺少账号' } }
-        }
-        const account = pool.findAccount(req.accountId)
-        if (account === undefined || !isRaccoonFamily(account.provider)) {
-          return { ok: false, error: { code: 'bad-request', message: '账号不存在' } }
-        }
-        const resolved = await ctx.credentials.resolve(credentialRef(account.credentialRef))
-        if (!resolved) {
-          return { ok: false, error: { code: 'bad-request', message: '凭据未配置' } }
-        }
-        const raccoonAuth = requireRaccoonFamily(req.provider ?? account.provider).auth
-        const credential = JSON.parse(resolved.value) as RaccoonCredential
-        const outcome = await raccoonAuth.checkinStatus(credential)
-        if (outcome.kind === 'failed') {
-          return { ok: false, error: { code: 'upstream-error', message: outcome.message } }
-        }
-        const credit = (outcome as { credit?: number }).credit
-        return {
-          ok: true,
-          value: {
-            outcome: outcome.kind === 'already-claimed' ? 'done' : outcome.kind,
-            ...(typeof credit === 'number' && Number.isFinite(credit) ? { credit } : {}),
-            ...(outcome.pendingReason ? { pendingReason: outcome.pendingReason } : {}),
-            message: 'message' in outcome ? outcome.message : '',
-          },
-        }
-      }
-
       // ── 限流标记：重测（发真实请求验证）──
       // 标记只反映"上一次 429 时的快照"，服务端常在重置时间前提前放行。
       // 重测发一次最小对话请求：正常返回才清除标记，仍受限则保留并回报原因。
@@ -1574,12 +1501,13 @@ function registerChannelPackEndpoints(
           return { ok: true, value: value satisfies RpcCreditsClaimAllResponse }
         }
         if (isRaccoonFamily(req.provider)) {
-          // 这个端点不重复调度共池账号：小浣熊已有独立的 raccoon.checkin 入口。
+          // 小浣熊的每日积分在官方 App/网页里领（上游强制人机验证），插件不代领
+          //（2026-12-13 移除，见 channel-specs 的说明），这里明确拒绝而不是静默忽略。
           return {
             ok: false,
             error: {
               code: 'bad-request',
-              message: '请通过账号页的每日签到入口领取小浣熊积分。',
+              message: '小浣熊每日积分请在官方 App 或网页领取。',
             },
           }
         }

@@ -248,7 +248,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       return publicResult('model.list', result.value).models
     }
 
-    await t.test('停用账号不进入签到名单，raccoon.checkin 直接拒绝', async () => {
+    await t.test('停用账号不进入签到名单', async () => {
       await pool.updateAccount('trae-second', { enabled: false })
       await pool.updateAccount('raccoon-fixture', { enabled: false })
       try {
@@ -260,9 +260,9 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         assert.equal(claim.ok, true)
         assert.deepEqual(claim.value.results.map(result => result.accountId), ['trae-fixture'])
 
-        const checkin = await rpc('raccoon.checkin', { provider: 'raccoon', accountId: 'raccoon-fixture' })
-        assert.equal(checkin.ok, false)
-        assert.match(checkin.error.message, /账号已停用/)
+        // 小浣熊每日领取已整体移除：端点不再存在，调用一律被拒。
+        const removed = await rpc('raccoon.checkin', { provider: 'raccoon', accountId: 'raccoon-fixture' })
+        assert.notEqual(removed.ok, true)
       } finally {
         await pool.updateAccount('trae-second', { enabled: true })
         await pool.updateAccount('raccoon-fixture', { enabled: true })
@@ -368,7 +368,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       for (const provider of ['raccoon', 'raccoon-pro']) {
         const claim = await rpc('credits.claimAll', { provider })
         assert.equal(claim.ok, false)
-        assert.match(claim.error.message, /账号页的每日签到入口/)
+        assert.match(claim.error.message, /官方 App 或网页领取/)
       }
     })
 
@@ -380,16 +380,14 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       auth.claimLoginReward = async () => { claims++; return { kind: 'pending' } }
       auth.fetchOnboardingStatus = async () => { queries++; throw new Error('offline') }
       try {
-        for (const method of ['onboarding.status', 'onboarding.claim', 'raccoon.checkin']) {
+        for (const method of ['onboarding.status', 'onboarding.claim']) {
           const result = await rpc(method, { provider: 'raccoon-pro', accountId: 'trae-fixture' })
           assert.equal(result.ok, false)
         }
         await pool.updateAccount('raccoon-fixture', { enabled: false })
         try {
-          for (const method of ['onboarding.claim', 'raccoon.checkin']) {
-            const result = await rpc(method, { provider: 'raccoon', accountId: 'raccoon-fixture' })
-            assert.equal(result.ok, false)
-          }
+          const disabled = await rpc('onboarding.claim', { provider: 'raccoon', accountId: 'raccoon-fixture' })
+          assert.equal(disabled.ok, false)
         } finally { await pool.updateAccount('raccoon-fixture', { enabled: true }) }
         assert.deepEqual([reads, claims, queries], [0, 0, 0])
         const pending = await rpc('onboarding.claim', { provider: 'raccoon', accountId: 'raccoon-fixture' })

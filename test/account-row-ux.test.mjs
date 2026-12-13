@@ -214,3 +214,45 @@ test('骨架：页头与分区 tab 一起吸顶，全局设置在工作区之后
   assert.match(styles, /max-width:470px\)\{[\s\S]*?\.eac-header-actions \.eac-status-chip\{display:none\}/)
   react.dispose()
 })
+
+test('一次性登录奖励领取完成后不再挂标签：账号行只留订阅类型与额度', () => {
+  // 2026-12-13 用户报障：小浣熊登录奖励（+3000）领完后，账号行永久显示
+  // 「已完成 +3000」。那是一次性成就记录，不是持续状态；且 +3000 是累计额度，
+  // 不是本次到账，留在每一行上既占位又像没领。
+  const react = reactHarness()
+  const module = loadClient(react)
+  const done = module.providerById('raccoon').accounts({
+    accounts: [account('r1', { provider: 'raccoon', nickname: 'r1', plan: 'free' })],
+    balances: [], statuses: {}, loading: false, loadFailed: false, provider: 'raccoon',
+    automation: {
+      config: { routingMode: 'manual' },
+      tasks: { raccoon: { doneScope: 'account', capabilities: { claimRewards: true },
+        claimRewards: [{ accountId: 'r1', kind: 'done', points: 3000, retryable: false }] } },
+    },
+  })
+  // 跨 realm 的数组原型不同，比较前先收成本域数组。
+  const tags = Array.from(done.rows[0].tags).filter(Boolean).map(tag => tag[0])
+  assert.deepEqual(tags, ['体验版'], '完成后不应再挂「已完成 +3000」')
+  // 未完成状态照旧显示，用户才知道要处理。
+  const pending = module.providerById('raccoon').accounts({
+    accounts: [account('r1', { provider: 'raccoon', nickname: 'r1', plan: 'free' })],
+    balances: [], statuses: {}, loading: false, loadFailed: false, provider: 'raccoon',
+    automation: {
+      config: { routingMode: 'manual' },
+      tasks: { raccoon: { doneScope: 'account', capabilities: { claimRewards: true },
+        claimRewards: [{ accountId: 'r1', kind: 'failed', retryable: true }] } },
+    },
+  })
+  assert.ok(pending.rows[0].tags.filter(Boolean).some(tag => tag[0] === '任务失败'), '失败状态必须可见')
+  react.dispose()
+})
+
+test('转接画面输入动作由渠道声明，共享面板不写死动作名', () => {
+  // 2026-12-13 实缺陷：某渠道的动作与自管渠道共享动作同名时会被覆盖，点击全部
+  // 静默丢弃。现在共享面板按 `frame.inputCall` 派发，缺省仍回落 `relayInput`。
+  const view = { relay: { url: 'http://127.0.0.1:1', image: '', width: 390, height: 844,
+    cancelLabel: '关闭画面', cancelCall: ['fixtureCancel'], inputCall: ['fixtureInput'] } }
+  assert.deepEqual(Array.from(view.relay.inputCall), ['fixtureInput'])
+  const panels = readFileSync(new URL('../src/client/panels-core.js', import.meta.url), 'utf8')
+  assert.match(panels, /ui\.act\(\.\.\.\(frame\.inputCall \|\| \['relayInput'\]\), event\)/)
+})

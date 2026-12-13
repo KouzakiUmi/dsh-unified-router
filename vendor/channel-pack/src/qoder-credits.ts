@@ -130,6 +130,35 @@ const NOT_ACTIVATED_HINT =
   + '请先用 Qoder 官方客户端登录一次该账号，开通后再回来领取。'
 
 /**
+ * 「体验版不符合活动资格」的提示（2026-11-19 10:00 起官方规则，
+ * https://docs.qoder.cn/events/100credits）：普通体验版（personal_standard）
+ * 不再参与每日 100 Credits 活动；试用、个人付费与有效会员卡仍可参与。
+ * 这是**服务端明确的资格结论**，不是「去客户端登录就能开通」——
+ * 对体验版账号提示「先登录激活」是误导（2026-12-13 实缺陷）。
+ */
+const PLAN_INELIGIBLE_HINT =
+  '体验版自 2026-11-19 起不参与每日 100 Credits 活动（官方规则）。'
+  + '试用版、个人付费版或有效会员卡可参与；详见 docs.qoder.cn/events/100credits。'
+
+/**
+ * 套餐资格结论的**唯一判据**（状态查询与领取提交共用）：
+ * 体验版（`personal_standard`）自 2026-11-19 起被官方排除在每日积分活动外。
+ * 只有「没有任何权益类活动」时才下这个结论 —— 账号若还有会员卡活动，照常可领。
+ */
+function qoderPlanIneligible(userType: string | undefined, campaigns: QoderCampaigns): boolean {
+  if (userType !== 'personal_standard') return false
+  return !campaigns.campaigns.some((c) => c.actionType === 'CLAIM_BENEFIT')
+}
+
+/** 服务端声明的套餐类型（用量响应 `qoderUsage.userType`），归一小写。 */
+function qoderUserType(usageBody: unknown): string | undefined {
+  if (typeof usageBody !== 'object' || usageBody === null) return undefined
+  const usage = (usageBody as Record<string, unknown>).qoderUsage
+  if (typeof usage !== 'object' || usage === null) return undefined
+  return readString(usage, 'userType')?.trim().toLowerCase()
+}
+
+/**
  * 「今天的活动还没刷新」的提示。
  *
  * ⚠️ 必须与 {@link NOT_ACTIVATED_HINT} 区分开：前者是**等一会儿就好**（可重试），
@@ -595,9 +624,13 @@ export async function fetchQoderCheckinStatus(
   // `hasQoderCampaignRefreshedToday`）。
   const todayCheckedIn = refreshed && claimedBenefit.length > 0 && claimable.length === 0
   let actionRequired = false
+  let planIneligible = false
   if (!todayCheckedIn && claimable.length === 0) {
     const usage = await fetchQoderUsageRaw(credential, product, fetcher)
-    actionRequired = isQoderNotActivated(parsed, usage)
+    // 体验版（personal_standard）自 2026-11-19 起被官方排除在活动外：
+    // 这是资格结论，不是「未开通」。优先于未开通判定，避免误导用户去登录激活。
+    planIneligible = qoderPlanIneligible(qoderUserType(usage), parsed)
+    actionRequired = !planIneligible && isQoderNotActivated(parsed, usage)
   }
 
   return {
@@ -616,6 +649,7 @@ export async function fetchQoderCheckinStatus(
     endTime: '',
     // 只在为 true 时才带上该字段，保持既有响应形状最小变化
     ...actionRequired ? { actionRequired: true } : {},
+    ...planIneligible ? { planIneligible: true } : {},
   }
 }
 
@@ -759,6 +793,13 @@ export async function claimQoderDailyCheckin(
     // 未开通时额外查一次用量（只读）以确认 —— 两条判据同时满足才提示，
     // 避免把「活动刚好刷新中」误报成「未开通」。
     const usage = await fetchQoderUsageRaw(credential, product, fetcher)
+    // 体验版资格结论优先于「未开通」：官方 2026-11-19 起排除 personal_standard，
+    // 提示去客户端登录激活是误导（2026-12-13 实缺陷）。
+    if (qoderPlanIneligible(qoderUserType(usage), parsed)) {
+      // `planIneligible`：服务端的**资格结论**，不是「去登录就能开通」。
+      // 上层据此映射成 `ineligible`（与只读核实同源），不要落成 actionRequired。
+      return { kind: 'inactive', message: PLAN_INELIGIBLE_HINT, unsubmitted: true, planIneligible: true }
+    }
     if (isQoderNotActivated(parsed, usage)) {
       // ⚠️ `actionRequired: true` 是给 UI 的**显式信号**（而非让它去猜文案）：
       // 这条 inactive 需要用户去官方客户端登录一次，必须单独醒目展示。

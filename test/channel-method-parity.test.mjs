@@ -12,7 +12,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { publicResult } from '../lib/web-host.js'
-import { settingsResources, updateSettingsSnapshots } from '../lib/settings-providers.js'
+import { publicCheckinStatus, settingsResources, updateSettingsSnapshots } from '../lib/settings-providers.js'
 import {
   CHANNEL_SPECS, GLOBAL_METHODS, HOST_INTERNAL_METHODS, INVALIDATE_RULES, KIND_METHODS, RETIRED_CHANNEL_IDS,
   allChannelMethods, clientMethodSets, invalidationRule, methodsOfKind,
@@ -135,17 +135,15 @@ test('失效规则本身自洽：资源名合法、不重复、不吞掉只有�
       seen.set(method, rule.id)
     }
   }
-  // `credits.status` / `onboarding.status` / `raccoon.checkinStatus` 是**只读**核实
-  // 端点：写进失效规则只会每次轮询都触发一次无意义的重采集。注意 `raccoon.checkin`
-  // 同属宿主内部端点，但它是**写**（会改积分余额），因此必须有失效规则 ——
-  //「内部」不等于「只读」。
-  for (const readOnly of HOST_INTERNAL_METHODS.filter(method => method.endsWith('.status') || method === 'raccoon.checkinStatus')) {
+  // `credits.status` / `onboarding.status` 是**只读**核实端点：写进失效规则只会
+  // 每次轮询都触发一次无意义的重采集。小浣熊的每日领取已整体移除，不再有对应端点。
+  for (const readOnly of HOST_INTERNAL_METHODS.filter(method => method.endsWith('.status'))) {
     assert.equal(invalidationRule(readOnly), null, `${readOnly} 是只读端点，不该有失效规则`)
   }
-  assert.notEqual(invalidationRule('raccoon.checkin'), null, 'raccoon.checkin 是写操作，必须有失效规则')
-  // 抽查两条最关键的行为：登录轮询只在成功时算写操作；签到/领取只刷额度。
+  assert.equal(invalidationRule('raccoon.checkin'), null, '小浣熊签到端点已移除')
+  // 抽查两条最关键的行为：登录轮询只在成功时算写操作；领取只刷额度。
   assert.equal(invalidationRule('login.poll').whenSuccess, true)
-  assert.deepEqual([...invalidationRule('raccoon.checkin').resources], ['credits.balances'])
+  assert.deepEqual([...invalidationRule('onboarding.claim').resources], ['credits.balances'])
   assert.deepEqual([...invalidationRule('account.delete').resources].sort(),
     ['account.list', 'credits.balances', 'provider.status'])
 })
@@ -185,4 +183,23 @@ test('API Key 保存结果只公开已保存与已发布；旧管理器缺发布
     const value = publicResult('apikey.setKey', { hasApiKey: true, published, apiKey: 'PRIVATE' })
     assert.deepEqual(value, { hasApiKey: true, ...(published === undefined ? {} : { published }) })
   }
+})
+
+test('小浣熊签到端点已从宿主白名单移除：三个方法都不能再被调用', () => {
+  // 每日领取整体移除后，残留的方法名必须真的调不动 —— 只比对「内部方法集差集」
+  // 抓不到「方法还在白名单里但没人用」这种残留。
+  const host = allChannelMethods()
+  for (const method of ['raccoon.checkin', 'raccoon.checkinStatus', 'raccoon.claimRelay']) {
+    assert.equal(host.has(method), false, `${method} 仍在宿主白名单里`)
+    assert.equal(invalidationRule(method), null, `${method} 仍登记了写后失效规则`)
+  }
+  // 旧快照里残留的 raccoon 签到行必须被公开投影过滤掉，不能回到界面上。
+  const projected = publicCheckinStatus({
+    enabled: true,
+    providers: {
+      raccoon: { date: '2026-12-13', resetHour: 0, accounts: [{ accountId: 'raccoon-a', kind: 'inactive' }] },
+      trae: { date: '2026-12-13', resetHour: 0, accounts: [{ accountId: 'trae-a', kind: 'claimed' }] },
+    },
+  })
+  assert.deepEqual(Object.keys(projected.providers), ['trae'], '旧快照里的 raccoon 行必须被过滤')
 })

@@ -6,7 +6,7 @@
 // 2. 手动触发不受「当日已停」限制：确定失败（failed/inactive/ineligible）可显式重试；
 //    pending（已提交结果不明）永不重放，只核实；done 直接应答。
 // 3. 跨日后自动恢复（每日签到功能本身保留）。
-// 4. Raccoon 的只读核实走 raccoon.checkinStatus（账单），绝不走领取端点。
+// 4. 小浣熊每日领取已整体移除（2026-12-13）：不参与调度，端点不再存在。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -134,23 +134,18 @@ test('手动查询核实：pending 经只读核实落确认票据，此后自动
   assert.equal(h.submissions.length, 1, '确认后不再提交')
 })
 
-test('Raccoon 适配器核实走只读端点，绝不走领取端点', async () => {
-  const calls = []
+test('Qoder 体验版资格结论映为 ineligible（非 actionRequired），不误导去登录激活', async () => {
   const adapters = settingsCheckinAdapters({
-    standalone: true,
-    rpc: async (method, payload) => {
-      calls.push({ method, payload })
-      return { outcome: 'done', credit: 500 }
+    standalone: true, workbuddy: {}, managed: new Map(),
+    rpc: async method => {
+      if (method === 'account.list') return { accounts: [{ id: 'q1', provider: 'qodercn', enabled: true, nickname: 'Q1' }] }
+      assert.equal(method, 'credits.status')
+      return { accounts: [{ accountId: 'q1', status: { active: true, todayCheckedIn: false, planIneligible: true } }] }
     },
-    workbuddy: {},
-    managed: new Map(),
   })
-  const raccoon = adapters.get('raccoon')
-  assert.equal(typeof raccoon.verify, 'function', 'Raccoon 必须有只读核实通道')
-  const verdict = await raccoon.verify('raccoon-fixture')
-  assert.equal(verdict.kind, 'already-claimed')
-  assert.equal(verdict.credit, 500)
-  assert.deepEqual(calls.map(call => call.method), ['raccoon.checkinStatus'], '核实只读账单，不触发领取')
+  const verdict = await adapters.get('qodercn').verify('q1')
+  assert.equal(verdict.kind, 'ineligible')
+  assert.notEqual(verdict.actionRequired, true, '资格结论不是「去别处操作就能开通」')
 })
 test('自管渠道适配器原样带出 rejected：漏掉它会被记成普通失败并反复重试', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'checkin-rejected-'))

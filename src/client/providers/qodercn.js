@@ -25,5 +25,10 @@ export const qodercn = {
     }),
     // 每日额度要在官方客户端里开通：领取结果里带 actionRequired 时给这句话。
     claimActionHint: '每日额度开通入口：Qoder 中国版官方客户端。',
+    // 服务端明确「体验版不参与活动」（ineligible 且非 actionRequired）时的文案：
+    // 这是资格结论，不引导去登录激活（2026-11-19 起官方规则）。
+    checkinLabels: Object.freeze({
+      ineligible: '体验版不参与每日积分活动',
+    }),
   },
 }

@@ -17,6 +17,8 @@ const ok = value => ({ ok: true, value })
 async function fixture(t, options = {}) {
   const hooks = [], calls = [], timers = [], cache = []
   let cursor = 0, client
+  const scheduled = new Map()
+  let seq = 0
   const react = {
     Fragment: 'fragment',
     createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
@@ -29,17 +31,26 @@ async function fixture(t, options = {}) {
   vm.runInNewContext(source, {
     URL, AbortController, AbortSignal,
     localStorage: { getItem: () => null, setItem: (_key, value) => cache.push(value) },
-    setTimeout: (_fn, ms) => timers.push(ms), clearTimeout() {},
+    setTimeout: options.runTimers
+      ? (fn, ms) => { const id = ++seq; scheduled.set(id, { fn, ms }); return id }
+      : (_fn, ms) => timers.push(ms),
+    clearTimeout: options.runTimers ? id => scheduled.delete(id) : () => {},
     window: { __ModuleLoader__: { load(spec) { client = spec.factory(() => react) } } },
   })
   const snapshot = { provider: 'quwork', enabled: false, registered: false, accounts: options.accounts ?? [],
     authMethods: ['local', 'browser', 'credential', 'sms'], loginUrl: 'https://example.invalid/untrusted' }
   const rpc = async (method, payload, signal) => {
     calls.push({ method, payload, signal })
-    if (method === 'managed.snapshot') return ok(snapshot)
+    if (method === 'managed.snapshot') {
+      // 即时登录轮询（localOnly）只带当前登录指引，不能污染账号快照。
+      if (payload.localOnly === true) return ok({ provider: 'quwork', ...(options.relayUrl ? { loginUrl: options.relayUrl } : {}) })
+      return ok(snapshot)
+    }
     if (method === 'managed.models') return ok({ models: [], source: 'fallback' })
     if (method === 'managed.refreshModels') return ok({ models: [], source: 'remote' })
     if (method === 'managed.checkin') return ok({ outcome: 'ineligible', actionRequired: true })
+    if (method === 'managed.relayFrame') return ok(options.frame ?? { image: '', url: '', width: 0, height: 0 })
+    if (method === 'managed.relayInput') return ok({ ok: true })
     if (method === 'managed.login') {
       if (options.login) return options.login(signal)
       snapshot.accounts = [account]
@@ -69,7 +80,11 @@ async function fixture(t, options = {}) {
     byText(panel(), '短信登录').props.onClick()
     return render()
   }
-  return { store, provider, client, panel, render, open, ui, timers, calls, cache }
+  const tick = async ms => {
+    const due = [...scheduled.entries()].filter(([, job]) => job.ms === ms)
+    for (const [id, job] of due) { scheduled.delete(id); await job.fn() }
+  }
+  return { store, provider, client, panel, render, open, ui, timers, calls, cache, tick }
 }
 
 const submit = tree => tree.props.onSubmit({ preventDefault() {} })
@@ -82,10 +97,11 @@ const fill = tree => {
   return { phone, code }
 }
 
-test('QuWork 独立账号卡只提供短信入口，链接固定，同意默认关闭，未确认或无效输入不发起请求', async t => {
+test('QuWork 账号卡提供转接与短信两个入口，短信链接固定，同意默认关闭，未确认或无效输入不发起请求', async t => {
   const { client, store, panel, open, render, calls } = await fixture(t)
   assert.equal(client.PROVIDER_GROUPS.find(group => group.id === 'agent').providers.at(-1).title, 'QuWork')
-  assert.doesNotMatch(content(panel()), /浏览器登录|粘贴凭据|本机登录|密码|打开登录页/)
+  assert.match(content(panel()), /浏览器登录/)
+  assert.doesNotMatch(content(panel()), /粘贴凭据|本机登录|密码|打开登录页/)
   const form = open()
   assert.match(content(form), /非官方.*本人.*platform\.quwork\.cn.*标识.*自动创建账号/)
   assert.match(content(form), /自动签到.*「渠道」/)
@@ -165,6 +181,54 @@ test('QuWork 验证中取消会中止请求并丢弃迟到的登录结果', asyn
   assert.equal(phone.value + code.value, '')
   assert.equal(store.getSnapshot().notice, '请求已取消。')
   assert.equal(store.getSnapshot().managed.quwork.accounts.length, 0)
+})
+
+test('QuWork 浏览器登录走内嵌画面：非阻塞发起、轮询出画面、输入按当前渠道转发、取消即中止', async t => {
+  let finish, loginSignal
+  const frame = { image: 'data:image/jpeg;base64,QUJD', url: 'https://quwork.cn/', width: 390, height: 844 }
+  const { store, panel, calls, tick } = await fixture(t, {
+    frame,
+    runTimers: true,
+    login: signal => new Promise(resolve => { loginSignal = signal; finish = resolve }),
+  })
+  const pending = store.quworkLogin()
+  // 转接登录不锁整页：发起后其它操作域仍可写。
+  assert.equal(store.isPending('login:quwork'), true)
+  assert.equal(store.getSnapshot().loading, false)
+  // 首帧轮询（800ms）把画面发布到 state.relay。
+  await tick(800)
+  const view = client => client
+  const tree = panel()
+  const img = flatten(tree).find(node => node.props.className === 'eac-relay-frame')
+  assert.ok(img, '账号分区应出现转接画面')
+  // 必须是 canvas：img 在 Android 上会被图片手势接管，点击与拖动会被吞掉。
+  assert.equal(img.type, 'canvas')
+  assert.equal(img.props.width, frame.width)
+  assert.equal(img.props.height, frame.height)
+  // 短按转发一次 click；宿主按当前渠道分派，不会发到别的渠道。
+  img.props.onPointerDown({ currentTarget: { setPointerCapture() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 100, clientY: 200, pointerId: 1 })
+  img.props.onPointerUp({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 100, clientY: 200, pointerId: 1 })
+  img.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 100, clientY: 200 })
+  await new Promise(resolve => setImmediate(resolve))
+  const sent = calls.filter(call => call.method === 'managed.relayInput')
+  assert.ok(sent.length >= 2, '按下与抬起都要转发')
+  assert.equal(sent[0].payload.provider, 'quwork')
+  assert.equal(sent[0].payload.type, 'mousePressed')
+  // 拖动（按下 + 移动 + 抬起）不再补 click，避免落点误触。
+  const before = calls.filter(call => call.method === 'managed.relayInput' && call.payload.type === 'click').length
+  img.props.onPointerDown({ currentTarget: { setPointerCapture() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 50, clientY: 100, pointerId: 2 })
+  img.props.onPointerMove({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 120, clientY: 300, pointerId: 2 })
+  img.props.onPointerUp({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 120, clientY: 300, pointerId: 2 })
+  img.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 120, clientY: 300 })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.filter(call => call.method === 'managed.relayInput' && call.payload.type === 'click').length, before,
+    '拖动结束时不能再补一次 click')
+  // 取消：中止登录请求，画面清空。
+  store.quworkCancelLogin()
+  assert.ok(loginSignal.aborted)
+  finish(ok({ ...account, source: 'browser' }))
+  await pending
+  assert.equal(store.getSnapshot().relay ?? null, null)
 })
 
 test('QuWork 目录按登录、停用、网络失败和已确认空目录分别提示，支持刷新，签到需微信确认时给出指引', async t => {

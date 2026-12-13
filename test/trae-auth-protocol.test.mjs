@@ -644,16 +644,18 @@ test('TRAE CN IDE 四个积分接口按主进程区分签到与付费请求，�
     await api.fetchTraePayStatus(credential, product, capture, { force: true })
     await api.fetchTraeCheckinStatus(credential, { ...product, ideVersion: undefined }, capture)
   } finally { globalThis.fetch = original }
-  assert.deepEqual(sent.map(r => r.path), ['status', 'claim', 'ide_user_ent_usage', 'ide_user_pay_status', 'status'])
+  // 2026-12-13：claim 非零回执（9074）后新增一次只读 status 回查账号级 checked_in，
+  // 已签报 already-claimed 不冒充本次发放；回查仍用签到头（UG 头 + 设备号）。
+  assert.deepEqual(sent.map(r => r.path), ['status', 'claim', 'status', 'ide_user_ent_usage', 'ide_user_pay_status', 'status'])
   for (const { headers } of sent) {
     assert.ok(headers.has('authorization'))
     assert.equal(headers.has('app-version'), false)
     assert.equal(headers.has('x-market-user-id'), false)
     assert.ok(![...headers.values()].includes('undefined'))
   }
-  assert.deepEqual(sent.map(r => r.headers.get('x-app-version')), ['fixture-version', 'fixture-version', null, null, null])
-  assert.deepEqual(sent.map(r => r.headers.has('x-device-id')), [true, true, false, false, true])
-  assert.deepEqual(sent.map(r => r.body), [{ req_source: 1 }, { req_source: 1 },
+  assert.deepEqual(sent.map(r => r.headers.get('x-app-version')), ['fixture-version', 'fixture-version', 'fixture-version', null, null, null])
+  assert.deepEqual(sent.map(r => r.headers.has('x-device-id')), [true, true, true, false, false, true])
+  assert.deepEqual(sent.map(r => r.body), [{ req_source: 1 }, { req_source: 1 }, { req_source: 1 },
     { require_usage: true, req_source: 1 }, { trae_client: 'IDE', device_id: credential.device_id }, { req_source: 1 }])
 })
 
@@ -679,6 +681,50 @@ test('TRAE 旧身份凭据判定：只认设备材料版本差异，32 hex devic
   // 关键回归：device_id 是旧 32 hex **不**算需要重新授权 —— 出站会派生 15 位，
   // 推理与签到照常；判定只看设备材料记录的客户端版本，不看 device_id 形态。
   assert.equal(traeNeedsRelogin({ device_id: 'b'.repeat(32), device_info: info(current), device_private_key: 'key' }, current), false)
+})
+
+test('TRAE 签到预检容错与非零回执回查：enable 缺席不压 null，已签不冒充本次发放', async () => {
+  const api = await load('trae-credits.ts')
+  const credential = fixtureCredential({ uid: 'checkin-recheck-fixture', device_id: '123456789012345' })
+
+  // ① 灰度/旧响应缺 enable：checked_in 仍是布尔 → 预检可用（active 按进行中），
+  //    不再压成 null → targeted 模式 failed+unsubmitted 一发 claim 都不发。
+  const noEnable = await api.fetchTraeCheckinStatus(credential, TRAE, async () =>
+    Response.json({ code: 0, checked_in: false, credits: 100, streak_days: 3 }))
+  assert.ok(noEnable, '缺 enable 不得压成 null')
+  assert.equal(noEnable.active, true)
+  assert.equal(noEnable.todayCheckedIn, false)
+  // 显式 enable:false 才判活动关闭。
+  const disabled = await api.fetchTraeCheckinStatus(credential, TRAE, async () =>
+    Response.json({ code: 0, enable: false, checked_in: false }))
+  assert.equal(disabled.active, false)
+  // checked_in 非布尔仍是坏信封 → null（保守）。
+  assert.equal(await api.fetchTraeCheckinStatus(credential, TRAE, async () =>
+    Response.json({ code: 0, checked_in: 'yes' })), null)
+
+  // ② claim 非零回执但账号级 checked_in=true：只读回查后报 already-claimed，
+  //    不冒充本次发放、不重放 claim（社区 dsh-router-traework 同判据）。
+  let claims = 0, statuses = 0
+  const rechecked = await api.claimTraeDailyCheckin(credential, TRAE, async (url) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/claim')) { claims++; return Response.json({ code: 9074 }) }
+    statuses++
+    return Response.json({ code: 0, enable: true, checked_in: true, credits: 100 })
+  })
+  assert.equal(rechecked.kind, 'already-claimed')
+  assert.equal(claims, 1, 'claim 只发一次')
+  assert.equal(statuses, 1, '非零回执后只读回查一次')
+
+  // ③ 回查仍未签：按分类报 failed（9074 → BusinessError），不重放。
+  let claims2 = 0
+  const stillFailed = await api.claimTraeDailyCheckin(credential, TRAE, async (url) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/claim')) { claims2++; return Response.json({ code: 9074 }) }
+    return Response.json({ code: 0, enable: true, checked_in: false })
+  })
+  assert.equal(stillFailed.kind, 'failed')
+  assert.equal(stillFailed.code, 9074)
+  assert.equal(claims2, 1)
 })
 
 test.after(() => hooks.deregister())

@@ -105,7 +105,7 @@
 
 `quwork` 是 Unified Router 原生实现的非官方实验性渠道，面向独立 DSH。无需安装 QuWork 桌面端或其他社区插件。平台对第三方调用的许可尚未确认，真实账号的登录、推理、订阅扣费和额外上报要求均待核实。见[接入审查](AGENT-PROVIDER-PROTOCOL-AUDIT.md#quwork-实验性接入)。
 
-- **登录。** 按[登录与启用步骤](../README.md#quwork-登录与启用)由本人在 [QuWork Chat 登录页](https://quwork.cn/chat/login)完成人机验证并申请短信。回到 UR 核对，主动同意后再提交。验证码仅供本人本次登录，不交给他人。Chat 登录、身份确认、续期及账号操作固定在同一账号服务，旧凭据仍留在原服务。校验失败不自动重试，缺少模型授权时明确提示失败。跨端验证仍待真实账号确认。
+- **登录。** 两条路，都从 [QuWork Chat 登录页](https://quwork.cn/chat/login)取短信（首页注册弹窗属网页版，验证码不适用；`platform.quwork.cn` 为 Chat 账号服务，旧凭据仍留在 `llm.rrzu.com`）。① **转接登录**（`quwork-login.js`，默认入口）——用 `lib/relay-page.js` 起本机转接页（`http://127.0.0.1:<port>`，`GET /` 页面、`GET /frame` 拉帧、`POST /input` 转发到 CDP），系统浏览器全屏打开后由用户本人完成滑块、短信或微信登录；同一会话经 `relay-manager.attachRelay` 登记，设置页也能镜像画面。插件只用 `Network.responseReceived` + `getResponseBody` 观察 Chat 的 `client/login` 与微信 `share/exchange` 回执，**不代发验证码、不接触滑块、不自动解题**；人机验证与登录同源，规避「滑块通过但服务端验签拒绝」和跨端验证码限制。② **短信登录**（`loginWithSmsCode`）——按[登录与启用步骤](../README.md#quwork-登录与启用)由本人在 Chat 登录页申请短信，回到 UR 核对、主动同意后再提交；跨端验证仍待真机确认。两条路共用同一判据：未获独立模型权限时明确提示失败，校验失败不自动重试。凭据按账号交给宿主保存。
 - **目录。** 每个账号只发布该账号有权使用、产品配置仍启用的模型。先取账号目录提供的上下文、输出和图片能力，缺项才从同型号的产品配置补齐。明确空目录撤回旧记录，读取失败保留上次成功记录。没有离线猜测表。
 - **推理。** 模型提供方默认关闭。用户开启后通过 `unified-router-quwork` 发布模型，避免与其他插件重名。按模型和规格筛选账号，发送前复核当前账号和开关。保留 DSH 的系统指令和工具，遇到限流或请求失败不自动改用其他账号重发。
 - **模型设置。** 公开配置第 11 版中，`deepseek-flash` 和 `deepseek-v4-pro` 支持 `off`、`low`、`high`、`max`，默认 `high`。只在配置与已核实的协议一致时使用这些档位。积分提示按产品配置显示，不据此推算账号的扣费倍率。

@@ -615,7 +615,12 @@ export function taskEntry(state, providerId, mode, accountId) {
   // 打上游。按钮必须如实锁住，否则用户点得动却什么都不会发生。
   const once = state.automation?.tasks?.[providerId]?.doneScope === 'account'
   return {
-    tag: [text, ok ? 'success' : row.kind === 'empty' ? undefined : 'warn'], row, kind: row.kind, done: ok, once,
+    // 一次性事项（账号级账本）完成后**不再挂标签**：那是一次性的成就记录，
+    // 不是持续状态。旧实现把它永久留在每一行上（「已完成 +3000」），把账号行
+    // 占满且 +3000 是累计额度、不是本次到账，越看越像还没领（2026-12-13 用户报障）。
+    // 失败 / 待确认等未完成状态照旧显示，用户才知道要处理。
+    tag: once && ok ? null : [text, ok ? 'success' : row.kind === 'empty' ? undefined : 'warn'],
+    row, kind: row.kind, done: ok, once,
     locked: ok || row.retryable !== true,
   }
 }
@@ -661,7 +666,7 @@ export function claimMessage(value, provider) {
   const results = Array.isArray(value?.results) ? value.results : []
   if (!results.length) return '没有可领取的账号。'
   const count = kind => results.filter(r => r.outcome?.kind === kind).length
-  let result = `领取结果：${count('claimed')} 个成功，${count('already-claimed')} 个已领，${count('inactive')} 个暂不可领，${count('failed')} 个失败。`
+  let result = `领取结果：${count('claimed')} 个成功，${count('already-claimed')} 个已领，${count('inactive')} 个暂不可领，${count('ineligible')} 个不符合条件，${count('failed')} 个失败。`
   for (const reason of ['no-response', 'response-unconfirmed', undefined]) {
     const pending = results.filter(r => r.outcome?.kind === 'pending' && checkinPendingReason(r.outcome?.pendingReason) === reason).length
     if (pending) result += `${pending} 个${checkinEvidenceLabel(reason, 'pending')}。`

@@ -30,6 +30,12 @@ export interface CheckinStatus {
    * 与 {@link ClaimOutcome} 的同名字段同义 —— 见那里的详细说明。
    */
   actionRequired?: boolean
+  /**
+   * 服务端明确的**套餐资格结论**：当前套餐不参与该活动（如 Qoder CN 体验版
+   * 自 2026-11-19 起被官方排除在每日 100 Credits 外）。与 `actionRequired`
+   * 互斥 —— 这不是「去别处操作就能开通」，登录/重试都改变不了资格。
+   */
+  planIneligible?: boolean
 }
 
 /**
@@ -76,6 +82,12 @@ export interface CheckinStatus {
  * 不要在汇总层用猜测补 —— 那正是本缺陷的成因。
  */
 export interface ClaimOutcomeCommon {
+  /**
+   * 服务端明确的**套餐资格结论**（如 Qoder CN 体验版自 2026-11-19 起被官方
+   * 排除在每日 100 Credits 外）。与 `actionRequired` 互斥：登录/重试都改变不了
+   * 资格。公开层会把它归一成 `kind: 'ineligible'`，不另透新字段。
+   */
+  planIneligible?: boolean
   pendingReason?: 'response-unconfirmed' | 'no-response'
   /** The flow ended in a preflight and never submitted a claim. */
   unsubmitted?: boolean

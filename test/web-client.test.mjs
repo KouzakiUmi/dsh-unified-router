@@ -516,9 +516,11 @@ test('渠道卡片按 Agent / API 分组排布：普通 API 与 Plan 独立，Ra
     const channel = treeNodes(render()).find(n => n.props.id === 'eac-panel-advanced')
     const checkin = treeNodes(channel).find(n => n.props.role === 'group' && n.props['aria-label'] === '自动每日签到')
     assert.equal(checkin, undefined, 'Raccoon 不做自动签到，不应出现该分组')
-    // 手动领取能力位已移除（2026-12-09 上游改滑块，无头环境不可用）；只保留关掉自动签到调度。
+    // 2026-12-13 用户决定：小浣熊每日积分改在官方 App 领取，插件内不提供任何
+    // 领取入口（转接或外链），也不参与自动签到调度。
     const raccoonCaps = loadClient().providerById('raccoon').caps
     assert.equal(raccoonCaps.autoCheckin, false)
+    assert.equal(raccoonCaps.claimRelay, undefined)
     assert.equal(raccoonCaps.claimPageUrl, undefined)
   } finally { store.dispose(); react.dispose() }
 })

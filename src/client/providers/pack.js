@@ -54,7 +54,10 @@ export function packSettings(provider) {
           const limited = Object.values(account.modelRateLimits).filter(expires => expires > Date.now()).length
           const balance = balances.get(accountId)
           const onboarding = caps.onboarding ? taskEntry(state, id, 'claimRewards', accountId) : null
-          const checkin = checkinEntry(state, id, accountId)
+          // 不参与签到调度的渠道（`autoCheckin: false`，如 Raccoon：每日积分改在官方
+          // App 领取）不读签到账本：账本里可能还有历史记录，读出来会挂过期标签和一
+          // 个点了报错的「查询状态」。
+          const checkin = caps.autoCheckin === false ? null : checkinEntry(state, id, accountId)
           const taskAction = taskActionState(onboarding)
           const checkinAction = checkinActionState(checkin)
           const shownPackages = displayCreditPackages(balance?.packages)
@@ -91,7 +94,7 @@ export function packSettings(provider) {
             groups,
             form: { kind: 'account', account, call: ['save'] },
             // 行内快捷：登录奖励（一次性，领完即消失）与签到失败 / 待确认时的只读核实入口。
-            // 宿主内部签到的渠道（如 Raccoon）没有行内签到按钮，失败后原本只能等下一个周期。
+            // 不参与签到的渠道（`autoCheckin: false`）不渲染签到相关入口。
             quick: [
               // 宿主明确声明不支持时（共用模式）不渲染：这条走 `automation.run`，点下去只会报「不支持」。
               caps.onboarding && state.automation?.tasks?.[id]?.capabilities?.claimRewards !== false && !taskAction.hidden

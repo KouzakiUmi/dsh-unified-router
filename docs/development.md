@@ -62,7 +62,7 @@ node --check lib/web-host.js
 | 倍率徽标 | `model-rate-badge.test.mjs`、`model-rate-badge-paths.test.mjs` | 倍率徽标四态、订阅限定徽标、四渠道选择器与设置页共享同一徽标、路径归一 |
 | 公开发行 | `client-releases.test.mjs` | 用离线样本区分国内正式组件、灰度、不同产品与格式不明的来源；不下载安装包 |
 | Qoder | `qoder-cli.test.mjs` | 纯名称与显式 key 的文本表、未知或歧义项、CLI 入口、完整缓存与部分目录不剪枝 |
-| Raccoon | `raccoon-thinking.test.mjs`、`raccoon-checkin.test.mjs`、`raccoon-unified.test.mjs` | 思考档位、签到、免费/订阅统一目录；跳过刷新或仅一侧可见时保留原有开关 |
+| Raccoon | `raccoon-thinking.test.mjs`、`raccoon-onboarding.test.mjs`、`raccoon-unified.test.mjs` | 思考档位、登录奖励与余额只读（每日领取已移除）、免费/订阅统一目录；跳过刷新或仅一侧可见时保留原有开关 |
 | 思考默认 | `thinking-defaults.test.mjs` | 思考默认档位发布与解析 |
 | 目录卫生 | `model-blacklist-hygiene.test.mjs` | 黑名单 id 不复活幽灵模型、远端目录成功后剪枝并落盘、刷新失败不剪枝 |
 | API Key 渠道 | `apikey-providers.test.mjs`、`apikey-new-channel.test.mjs`、`apikey-llm.test.mjs`、`apikey-models.test.mjs`、`apikey-channel.test.mjs`、`apikey-host.test.mjs`、`apikey-client.test.mjs` | 五家渠道的规格、目录/思考/用量/兜底、`fixture-key` 虚构渠道全链路（共享层零改动守护）、适配器装配、模型设置、管理器、投影、客户端视图 |

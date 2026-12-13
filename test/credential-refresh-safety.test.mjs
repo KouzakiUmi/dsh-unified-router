@@ -689,13 +689,15 @@ test('TRAE 签到写请求只提交一次，结果不明留待核实，业务拒
     [() => new Response(marker, { status: 429 }), 'failed', undefined],
   ]
   for (const [respond, kind, reason] of cases) {
-    let requests = 0
+    let claims = 0
     const result = await claimTraeDailyCheckin(traeCredential('local'), TRAE, async (_url, init) => {
-      requests++
       assert.equal(init.redirect, 'error')
-      return respond()
+      // 2026-12-13：非零业务码（9074）后新增一次**只读** status 回查账号级
+      // checked_in（不重放 claim）。回查给未签的干净回执，保持本用例的失败分类。
+      if (new URL(_url).pathname.endsWith('/claim')) { claims++; return respond() }
+      return Response.json({ code: 0, enable: true, checked_in: false })
     })
-    assert.equal(requests, 1)
+    assert.equal(claims, 1, 'claim 写请求只提交一次')
     assert.equal(result.kind, kind)
     assert.equal(result.pendingReason, reason)
     assert.ok(!JSON.stringify(result).includes(marker))

@@ -10,10 +10,11 @@ function quWorkEmptyCatalog({ accounts, modelSource }) {
 export const quwork = managedChannel({
   id: 'quwork',
   title: 'QuWork',
-  authMethods: ['sms'],
+  authMethods: ['browser', 'sms'],
   checkin: true,
-  accountSetup: '还没有 QuWork 账号。使用短信登录添加账号。',
+  accountSetup: '还没有 QuWork 账号。推荐「浏览器登录」：插件在 QuWork Chat 登录页起一个本机转接页，用系统浏览器全屏打开后完成滑块与登录，成功后自动接管账号。',
   extraCaps: {
+    loginFailure: '登录未完成。请在打开的 QuWork Chat 转接页里完成滑块与登录；人机验证持续失败时，可改用「短信登录」（同样从 Chat 登录页取码）。',
     // 限时、永久和订阅积分可能重叠。只有账户总积分可在账号间相加。
     quotaAccount: { summaryMode: 'amount', poolMode: 'sumAmounts', windowDetailsOnly: true },
     emptyCatalog: quWorkEmptyCatalog,

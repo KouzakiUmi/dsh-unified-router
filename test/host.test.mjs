@@ -1031,12 +1031,12 @@ test('每日定时任务跨日继续运行，Qoder 在 10:00 港时开始当轮�
   } finally { checkin.dispose() }
 })
 
-test('独立模式使用四个签到渠道（含 Raccoon），共用模式由原后端负责共用账号池', () => {
+test('独立模式使用三个签到渠道（Raccoon 已移除），共用模式由原后端负责共用账号池', () => {
   const managed = new Map([['codearts', { supportsCheckin: true, listAccounts: async () => [] }]])
   const standalone = settingsCheckinAdapters({ standalone: true, managed })
-  // Raccoon 走专用 `raccoon.checkin`（无专门签到端点，由 setting_info 触发），
-  // 不走 `credits.claimAll`，故单独注册而不是从 PROVIDERS 的 claim 派生。
-  assert.deepEqual([...standalone.keys()], ['qodercn', 'trae', 'workbuddy', 'raccoon', 'codearts'])
+  // 小浣熊每日领取 2026-12-13 整体移除（上游强制人机验证，改由官方 App 领取），
+  // 因此不再有 Raccoon 的签到适配器。
+  assert.deepEqual([...standalone.keys()], ['qodercn', 'trae', 'workbuddy', 'codearts'])
   assert.deepEqual([...settingsCheckinAdapters({ standalone: false }).keys()], ['workbuddy'])
   assert.deepEqual(
     Object.fromEntries([...standalone.entries()].map(([id, a]) => [id, { claimMethod: a.claimMethod ?? null, claimShape: a.claimShape ?? null, writeMethod: a.writeMethod }])),
@@ -1044,7 +1044,6 @@ test('独立模式使用四个签到渠道（含 Raccoon），共用模式由原
       qodercn: { claimMethod: 'credits.claimAll', claimShape: 'results', writeMethod: 'credits.claimAll' },
       trae: { claimMethod: 'credits.claimAll', claimShape: 'results', writeMethod: 'credits.claimAll' },
       workbuddy: { claimMethod: 'workbuddy.checkin', claimShape: 'single', writeMethod: 'workbuddy.checkin' },
-      raccoon: { claimMethod: null, claimShape: null, writeMethod: 'raccoon.checkin' },
       codearts: { claimMethod: 'managed.checkin', claimShape: 'single', writeMethod: 'managed.checkin' },
     },
   )
@@ -1060,7 +1059,8 @@ test('独立模式签到名单过滤停用账号，只读状态查询不受影�
   }
   const adapters = settingsCheckinAdapters({ standalone: true, rpc, workbuddy: {}, managed: new Map() })
   assert.deepEqual(await adapters.get('trae').list(), [{ id: 'enabled', name: '启用' }])
-  assert.deepEqual(await adapters.get('raccoon').list(), [{ id: 'enabled', name: '启用' }])
+  // 小浣熊每日领取已移除：不再注册签到适配器。
+  assert.equal(adapters.has('raccoon'), false)
 })
 
 test('只读预检暂不可领：自动当日停手，手动触发才重试，提交成功后停止', async t => {

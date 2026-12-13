@@ -64,6 +64,8 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       throw new Error('API Key 无效')
     } else if (AUTOMATION_METHODS.has(method)) {
       if (payload?.provider !== undefined && !allowed(payload.provider) && !packAllowed(payload.provider)) throw new Error('不支持此渠道')
+    } else if (method.startsWith('relay.')) {
+      // 全局转接画面/输入/取消：会话由宿主管理，payload 不带渠道（relay.start 带 url）。
     } else if (!managedMethod && (method === 'settings.refresh' ? (payload?.provider !== 'all' && !allowed(payload?.provider))
       : method !== 'settings.snapshot' && !packAllowed(payload?.provider))) throw new Error('不支持此渠道')
     let result

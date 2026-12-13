@@ -67,7 +67,7 @@ src/client/
 | `packSlot` | 账号池渠道在 vendor `registerChannelPackRpc` 里的形参名（合法值见 `lib/pack-slots.js`；加载期校验） |
 | `family` | 同一卡片下的多个模型面 |
 | `capabilities` | 能力声明（`accounts` / `models` / `quota` / `checkin` / `onboarding` / 月卡标签 / 统一模型…） |
-| `methods.extra` | 该渠道专属方法（如 `raccoon.checkin`），归属由声明它的渠道决定 |
+| `methods.extra` | 该渠道专属方法（`<渠道>.<动作>` 形式），归属由声明它的渠道决定；当前没有渠道使用 |
 
 MiniMax Code 分别声明模型、签到和额度能力：`models: true`、`modelParams: 'context-only'`、`quota: false`。`requireExplicitModelEnable` 要求首次推理前单独开启模型提供方；签到账号不参与旧渠道开关的升级采纳。关闭提供方不影响手动、自动签到，也不增加余额读取入口。
 
@@ -76,7 +76,7 @@ MiniMax Code 分别声明模型、签到和额度能力：`models: true`、`mode
 - `KIND_METHODS`：每个 `kind` 的 `read` / `write` 方法集 —— **单渠道专属端点不放这里**，
   否则同类别新增渠道会被迫声明自己不需要的端点。
 - `GLOBAL_METHODS`：与渠道无关的全局方法（`settings.*` / `automation.*`）。
-- `HOST_INTERNAL_METHODS`：只给宿主的端点（签到/奖励的只读核实、`raccoon.checkin`），
+- `HOST_INTERNAL_METHODS`：只给宿主的端点（签到/奖励的只读核实 `credits.status` / `onboarding.status`），
   客户端白名单因此比宿主窄一档。
 - `clientMethodSets()`：客户端各分类集合，`core.js` 直接调用。
 - `RETIRED_CHANNEL_IDS`：退役渠道，交给 `retired-channels.js` 清扫。

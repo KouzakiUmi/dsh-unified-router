@@ -203,11 +203,15 @@ export function managedChannel({
       const isAStudio = id === 'astudio'
       // 宿主快照可以收窄当前登录方式，不能添加此渠道不支持的导入入口。
       const methods = current.authMethods?.length ? authMethods.filter(method => current.authMethods.includes(method)) : authMethods
+      // 浏览器转接渠道：短信只是备用入口，画面面板不能被短信表单声明压掉。
+      const relayCapable = capabilities?.relayLogin === true
       // 设备授权的链接和公开手输码属于这一次登录，不来自账号/卡片快照。
       // 长轮询登录（Loomy 短信人机验证）使用非阻塞 pending：只锁重复提交，
       // 不锁整页；因此这里按登录状态本身判断，不能再用 pending 作为链接/取消按钮的显示条件。
       const deviceLogin = state.login?.provider === id ? state.login : null
-      const loginUrl = extraCaps.websiteSms ? '' : ephemeralLoginUrl ? deviceLogin?.url : current.loginUrl
+      // 同时声明短信表单与一次性登录页的渠道（QuWork 转接页）两者都要能显示：
+      // 短信表单压掉链接的前提是「该渠道只有短信一条路」。
+      const loginUrl = extraCaps.websiteSms && !ephemeralLoginUrl ? '' : ephemeralLoginUrl ? deviceLogin?.url : current.loginUrl
       // 非临时 URL（CodeArts / 千问办公）只写 entry.loginUrl，按本渠道登录 pending
       // 也能暴露取消；动作层只终止当前渠道的 activeLogin controller。
       const loginCancellable = deviceLogin || state.pending?.[`login:${id}`] === true
@@ -231,7 +235,7 @@ export function managedChannel({
         canRefreshQuota,
         notice: accountNotice,
         emptyText: accountSetup,
-        relay: !extraCaps.websiteSms && state.relay?.image ? state.relay : null,
+        relay: (!extraCaps.websiteSms || relayCapable) && state.relay?.image ? state.relay : null,
         poolSummary: pool?.known ? `总计 ${pool.summary}` : '',
         autoCheckin: checkin ? automationEffective(state, id, 'autoCheckin') : undefined,
         // 路由检测（只有声明 `routeCheck` 的渠道会用到）：批量入口 + 实时进度。
@@ -578,14 +582,25 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
     [`${id}RelayInput`](event) {
       return request('managed.relayInput', { provider: id, ...event }).catch(() => ({ ok: false }))
     },
+    // 共享 RelayPanel 用固定动作名转发输入。只有声明转接能力的渠道接受，
+    // 其余渠道（含归档视图）静默丢弃，不给宿主发无效请求。
+    // 按**当前渠道**分派：多个自管渠道都可能声明转接，闭包里的 id 不一定是它。
+    relayInput(event) {
+      const target = getState().provider
+      return channelSpec(target)?.capabilities?.relayLogin === true
+        ? request('managed.relayInput', { provider: target, ...event }).catch(() => ({ ok: false }))
+        : Promise.resolve({ ok: false })
+    },
     // 短信表单可能只是空着打开；取消不能误终止同渠道正在进行的浏览器授权。
     [`${id}CancelSmsLogin`]() { if (activeLoginFlow === 'sms') activeLogin?.abort() },
     [`${id}Login`]() {
       const relay = capabilities?.relayLogin === true
+      // 转接登录由用户在浏览里完成，界面不能整体锁死，也不能等登录结束才刷新——
+      // 否则「打开登录页」按钮永远不会出现。
       return runLogin({}, {
         flow: 'browser',
-        ...(relay ? { blocking: false, pollUrl: true } : {}),
-        progress: relay ? `正在启动 ${title} 登录…` : `正在打开 ${title} 浏览器登录…`,
+        ...(relay ? { blocking: false, pollUrl: true, relay: true } : {}),
+        progress: relay ? `正在启动 ${title} 登录转接…` : `正在打开 ${title} 浏览器登录…`,
         message: value => value?.signedIn === true ? `已添加 ${title} 账号。` : provider.caps.loginFailure || `${title} 登录未完成，请重试。`,
         failure: provider.caps.loginFailure,
         result: value => applyLoginResult(value, 'browser'),

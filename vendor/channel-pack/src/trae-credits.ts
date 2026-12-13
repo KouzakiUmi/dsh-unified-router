@@ -168,9 +168,13 @@ export async function fetchTraeCheckinStatus(
   if (!result.ok) return null
   const body = result.body
   const code = readClaimCode(body)
-  if (code !== 0 || typeof body.enable !== 'boolean' || typeof body.checked_in !== 'boolean') return null
+  if (code !== 0 || typeof body.checked_in !== 'boolean') return null
+  // `enable` 在旧/灰度响应里可能缺席（社区 dsh-router-traework 实测）。
+  // 缺席 ≠ 活动关闭：只有显式 `enable:false` 才判 inactive；缺省按进行中，
+  // 让领取接口以回执定夺。此前严格要求 boolean 会把整次预检压成 null →
+  // targeted 模式下 failed+unsubmitted，一发 claim 都不发（2026-12-13 实缺陷）。
   return {
-    active: body.enable === true,
+    active: body.enable !== false,
     todayCheckedIn: body.checked_in === true,
     streakDays: readNumber(body, 'streak_days') || 0,
     dailyCredit: readNumber(body, 'credits') || 0,
@@ -210,6 +214,12 @@ export async function claimTraeDailyCheckin(
   }
   // 服务端拒单不换设备、不改身份、不重放。
   if (code === TRAE_CHECKIN_BUSY_CODE) {
+    // 9074 也先只读回查：社区实测它可能是「账号已签」的另一种表达（设备形态
+    // 与账号形态两种观察并存），已签就如实报 already-claimed，不盲目重试。
+    const busyRecheck = await fetchTraeCheckinStatus(credential, product, fetcher)
+    if (busyRecheck?.todayCheckedIn) {
+      return { kind: 'already-claimed', message: '今日已签到（上游回执未确认，按账号状态核实）' }
+    }
     return { kind: 'failed', code, message: '签到服务繁忙，请稍后再试', errorType: 'BusinessError', cooldownSecs: 300 }
   }
 
@@ -233,6 +243,14 @@ export async function claimTraeDailyCheckin(
   }
 
   const { type, cooldownSecs } = classifyTraeCheckinError(response.httpStatus, code)
+  // 非零回执不等于没领到：上游可能已发放但回包报错（如重复领取/网关改写）。
+  // 只读回查一次**账号级** checked_in（不是设备级 did_checked_in）：已签则如实
+  // 报 already-claimed，不冒充本次发放；未签才按分类报 failed。绝不重放 claim。
+  // 参考社区 dsh-router-traework 的判定（2026-12-13 对照）。
+  const recheck = await fetchTraeCheckinStatus(credential, product, fetcher)
+  if (recheck?.todayCheckedIn) {
+    return { kind: 'already-claimed', message: '今日已签到（上游回执未确认，按账号状态核实）' }
+  }
   return {
     kind: 'failed',
     code,

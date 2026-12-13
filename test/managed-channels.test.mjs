@@ -1499,6 +1499,10 @@ test('CodeArts：SDK-HMAC-SHA256 签名、builtin 目录输出与相邻消息合
       if (String(url).includes('/v1/ops/claim')) {
         return new Response(JSON.stringify({ code: 0, data: { id: 'ben-1', benefitAmount: 200 } }), { status: 200 })
       }
+      if (String(url).includes('/v1/ops/confirm')) {
+        // 真实上游确认成功会回带 id/status/claimedAt：结算核对按这三项判本次。
+        return new Response(JSON.stringify({ code: 0, data: { id: 'ben-1', status: 'CONFIRMED', claimedAt: new Date().toISOString() } }), { status: 200 })
+      }
       return new Response(JSON.stringify({ code: 0, data: {} }), { status: 200 })
     },
     getCredential: async () => ({ accessKey: 'AK', secretKey: 'SK', securityToken: 'ST', expiresAt: Date.now() + 3_600_000 }),
@@ -1509,17 +1513,26 @@ test('CodeArts：SDK-HMAC-SHA256 签名、builtin 目录输出与相邻消息合
   assert.ok(hitUrls.some(u => u.includes('/v1/ops/delivery?channel=IDE')))
 })
 
-test('CodeArts：已领取不重复提交，空列表和查询失败分别处理', async () => {
+test('CodeArts：已领取不重复领取，CLAIMED 只补确认，空列表和查询失败分别处理', async () => {
+  const confirms = []
   const run = data => codeartsSpec.checkin({
     getCredential: async () => ({ accessKey: 'AK', secretKey: 'SK', securityToken: 'ST', expiresAt: Date.now() + 3_600_000 }),
     fetch: async (url) => {
       const path = new URL(url).pathname
-      assert.ok(!path.endsWith('/claim') && !path.endsWith('/confirm'))
+      // 绝不重发 claim；CLAIMED 只是补一次 confirm 推进结算（幂等）。
+      assert.ok(!path.endsWith('/claim'), `不得重发领取：${path}`)
+      if (path.endsWith('/confirm')) {
+        confirms.push(path)
+        // 真实上游确认成功会回带 campaignId/status/claimedAt：结算核对按这三项判本次。
+        return Response.json({ code: 0, data: { campaignId: 34, status: 'CONFIRMED', claimedAt: new Date().toISOString(), totalAmount: 100 } })
+      }
       return path.endsWith('/delivery') ? Response.json(data) : Response.json({ code: 0 })
     },
   }, {})
   assert.equal((await run({ code: 0, data: { items: [{ type: 'USER_LOGIN', status: 'CONFIRMED', claimable: false }] } })).outcome, 'already-claimed')
-  assert.equal((await run({ code: 0, data: { items: [{ type: 'USER_LOGIN', status: 'CLAIMED', claimable: true }] } })).outcome, 'pending')
+  // CLAIMED = 已提交未结算：补 confirm 成功后按已领计（与 checkinStatus 的 settling 同源）。
+  assert.equal((await run({ code: 0, data: { items: [{ type: 'USER_LOGIN', campaignId: 34, status: 'CLAIMED', claimable: true }] } })).outcome, 'claimed')
+  assert.equal(confirms.length, 1)
   assert.deepEqual(await run({ code: 0, data: { items: [] } }), { outcome: 'inactive', unsubmitted: true })
   assert.deepEqual(await run({ code: 500, data: { items: [] } }), { outcome: 'failed', unsubmitted: true })
 })
@@ -1632,9 +1645,13 @@ test('CodeArts 签到：双通道多个每日活动全部处理，不遗漏首�
     if (target.endsWith('/v1/ops/claim')) {
       claimedIds.push(JSON.parse(init.body).campaignId)
       const credit = { 'desk-1': 100, 'ide-1': 200, 'dup-in-both': 50 }[claimedIds.at(-1)] ?? 0
-      return Response.json({ code: 0, data: { id: `ben-${claimedIds.length}`, benefitAmount: credit } })
+      return Response.json({ code: 0, data: { id: `ben-${claimedIds.length}`, benefitAmount: credit, claimedAt: new Date().toISOString() } })
     }
-    if (target.endsWith('/v1/ops/confirm')) return Response.json({ code: 0, data: {} })
+    if (target.endsWith('/v1/ops/confirm')) {
+      const body = JSON.parse(init.body)
+      const id = `ben-${claimedIds.length}`
+      return Response.json({ code: 0, data: { id, campaignId: body.campaignId, status: 'CONFIRMED', claimedAt: new Date().toISOString() } })
+    }
     return Response.json({ code: 0, data: {} })
   }), {})
   assert.equal(res.outcome, 'claimed')
@@ -1665,7 +1682,7 @@ test('CodeArts 签到：claim 存疑先重查活动状态，已入账则不重�
   assert.equal(claimPosts, 1, '领取请求只发出一次，绝不重复提交')
 })
 
-test('CodeArts 签到：claim 成功但 confirm 失败且重查未结算时记 pending', async () => {
+test('CodeArts 签到：claim 成功而 confirm 被业务拒绝且重查未结算时记 failed', async () => {
   let claimPosts = 0
   const res = await codeartsSpec.checkin(codeartsHandle(async (url) => {
     const target = String(url)
@@ -1682,7 +1699,9 @@ test('CodeArts 签到：claim 成功但 confirm 失败且重查未结算时记 p
     if (target.endsWith('/v1/ops/confirm')) return Response.json({ code: 409, message: 'confirm failed' })
     return Response.json({ code: 0, data: {} })
   }), {})
-  assert.deepEqual(res, { outcome: 'pending', pendingReason: 'response-unconfirmed' })
+  // HTTP 200 + 业务非 0 是上游对结算的**明确拒绝**（不是结果不明）：记确定失败，
+  // 手动重试会走 CLAIMED 补 confirm 分支；旧实现挂 pending 会让账号卡死。
+  assert.deepEqual(res, { outcome: 'failed' })
   assert.equal(claimPosts, 1)
 })
 
@@ -1726,7 +1745,9 @@ test('CodeArts 日常活动只有签到一个入口，业务拒绝不计已领',
     return Response.json({ code: 0, data: {} })
   }), {})
   assert.equal(claimPosts, 1, 'UNKNOWN_TYPE 与非 claimable 项不得触发领取')
-  assert.equal(res.outcome, 'pending')
+  // 2026-12-13 错误分级：HTTP 200 + 业务非 0 码是上游**明确拒绝**（副作用已被
+  // 否定），记确定 failed（手动可重试），不再伪装成 pending 卡死整个账号。
+  assert.equal(res.outcome, 'failed')
   assert.notEqual(res.unsubmitted, true)
 })
 
@@ -1740,7 +1761,7 @@ test('CodeArts 签到：claim+confirm 全成功才计 claimed', async () => {
     }
     if (target.includes('/delivery?channel=DESKTOP')) return Response.json({ code: 0, data: { items: [] } })
     if (target.endsWith('/v1/ops/claim')) return Response.json({ code: 0, data: { id: 'ben-ok' } })
-    if (target.endsWith('/v1/ops/confirm')) return Response.json({ code: 0, data: {} })
+    if (target.endsWith('/v1/ops/confirm')) return Response.json({ code: 0, data: { id: 'ben-ok', status: 'CONFIRMED', claimedAt: new Date().toISOString() } })
     return Response.json({ code: 0, data: {} })
   }), {})
   assert.deepEqual(res, { outcome: 'claimed', credit: null })
@@ -1769,6 +1790,126 @@ test('CodeArts 只读签到状态按证据分级，查询不提交申请', async
   // 一路失败但另一路已证实入账：按终态证据报 done，不拿部分失败掩盖已证实的入账结果。
   assert.deepEqual(await codeartsSpec.checkinStatus(run(ch => ch === 'IDE' ? broken : evidence), {}), { outcome: 'done', credit: 80 })
   assert.equal(writes.length, 0, '状态查询不得触发 trigger/claim/confirm 等写端点')
+})
+
+test('CodeArts 错误分级：4xx 明确拒绝记 failed 不卡 pending；同活动 IDE 通道占先', async () => {
+  // ① claim 被 403 明确拒绝（WAF/资格）：副作用未发生，记确定 failed（可手动重试），
+  //    不再伪装成 pending response-unconfirmed 卡死整个账号（2026-12-13 实缺陷）。
+  let claimPosts = 0
+  const rejected = await codeartsSpec.checkin(codeartsHandle(async (url) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 'camp-403', claimable: true, status: 'PENDING' },
+    ] } })
+    if (target.endsWith('/v1/ops/claim')) {
+      claimPosts++
+      return Response.json({ error_code: 'TM.00000001', message: 'waf blocked' }, { status: 403 })
+    }
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.equal(rejected.outcome, 'failed')
+  assert.equal(claimPosts, 1, '明确拒绝不重放')
+
+  // ② 同活动两通道都下发：IDE 占先，claim 带 channel:'IDE' + 幂等键，
+  //    confirm 一律 campaignId（不再按通道分叉成 userBenefitId）。
+  const claimBodies = [], confirmBodies = []
+  const dual = await codeartsSpec.checkin(codeartsHandle(async (url, init) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 'dup-1', claimable: true, status: 'PENDING', benefitAmount: 50, userBenefitId: 'ub-1' },
+    ] } })
+    if (target.endsWith('/v1/ops/claim')) { claimBodies.push(JSON.parse(init.body)); return Response.json({ code: 0, data: { id: 'ben-1', benefitAmount: 50, claimedAt: new Date().toISOString() } }) }
+    if (target.endsWith('/v1/ops/confirm')) {
+      confirmBodies.push(JSON.parse(init.body))
+      return Response.json({ code: 0, data: { id: 'ben-1', status: 'CONFIRMED', claimedAt: new Date().toISOString() } })
+    }
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.equal(dual.outcome, 'claimed')
+  assert.equal(claimBodies.length, 1)
+  assert.equal(claimBodies[0].channel, 'IDE', '同活动 IDE 通道占先')
+  assert.ok(claimBodies[0].idempotentKey, 'IDE claim 也带幂等键')
+  assert.deepEqual(confirmBodies[0], { campaignId: 'dup-1' }, 'confirm 一律 campaignId')
+
+  // ③ claim 401（STS 提前失效）：强刷凭据一次并重试，成功后正常 claimed。
+  let refreshed = 0, attempts = 0
+  const authHandle = {
+    fetch: async (url, init) => {
+      const target = String(url)
+      if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+        { type: 'USER_LOGIN', campaignId: 'camp-auth', claimable: true, status: 'PENDING' },
+      ] } })
+      if (target.endsWith('/v1/ops/claim')) {
+        attempts++
+        if (attempts === 1) return Response.json({ error_code: 'APIG.0602', message: 'token expired' }, { status: 401 })
+        return Response.json({ code: 0, data: { id: 'ben-auth', claimedAt: new Date().toISOString() } })
+      }
+      if (target.endsWith('/v1/ops/confirm')) {
+        return Response.json({ code: 0, data: { id: 'ben-auth', status: 'CONFIRMED', claimedAt: new Date().toISOString() } })
+      }
+      return Response.json({ code: 0, data: {} })
+    },
+    getCredential: async () => ({ accessKey: 'AK', secretKey: 'SK', securityToken: refreshed ? 'ST-NEW' : 'ST', expiresAt: Date.now() + 3_600_000, refreshToken: 'RT' }),
+    saveCredential: async () => true,
+  }
+  // 强刷走 refreshToken 路径会打 STS 端点；这里让刷新失败回落原凭据，
+  // 但 postOps 的 auth 重试仍应发生（用原凭据重试一次，上游第二次放行）。
+  const authRes = await codeartsSpec.checkin(authHandle, {})
+  assert.equal(attempts, 2, '401 后重试一次')
+  assert.ok(['claimed', 'already-claimed'].includes(authRes.outcome))
+})
+
+test('CodeArts 今日已领与旧笔幂等重放：40001 按已领、旧 claimedAt 不冒报新积分', async () => {
+  // ① 无键 claim 回 200 + 40001「尚未到达权益刷新时间」= 今日已领（2026-12-13
+  //    活体实测），按 already-claimed 处理，不是 failed 也不诱导重试。
+  const already = await codeartsSpec.checkin(codeartsHandle(async (url) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 34, claimable: true, status: 'PENDING', benefitAmount: 100 },
+    ] } })
+    if (target.endsWith('/v1/ops/claim')) return Response.json({ code: 40001, message: '尚未到达权益刷新时间，暂时无法领取', data: null })
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.equal(already.outcome, 'already-claimed')
+
+  // ② 幂等重放回**旧业务日**的 benefit（claimedAt 昨天）：不冒报本次 +100，
+  //    按已领处理（活体实测：今日键重放回 11-25 旧笔）。
+  // 用 -24h 而不是 -20h：北京 20:00–24:00 时 -20h 仍落在同一天（Astra 发现）
+  const yesterday = new Date(Date.now() - 24 * 3_600_000).toISOString()
+  const replay = await codeartsSpec.checkin(codeartsHandle(async (url) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 34, claimable: true, status: 'PENDING', benefitAmount: 100 },
+    ] } })
+    if (target.endsWith('/v1/ops/claim')) return Response.json({ code: 0, data: { id: 3938376, totalAmount: 100, claimedAt: yesterday, status: 'CONFIRMED' } })
+    if (target.endsWith('/v1/ops/confirm')) return Response.json({ code: 0, data: { id: 2427619, totalAmount: 1800, claimedAt: '2026-11-25T20:22:53.909Z', status: 'CONFIRMED' } })
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.equal(replay.outcome, 'already-claimed', '旧笔重放不得冒报 claimed +100')
+
+  // ③ CLAIMED 补 confirm 结算旧账（回执 claimedAt 旧日）：同样按已领，不冒报。
+  const settleOld = await codeartsSpec.checkin(codeartsHandle(async (url) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 34, claimable: false, status: 'CLAIMED', benefitAmount: 100 },
+    ] } })
+    if (target.endsWith('/v1/ops/confirm')) return Response.json({ code: 0, data: { id: 2427619, totalAmount: 1800, claimedAt: '2026-11-25T20:22:53.909Z', status: 'CONFIRMED' } })
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.equal(settleOld.outcome, 'already-claimed')
+
+  // ④ 今日新发放（claimedAt 今天）照常计 claimed +100。
+  const fresh = await codeartsSpec.checkin(codeartsHandle(async (url) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 34, claimable: true, status: 'PENDING', benefitAmount: 100 },
+    ] } })
+    if (target.endsWith('/v1/ops/claim')) return Response.json({ code: 0, data: { id: 999, totalAmount: 100, claimedAt: new Date().toISOString(), status: 'CLAIMED' } })
+    if (target.endsWith('/v1/ops/confirm')) return Response.json({ code: 0, data: { id: 999, totalAmount: 100, claimedAt: new Date().toISOString(), status: 'CONFIRMED' } })
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.equal(fresh.outcome, 'claimed')
+  assert.equal(fresh.credit, 100)
 })
 
 // —— 已确认状态误报修复：AStudio 入账证据、业务码判定与只读状态方法 ——
@@ -2463,4 +2604,116 @@ test('CodeArts 名字尾部在 finish 前发出（[DONE] 合成与显式 finish�
     assert.equal(namesOf(out.slice(0, finishIdx)), partial, `ending=${ending}: 名字尾部应在 finish 前发完`)
     assert.equal(namesOf(out.slice(finishIdx + 1)), '', `ending=${ending}: finish 后不应再有名字分片`)
   }
+})
+
+test('CodeArts 分类顺序与拒绝判据：5xx 不因正文鉴权码被重试，200+业务拒绝记失败', async () => {
+  // ① 5xx 正文里夹带 APIG.0602：不得判成 auth 后强刷重发（领取可能已执行），
+  //    必须按结果不明收敛。
+  let claimPosts = 0
+  const uncertain = await codeartsSpec.checkin(codeartsHandle(async (url) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 34, claimable: true, status: 'PENDING', benefitAmount: 100 },
+    ] } })
+    if (target.endsWith('/v1/ops/claim')) {
+      claimPosts++
+      return Response.json({ error_code: 'APIG.0602', message: 'gateway' }, { status: 502 })
+    }
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.equal(claimPosts, 1, '5xx 不得重放')
+  assert.equal(uncertain.outcome, 'pending', '结果不明按待核实收敛')
+
+  // ② claim 回 HTTP 200 + 业务非 0（非「已领」文案）：明确拒绝 → failed，可手动重试。
+  let posts = 0
+  const rejected = await codeartsSpec.checkin(codeartsHandle(async (url) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 34, claimable: true, status: 'PENDING', benefitAmount: 100 },
+    ] } })
+    if (target.endsWith('/v1/ops/claim')) { posts++; return Response.json({ code: 40010, message: '活动繁忙' }) }
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.equal(posts, 1)
+  assert.equal(rejected.outcome, 'failed')
+
+  // ③ confirm 回 200 + 业务非 0 且重查未结算：claim 已提交、结算被拒 → failed（旧实现挂 pending）。
+  const confirmRejected = await codeartsSpec.checkin(codeartsHandle(async (url) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 34, claimable: true, status: 'PENDING', benefitAmount: 100 },
+    ] } })
+    if (target.endsWith('/v1/ops/claim')) return Response.json({ code: 0, data: { id: 1, totalAmount: 100, claimedAt: new Date().toISOString() } })
+    if (target.endsWith('/v1/ops/confirm')) return Response.json({ code: 40002, message: '结算繁忙' })
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.equal(confirmRejected.outcome, 'failed')
+})
+
+test('CodeArts 漏领防线：CLAIMED 不算已结算，混合状态核实不写整日已签', async () => {
+  // ① status:'CLAIMED' + claimed:true 是「已提交未结算」，不得当成已领：
+  //    claim 回该组合且带 id 时必须真的发 confirm（Astra 发现：旧实现 0 次 confirm 就报 claimed）。
+  let confirms = 0
+  const res = await codeartsSpec.checkin(codeartsHandle(async (url) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 34, claimable: true, status: 'PENDING', benefitAmount: 100 },
+    ] } })
+    if (target.endsWith('/v1/ops/claim')) {
+      return Response.json({ code: 0, data: { id: 900, claimed: true, status: 'CLAIMED', totalAmount: 100, claimedAt: new Date().toISOString() } })
+    }
+    if (target.endsWith('/v1/ops/confirm')) { confirms++; return Response.json({ code: 0, data: { id: 900, status: 'CONFIRMED', totalAmount: 100 } }) }
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.equal(confirms, 1, 'CLAIMED 必须补 confirm')
+  assert.equal(res.outcome, 'claimed')
+
+  // ② 只读核实：A 已 CONFIRMED、B 仍 claimable → 不得报 done（报 done 会写整日
+  //    .confirmed，让 B 当天彻底漏领）。
+  const mixed = await codeartsSpec.checkinStatus(codeartsHandle(async () =>
+    Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 34, status: 'CONFIRMED', claimed: true, claimable: false, benefitAmount: 100 },
+      { type: 'USER_LOGIN', campaignId: 35, status: 'PENDING', claimable: true, benefitAmount: 1000 },
+    ] } })), {})
+  assert.equal(mixed.outcome, 'not-claimed', '仍有可领活动时不能报 done')
+
+  // ③ 全部已结算才报 done。
+  const allDone = await codeartsSpec.checkinStatus(codeartsHandle(async () =>
+    Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 34, status: 'CONFIRMED', claimed: true, claimable: false, benefitAmount: 100 },
+    ] } })), {})
+  assert.equal(allDone.outcome, 'done')
+
+  // ④ 502 后回查命中 CLAIMED+claimed:true：结果不明（pending），不是 already-claimed。
+  const replay = await codeartsSpec.checkin(codeartsHandle(async (url) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 34, claimable: true, status: 'PENDING', benefitAmount: 100 },
+    ] } })
+    if (target.endsWith('/v1/ops/claim')) return Response.json({ error_code: 'X' }, { status: 502 })
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.equal(replay.outcome, 'pending')
+})
+
+test('CodeArts 补确认也要核对：显式未结算或结算了别的笔不冒报 +100', async () => {
+  const base = {
+    type: 'USER_LOGIN', campaignId: 34, claimable: false, status: 'CLAIMED', benefitAmount: 100, userBenefitId: 41,
+  }
+  const run = confirmData => codeartsSpec.checkin(codeartsHandle(async (url) => {
+    const target = String(url)
+    if (target.includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [base] } })
+    if (target.endsWith('/v1/ops/confirm')) return Response.json({ code: 0, data: confirmData })
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  // ① confirm 回执仍是 CLAIMED：没结算，记不出 +100（按已领处理，不重放）。
+  const stillClaimed = await run({ userBenefitId: 41, status: 'CLAIMED', claimedAt: new Date().toISOString() })
+  assert.equal(stillClaimed.outcome, 'already-claimed')
+  // ② 结算的是另一笔（id 42 vs 已知 41）：不冒报本次 +100。
+  const other = await run({ id: 42, status: 'CONFIRMED', claimedAt: new Date().toISOString() })
+  assert.equal(other.outcome, 'already-claimed')
+  // ③ 结算的就是这一笔且是今天：正常计 claimed。
+  const mine = await run({ userBenefitId: 41, status: 'CONFIRMED', claimedAt: new Date().toISOString(), totalAmount: 100 })
+  assert.equal(mine.outcome, 'claimed')
+  assert.equal(mine.credit, 100)
 })

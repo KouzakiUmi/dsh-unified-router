@@ -63,7 +63,7 @@ flowchart TD
 | 来源 | 内容 |
 |---|---|
 | `KIND_METHODS[kind]` | 每类渠道共用的 `read` / `write` 方法集（`pack` / `managed` / `apikey` / `plan` / `workbuddy`） |
-| 规格的 `methods.extra` | 该渠道专属端点（如 `raccoon.checkin`），归属由声明它的渠道决定 |
+| 规格的 `methods.extra` | 该渠道专属端点（`<渠道>.<动作>` 形式），归属由声明它的渠道决定；当前没有渠道使用 |
 | `GLOBAL_METHODS` | `settings.*` 与 `automation.*` |
 
 各类别的方法清单以 `lib/channel-specs.js` 为准（本文不复制，避免再次出现「文档与代码各写一份」）。`credits.permanentLock` 已随永久积分锁定机制一并删除；新增端点应加进 `KIND_METHODS` 而不是散落在门禁里。
@@ -79,7 +79,7 @@ flowchart TD
 
 **公开字段投影**由 `publicResult(method, value)` 完成：内层逐 method 只放行白名单字段，凭据引用、上游错误原文、内部字段名一律过滤；**出口统一过 `wireJson()` 深度净化**（嵌套的 `undefined` / `NaN` / `±Infinity` / `-0` 任一处都会让 typert 整条作废）。账号行与模型行的字段定义在 `lib/channel-contract.js`，客户端收编共用同一实现。`account.list` 的 `plan` 只接受 `free` / `pro` / `unknown` 枚举，`planLabel` 为订阅类型文案；模型行的倍率只经 `rate`/`rateBadge` 投影，`name` 不带倍率。
 
-**写操作门禁**：写方法集合是 `plan.*` 写方法、`workbuddy.*` 写方法（`workbuddy.snapshot` 因续期会落盘新凭据，一并按写操作处理）、`apikey.*` 写方法、`managed.*` 写方法（`managed.snapshot` / `managed.models` 同样会续期与落盘缓存）、`automation.setConfig|run|query`、`settings.refresh`、`credits.claimAll`、`onboarding.claim`、`raccoon.checkin`、`model.setParams`。这些方法要求请求同源（`Origin` 与 `Host` 一致，`Origin: null` 拒绝），且通过 `host.connection.requestRejection` 的主机授权检查。
+**写操作门禁**：写方法集合是 `plan.*` 写方法、`workbuddy.*` 写方法（`workbuddy.snapshot` 因续期会落盘新凭据，一并按写操作处理）、`apikey.*` 写方法、`managed.*` 写方法（`managed.snapshot` / `managed.models` 同样会续期与落盘缓存）、`automation.setConfig|run|query`、`settings.refresh`、`credits.claimAll`、`onboarding.claim`、`model.setParams`。这些方法要求请求同源（`Origin` 与 `Host` 一致，`Origin: null` 拒绝），且通过 `host.connection.requestRejection` 的主机授权检查。
 
 **后端就绪等待**：独立后端是 `import('./backend.js')` + `mountBackend()` 的异步挂载，设置页通常先挂载完成。`dispatch` 在渠道后端为空时 `await Promise.race([ready, 15s])` 再转发，超时后才抛「渠道后端未就绪」；后端启动失败也调用 `markReady()`，避免请求空等到超时。
 
@@ -134,7 +134,7 @@ Raccoon 是**一张卡片 + 一个账号池 + 两个相互独立的模型 provid
 - 选号按 plan 圈候选：免费侧只取 `plan !== 'pro'`（`free`、`unknown`、缺省都算免费侧），订阅侧只取 `plan === 'pro'`。实现是把对侧账号放进 `getAvailableAccount` 的 `excludeAccountIds`，选号核心不改。
 - 目录完全独立：两侧各用**本侧账号的凭据**调用 `RaccoonAuth.fetchModelsWithCredential` 拉上游目录，上游返回什么就展示什么，不做任何倍率过滤。没有本侧账号时返回空，适配器回退本侧兜底表。
 - `raccoon-pro` 的适配器拿到的是「按 plan 门控」的池视图（只覆盖 `hasLoggedInAccount`），其余方法转发真池；否则订阅面会因池为空在对话模型选择器里被整组隐藏。
-- vendor 侧 RPC 按**家族**分派（`raccoonFamily` / `isRaccoonFamily` / `requireRaccoonFamily`），订阅版实例经 `ChannelPackRpcConfig.raccoonPro` 注入。两侧都有登录奖励（onboarding），也都有每日签到（`raccoon.checkin`：无专门端点，由带桌面端头的 `GET office/v3/setting_info` 触发 `daily_grant`，再由账单差值确认新增积分）；都没有 permanentLock。
+- vendor 侧 RPC 按**家族**分派（`raccoonFamily` / `isRaccoonFamily` / `requireRaccoonFamily`），订阅版实例经 `ChannelPackRpcConfig.raccoonPro` 注入。两侧都有登录奖励（onboarding）；**每日积分领取已移除**（2026-12-13：上游强制阿里云滑块，插件内无法稳定通过，改由官方 App 领取）；都没有 permanentLock。
 
 ## 目录只认上游，黑名单只是显隐标记
 
