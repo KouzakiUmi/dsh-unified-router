@@ -19,17 +19,19 @@ function tabKeys(event, index, ids, activate) {
   // 渠道选择器是自动换行的多列网格：只有左右键时，键盘用户要横穿整行才能到下一行。
   const vertical = event.key === 'ArrowDown' || event.key === 'ArrowUp'
   if (typeof next !== 'number' && !vertical) return
-  event.preventDefault()
   const list = event.currentTarget.closest?.('[role="tablist"]') ?? event.currentTarget.parentElement
   const tabs = [...(list?.querySelectorAll?.('[role="tab"]') ?? [])]
   if (vertical) {
     const target = verticalNeighbor(event.currentTarget, tabs, event.key === 'ArrowDown' ? 1 : -1)
     if (!target) return
+    event.preventDefault()
     target.focus?.()
     const at = tabs.indexOf(target)
     if (at >= 0 && at < ids.length) activate(ids[at])
     return
   }
+  if (!tabs[next]) return
+  event.preventDefault()
   tabs[next]?.focus?.()
   activate(ids[next])
 }

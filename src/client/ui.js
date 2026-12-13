@@ -9,7 +9,7 @@ export const button = (label, onClick, disabled, props = {}) => h('button', {
 export const primary = (label, onClick, disabled, props = {}) => button(label, onClick, disabled, { ...props, className: `is-primary${props.className ? ` ${props.className}` : ''}` })
 export const danger = (label, onClick, disabled, props = {}) => button(label, onClick, disabled, { ...props, className: `is-danger${props.className ? ` ${props.className}` : ''}` })
 export const avatarText = name => { const first = Array.from(name || '?')[0] || '?'; return first.toUpperCase() }
-export const tag = (label, tone, title) => h('span', { key: label, className: 'eac-tag', 'data-tone': tone || undefined, title }, label)
+export const tag = (label, tone, title) => h('span', { key: label, className: 'eac-tag', 'data-tone': tone === 'warning' ? 'warn' : tone || undefined, title }, label)
 // 参数摘要：只显示真正设过的项，没设过就不占位置。
 export function paramSummary(value) {
   if (!value) return ''
@@ -183,11 +183,12 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
   const [outputDraft, setOutputDraft] = React.useState(null)
   const locked = disabled || pending
   const save = async (values, field) => {
-    if (locked) return
+    if (locked) return false
     setPending(true); setError(''); setSaved(false)
     const ok = await onSave(values, field)
     setPending(false)
     if (ok === false) setError('保存失败，可重试。'); else setSaved(true)
+    return ok !== false
   }
   const set = (key, value) => { if (current[key] !== (value ?? undefined)) void save({ ...current, [key]: value ?? undefined }, key) }
   const vision = typeof model.supportsImage === 'boolean' ? model.supportsImage : null
@@ -198,16 +199,19 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
   // 避免每敲一位数字就写一次。
   const outputCeiling = modelOutputCeiling(model, providerId)
   const outputContext = contextOverride ?? model.contextWindow
-  const commitOutput = () => {
+  const commitOutput = async () => {
     if (outputDraft === null) return
     const raw = outputDraft.trim()
-    setOutputDraft(null)
-    if (raw === '') { if (current.maxTokens != null) set('maxTokens', null); return }
+    if (raw === '') {
+      if (current.maxTokens != null && await save({ ...current, maxTokens: null }, 'maxTokens')) setOutputDraft(null)
+      else if (current.maxTokens == null) setOutputDraft(null)
+      return
+    }
     const tokens = Number(raw)
     if (!modelTokenValue(tokens)) { setError('请输入 1 至 10,000,000 的整数。'); return }
     if (outputCeiling && tokens > outputCeiling) { setError(`输出上限最多 ${formatTokens(outputCeiling)}。`); return }
     if (outputConflicts(tokens, outputContext)) { setError('输出上限须小于上下文窗口。'); return }
-    set('maxTokens', tokens)
+    if (await save({ ...current, maxTokens: tokens }, 'maxTokens')) setOutputDraft(null)
   }
   return h('div', { className: 'eac-params' },
     showContextTiers && (modelTokenValue(model.contextWindow) || modelTokenValue(current.contextWindow))
@@ -225,8 +229,8 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
       h('input', { className: 'eac-input', type: 'number', inputMode: 'numeric', min: 1, max: outputCeiling ?? 10_000_000,
         step: 1, disabled: locked, 'aria-label': '自定义输出上限', value: outputDraft ?? (current.maxTokens ?? ''),
         placeholder: '自定义 Token 数', onChange: event => setOutputDraft(event.target.value),
-        onBlur: commitOutput,
-        onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); commitOutput() } } })) : null,
+        onBlur: () => { void commitOutput() },
+        onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); void commitOutput() } } })) : null,
     efforts.length ? h('div', { className: 'eac-param-group' },
       h('p', { className: 'eac-group-title' }, '思考深度'),
       h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '思考深度' },
@@ -243,7 +247,7 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
     // 图片开关：默认跟随模型能力，可显式关掉（该渠道发图总失败时有用）。
     vision !== null ? h('div', { className: 'eac-param-group' },
       h('p', { className: 'eac-group-title' }, '图片输入'),
-      h('div', { className: 'eac-tier-row' },
+      h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '图片输入' },
         ...[true, false].map(enabled => h('button', {
           key: String(enabled), type: 'button', className: 'eac-tier', disabled: locked,
           'aria-pressed': (current.supportsImage ?? vision) === enabled,

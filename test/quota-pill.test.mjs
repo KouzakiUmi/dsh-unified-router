@@ -178,6 +178,31 @@ test('同账号池共用轮询，仅请求已有宿主快照，失败保留上�
   } finally { release(); release2() }
 })
 
+test('额度快照在途时手动刷新排队，完成前一次后自动补读', async () => {
+  const document = Object.assign(new EventTarget(), { hidden: false })
+  const focus = new EventTarget()
+  let releaseFirst, batch = 0
+  const first = new Promise(resolve => { releaseFirst = resolve })
+  const calls = []
+  const open = createQuotaSnapshotStore(async (method, payload) => {
+    calls.push({ method, payload })
+    if (batch++ === 0) await first
+    return { ok: true, value: { at: 123, value: {} } }
+  }, document, focus)
+  const store = open(quotaRoute('raccoon'))
+  const release = store.subscribe(() => {})
+  try {
+    await tick()
+    assert.equal(calls.length, 3)
+    store.refresh()
+    await tick()
+    assert.equal(calls.length, 3, '在途时不重复发起')
+    releaseFirst()
+    await tick(); await tick()
+    assert.equal(calls.length, 6, '前一次完成后补读一次')
+  } finally { releaseFirst(); release() }
+})
+
 test('账号池未选定账号时药丸显示总积分与临时永久分项，点开默认展示当前账号', () => {
   const accounts = [
     { id: 'l1', provider: 'qodercn', nickname: '号一', enabled: true },

@@ -218,8 +218,10 @@ test('QuWork 浏览器登录走内嵌画面：非阻塞发起、轮询出画面�
   const before = calls.filter(call => call.method === 'managed.relayInput' && call.payload.type === 'click').length
   img.props.onPointerDown({ currentTarget: { setPointerCapture() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 50, clientY: 100, pointerId: 2 })
   img.props.onPointerMove({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 120, clientY: 300, pointerId: 2 })
-  img.props.onPointerUp({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 120, clientY: 300, pointerId: 2 })
-  img.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 120, clientY: 300 })
+  // 帧轮询会跨拖动重渲染；新树必须继承“已拖动”状态，不能补 click。
+  const nextFrame = flatten(panel()).find(node => node.props.className === 'eac-relay-frame')
+  nextFrame.props.onPointerUp({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 120, clientY: 300, pointerId: 2 })
+  nextFrame.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 120, clientY: 300 })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(calls.filter(call => call.method === 'managed.relayInput' && call.payload.type === 'click').length, before,
     '拖动结束时不能再补一次 click')

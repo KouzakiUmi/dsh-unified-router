@@ -243,6 +243,8 @@ test('样式模板字面量内部不得出现反引号（会让 CSS 提前闭合
   assert.ok(body.length > 1000, 'styles.js 结构变了，先修这条断言')
   assert.equal(body.split(TICK).length - 1, 0, 'CLIENT_STYLES 模板体内不能有反引号（包含注释）')
   assert.match(body, /\.eac-switch::before\{[^}]*inset:-3px 0/, '开关扩大触控热区但不改变视觉尺寸')
+  const popover = body.match(/\.eac-quota-popover\{[^}]*\}/)?.[0] ?? ''
+  assert.doesNotMatch(popover, /color-scheme\s*:\s*light/, '额度浮层不得用高特异度亮色规则压过系统暗色')
 })
 
 test('模型只有内部代号时也要有人话名（Qoder CN 的 qmodel/qfmodel 这类 id）', () => {
@@ -648,6 +650,23 @@ test('登录卡片提供复制链接按钮与本机地址提示', async () => {
   const notice = treeNodes(render()).find(n => n.props.className === 'eac-notice')
   assert.match(JSON.stringify(notice), /复制失败/)
   react.dispose()
+})
+
+test('WorkBuddy 长轮询登录只锁登录域，不禁用复制链接与其它操作', async () => {
+  const { module } = loadClient(); const host = hostFixture(); const gate = deferred()
+  host.overrides.set('workbuddy.login', async () => gate.promise)
+  host.overrides.set('workbuddy.snapshot', async () => ({ ok: true, value: { accounts: [], loginUrl: '' } }))
+  host.overrides.set('workbuddy.models', async () => ({ ok: true, value: { models: [], source: 'fallback' } }))
+  const store = module.createRouterStore(host.call, 'workbuddy')
+  try {
+    assert.equal(await store.load('workbuddy'), true)
+    const pending = store.workbuddyLogin()
+    await tick()
+    assert.equal(store.getSnapshot().busy, false)
+    assert.equal(store.isPending('login:workbuddy'), true)
+    gate.resolve({ ok: true, value: { signedIn: false } })
+    assert.equal(await pending, true)
+  } finally { store.dispose() }
 })
 
 test('读取及余额只保留展示字段；零余额与未知余额区分，Qoder 未开通有指引', async () => {
@@ -1432,6 +1451,7 @@ test('CodeArts 模型列表渲染单倍率和多档区间徽标，不改模型�
   const modelRows = [
     { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', rate: { label: 'x0.08', tone: 'neutral', multiplier: 0.08 } },
     { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', rate: { label: 'x0.09–x0.18', tone: 'neutral' } },
+    { id: 'warning-rate', name: '警告倍率', rate: { label: 'x2', tone: 'warning', multiplier: 2 } },
     { id: 'unknown', name: '倍率未知' },
   ]
   host.overrides.set('managed.models', async ({ provider }) => ({ ok: true, value: { provider, source: 'remote', models: provider === 'codearts' ? modelRows : [] } }))
@@ -1443,7 +1463,8 @@ test('CodeArts 模型列表渲染单倍率和多档区间徽标，不改模型�
     render(); await tick()
     const nodes = treeNodes(render())
     const badges = nodes.filter(n => n.props.className === 'eac-tag').map(n => n.children[0])
-    assert.deepEqual(badges.filter(label => /^x|免费/.test(label)), ['x0.08', 'x0.09–x0.18'])
+    assert.deepEqual(badges.filter(label => /^x|免费/.test(label)), ['x0.08', 'x0.09–x0.18', 'x2'])
+    assert.ok(nodes.some(n => n.props.className === 'eac-tag' && n.children.includes('x2') && n.props['data-tone'] === 'warn'))
     assert.ok(nodes.some(n => n.children.includes('DeepSeek V4.1 Flash')))
   } finally { react.dispose() }
 })
@@ -1710,6 +1731,21 @@ test('渠道选择器是小卡片网格（不用横向滚动条）', () => {
   assert.doesNotMatch(source, /\.eac-providers\{[^}]*overflow-x:auto/)
   // 窄屏下含分段按钮组（默认输出上限 / 路由优先级）的行必须折到第二行整宽排布，不能把左侧标题挤成竖条。
   assert.match(source, /\.eac-row-item:has\(\.eac-row-controls \.eac-tier-row\)\{[^}]*grid-template-areas:"main switch" "more more"/)
+})
+
+test('渠道网格没有上下邻居时，方向键不拦截页面滚动', async () => {
+  const { module, react } = loadClient(); const host = hostFixture(); let Settings
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  try {
+    render(); await tick()
+    const tab = treeNodes(render()).find(n => n.props.id === 'eac-provider-raccoon')
+    const current = { offsetTop: 0, closest: () => ({ querySelectorAll: () => [current] }) }
+    let prevented = false
+    tab.props.onKeyDown({ key: 'ArrowDown', currentTarget: current, preventDefault() { prevented = true } })
+    assert.equal(prevented, false)
+  } finally { react.dispose() }
 })
 
 test('家族卡缓存恢复两侧模型不串 provider', async () => {

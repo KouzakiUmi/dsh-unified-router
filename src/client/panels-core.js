@@ -94,6 +94,7 @@ function renderLogin(login, ui) {
 
 // 浏览器转接面板：proot 无头 Chrome 画面 ↔ GUI 输入，全程本地回环。
 let relayDrag = null
+let relayMoved = false
 function RelayPanel({ frame, ui, providerId }) {
   if (!frame?.image && !frame?.url) return null
   // 输入动作由渠道声明（frame.inputCall）：自管渠道的共享动作叫 `relayInput`，
@@ -106,18 +107,17 @@ function RelayPanel({ frame, ui, providerId }) {
   }
   // 拖动时不额外补 click：pointerup 已经发过 mouseReleased，再补一次会落到
   // 滑块的落点上造成误触。
-  let moved = false
   const onDown = e => {
     e.currentTarget.setPointerCapture?.(e.pointerId)
     const { x, y } = coords(e)
     relayDrag = { x, y }
-    moved = false
+    relayMoved = false
     send({ type: 'mousePressed', x, y })
   }
   const onMove = e => {
     if (!relayDrag) return
     const { x, y } = coords(e)
-    moved = true
+    relayMoved = true
     send({ type: 'mouseMoved', x, y })
   }
   const onUp = e => {
@@ -128,7 +128,7 @@ function RelayPanel({ frame, ui, providerId }) {
   }
   const onClick = e => {
     // 短按（无拖动）才补一次 click。
-    if (moved) { moved = false; return }
+    if (relayMoved) { relayMoved = false; return }
     const { x, y } = coords(e)
     send({ type: 'click', x, y })
   }

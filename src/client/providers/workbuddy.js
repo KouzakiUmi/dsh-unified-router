@@ -227,7 +227,7 @@ function createWorkBuddyActions({ getState, isDisposed, hasSnapshots, request, p
       if (activeLogin || getState().loading) return Promise.resolve(false)
       const controller = new AbortController()
       activeLogin = controller
-      const options = { progress: '正在准备 WorkBuddy 登录…',
+      const options = { blocking: false, progress: '正在准备 WorkBuddy 登录…',
         controller, message: value => value?.signedIn === true ? '已添加 WorkBuddy 账号。' : 'WorkBuddy 登录未完成，请重试。' }
       const login = mutate('workbuddy.login', {}, options)
       let polling = true, timer = null

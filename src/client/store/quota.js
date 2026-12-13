@@ -23,11 +23,12 @@ function createQuotaSnapshotStore(call, visible = globalThis.document, focus = g
   const pools = new Map()
   return route => {
     if (pools.has(route.provider)) return pools.get(route.provider)
-    let state = { loading: true, refreshing: false, failed: false, entries: [] }, running, timer
+    let state = { loading: true, refreshing: false, failed: false, entries: [] }, running, timer, queuedRefresh = false
     const listeners = new Set()
     const publish = patch => { state = { ...state, ...patch }; for (const notify of listeners) notify() }
     const read = (manual = false) => {
-      if (!listeners.size || running || visible?.hidden || visible?.visibilityState === 'hidden') return
+      if (!listeners.size || visible?.hidden || visible?.visibilityState === 'hidden') return
+      if (running) { if (manual) queuedRefresh = true; return }
       const controller = new AbortController()
       running = controller
       if (manual) publish({ refreshing: true })
@@ -56,6 +57,10 @@ function createQuotaSnapshotStore(call, visible = globalThis.document, focus = g
           running = null
           if (state.refreshing || controller.signal.aborted) publish({ refreshing: false,
             ...(controller.signal.aborted ? { loading: false, failed: true } : {}) })
+        }
+        if (queuedRefresh && !controller.signal.aborted) {
+          queuedRefresh = false
+          void read(true)
         }
       })
     }

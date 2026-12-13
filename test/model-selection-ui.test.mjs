@@ -228,6 +228,20 @@ test('保存配置失败仍留在原模型编辑器，并保留原配置供重�
   } finally { f.cleanup() }
 })
 
+test('自定义输出保存失败保留草稿，可在原位重试', async () => {
+  const f = setup({ model: { maxTokens: 131072, defaultMaxTokens: 65536 }, saveParams: async () => { throw new Error('fixture failure') } })
+  try {
+    await editSecond(f)
+    const editor = () => { const component = paramsNode(f.render()); return component.type(component.props) }
+    const input = () => nodes(editor()).find(n => n.props['aria-label'] === '自定义输出上限')
+    input().props.onChange({ target: { value: '12345' } })
+    input().props.onBlur()
+    await tick()
+    assert.equal(input().props.value, '12345')
+    assert.ok(nodes(editor()).some(n => n.props.role === 'alert' && n.children.includes('保存失败，可重试。')))
+  } finally { f.cleanup() }
+})
+
 
 test('显示真实默认参数，自定义后默认值不被覆盖，点击默认恢复跟随', async () => {
   const f = setup({ model: { maxTokens: 131072, defaultMaxTokens: 65536, efforts: ['low', 'high'], defaultEffort: 'high' } })
@@ -261,6 +275,7 @@ test('未公布的默认值不冒充已确认的参数', async () => {
     const tree = await editSecond(f)
     const component = paramsNode(tree)
     const editor = component.type(component.props)
+    assert.ok(nodes(editor).some(n => n.props.role === 'group' && n.props['aria-label'] === '图片输入'))
     const groups = nodes(editor).filter(n => n.props.className === 'eac-param-group')
     const output = groups.find(n => nodes(n).some(child => child.children.includes('输出上限')))
     assert.ok(nodes(output).some(n => n.children.includes('清除覆盖')))
