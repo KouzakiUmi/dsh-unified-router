@@ -69,8 +69,8 @@ export const sensenova = {
       source: plan?.catalogAvailable ? 'remote' : plan?.catalogError && plan.models.length ? 'cached' : undefined,
       hint: !plan?.hasApiKey && plan ? { label: '配置 API Key', panel: 'advanced', open: 'key' } : undefined,
       actions: plan?.hasApiKey ? [
-        { label: '刷新目录', call: ['refreshSettings'] },
-        { label: '恢复推荐', call: ['planResetModels'], disabled: !plan.models.length },
+        { label: '刷新目录', call: ['refreshProviderModels', sensenova.id] },
+        { label: '恢复推荐', call: ['planResetModels'], disabled: !plan.models.length, title: plan.models.length ? undefined : '当前没有可恢复的模型。' },
       ] : [],
       rows: (plan?.models ?? []).map(model => ({
         ...model, key: modelKey('sensenova-token-plan', model.id),

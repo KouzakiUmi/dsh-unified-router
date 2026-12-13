@@ -176,8 +176,8 @@ export function apiKeyChannel({
           : current?.hasApiKey && current.catalogSource === 'fallback' ? 'fallback' : undefined,
         hint: current && !current.hasApiKey ? { label: '配置 API Key', panel: 'advanced', open: 'key' } : undefined,
         actions: current?.hasApiKey ? [
-          { label: '刷新目录', call: ['refreshSettings'] },
-          { label: '恢复推荐', call: [id + 'ResetModels'], disabled: !current.models.length },
+          { label: '刷新目录', call: ['refreshProviderModels', id] },
+          { label: '恢复推荐', call: [id + 'ResetModels'], disabled: !current.models.length, title: current.models.length ? undefined : '当前没有可恢复的模型。' },
         ] : [],
         rows: (current?.models ?? []).map(model => ({
           ...model, key: modelKey(id, model.id),

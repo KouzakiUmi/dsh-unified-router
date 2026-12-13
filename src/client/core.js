@@ -33,7 +33,7 @@ export const initial = provider => ({ provider, accounts: [], models: [], balanc
   globalSettingsNotice: '',
   login: null, pendingDelete: null, params: {}, plan: null, planStale: false, planError: false,
   // WorkBuddy 是自管多账号快照：accounts 逐账号、models 全局、loginUrl 属登录窗口。
-    workbuddy: { accounts: [], models: [], loginUrl: '' }, workbuddyReady: false, workbuddyStale: false, workbuddyError: false, workbuddyLoginUrl: null,
+    workbuddy: { accounts: [], models: [], loginUrl: '' }, workbuddyReady: false, workbuddyStale: false, workbuddyResourceStale: false, workbuddyError: false, workbuddyLoginUrl: null,
   // API Key 渠道快照按渠道 id 存放：{ [id]: 快照 + ready / stale / error }。
   apikeys: {},
   // 自管多账号渠道快照按渠道 id 存放：{ [id]: 快照 + ready / stale / error / loginUrl }。
@@ -396,6 +396,7 @@ export function workbuddyAccountFrom(value) {
     windows: Array.isArray(value.windows) ? value.windows.slice(0, 16).map(workbuddyWindowFrom).filter(Boolean) : [],
     updatedAt: number(value.updatedAt),
     error: WORKBUDDY_ERROR_CODES.has(rawError) ? rawError : '',
+    ...(value.stale === true ? { stale: true } : {}),
   }
 }
 // 多账号快照：{accounts:[...], models:[全局目录], loginUrl}。软失败（上游/鉴权临时
@@ -413,7 +414,7 @@ export function workbuddySnapshotFrom(value, previous) {
     if (softFailed && old?.signedIn && account.signedIn && old.windows.length) {
       stale = true
       const retained = old.windows.filter(window => !window.estimate || !window.resetsAt || Date.parse(window.resetsAt) > Date.now())
-      return { ...account, plan: account.plan || old.plan, windows: retained.length ? retained : account.windows,
+      return { ...account, stale: true, plan: account.plan || old.plan, windows: retained.length ? retained : account.windows,
         updatedAt: retained.length ? old.updatedAt : account.updatedAt }
     }
     return account
@@ -449,6 +450,7 @@ export function managedAccountFrom(value, provider) {
     windows: Array.isArray(value.windows) ? value.windows.slice(0, 16).map(workbuddyWindowFrom).filter(Boolean) : [],
     updatedAt: number(value.updatedAt),
     error: MANAGED_ERROR_CODES.has(rawError) ? rawError : '',
+    ...(value.stale === true ? { stale: true } : {}),
     ...(route ? { routeObservation: route } : {}),
   }
 }
@@ -468,7 +470,7 @@ export function managedSnapshotFrom(value, previous, provider = value?.provider)
     if (softFailed && old?.signedIn && account.signedIn && (old.windows.length || old.balance !== null)) {
       stale = true
       return {
-        ...account,
+        ...account, stale: true,
         plan: account.plan || old.plan,
         windows: old.windows.length ? old.windows : account.windows,
         balance: old.balance !== null ? old.balance : account.balance,

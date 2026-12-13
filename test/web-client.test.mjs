@@ -1022,7 +1022,7 @@ test('WorkBuddy 读取落地多账号与全局模型，切换渠道后卡片保�
 })
 
 test('WorkBuddy 单账号软失败保留上次窗口并标 stale，别的账号不受牵连', async () => {
-  const { module } = loadClient(); const host = hostFixture()
+  const { module, providerById } = loadClient(); const host = hostFixture()
   host.overrides.set('workbuddy.models', async () => ({ ok: true, value: { models: [{ id: 'm1', name: '模型一' }] } }))
   host.overrides.set('workbuddy.snapshot', async () => workbuddySnapshot([accountRow('workbuddy-aaaaaaaa', '甲')]))
   const store = module.createRouterStore(host.call)
@@ -1043,6 +1043,10 @@ test('WorkBuddy 单账号软失败保留上次窗口并标 stale，别的账号�
     assert.equal(first.plan, 'Pro', '软失败保留上次套餐')
     assert.equal(second.error, '')
     assert.equal(second.windows.length, 1)
+    const rows = providerById('workbuddy').accounts(snapshot).rows
+    assert.ok(rows[0].tags.some(tag => Array.isArray(tag) && tag[0] === '上次额度'))
+    assert.equal(rows[1].tags.some(tag => Array.isArray(tag) && (tag[0] === '上次额度' || tag[0] === '读取失败')), false)
+    assert.notEqual(rows[1].metric.value, '—')
   } finally { store.dispose() }
 })
 
@@ -2170,6 +2174,23 @@ test('Qoder 目录诊断与来源原子更新，刷新成功后清除旧错误',
     assert.equal(store.getSnapshot().qoderCatalogIssue, 'cli-missing')
     await store.readHostSnapshots()
     assert.equal(store.getSnapshot().qoderCatalogIssue, '')
+  } finally { store.dispose() }
+})
+
+test('API Key 刷新目录等待宿主采集完成并立即读回最新快照', async () => {
+  const { module } = loadClient()
+  const host = hostFixture()
+  const refreshes = []
+  host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: 'c1', entries: {
+    'agnes/apikey.snapshot': { at: Date.now(), value: { provider: 'agnes', hasApiKey: true, catalogSource: 'remote', models: [{ id: 'm', name: '模型', enabled: true }] } },
+  } } }))
+  host.overrides.set('settings.refresh', async payload => { refreshes.push(payload); return { ok: true, value: null } })
+  const store = module.createRouterStore(host.call, 'agnes')
+  try {
+    await store.readHostSnapshots()
+    assert.equal(await store.refreshProviderModels('agnes'), true)
+    assert.deepEqual(JSON.parse(JSON.stringify(refreshes)), [{ provider: 'agnes', wait: true }])
+    assert.equal(store.getSnapshot().notice, '模型目录已更新。')
   } finally { store.dispose() }
 })
 

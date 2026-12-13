@@ -513,6 +513,27 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     }
   }
 
+  async function refreshProviderModels(targetProvider = state.provider) {
+    if (disposed) return false
+    if (!sync.hasSnapshots()) return load(targetProvider, false, true)
+    const target = targetProvider || state.provider
+    const scope = `models:${target}`
+    if (pending.has(scope)) return false
+    const release = pending.enter(scope)
+    const stillSelected = () => !disposed && state.provider === target
+    try {
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(75_000)])
+      await request('settings.refresh', { provider: target, wait: true }, signal)
+      if (stillSelected() && await sync.readRefreshedChannel(scope)) {
+        publish({ notice: '模型目录已更新。' })
+        return true
+      }
+    } catch { /* 保留上次目录 */ }
+    finally { release() }
+    if (stillSelected()) publish({ notice: '模型目录刷新失败，显示上次结果。' })
+    return false
+  }
+
   async function refreshChannel() {
     if (disposed) return false
     // Older hosts without the settings snapshot protocol still support a normal reload.
@@ -821,6 +842,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     load,
     readHostSnapshots: () => sync.readHostSnapshots(),
     refreshSettings,
+    refreshProviderModels,
     refreshChannel,
     refreshQuota,
     refreshLight,

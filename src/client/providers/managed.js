@@ -318,7 +318,7 @@ export function managedChannel({
               // 按 info 呈现原因，不要挂 warn（那会让用户以为账号坏了）。
               account.error === 'no_web_session' && ['仅推理 Token · 不读积分', 'info'],
                 !noQuotaReading && account.error && account.error !== 'no_web_session' && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
-                !noQuotaReading && !account.error && (extraCaps.routeCheck ? current.usageStale : current.stale) && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
+                !noQuotaReading && !account.error && (current.usageStale || account.stale === true) && [(account.windows.length || account.balance !== null) ? '上次额度' : '读取失败', 'warn'],
               ck?.tag,
               rw?.tag,
               quotaRefreshing && ['正在读取额度…', 'info'],
@@ -405,7 +405,7 @@ export function managedChannel({
           retry: [`${id}RefreshModels`],
           actions: [
             { label: '刷新目录', call: [`${id}RefreshModels`] },
-            { label: '恢复推荐', call: [`${id}ResetModels`], disabled: !models.length },
+            { label: '恢复推荐', call: [`${id}ResetModels`], disabled: !models.length, title: models.length ? undefined : '当前没有可恢复的模型。' },
           ],
           rows: models.map(model => contextOnly ? contextOnlyModelRow(model, id) : ({
             ...model,

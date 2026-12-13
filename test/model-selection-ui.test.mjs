@@ -100,6 +100,17 @@ test('无排除项的目录可手动关闭模型，恢复推荐会清空显示�
   } finally { f.cleanup() }
 })
 
+test('空目录的禁用动作在按钮旁显示可见原因', async () => {
+  const f = setup({ catalog: [] })
+  try {
+    await openModels(f)
+    const tree = f.render()
+    const reset = nodes(tree).find(n => n.type === 'button' && n.children.includes('恢复推荐'))
+    assert.equal(reset.props.disabled, true)
+    assert.ok(nodes(tree).some(n => n.props.className === 'eac-action-note' && /没有可恢复的模型/.test(n.children.join(''))))
+  } finally { f.cleanup() }
+})
+
 test('启用优先在分页前执行，旧版与倍率提示在共用列表中绘制', async () => {
   const f = setup({ catalog: [
     ...Array.from({ length: 16 }, (_, i) => ({ id: `old-${i}`, name: `模型 ${i}`, disabled: true })),

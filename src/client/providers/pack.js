@@ -149,9 +149,9 @@ export function packSettings(provider) {
             ? caps.catalogIssue[state.qoderCatalogIssue] : undefined),
           actions: [
             { label: '刷新目录', call: ['refreshModels', side.id] },
-            { label: '恢复推荐', call: ['resetModels', side.id], disabled: rows.length === 0 },
+            { label: '恢复推荐', call: ['resetModels', side.id], disabled: rows.length === 0, title: rows.length === 0 ? '当前分组没有可恢复的模型。' : undefined },
             // 一次误点就丢掉整组模型选择且不可撤销：必须二次点击确认。
-            { label: '全部禁用', call: ['setModels', true, side.id], disabled: rows.length === 0, danger: true,
+            { label: '全部禁用', call: ['setModels', true, side.id], disabled: rows.length === 0, title: rows.length === 0 ? '当前分组没有可禁用的模型。' : undefined, danger: true,
               confirm: `bulk-disable:${side.id}`, confirmLabel: `确认禁用全部 ${rows.length} 个` },
           ],
         }

@@ -44,17 +44,18 @@ export const workbuddy = {
   removeAction: 'workbuddyLogout',
   snapshot: {
     methods: ['workbuddy.snapshot', 'workbuddy.models'],
-    keep: ['workbuddy', 'workbuddyReady', 'workbuddyStale', 'workbuddyError'],
+    keep: ['workbuddy', 'workbuddyReady', 'workbuddyStale', 'workbuddyResourceStale', 'workbuddyError'],
     ready: state => state.workbuddyReady,
     failed: state => state.workbuddyError,
     accountsKnown: workbuddyAccountsKnown,
-    readFailed: () => ({ workbuddyStale: true, workbuddyError: true }),
+    readFailed: () => ({ workbuddyStale: true, workbuddyResourceStale: true, workbuddyError: true }),
     fromRead([snapshot, models], state) {
       const known = workbuddyAccountsKnown(snapshot)
       const { workbuddy, stale } = workbuddySnapshotFrom({ ...snapshot, accounts: known ? snapshot.accounts : state.workbuddy.accounts,
         models: models?.models, modelSource: models?.source }, state.workbuddy)
       return { workbuddy, workbuddyReady: known || state.workbuddyReady || typeof snapshot?.enabled === 'boolean',
-        workbuddyStale: !known || stale || snapshot?.snapshot?.stale === true, workbuddyError: !known }
+        workbuddyStale: !known || stale || snapshot?.snapshot?.stale === true,
+        workbuddyResourceStale: !known || snapshot?.snapshot?.stale === true, workbuddyError: !known }
     },
     apply(get, state) {
       const usage = get('workbuddy.snapshot')
@@ -71,6 +72,7 @@ export const workbuddy = {
         workbuddy: projected.workbuddy,
         // 模型目录可以独立更新；用量缺席时不能把上次的 stale/error 清掉。
         workbuddyStale: usage ? !known || projected.stale || usage.stale === true : state.workbuddyStale,
+        workbuddyResourceStale: usage ? !known || usage.stale === true : state.workbuddyResourceStale,
         workbuddyError: usage ? !known : state.workbuddyError,
         workbuddyReady: known || state.workbuddyReady || typeof usage?.value?.enabled === 'boolean',
         ...(usage && state.provider === workbuddy.id ? { loading: false } : {}),
@@ -118,12 +120,12 @@ export const workbuddy = {
             account.freeTierExhausted && ['免费额度已用尽 · 已转付费', 'info'],
             // 「读取失败」与数值位的「—」是同一件事：没有读数。不要在同一行里
             // 一边写「额度读取失败」一边把数值位写成「额度待更新」（自相矛盾）。
-            (account.error || state.workbuddyStale) && [account.windows.length ? '上次额度' : '读取失败', 'warn'],
+            (account.error || account.stale === true || state.workbuddyResourceStale || state.workbuddyError) && [account.windows.length ? '上次额度' : '读取失败', 'warn'],
             checkin?.tag,
           ],
           metric: credits
             ? { value: credits.amount, unit: credits.unit, ...(credits.fraction !== null ? { fraction: credits.fraction } : {}) }
-            : (percentMetric(lowest) ?? { value: account.error || state.workbuddyStale ? '—' : '额度待更新' }),
+            : (percentMetric(lowest) ?? { value: account.error || account.stale === true || state.workbuddyResourceStale || state.workbuddyError ? '—' : '额度待更新' }),
           // 参考窗口（`aside`）是 Total 的组成部分，不单独成条；非参考窗口照旧全列。
           groups: account.windows.length ? [{ title: '额度窗口', items: (credits?.selected?.length
             ? account.windows.filter(window => credits.selected.includes(window) || window.aside !== true) : account.windows)
@@ -154,8 +156,8 @@ export const workbuddy = {
       hint: state.workbuddy.accounts.some(account => account.signedIn && account.enabled !== false)
         ? undefined : { label: '添加账号', panel: 'accounts' },
       actions: [
-        { label: '刷新目录', call: ['refreshSettings'] },
-        { label: '恢复推荐', call: ['workbuddyResetModels'], disabled: !models.length },
+        { label: '刷新目录', call: ['refreshProviderModels', workbuddy.id] },
+        { label: '恢复推荐', call: ['workbuddyResetModels'], disabled: !models.length, title: models.length ? undefined : '当前没有可恢复的模型。' },
       ],
       rows: models.map(model => ({
         ...model, key: modelKey('workbuddy', model.id),

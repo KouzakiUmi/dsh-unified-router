@@ -239,7 +239,7 @@ function AccountsPanel(view, ui) {
       h('div', { className: 'eac-route-check-actions' },
         routeRunning
           ? button('停止检测', () => ui.act(`${ui.providerId}RouteCheckCancel`), false, { key: 'routeStop', 'aria-label': '停止路由检测' })
-          : button('检测全部', () => ui.act(`${ui.providerId}RouteCheckAll`), !route.checkable.length, { key: 'routeAll', 'aria-label': '检测全部账号的路由' }),
+          : button('检测全部', () => ui.act(`${ui.providerId}RouteCheckAll`), !route.checkable.length, { key: 'routeAll', 'aria-label': '检测全部账号的路由', title: route.checkable.length ? undefined : '没有可检测的启用账号。' }),
         !routeRunning && route.problemCount ? button(route.problemAction || `重测异常 ${route.problemCount}`, () => ui.act(`${ui.providerId}RouteCheckProblems`), false, {
           key: 'routeProblems', 'aria-label': route.problemAction || `重新检测 ${route.problemCount} 个有问题账号的路由`,
         }) : null)),
@@ -533,7 +533,7 @@ function automationRowsFor(provider, state) {
   // 账号列表的位置由渠道自己说（`managed.js` / `workbuddy.js` 各提供 `accountsOf`）。
   const accounts = provider.pack ? state.accounts : (provider.accountsOf?.(state) ?? [])
   const eligible = accounts.some(account => account.enabled !== false && (provider.pack || account.signedIn))
-  const query = mode => ({ label: '查询状态', call: ['queryAutomationTask', id, mode], disabled: !eligible, scope: taskScope(id, mode) })
+  const query = mode => ({ label: '查询状态', call: ['queryAutomationTask', id, mode], disabled: !eligible, title: eligible ? undefined : '没有已启用的可用账号。', scope: taskScope(id, mode) })
   const scope = 'automation'
   const rows = []
   // 默认输出上限（分渠道）：只在上游没给输出规格时生效（目录 max_output 缺失/为 null
@@ -555,7 +555,7 @@ function automationRowsFor(provider, state) {
       { value: 256_000, label: '256K' },
     ].map(option => ({ ...option, call: ['setAutomationConfig', { provider: id, defaultMaxOutput: option.value || null }] })) })
   const add = (id, name, field, actions) => rows.push(channelAutomationRow(provider, config, { id, name, field, actions }))
-  const run = (mode, label) => ({ label, call: ['runAutomationTask', id, mode], disabled: !eligible, scope: taskScope(id, mode) })
+  const run = (mode, label) => ({ label, call: ['runAutomationTask', id, mode], disabled: !eligible, title: eligible ? undefined : '没有已启用的可用账号。', scope: taskScope(id, mode) })
   if (channelSpec(id)?.capabilities?.models !== false) add('cot-loop-guard', '思考循环保护', 'cotLoopGuard')
   // 自动避开有问题路由：只有声明 `routeCheck` 的渠道（当前是 Loomy）有这行，
   // 否则会出现「能关但选号根本不看路由」的空开关。
