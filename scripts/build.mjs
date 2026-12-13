@@ -47,6 +47,7 @@ const clientModules = [
   'store/pending.js',        // 局部非阻塞状态锁
   'store/cache.js',          // 首屏轻量恢复缓存
   'store/sync.js',           // Host 快照增量同步
+  'store/route-checks.js',   // 路由检测非阻塞状态机
   'store/index.js',          // createRouterStore：RPC 校验与请求生命周期
   'styles.js',               // CLIENT_STYLES 与样式安装
   'model-params.js',         // 模型参数纯计算（档位/摘要/校验）

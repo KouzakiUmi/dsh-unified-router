@@ -128,6 +128,21 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     newestModelParamsRead,
   })
 
+  const routeChecks = createRouteCheckController({
+    getState: () => state,
+    publish,
+    request,
+    pending,
+    lifetime,
+    isDisposed: () => disposed,
+    getRevision: () => revision,
+    getWriteRevision: () => writeRevision,
+    bumpWriteRevision: () => { writeRevision++ },
+    hasSnapshots: () => sync.hasSnapshots(),
+    readHostSnapshotsAfterWrite: () => sync.readHostSnapshotsAfterWrite(),
+  })
+  const { refreshRouteStatus, runRouteChecks, cancelRouteChecks } = routeChecks
+
   const loginFor = target => {
     const login = logins.get(target)
     if (login && Date.now() - login.createdAt < 10 * 60_000) return login
@@ -634,112 +649,6 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     return refreshBalances(target, controller, ++balanceRevision)
   }
 
-  /**
-   * 账号路由检测只对已注册且声明 `routeCheck` 的渠道开放。
-   *
-   * 这里**不走 `mutate`**：单次检测要跑「目录 → 最小探测 → 台账核对」三步、可能十几秒，
-   * 走 `mutate` 会把 `busy` 拉起来让整个设置页禁用，看起来就是「卡住」。改为：
-   * - 独立非阻塞 pending 域 `route:<provider>`，只锁检测相关按钮，不计入全局 busy；
-   * - 逐个账号串行（探测会消耗该账号少量积分，不能并发轰炸上游）；
-   * - 每完成一个账号就发布一次进度，界面显示「2/5」与当前账号名。
-   */
-  const routeControllers = new Map()
-  let routeStatusRead = null
-
-  async function refreshRouteStatus(provider = state.provider) {
-    if (disposed || provider !== state.provider || !providerById(provider)?.caps?.routeCheck || routeStatusRead) return
-    const ticket = revision
-    // 跨越写操作（手测回写）的在途旧读作废：否则旧宿主的空/旧结论会盖掉新手测。
-    const writeTicket = writeRevision
-    const task = request('managed.routeStatus', { provider }, lifetime.signal)
-    routeStatusRead = task
-    try {
-      const value = await task
-      if (disposed || ticket !== revision || writeTicket !== writeRevision || state.provider !== provider || !Array.isArray(value?.accounts)) return
-      const entries = value.accounts.slice(0, 16).flatMap(row => {
-        if (typeof row?.accountId !== 'string' || !row.accountId) return []
-        const phase = projectRoutePhase(row.phase)
-        const routeObservation = managedRouteFrom(row.routeObservation, provider)
-        return [[row.accountId, { phase, routeObservation }]]
-      })
-      const next = Object.fromEntries(entries)
-      if (JSON.stringify(next) !== JSON.stringify(state.liveRoutes?.[provider])) {
-        publish({ liveRoutes: { ...state.liveRoutes, [provider]: next } })
-      }
-    } catch { /* Older hosts do not expose live route phase. */ }
-    finally { if (routeStatusRead === task) routeStatusRead = null }
-  }
-
-  function routeProgress(provider, patch) {
-    if (disposed) return
-    const current = state.routeChecks?.[provider] ?? { running: false, total: 0, done: 0, failed: 0, current: null }
-    publish({ routeChecks: { ...state.routeChecks, [provider]: { ...current, ...patch } } })
-  }
-
-  function patchManagedRoute(provider, accountId, route, diagnostics) {
-    const current = state.managed?.[provider]
-    if (!current || disposed) return
-    const accounts = current.accounts.map(row => row.id === accountId ? { ...row, routeObservation: route } : row)
-    const live = { ...state.liveRoutes?.[provider], [accountId]: { routeObservation: route } }
-    publish({
-      managed: { ...state.managed, [provider]: { ...current, accounts } },
-      // 此次结果立即取代先前直播（甚至是空行或在途相位），不必等下一轮轮询。
-      ...(diagnostics ? { liveRoutes: { ...state.liveRoutes, [provider]: live } } : {}),
-    })
-  }
-
-  async function runRouteChecks(provider, accountIds) {
-    if (disposed || !providerCaps(provider)?.routeCheck || routeControllers.has(provider)) return false
-    const list = Array.isArray(accountIds) ? [...new Set(accountIds.filter(id => typeof id === 'string' && id))] : []
-    if (!list.length) return false
-    const controller = new AbortController()
-    routeControllers.set(provider, controller)
-    const release = pending.enterNonBlocking(`route:${provider}`)
-    let done = 0, failed = 0, cancelled = false
-    const results = []
-    const diagnostics = providerCaps(provider)?.routeDiagnostics
-    routeProgress(provider, { running: true, total: list.length, done: 0, failed: 0, current: list[0], queued: list.slice(1), startedAt: Date.now() })
-    try {
-      for (const [index, accountId] of list.entries()) {
-        if (controller.signal.aborted || disposed) { cancelled = true; break }
-        routeProgress(provider, { current: accountId, queued: list.slice(index + 1) })
-        try {
-          const value = await request('managed.routeCheck', { provider, accountId }, controller.signal)
-          const route = managedRouteFrom(value?.routeObservation, provider)
-          if (route) {
-            writeRevision++
-            patchManagedRoute(provider, accountId, route, diagnostics)
-            results.push(route.status)
-          }
-          else failed += 1
-        } catch {
-          if (controller.signal.aborted) { cancelled = true; break }
-          failed += 1
-        }
-        done += 1
-        routeProgress(provider, { done, failed })
-      }
-    } finally {
-      routeControllers.delete(provider)
-      release()
-      routeProgress(provider, { running: false, current: null, queued: [], done, failed, total: list.length })
-      if (!disposed && sync.hasSnapshots()) sync.readHostSnapshotsAfterWrite()
-      void refreshRouteStatus(provider)
-    }
-    if (!disposed && state.provider === provider) {
-      const normal = results.filter(status => status === 'ready').length
-      const unknown = results.filter(status => status === 'unknown').length
-      const bad = results.length - normal - unknown
-      const summary = diagnostics?.summary(results) ?? `${results.length} 个账号已检测，${normal} 个正常${bad ? `，${bad} 个异常` : ''}${unknown ? `，${unknown} 个台账未能核实` : ''}`
-      publish({ notice: cancelled ? `已取消，完成 ${done}/${list.length}。`
-        : `路由检测完成：${summary}${failed ? `，${failed} 个未完成` : ''}。` })
-    }
-    return !cancelled && failed === 0
-  }
-
-  /** 取消某个渠道正在进行的路由检测（界面上的「停止检测」）。 */
-  function cancelRouteChecks(provider) { routeControllers.get(provider)?.abort() }
-
   function scopeOf(method, payload, channel) {
     if (AUTOMATION_METHODS.has(method)) return 'automation'
     if (method.includes('Model') || method.startsWith('model.')) return `models:${payload?.provider || channel}`
@@ -1061,8 +970,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       if (typeof clearTimeout === 'function') for (const id of loginUrlTimers) clearTimeout(id)
       loginUrlTimers.clear()
       for (const controller of writes) controller.abort()
-      for (const controller of routeControllers.values()) controller.abort()
-      routeControllers.clear()
+      routeChecks.dispose()
       writes.clear(); listeners.clear(); logins.clear(); autoRefreshed.clear()
       pending.clear()
       cache.clear()
