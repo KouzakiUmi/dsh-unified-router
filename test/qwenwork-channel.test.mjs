@@ -580,7 +580,11 @@ test('千问办公流内额度拒单经适配器立即换号重试；单账号�
     }
   }
   const rows = [{ id: 'flash', name: '标准', enabled: true, contextWindow: 200_000, maxOutputLength: 8192, efforts: [] }]
-  const refusalSse = () => sse(`data: ${envelope(JSON.stringify({ message: '积分不足' }))}\n\n`)
+  const refusalSse = () => sse(
+    `data: ${envelope(chunk({ role: 'assistant' }))}\n\n`
+    + `data: ${envelope(chunk({}))}\n\n`
+    + `data: ${envelope(JSON.stringify({ message: '积分不足' }))}\n\n`,
+  )
   const okSse = () => sse(
     `data: ${envelope(chunk({ content: '来自B' }))}\n\n`
     + `data: ${envelope(chunk({}, 'stop'))}\n\n`

@@ -163,6 +163,32 @@ test('千问办公流内额度拒单：识别为账号级事实，未投递时�
   assert.match(JSON.stringify(chat), /积分不足时请充值/)
 })
 
+test('千问办公额度拒单前的空元数据帧不阻止换号', async () => {
+  const metadata = frame(chunk({ role: 'assistant' })) + frame(chunk({})) + frame({ choices: [] })
+  const refusal = frame({ message: '积分不足，请充值' })
+  const okBody = frame(chunk({ content: '新账号回复' })) + frame(chunk({}, 'stop')) + 'data: [DONE]\n\n'
+  let reports = 0
+  const out = dataOf(await normalizeQwenWorkStream(sse(metadata + refusal), {
+    onQuotaRefusal: () => { reports += 1; return sse(okBody) },
+  }).text())
+  assert.equal(reports, 1, '元数据帧不是实际输出，额度拒单仍应换号')
+  assert.equal(out.some(packet => packet?.error), false)
+  assert.match(JSON.stringify(out), /新账号回复/)
+})
+
+test('千问办公未分类错误前的空元数据帧仍可请求低余额换号', async () => {
+  const metadata = frame(chunk({ role: 'assistant' })) + frame({ choices: [] })
+  const refusal = frame({ code: '999', message: 'internal' }, 503)
+  const okBody = frame(chunk({ content: '低余额账号已切换' })) + frame(chunk({}, 'stop')) + 'data: [DONE]\n\n'
+  let reports = 0
+  const out = dataOf(await normalizeQwenWorkStream(sse(metadata + refusal), {
+    onStreamError: () => { reports += 1; return sse(okBody) },
+  }).text())
+  assert.equal(reports, 1, '元数据帧不是实际输出，未分类错误仍可走低余额换号')
+  assert.equal(out.some(packet => packet?.error), false)
+  assert.match(JSON.stringify(out), /低余额账号已切换/)
+})
+
 // 真实事故回归：上游以 `stop`/`length`/`function_call` 收尾但工具参数完整时，
 // 旧实现只认 `finish_reason === 'tool_calls'`，把整轮判成「损坏的工具参数」
 // （宿主侧显示为 PI_AI_ERROR）。pi-ai 的 `mapStopReason` 本身把

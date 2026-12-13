@@ -163,7 +163,11 @@ const CREDENTIAL = Object.freeze({
 test('千问办公：流式请求错误 + 余额 < 50 → 立即换号重试；余额充足保持原错误', async () => {
   const rows = [{ id: 'flash', name: '标准', enabled: true, contextWindow: 200_000, maxOutputLength: 8192, efforts: [] }]
   // A：非额度、非政策的流内拒绝（宿主侧的「流式传输错误」形态）。
-  const refusalSse = () => sse(`data: ${envelope(JSON.stringify({ code: '999', message: 'internal' }))}\n\n`)
+  const refusalSse = () => sse(
+    `data: ${envelope(chunk({ role: 'assistant' }))}\n\n`
+    + `data: ${envelope(chunk({}))}\n\n`
+    + `data: ${envelope(JSON.stringify({ code: '999', message: 'internal' }))}\n\n`,
+  )
   const okSse = () => sse(
     `data: ${envelope(chunk({ content: '来自B' }))}\n\n`
     + `data: ${envelope(chunk({}, 'stop'))}\n\n`
