@@ -280,7 +280,7 @@ export function planModelFields(value) {
     ...(value?.contextUnavailable === true ? { contextUnavailable: true } : {}),
     thinkingToggle: value?.thinkingToggle === true,
     thinkingAutomatic: value?.thinkingAutomatic === true,
-    params: { maxTokens: number(value?.maxTokensOverride), ...normalizePlanParams(value?.params) },
+    params: { ...normalizePlanParams(value?.params), ...(Object.hasOwn(value ?? {}, 'maxTokensOverride') ? { maxTokens: number(value?.maxTokensOverride) } : {}) },
     defaultEffort: text(value?.defaultEffort, 40), defaultVision: typeof value?.defaultVision === 'boolean' ? value.defaultVision : null,
     defaultContextWindow: number(value?.defaultContextWindow), defaultMaxOutputLength: number(value?.defaultMaxOutputLength),
   }

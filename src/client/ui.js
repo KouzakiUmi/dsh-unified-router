@@ -524,61 +524,85 @@ export function SmsLoginForm({ disabled, onSave, onCancel }) {
       challenge ? button('重新获取', reset, busy || !resendReady) : null,
       onCancel ? button('取消', onCancel, false) : null))
 }
-export function PlanModelParams({ model, providerId, disabled, value, setValue, onSave }) {
+export function PlanModelParams({ model, providerId, disabled, value, onSave }) {
   const [error, setError] = React.useState('')
-  const draft = value ?? {}
-  const set = (field, next) => { setError(''); setValue({ [field]: next }) }
-  const choose = (label, current, values, change, labels, fallback, fallbackLabel) => h('label', { className: 'eac-field', key: label },
-    h('span', null, label), h('select', { className: 'eac-input', value: current ?? fallback ?? '', disabled,
-      onChange: event => change(event.target.value === fallback ? '' : event.target.value) },
-    fallback ? null : h('option', { value: '' }, fallbackLabel),
-    ...values.map(option => h('option', { key: option, value: option }, labels?.[option] ?? option))))
+  const [saved, setSaved] = React.useState(false)
+  const [pending, setPending] = React.useState(false)
+  const [outputDraft, setOutputDraft] = React.useState(null)
+  const current = value ?? model.params ?? {}
+  const locked = disabled || pending
   const contextCeiling = model.defaultContextWindow ?? model.contextWindow
   const effortLabels = model.thinkingToggle ? { off: '关闭', medium: '开启' } : EFFORT_LABELS
   const outputDefault = model.defaultMaxOutputLength ?? model.maxOutputLength
   const outputTiers = outputTiersForModel(model, providerId)
   const outputCeiling = modelOutputCeiling(model, providerId)
-  const context = draft.contextWindow == null ? contextCeiling : Number(draft.contextWindow)
-  const save = async params => { setError(''); if (!await onSave(params)) setError('保存失败，可重试。') }
-  const apply = async event => {
-    event.preventDefault()
+  const context = current.contextWindow == null ? contextCeiling : Number(current.contextWindow)
+  const save = async patch => {
+    if (locked) return false
+    const next = { ...current, ...patch }
     const params = Object.fromEntries(['maxTokens', 'contextWindow', 'supportsImage', 'reasoningEffort']
-      .filter(field => draft[field] !== model.params[field]).map(field => [field, draft[field] ?? null]))
+      .filter(field => (next[field] ?? undefined) !== (model.params?.[field] ?? undefined))
+      .map(field => [field, next[field] ?? null]))
     for (const field of ['maxTokens', 'contextWindow'].filter(field => Object.hasOwn(params, field))) {
       params[field] = params[field] == null || params[field] === '' ? null : Number(params[field])
       if (params[field] !== null && !modelTokenValue(params[field])) {
         setError('请输入 1 至 10,000,000 的整数。')
-        return
+        return false
       }
     }
-    if (params.maxTokens != null && outputCeiling && params.maxTokens > outputCeiling) return setError(`输出上限最多 ${formatTokens(outputCeiling)}。`)
+    if (params.maxTokens != null && outputCeiling && params.maxTokens > outputCeiling) {
+      setError(`输出上限最多 ${formatTokens(outputCeiling)}。`)
+      return false
+    }
     if ((Object.hasOwn(params, 'maxTokens') || Object.hasOwn(params, 'contextWindow')) &&
-      outputConflicts(draft.maxTokens == null || draft.maxTokens === '' ? outputDefault : Number(draft.maxTokens), context)) return setError('输出上限须小于上下文窗口。')
-    if (Object.keys(params).length) await save(params)
+      outputConflicts(next.maxTokens == null || next.maxTokens === '' ? outputDefault : Number(next.maxTokens), next.contextWindow == null ? contextCeiling : Number(next.contextWindow))) {
+      setError('输出上限须小于上下文窗口。')
+      return false
+    }
+    if (!Object.keys(params).length) return true
+    setPending(true); setError(''); setSaved(false)
+    const ok = await onSave(params)
+    setPending(false)
+    if (ok === false) setError('保存失败，可重试。'); else setSaved(true)
+    return ok !== false
   }
-  return h('form', { className: 'eac-params', onSubmit: apply, noValidate: true, 'aria-label': modelDisplayName(model) + ' 的模型设置' },
-    modelTokenValue(contextCeiling) || modelTokenValue(Number(draft.contextWindow))
-      ? ContextWindowField({ capacity: contextCeiling, exact: model.contextOptions, override: Number(draft.contextWindow), reserve: Number(draft.maxTokens || outputDefault),
-        disabled, onChange: value => set('contextWindow', value) }) : null,
-    outputTiers.length || draft.maxTokens != null ? h('div', { className: 'eac-param-group' },
+  const choose = (label, field, selected, values, labels, fallback, fallbackLabel) => h('label', { className: 'eac-field', key: label },
+    h('span', null, label), h('select', { className: 'eac-input', value: selected ?? fallback ?? '', disabled: locked,
+      onChange: event => { const next = event.target.value === fallback ? '' : event.target.value; void save({ [field]: field === 'reasoningEffort' ? next || null : next === '' ? null : next === 'true' }) } },
+    fallback ? null : h('option', { value: '' }, fallbackLabel),
+    ...values.map(option => h('option', { key: option, value: option }, labels?.[option] ?? option))))
+  const commitOutput = async () => {
+    if (outputDraft === null) return
+    const raw = outputDraft.trim()
+    const patch = { maxTokens: raw === '' ? null : Number(raw) }
+    if (await save(patch)) setOutputDraft(null)
+  }
+  return h('div', { className: 'eac-params', 'aria-label': modelDisplayName(model) + ' 的模型设置' },
+    modelTokenValue(contextCeiling) || modelTokenValue(Number(current.contextWindow))
+      ? ContextWindowField({ capacity: contextCeiling, exact: model.contextOptions, override: Number(current.contextWindow), reserve: Number(current.maxTokens || outputDefault),
+        disabled: locked, onChange: next => void save({ contextWindow: next }) }) : null,
+    outputTiers.length || current.maxTokens != null ? h('div', { className: 'eac-param-group' },
       h('p', { className: 'eac-group-title' }, '输出上限'),
       h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '输出上限' },
-        ...outputButtons({ choices: outputChoices(outputTiers, outputDefault), value: draft.maxTokens || null,
-          context, disabled, onChange: value => set('maxTokens', value) })),
+        ...outputButtons({ choices: outputChoices(outputTiers, outputDefault), value: current.maxTokens || null,
+          context, disabled: locked, onChange: next => void save({ maxTokens: next }) })),
       h('input', { className: 'eac-input', type: 'number', inputMode: 'numeric', min: 1, max: outputCeiling ?? 10_000_000,
-        step: 1, disabled, 'aria-label': '自定义输出上限', value: draft.maxTokens ?? '', placeholder: '自定义 Token 数',
-        onChange: event => set('maxTokens', event.target.value) })) : null,
+        step: 1, disabled: locked, 'aria-label': '自定义输出上限', value: outputDraft ?? current.maxTokens ?? '', placeholder: '自定义 Token 数',
+        onChange: event => setOutputDraft(event.target.value),
+        onBlur: () => { void commitOutput() },
+        onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); void commitOutput() } } })) : null,
     h('div', { className: 'eac-param-grid' },
-      (model.efforts?.length || model.thinkingLevels?.length) ? choose('默认思考档位', draft.reasoningEffort, model.efforts ?? model.thinkingLevels,
-        next => set('reasoningEffort', next || null), effortLabels,
+      (model.efforts?.length || model.thinkingLevels?.length) ? choose('默认思考档位', 'reasoningEffort', current.reasoningEffort, model.efforts ?? model.thinkingLevels,
+        effortLabels,
         (model.efforts ?? model.thinkingLevels)?.includes(model.defaultEffort) ? model.defaultEffort : null, model.thinkingAutomatic ? '自动（跟随上游）' : '清除覆盖') : null,
-      choose('图片输入', draft.supportsImage == null ? undefined : String(draft.supportsImage), ['true', 'false'],
-        next => set('supportsImage', next === '' ? null : next === 'true'), { true: '开启', false: '关闭' },
+      choose('图片输入', 'supportsImage', current.supportsImage == null ? undefined : String(current.supportsImage), ['true', 'false'],
+        { true: '开启', false: '关闭' },
         model.defaultVision === null ? null : String(model.defaultVision), '自动')),
+    pending ? h('p', { className: 'eac-params-note', role: 'status' }, '正在保存…') : null,
     error ? h('p', { className: 'eac-model-reason', role: 'alert' }, error) : null,
+    saved && !pending && !error ? h('p', { className: 'eac-params-note', role: 'status' }, '已保存。') : null,
     h('div', { className: 'eac-form-actions' },
-      primary('保存参数', undefined, disabled, { type: 'submit' }),
-      button('恢复默认', () => void save({ maxTokens: null, contextWindow: null, supportsImage: null, reasoningEffort: null }), disabled)))
+      button('恢复默认', () => void save({ maxTokens: null, contextWindow: null, supportsImage: null, reasoningEffort: null }), locked)))
 }
 
 const COT_GUARD_FIELDS = Object.freeze([

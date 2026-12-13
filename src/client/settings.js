@@ -75,7 +75,6 @@ export function Settings({ ctx }) {
     updateAccountDisplayOrder(next)
     storeAccountDisplayOrder(next)
   }
-  const [drafts, setDrafts] = React.useState({})
   const [editParams, setEditParams] = React.useState('')
   const [importOpen, setImportOpen] = React.useState('')
   const [smsOpen, setSmsOpen] = React.useState('')
@@ -185,7 +184,7 @@ export function Settings({ ctx }) {
     : state.loading ? '读取中…' : '状态未知')
   const ui = { providerId: provider.id, invoke, act, disabled, isPending, loading: state.loading,
     failed: state.loadFailed || provider.snapshot?.failed(state), importOpen, smsOpen,
-    query, setQuery, page, setPage, enabledFirst, setEnabledFirst, more, drafts, setDrafts, editParams, setPanel,
+    query, setQuery, page, setPage, enabledFirst, setEnabledFirst, more, editParams, setPanel,
     accountDisplayOrder, setAccountDisplayOrder, confirmKey, reorder, setReorder }
   const providerIds = PROVIDERS.map(item => item.id)
   return h('div', { className: 'eac-settings' },

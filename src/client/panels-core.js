@@ -381,20 +381,7 @@ function renderModelEditor(model, ui, modelDisabled) {
         }, EFFORT_LABELS[level] || level)))) : null)
   const providerId = model.provider || ui.providerId
   if (editor.kind === 'tiers') return h(ModelParams, { key, model, providerId, value: editor.value, disabled: modelDisabled, onSave })
-  const draft = ui.drafts[key]
-  const value = { ...model.params, ...draft }
-  return h(PlanModelParams, {
-    key, model, providerId, disabled: modelDisabled, value,
-    setValue: patch => ui.setDrafts(current => ({ ...current, [key]: { ...current[key], ...patch } })),
-    async onSave(value) {
-      const ok = await onSave(value)
-      if (ok) ui.setDrafts(current => {
-        if (current[key] !== draft) return current
-        const next = { ...current }; delete next[key]; return next
-      })
-      return ok
-    },
-  })
+  return h(PlanModelParams, { key, model, providerId, disabled: modelDisabled, value: model.params, onSave })
 }
 
 function ModelRow(model, ui, modelDisabled) {
