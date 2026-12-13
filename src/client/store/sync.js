@@ -1,7 +1,7 @@
 // Host 快照同步器：Client 只通过增量游标消费 Host 快照，与 Host 后台定时采集彻底解耦。
 export function createHostSync({
   snapshotProviders, getState, isDisposed, request, publish, cache,
-  getWriteRevision, getReadRevision, newestStatusReadRef, newestAccountRead, newestModelRead,
+  getWriteRevision, getReadRevision, newestStatusReadRef, newestAccountRead, newestModelListRead, newestModelParamsRead,
 }) {
   let snapshotProtocol = false
   let hostCursor = null
@@ -94,18 +94,20 @@ export function createHostSync({
       if (packAllowed(state.provider)) {
         const sides = modelProvidersOf(state.provider)
         const paramEntries = sides.map(side => [side, get('model.params', side)])
-          .filter(([side, entry]) => entry?.value && entry.at >= (newestModelRead?.get(side) ?? 0))
+          .filter(([side, entry]) => entry?.value && entry.at >= (newestModelParamsRead?.get(side) ?? 0))
         if (paramEntries.length) {
           patch.params = paramEntries.reduce((params, [side, entry]) => replaceProviderParams(params, entry.value, side), state.params)
         }
         const sideEntries = sides.map(side => [side, get('model.list', side)])
-        const freshSides = sideEntries.filter(([side, entry]) => entry?.value && entry.at >= (newestModelRead?.get(side) ?? 0))
+        const freshSides = sideEntries.filter(([side, entry]) => entry?.value && entry.at >= (newestModelListRead?.get(side) ?? 0))
         if (freshSides.length && (!state.loading || !state.models.length)) {
           const bySide = new Map(freshSides.map(([side, entry]) => [side, modelsFrom(entry.value, side)]))
           patch.models = sides.flatMap(side => bySide.has(side) ? bySide.get(side) : state.models.filter(m => m.provider === side))
           const sourceUpdates = Object.fromEntries(freshSides.flatMap(([side, entry]) =>
             CACHE_MODEL_SOURCES.has(entry.value?.source) ? [[side, entry.value.source]] : []))
           if (Object.keys(sourceUpdates).length) patch.modelSource = { ...state.modelSource, ...sourceUpdates }
+          const issueSide = freshSides.find(([side]) => providerCaps(side)?.catalogIssue)
+          if (issueSide) patch.qoderCatalogIssue = issueSide[1].value?.issue ?? ''
         }
       }
       if (credits?.value) patch.balances = balancesFrom(credits.value).map(balance => ({ ...balance, stale: credits.stale || balance.stale }))

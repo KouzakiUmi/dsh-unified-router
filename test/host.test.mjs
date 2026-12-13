@@ -823,6 +823,66 @@ test('账号备注公开投影按码点限长，41 个 emoji 不在 RPC 出口�
   }
 })
 
+test('模型开关写后乐观补丁立即更新公开目录，不等后台重采', async () => {
+  const { updateSettingsSnapshots } = await import('../lib/settings-providers.js')
+  const previous = publicResult('model.list', { source: 'remote', models: [
+    { id: 'm1', name: '模型一', disabled: false, dead: false },
+    { id: 'm2', name: '模型二', disabled: true, dead: true },
+  ] })
+  const cases = [
+    {
+      method: 'model.setDisabled', payload: { provider: 'trae', modelId: 'm1', disabled: true },
+      value: publicResult('model.setDisabled', { provider: 'trae', disabledModels: { trae: { m1: true, m2: true } } }),
+      disabled: [true, true],
+    },
+    {
+      method: 'model.setAllDisabled', payload: { provider: 'trae', disabled: false },
+      value: publicResult('model.setAllDisabled', { provider: 'trae', disabledModels: { trae: { m1: false, m2: false } } }),
+      disabled: [false, false],
+    },
+    {
+      method: 'model.resetDefaults', payload: { provider: 'trae' },
+      value: publicResult('model.resetDefaults', { provider: 'trae', disabledModels: { trae: {} } }),
+      disabled: [false, false],
+    },
+    {
+      method: 'model.clearDead', payload: { provider: 'trae', modelId: 'm2' },
+      value: publicResult('model.clearDead', { provider: 'trae', deadModels: [] }),
+      disabled: [false, true], dead: [false, false],
+    },
+  ]
+  for (const item of cases) {
+    let next
+    const touched = []
+    await updateSettingsSnapshots({
+      changed(key, patch) {
+        touched.push(key)
+        if (key === 'trae/model.list') next = patch(previous)
+        return Promise.resolve()
+      },
+    }, item.method, item.payload, item.value)
+    assert.ok(touched.includes('trae/model.list'), item.method)
+    assert.deepEqual(next.models.map(model => model.disabled), item.disabled, item.method)
+    if (item.dead) assert.deepEqual(next.models.map(model => model.dead), item.dead, item.method)
+  }
+})
+
+test('自管账号启停与数据政策变化同时失效目录，纯改名不重采', async () => {
+  const { updateSettingsSnapshots } = await import('../lib/settings-providers.js')
+  const cases = [
+    { method: 'managed.updateAccount', payload: { provider: 'codearts', accountId: 'a', patch: { nickname: '新备注' } }, catalog: false },
+    { method: 'managed.updateAccount', payload: { provider: 'codearts', accountId: 'a', patch: { enabled: false } }, catalog: true },
+    { method: 'managed.updateAccount', payload: { provider: 'qwenwork', accountId: 'a', patch: { dataPolicyAgreed: true } }, catalog: true },
+    { method: 'managed.setEnabled', payload: { provider: 'codearts', enabled: false }, catalog: true },
+  ]
+  for (const item of cases) {
+    const touched = []
+    await updateSettingsSnapshots({ changed(key) { touched.push(key); return Promise.resolve() } },
+      item.method, item.payload, { provider: item.payload.provider, id: 'a', name: '新备注', enabled: false, registered: false, dataPolicyAgreed: true })
+    assert.equal(touched.includes(`${item.payload.provider}/managed.models`), item.catalog, item.method)
+  }
+})
+
 test('WorkBuddy 写操作拒绝跨 Origin 请求，管理器与后端都不会被触达', async () => {
   const f = fixture()
   try {

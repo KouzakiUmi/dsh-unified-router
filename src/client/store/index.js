@@ -35,7 +35,8 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
   const lifetime = new AbortController()
   let writeRevision = 0
   const newestAccountRead = new Map()
-  const newestModelRead = new Map()
+  const newestModelListRead = new Map()
+  const newestModelParamsRead = new Map()
   const newestStatusReadRef = { current: 0 }
 
   const loginProviderOf = id => isRaccoonFamily(id) ? RACCOON_FAMILY[0] : id
@@ -123,7 +124,8 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     getReadRevision: () => revision,
     newestStatusReadRef,
     newestAccountRead,
-    newestModelRead,
+    newestModelListRead,
+    newestModelParamsRead,
   })
 
   const loginFor = target => {
@@ -310,7 +312,10 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       const freshnessOf = value => snapshotServed.has(value) ? (value?.snapshot?.at ?? 0) : started
       newestAccountRead.set(target, Math.max(newestAccountRead.get(target) ?? 0, freshnessOf(accounts)))
       sides.forEach((side, index) => {
-        newestModelRead.set(side, Math.max(newestModelRead.get(side) ?? 0, freshnessOf(modelValues[index])))
+        newestModelListRead.set(side, Math.max(newestModelListRead.get(side) ?? 0, freshnessOf(modelValues[index])))
+      })
+      sides.forEach((side, index) => {
+        newestModelParamsRead.set(side, Math.max(newestModelParamsRead.get(side) ?? 0, freshnessOf(paramValues[index])))
       })
       newestStatusReadRef.current = Math.max(newestStatusReadRef.current, freshnessOf(statuses))
       publish({
@@ -424,7 +429,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       const sources = Object.fromEntries(completed.filter(row => CACHE_MODEL_SOURCES.has(row.source)).map(row => [row.side, row.source]))
       const refreshed = new Map(completed.map(row => [row.side, row.rows]))
       const refreshedAt = Date.now()
-      for (const side of refreshed.keys()) newestModelRead.set(side, refreshedAt)
+      for (const side of refreshed.keys()) newestModelListRead.set(side, refreshedAt)
       const complete = completed.length === sides.length
       publish({
         models: modelProvidersOf(channel).flatMap(side => refreshed.has(side)

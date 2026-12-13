@@ -2055,6 +2055,88 @@ function snapshotHost({ at = null, stale = false } = {}) {
   return { ...host, call }
 }
 
+test('账号池目录与参数使用各自快照水位，较新的参数不会被目录时间挡住', async () => {
+  const { module } = loadClient()
+  let phase = 0
+  let base = 0
+  const store = module.createRouterStore(async method => {
+    if (method === 'provider.status') return { ok: true, value: { statuses: { trae: { closed: false, accounts: { enabled: 1, total: 1 }, models: { total: 1 } } } } }
+    if (method === 'account.list') return { ok: true, value: { accounts: [{ id: 'trae-a', provider: 'trae', nickname: '账号', enabled: true }] } }
+    if (method === 'model.list') return { ok: true, value: { source: 'remote', models: [{ id: 'm', name: '模型', disabled: false }] } }
+    if (method === 'model.params') return { ok: true, value: { provider: 'trae', params: {} } }
+    if (method === 'credits.balances') return { ok: true, value: { accounts: [] } }
+    if (method !== 'settings.snapshot') return { ok: true, value: {} }
+    phase += 1
+    return { ok: true, value: { cursor: `c${phase}`, entries: {
+      'trae/model.list': { at: base + (phase === 1 ? 30 : 40), value: { source: 'remote', models: [{ id: 'm', name: '模型', disabled: false }] } },
+      'trae/model.params': { at: base + (phase === 1 ? 10 : 20), value: { provider: 'trae', params: { m: { contextWindow: phase === 1 ? 1024 : 4096 } } } },
+    } } }
+  }, 'trae')
+  try {
+    assert.equal(await store.load('trae'), true)
+    phase = 0
+    base = Date.now() + 1_000
+    await store.readHostSnapshots()
+    assert.equal(store.getSnapshot().params['trae:m'].contextWindow, 1024)
+    await store.readHostSnapshots()
+    assert.equal(store.getSnapshot().params['trae:m'].contextWindow, 4096)
+  } finally { store.dispose() }
+})
+
+test('自管账号与目录使用各自快照水位，历史快照也能继续更新', async () => {
+  const { module } = loadClient()
+  let phase = 0
+  const store = module.createRouterStore(async method => {
+    if (method !== 'settings.snapshot') return { ok: true, value: {} }
+    phase += 1
+    const fresh = phase > 1
+    return { ok: true, value: { cursor: `c${phase}`, entries: {
+      'qwenwork/managed.snapshot': { at: fresh ? 110 : 100, value: { provider: 'qwenwork', enabled: true, registered: true, accounts: [
+        { id: 'a', name: fresh ? '新账号' : '旧账号', enabled: true, signedIn: true, balance: fresh ? 2 : 1, windows: [] },
+      ] } },
+      'qwenwork/managed.models': { at: fresh ? 110 : 100, value: { provider: 'qwenwork', source: 'remote', models: [{ id: fresh ? 'new' : 'old', name: '模型' }] } },
+    } } }
+  }, 'qwenwork')
+  try {
+    await store.readHostSnapshots()
+    assert.equal(store.getSnapshot().managed.qwenwork.accounts[0].name, '旧账号')
+    await store.readHostSnapshots()
+    assert.equal(store.getSnapshot().managed.qwenwork.accounts[0].name, '新账号')
+    assert.equal(store.getSnapshot().managed.qwenwork.models[0].id, 'new')
+  } finally { store.dispose() }
+})
+
+test('Qoder 目录诊断与来源原子更新，刷新成功后清除旧错误', async () => {
+  const { module } = loadClient()
+  let phase = 0
+  let base = 0
+  const store = module.createRouterStore(async method => {
+    if (method === 'provider.status') return { ok: true, value: { statuses: { qodercn: { closed: false, accounts: { enabled: 1, total: 1 }, models: { total: 1 } } } } }
+    if (method === 'account.list') return { ok: true, value: { accounts: [{ id: 'qodercn-a', provider: 'qodercn', nickname: '账号', enabled: true }] } }
+    if (method === 'model.list') return { ok: true, value: { source: 'remote', models: [{ id: 'm', name: '模型', disabled: false }] } }
+    if (method === 'model.params') return { ok: true, value: { provider: 'qodercn', params: {} } }
+    if (method === 'credits.balances') return { ok: true, value: { accounts: [] } }
+    if (method !== 'settings.snapshot') return { ok: true, value: {} }
+    phase += 1
+    return { ok: true, value: { cursor: `c${phase}`, entries: {
+      'qodercn/model.list': { at: base + (phase === 1 ? 0 : 10), value: {
+        source: phase === 1 ? 'cached' : 'remote',
+        ...(phase === 1 ? { issue: 'cli-missing' } : {}),
+        models: [{ id: 'm', name: '模型', disabled: false }],
+      } },
+    } } }
+  }, 'qodercn')
+  try {
+    assert.equal(await store.load('qodercn'), true)
+    phase = 0
+    base = Date.now() + 1_000
+    await store.readHostSnapshots()
+    assert.equal(store.getSnapshot().qoderCatalogIssue, 'cli-missing')
+    await store.readHostSnapshots()
+    assert.equal(store.getSnapshot().qoderCatalogIssue, '')
+  } finally { store.dispose() }
+})
+
 test('账号池渠道首屏优先读宿主持久化快照：命中即零实时读取，也不打扰宿主补采', async () => {
   const { module } = loadClient()
   const host = snapshotHost({ at: Date.now() - 1_000 })

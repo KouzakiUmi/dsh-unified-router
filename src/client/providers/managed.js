@@ -146,16 +146,19 @@ export function managedChannel({
       fromRead([snapshot, models], state) {
         const previous = entry(state) ?? EMPTY_MANAGED
         const { managed, stale } = managedSnapshotFrom({ ...snapshot, models: models?.models, modelSource: models?.source, policyBlocked: models?.policyBlocked }, previous, id)
-        return withEntry(state, { ...managed, loginUrl: ephemeralLoginUrl ? '' : previous.loginUrl || managed.loginUrl, ready: true, stale: stale || snapshot?.snapshot?.stale === true, usageStale: snapshot?.snapshot?.stale === true, error: false, liveAt: Date.now() })
+        const usageAt = Number.isFinite(snapshot?.snapshot?.at) ? snapshot.snapshot.at : Date.now()
+        const modelsAt = models ? (Number.isFinite(models?.snapshot?.at) ? models.snapshot.at : Date.now()) : (previous.modelsAt ?? 0)
+        return withEntry(state, { ...managed, loginUrl: ephemeralLoginUrl ? '' : previous.loginUrl || managed.loginUrl, ready: true, stale: stale || snapshot?.snapshot?.stale === true, usageStale: snapshot?.snapshot?.stale === true, error: false, usageAt, modelsAt })
       },
       apply(get, state) {
         const usage = get('managed.snapshot')
         const models = hasModels ? get('managed.models') : null
         if (!usage && !models?.value) return {}
         const previous = entry(state) ?? EMPTY_MANAGED
-        const liveAt = previous.liveAt ?? 0
-        const freshUsage = usage && (!liveAt || !Number.isFinite(usage.at) || usage.at >= liveAt) ? usage : null
-        const freshModels = models?.value && (!liveAt || !Number.isFinite(models.at) || models.at >= liveAt) ? models : null
+        const usageAt = previous.usageAt ?? 0
+        const modelsAt = previous.modelsAt ?? 0
+        const freshUsage = usage && (!usageAt || !Number.isFinite(usage.at) || usage.at >= usageAt) ? usage : null
+        const freshModels = models?.value && (!modelsAt || !Number.isFinite(models.at) || models.at >= modelsAt) ? models : null
         if (!freshUsage && !freshModels) return {}
         const { managed } = managedSnapshotFrom({
           ...(freshUsage?.value ?? previous),
@@ -172,7 +175,8 @@ export function managedChannel({
             usageStale: freshUsage ? freshUsage.stale === true : previous.usageStale === true,
             error: freshUsage ? (freshUsage.stale === true && !freshUsage.value) : previous.error === true,
             ready: !!freshUsage?.value || previous.ready === true,
-            liveAt,
+            usageAt: freshUsage ? freshUsage.at : usageAt,
+            modelsAt: freshModels ? freshModels.at : modelsAt,
           }),
           ...(freshUsage && state.provider === id ? { loading: false } : {}),
         }
@@ -457,6 +461,21 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
     publish({ managed: { ...state.managed, [id]: update(current) } })
     persistCards?.()
   }
+  const refreshCatalogOnly = async () => {
+    try {
+      const value = await request('managed.models', { provider: id })
+      if (!Array.isArray(value?.models)) return false
+      patchEntry(cur => ({
+        ...cur,
+        models: workbuddyModelsFrom(value.models),
+        modelSource: ['remote', 'cached', 'fallback'].includes(value.source) ? value.source : cur.modelSource,
+        ...(capabilities?.dataPolicyConsent ? { policyBlocked: Array.isArray(value.policyBlocked) ? value.policyBlocked.slice(0, 16) : [] } : {}),
+      }))
+      return true
+    } catch {
+      return false
+    }
+  }
   const saveModels = (method, payload, message) => mutate(method, { provider: id, ...payload }, {
     refresh: false,
     scope: `models:${id}`,
@@ -575,8 +594,9 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         scope: `channel:${id}`,
         progress: enabled ? `正在启用 ${title}…` : `正在关闭 ${title}…`,
         message: enabled ? `${title} 模型提供方已启用。` : `${title} 模型提供方已关闭。`,
-        result(value) {
+        async result(value) {
           patchEntry(cur => ({ ...cur, enabled: value?.enabled !== false, registered: value?.registered === true }))
+          await refreshCatalogOnly()
         },
       })
     },
@@ -665,11 +685,12 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         scope: `account:${accountId}`,
         message: dataPolicyAgreed ? '已同意此账号的数据使用政策。' : '已取消同意，后续请求不再声明同意。',
         failure: '数据使用偏好保存失败，请刷新核对后重试。',
-        result(value) {
+        async result(value) {
           if (value?.id !== accountId || value.dataPolicyAgreed !== dataPolicyAgreed) throw new Error('未确认数据使用偏好')
           patchEntry(cur => ({
             ...cur, accounts: cur.accounts.map(a => a.id === accountId ? { ...a, dataPolicyAgreed } : a),
           }))
+          await refreshCatalogOnly()
         },
       })
     },
@@ -678,15 +699,18 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         publish({ notice: '请填写 1–80 个字的账号备注。' })
         return Promise.resolve(false)
       }
+      const current = entry(getState()).accounts.find(account => account.id === accountId)
+      const enabledChanged = current !== undefined && current.enabled !== (enabled !== false)
       return mutate('managed.updateAccount', { provider: id, accountId, patch: { nickname: nickname.trim(), enabled: enabled !== false } }, {
         refresh: false,
         scope: `account:${accountId}`,
         message: '账号设置已保存。',
-        result(value) {
+        async result(value) {
           patchEntry(cur => ({
             ...cur,
             accounts: cur.accounts.map(a => a.id === accountId ? { ...a, name: value?.name ?? nickname.trim(), enabled: typeof value?.enabled === 'boolean' ? value.enabled : enabled !== false } : a),
           }))
+          if (enabledChanged) await refreshCatalogOnly()
         },
       })
     },
