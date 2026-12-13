@@ -5,6 +5,8 @@ export const codearts = managedChannel({
   credentialHint: '粘贴 JSON 凭据（含 accessKey、secretKey、securityToken）',
   checkin: true,
   extraCaps: {
+    // 目录允许的输出高于默认调用预算（v2 网关 64K 硬上限）时，模型行标出「目录输出」。
+    catalogOutputHint: true,
     // 签到查不到当日记录时，用「未查到今日签到记录」而不是通用的「活动未开启」
     //（CodeArts 的签到入口在活动页，未参加活动与查不到记录是两件事）。
     checkinLabels: { inactive: '未查到今日签到记录' },

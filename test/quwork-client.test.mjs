@@ -276,3 +276,19 @@ test('QuWork 设置与药丸只加账号总额，明细允许重叠和同额，�
   assert.equal(missing.rows[0].amount, null)
   assert.equal(missing.summary, '')
 })
+
+test('QuWork 目录允许输出高于默认预算时，模型行标出「目录输出」（能力声明，不按渠道名分支）', async t => {
+  const { provider } = await fixture(t, { accounts: [account] })
+  // deepseek-flash：目录 384K、默认预算按上下文收口为 128K；qwen4-max：两者一致不标注。
+  const model = (id, output, defaultMaxOutputLength) => ({
+    id, name: id, enabled: true, context: 1_000_000, output,
+    contextWindow: 1_000_000, defaultContextWindow: 1_000_000,
+    maxOutputLength: defaultMaxOutputLength, defaultMaxOutputLength,
+    efforts: [], thinkingLevels: [], params: {}, attachment: true, vision: true, defaultVision: true,
+  })
+  const view = provider.models({ managed: { quwork: { ready: true, accounts: [account], modelSource: 'remote',
+    models: [model('deepseek-flash', 384_000, 131_072), model('qwen4-max', 128_000, 128_000)] } } })
+  const rows = view.groups[0].rows
+  assert.match(rows[0].defaults, /目录输出 384K/)
+  assert.doesNotMatch(rows[1].defaults, /目录输出/)
+})

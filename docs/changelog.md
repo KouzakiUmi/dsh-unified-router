@@ -2,6 +2,11 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.61（2026-12-13）
+
+- **QuWork 模型行显示「目录输出」**：目录允许输出高于默认预算时（DeepSeek 两型号目录 384K、默认按上下文收口 128K），行摘要标出目录允许值。原实现按 `id === 'codearts'` 硬编码，改为 `catalogOutputHint` 能力声明（CodeArts / QuWork 各自声明），共享层不再按渠道名分支。思考档位保持现状：产品配置 v11 只给两个 DeepSeek 型号声明档位，其余型号上游未开放，不补齐。
+- **MiniMax-M4 官方规格兜底**：`OFFICIAL_MODEL_SPECS` 补 `minimax-m4`（上下文 1,000,000 / 输出 128,000，取 MiniMax Code 国内正式目录的 `context_window_options` 最大档与 `limit.output`）。只作上游缺字段时的兜底，各渠道目录值仍优先。
+
 ## 0.9.60（2026-12-13）
 
 - **移除小浣熊每日积分领取（含自动签到）**：上游把阿里云滑块与领取写死在同一个前端回调里，插件内直接调用与转接画面都无法稳定通过。`raccoon.checkin` / `raccoon.checkinStatus` / `raccoon.claimRelay` 端点、`settingsCheckinAdapters` 的 Raccoon 适配器、客户端账号行领取入口一并删除；Raccoon 不再是签到渠道（登录奖励 onboarding 与额度、模型能力保留）。每日积分请在官方 App 或网页领取。

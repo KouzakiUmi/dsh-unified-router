@@ -234,6 +234,7 @@ Cookie）、鉴权头（XSRF 只给云知声）、成功码（`code:'200'` vs `e
 | `checkinLabels` | 覆盖通用签到文案（如「未查到今日签到记录」） | CodeArts |
 | `catalogIssue` | 渠道声明的目录诊断码与短文案映射；宿主投影只透出已知码，区分未登录、格式错误和可确认的部分目录 | Qoder CN |
 | `modelNotice` | 模型分区的渠道说明，不作为账号余额或倍率 | MiniMax Code（赠分、套餐窗口和 1M 用量） |
+| `catalogOutputHint` | 目录允许输出高于默认预算时，模型行摘要附「目录输出 X」 | CodeArts（v2 网关 64K 硬上限）/ QuWork（默认预算按上下文收口） |
 | `permanentPackageNames` | 哪些包名在本渠道算「永久积分」 | Raccoon 家族 |
 | `familySide` | 家族成员代表哪一侧（账号按 plan 分流用） | `raccoon` = free / `raccoon-pro` = pro |
 | `quotaExtraResources` | 额度药丸要额外读的快照资源 | CodeArts（`managed.models`）/ Raccoon（`automation.status`） |

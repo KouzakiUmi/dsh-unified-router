@@ -566,6 +566,9 @@ test('模型输出规格与渠道硬上限：官方规格表正确，CodeArts �
   assert.equal(officialModelSpec('kimi-k3.1-pro')?.maxOutput, 1_048_576)
   assert.equal(officialModelSpec('person-kimi-k3-1-pro-261111')?.maxOutput, 1_048_576)
   assert.equal(officialModelSpec('minimax-m3.1-flash')?.maxOutput, 524_288)
+  // M4 兜底取 MiniMax Code 国内目录（context_window_options 最大档 / limit.output）。
+  assert.equal(officialModelSpec('MiniMax-M4', 'quwork')?.maxOutput, 128_000)
+  assert.equal(officialModelSpec('minimax-m4')?.context, 1_000_000)
   assert.equal(officialModelSpec('deepseek-v4.1-flash')?.maxOutput, 393_216)
   assert.equal(officialModelSpec('glm-5.3')?.maxOutput, 131_072)
   assert.equal(officialModelSpec('hy4std')?.maxOutput, 65_536)

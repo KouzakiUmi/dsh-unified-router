@@ -409,7 +409,9 @@ export function managedChannel({
             toggle: [`${id}SetModelEnabled`, model.id, !model.enabled],
             defaults: model.maxInputLength && model.maxInputLength < model.contextWindow
               ? [baseModelSummary(model), `输入上限 ${formatTokens(model.maxInputLength)}`].filter(Boolean).join(' · ')
-              : id === 'codearts' ? [baseModelSummary(model),
+              // 「目录输出」按能力声明显示（CodeArts 网关硬上限、QuWork 默认预算收口都会
+              // 让目录允许值高于默认值），不按渠道名分支。
+              : extraCaps.catalogOutputHint ? [baseModelSummary(model),
               model.output > 0 && model.output !== model.defaultMaxOutputLength ? `目录输出 ${formatTokens(model.output)}` : ''].filter(Boolean).join(' · ')
               : baseModelSummary(model),
             tags: [model.rate ? [model.rate.label, model.rate.tone] : model.free && ['免费', 'success']],

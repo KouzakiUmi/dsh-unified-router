@@ -14,6 +14,7 @@
 | **Kimi K2.7 Code** | `kimi-k2-7-code` | 262,144 | 262,144 | 200K / 256K | 64K / 128K / 256K |
 | **MiniMax M3.1 Flash** | `minimax-m3-1-flash` | 1,000,000 | **524,288** | 200K / 400K / 500K / 1M | 64K / 128K / 256K / **512K** |
 | **MiniMax M3** | `minimax-m3` | 1,000,000 | 131,072 | 200K / 400K / 500K / 1M | 64K / 128K |
+| **MiniMax M4** | `minimax-m4` | 1,000,000 | 128,000 | 200K / 400K / 500K / 1M | 64K / 128K |
 | **DeepSeek V4.1 Flash / V4 Pro / V4 Flash** | `deepseek-v4-1-flash` / `deepseek-v4-pro` | 1,048,576 | **393,216** | 200K / 400K / 500K / 1M | 64K / 128K / 256K / **384K** |
 | **OpenPangu 2.1 Pro** | `openpangu-2-1-pro` | 524,288 | **393,216** | 200K / 400K / 500K | 64K / 128K / 256K / **384K** |
 | **OpenPangu 2.0 Pro / Flash** | `openpangu-2-0-pro` / `-flash` | 524,288 | 131,072 | 200K / 400K / 500K | 64K / 128K |
