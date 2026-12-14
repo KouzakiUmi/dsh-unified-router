@@ -11,7 +11,12 @@ function renderTags(tags = []) {
 function renderActions(actions = [], ui, scope) {
   const locked = scope ? (ui.loading || ui.isPending(scope)) : ui.disabled
   return actions.filter(Boolean).flatMap(({ label, call, panel, open, href, primary: main, danger: destructive, disabled, accessible, scope: actionScope, confirm, confirmLabel, title, quick }) => {
-    if (href && /^https:\/\//.test(href)) return [h('a', { key: label, href, target: '_blank', rel: 'noopener noreferrer', className: 'eac-button' }, label)]
+    // 回环 http 也要能点：控制台反代登录的地址是 http://127.0.0.1:<port>，
+    // 只认 https 会让「打开登录页」落成无 call 的死按钮（2026-12-15 手机实测）。
+    // 与宿主 loginUrl / 客户端 safeLoginUrl 同口径：仅回环主机放行 http。
+    if (href && (/^https:\/\//.test(href) || /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/.test(href))) {
+      return [h('a', { key: label, href, target: '_blank', rel: 'noopener noreferrer', className: 'eac-button' }, label)]
+    }
     // 不可撤销的批量动作：第一次点击只把按钮换成确认文案，第二次才执行；4 秒不点自动恢复。
     const armed = !!confirm && ui.confirmKey === confirm
     const run = armed ? () => { ui.act('askConfirm', ''); ui.act(...call) }
@@ -603,9 +608,20 @@ function ChannelPanel(rows, ui, provider, state) {
     rows = rows.map(row => row.providerSwitch ? { ...row, warning: AGENT_ACCOUNT_WARNING } : row)
   }
   const renderRows = list => renderSettingRows(list, ui, `${ui.providerId}:channel`, `channel:${ui.providerId}`)
+  // 控制台反代登录页同站 iframe 内嵌（手机主路径）：设置岛 WebView 与反代同在
+  // 127.0.0.1 回环（同站不同端口），Cookie 不受第三方限制；真实引擎 + 真实触摸
+  // 能过 PoW 人机验证。**不能同标签导航**：那会销毁设置页 JS、中止维持反代的
+  // 长请求；_blank 在 WebView 又被静默丢弃。iframe 让父页存活、登录在框内完成。
+  const proxyUrl = provider?.caps?.consoleProxyLogin === true && state.pending?.[`console-login:${provider.id}`] === true
+    ? state.apikeys?.[provider.id]?.consoleLoginUrl : ''
+  const proxyFrame = typeof proxyUrl === 'string' && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/.test(proxyUrl)
+    ? h('iframe', { key: 'console-proxy', src: proxyUrl, title: '官方登录页（本机回环反代）',
+      style: { width: '100%', height: '62vh', border: 0, background: '#fff', borderRadius: 8 } })
+    : null
   return Section({
     title: '渠道设置',
     children: [
+      proxyFrame,
       rows.length ? h('div', { className: 'eac-group', key: 'channel' },
         autoRows.length ? h('p', { className: 'eac-group-title' }, '渠道连接与配置') : null,
         renderRows(rows)) : null,

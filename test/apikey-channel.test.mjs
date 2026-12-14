@@ -1088,3 +1088,73 @@ test('已中止的 signal 立即抛错', async t => {
   await assert.rejects(() => manager.call('apikey.snapshot', { provider: 'agnes' }, aborted))
   await assert.rejects(() => manager.call('apikey.setEnabled', { provider: 'agnes', enabled: true }, aborted))
 })
+
+// ── 控制台会话手机登录：proxy 主路径 / relay 兜底，共用验证与写回链路 ──────────
+const bailuVerifyFetch = async url => {
+  assert.equal(String(url), 'https://bailucode.com/api/auth')
+  return Response.json({ success: true, user: { id: 1 } })
+}
+
+test('白鹿 proxy 模式：反代收割走同一验证/写回链路，登录地址经 localOnly 快照透出', async t => {
+  const spec = apikeyProvider('bailu')
+  const creds = credentialsFixture()
+  const entered = Promise.withResolvers()
+  let disposedProxy = false
+  const manager = createApiKeyManager(context(creds), spec, {
+    ...await tempPaths(t), fetch: bailuVerifyFetch,
+    consoleProxyLogin: async options => {
+      options.onUrl('http://127.0.0.1:39999')
+      entered.resolve()
+      return { result: Promise.resolve('PHPSESSID=proxy-fixture'), dispose() { disposedProxy = true } }
+    },
+  })
+  t.after(() => manager.dispose())
+  const pending = manager.call('apikey.consoleLogin', { provider: 'bailu', method: 'proxy' })
+  await entered.promise
+  assert.deepEqual(await manager.call('apikey.snapshot', { provider: 'bailu', localOnly: true }),
+    { consoleLoginUrl: 'http://127.0.0.1:39999' })
+  assert.deepEqual(await pending, { signedIn: true, hasConsoleSession: true })
+  assert.equal(creds.values.get(spec.consoleCredentialRef), 'PHPSESSID=proxy-fixture')
+  assert.equal(disposedProxy, true, '写回后反代服务必须关闭')
+  assert.deepEqual(await manager.call('apikey.snapshot', { provider: 'bailu', localOnly: true }), { consoleLoginUrl: null })
+})
+
+test('未声明反代能力的渠道拒绝 proxy 模式', async t => {
+  const spec = apikeyProvider('qianfan')
+  const manager = createApiKeyManager(context(credentialsFixture()), spec, {
+    ...await tempPaths(t), fetch: bailuVerifyFetch,
+    consoleProxyLogin: async () => assert.fail('未声明能力不得启动反代'),
+  })
+  t.after(() => manager.dispose())
+  await assert.rejects(manager.call('apikey.consoleLogin', { provider: 'qianfan', method: 'proxy' }), /不支持此操作/)
+})
+
+test('云知声 proxy 模式：默认 verifyUrl 判据经反代收割写回', async t => {
+  const spec = apikeyProvider('unisound')
+  const creds = credentialsFixture()
+  const manager = createApiKeyManager(context(creds), spec, {
+    ...await tempPaths(t),
+    fetch: async url => {
+      assert.equal(String(url), 'https://maas.unisound.com/manager/account/info')
+      return Response.json({ errorCode: '0', result: { uid: 1 } })
+    },
+    consoleProxyLogin: async options => {
+      options.onUrl('http://127.0.0.1:39998')
+      return { result: Promise.resolve('JSESSIONID=unisound-fixture'), dispose() {} }
+    },
+  })
+  t.after(() => manager.dispose())
+  assert.deepEqual(await manager.call('apikey.consoleLogin', { provider: 'unisound', method: 'proxy' }),
+    { signedIn: true, hasConsoleSession: true })
+  assert.equal(creds.values.get(spec.consoleCredentialRef), 'JSESSIONID=unisound-fixture')
+})
+
+test('白鹿不接转接兜底：relay 模式一律拒绝（cap PoW 过不了合成输入）', async t => {
+  const spec = apikeyProvider('bailu')
+  const manager = createApiKeyManager(context(credentialsFixture()), spec, {
+    ...await tempPaths(t), fetch: bailuVerifyFetch,
+  })
+  t.after(() => manager.dispose())
+  await assert.rejects(manager.call('apikey.consoleLogin', { provider: 'bailu', method: 'relay', relaySession: 'a'.repeat(32) }), /不支持此操作/)
+  await assert.rejects(manager.call('apikey.consoleLogin', { provider: 'bailu', method: 'whatever' }), /不支持此操作/)
+})

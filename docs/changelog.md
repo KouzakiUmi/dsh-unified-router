@@ -2,6 +2,14 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.9.70（2026-12-15）
+
+- **白鹿控制台会话手机登录**：新增回环反代登录器（`lib/console-proxy-login.js`）。手机点「浏览器登录」后，官方登录页经 `http://127.0.0.1:<port>` 原样反代（含第一方人机验证），用户本人完成登录；代理层收割 `Set-Cookie`，走既有域白名单挑选、会话验证与 1.5s 延迟复验后写凭据。正文绝对地址 / JSON 转义 / 协议相对三种形态回写回环，`Set-Cookie` 去 `Secure`/`Domain`，`Location` 与 `referer`/`origin` 同步回写；收割后落「登录完成」提示页。只绑回环 + Host 校验 + 单会话 + 超时自毁，不启动浏览器、不注入页面脚本、不代发验证码。
+- **设置岛内嵌反代页**：手机设置岛是 WebView，`target=_blank` 被静默丢弃、同标签导航又会中止维持反代的长请求。改为同站 iframe 内嵌（设置岛与反代同在 127.0.0.1 回环，同站不同端口），真实引擎 + 真实触摸可过 PoW 人机验证；反代剥离 `X-Frame-Options`/CSP `frame-ancestors` 仅供本机内嵌。共享渲染层 href 与宿主 `loginUrl` 同口径放行回环 http，修复「打开登录页」死按钮；另加「复制登录地址」兜底。
+- **白鹿不接转接兜底**：白鹿 cap 是 PoW 人机验证（WASM+worker），转接的合成输入 / proot 环境过不了（真机实测）。撤掉 `consoleRelayLogin` 能力位与「转接画面登录」入口，清理 API Key 渠道 relay 分支；通用转接机制仍服务小浣熊 / QuWork / 自管渠道。
+- **云知声控制台反代开启**：同源 JSESSIONID 符合反代判据，开 `consoleProxyLogin` 能力位待真机实测（登录页挂腾讯 TCaptcha 第三方验证码，票据若验调用域过不了即撤）。千帆 / 百炼跨域 SSO 不适用单源反代，保持粘贴 Cookie / AK-SK。
+- **回归**：新增 `test/console-proxy-login.test.mjs`（反代重写/收割/Host 校验/超时/取消/拒嵌头），扩展 `test/apikey-channel.test.mjs`、`test/apikey-client.test.mjs`、`test/relay-host.test.mjs` 锁死 proxy 分派、死按钮、内嵌画面与「API Key 不接转接」边界。
+
 ## 0.9.69（2026-12-15）
 
 - **DeepSeek 日期快照按逻辑判定**：不再硬编码具体版本。模型推荐按真实版本、预览状态与发布日期比较，命名后继自动解析到同族最新快照；Loomy 省略 `.1` 的日期 ID 按命名规则归一。DeepSeek 1214 及后续快照均标记为最新，1017 与无后缀旧版让位。

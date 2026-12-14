@@ -40,6 +40,12 @@ export function relayFrameFor(state, id) {
   if (!relay || typeof relay !== 'object' || Array.isArray(relay)) return null
   return typeof relay.provider === 'string' && relay.provider === id ? relay : null
 }
+// 移动端判定：声明了手机登录路径的渠道（小浣熊转接、API Key 控制台反代/转接）
+// 据此选择登录形态；桌面保持原有独立浏览器 / loopback 行为。
+export function isMobileClient() {
+  return typeof navigator !== 'undefined'
+    && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
+}
 export const initial = provider => ({ provider, accounts: [], models: [], balances: [], statuses: {}, selected: '', loadFailed: false,
   checkin: null,
   automation: null,

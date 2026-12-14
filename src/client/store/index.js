@@ -155,11 +155,6 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     return null
   }
 
-  // 移动端判定：手机系统浏览器不放行 127.0.0.1 回环导航，声明了转接能力的渠道
-  // （小浣熊）在移动端走 relay 登录（无头浏览器承载官方授权页，画面镜像到设置页）。
-  const isMobileClient = () => typeof navigator !== 'undefined'
-    && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
-
   // 自动和手动检查共用同一个在途请求及终态。登录成功后的首次读取绕过旧快照。
   const checking = new WeakMap()
   function checkLogin(channel, login, signal, manual = false) {

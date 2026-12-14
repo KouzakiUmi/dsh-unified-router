@@ -11,6 +11,12 @@
 
 思考档位按上游 `supported_efforts` 发布为规范名（low/medium/high/xhigh/max），`off` 恒可选、出站映射 `reasoning_effort:'none'`（实测 `none` 关思考、字面量 `off` 回 503）；默认尊重上游 `default_effort`（`preserveDeclaredEffort`）。`reasoning` 为 null 的模型不发布档位；非规范值（如 `bailu-2.7-lite` 的 `instant`）不发布，思考交服务端。原 Messages 端点 404 的 `bailu-2.8-free`、`bailu-apex-2.8` 在 chat 实测可用，恢复发布。网关无 per-key 额度接口；额度走**门户会话 Cookie**（`POST /api/auth` 的 `check_session`，见 `consoleQuota`），设置页「控制台会话」行浏览器登录后读取 credits / tokens 额度与定向包。⚠️ 该额度契约来源为**社区实现**（magpie-community/plugins PR #2021），**非白鹿官方文档**（官网无公开 API 文档）；上游变更导致失败时按读取失败处理、不当 0。
 
+**控制台会话登录两路径**（2026-12-15 手机修复，能力位驱动、共享层不按渠道名分支）：
+- 缺省（桌面）：独立临时 Profile Chromium + CDP 收割（`launchIsolatedBrowserCookieLogin`），无图形桌面回退「打开登录页 + 粘贴 Cookie」。
+- `capabilities.consoleProxyLogin`（手机主路径）：`lib/console-proxy-login.js` 起**回环反代**——系统浏览器打开 `http://127.0.0.1:<port>`，代理原样转发官方站（含第一方人机验证脚本），用户本人完成登录；代理层收割 `Set-Cookie`（去 `Secure`/`Domain`、`SameSite=Lax` 落回环），文本正文的绝对地址 / JSON 转义 / 协议相对三种形态回写回环，`Location` 与 `referer`/`origin` 同步回写；收割后所有请求落「登录完成」提示页。只绑回环 + Host 校验 + 单会话 + 超时自毁，不启动浏览器、不注入页面脚本。
+- **不接转接镜像兜底**：白鹿 cap 是 PoW 人机验证（WASM + worker），转接的合成输入 / proot 环境过不了（2026-12-15 真机实测），留入口是死路；通用转接机制仍服务小浣熊 / QuWork / 自管渠道。
+两路径共用 `selectConsoleCookies` → 会话 verify → 1.5s 延迟复验（换发会话 ID 防护）→ 写凭据链路。客户端移动端 `ConsoleLogin` 带 `method:'proxy'`；登录地址经 `apikey.snapshot {localOnly:true}` 在等待期间透出「打开登录页」——**共享渲染层 `renderActions` 的 href 链接与宿主 `loginUrl` / 客户端 `safeLoginUrl` 同口径放行回环 http**（只认 https 曾让反代地址落成死按钮，同日真机实测修复）。回归 `test/console-proxy-login.test.mjs` + `test/apikey-channel.test.mjs` + `test/apikey-client.test.mjs` + `test/relay-host.test.mjs`。
+
 ### 天翼 AI 开放平台（`teleai`）
 
 2026-12-12 用真实 Key 实测。接口基址 `https://api-maas.teleai.com.cn/v1`，官方同时提供 OpenAI（`/chat/completions`）、Anthropic（`/messages`）与 Responses（`/responses`）三种协议；本插件只走 OpenAI 兼容 chat。

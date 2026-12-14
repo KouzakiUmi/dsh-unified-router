@@ -111,12 +111,15 @@ export function apiKeyChannel({
   freeTier = channelSpec(id)?.capabilities.freeTier === true,
   preferCreditsWindows = channelSpec(id)?.capabilities.preferCreditsWindows === true,
   creditMillions = channelSpec(id)?.capabilities.creditMillions === true,
+  // 控制台会话的手机登录路径（能力声明，共享层不认识渠道名）：
+  // proxy = 回环反代官方页收割 Set-Cookie（系统浏览器本人登录）。
+  consoleProxyLogin = channelSpec(id)?.capabilities.consoleProxyLogin === true,
   metered = false,
   keyGuide,
 }) {
   const entry = state => state.apikeys?.[id]
   // 能力声明打包一次：共享渲染层只看这些布尔，不认识渠道名。
-  const capabilities = Object.freeze({ freeTier, preferCreditsWindows, creditMillions })
+  const capabilities = Object.freeze({ freeTier, preferCreditsWindows, creditMillions, consoleProxyLogin })
   const withEntry = (state, next) => ({ apikeys: { ...state.apikeys, [id]: next } })
   const provider = {
     id, title,
@@ -124,6 +127,7 @@ export function apiKeyChannel({
     // 声明，不必知道具体渠道名。与账号池与自管渠道的形状保持一致。
     caps: {
       freeTier, preferCreditsWindows, creditMillions,
+      consoleProxyLogin,
       // 有独立的模型设置文件（`<id>-models.json`）→ 消费「默认输出上限」设置。
       defaultMaxOutput: true,
     },
@@ -220,11 +224,12 @@ export function apiKeyChannel({
         // 控制台会话：额度读取的凭据。桌面端支持浏览器自动收割；手机或无头环境可直接打开控制台并粘贴 Cookie / cURL / AK:SK。
         ...(current && 'hasConsoleSession' in current ? [{
           id: 'console', name: '控制台会话',
-          meta: signingIn ? '正在等待浏览器登录并验证额度。请停留在官方页面，验证完成后会自动保存。' : consoleMeta,
+          meta: signingIn ? '正在等待浏览器登录并验证额度。请停留在登录页面，验证完成后会自动保存。' : consoleMeta,
           tags: [[current.hasConsoleSession ? '已配置' : '待配置', current.hasConsoleSession ? 'success' : undefined]],
           actions: signingIn ? [
             { label: '取消登录', call: [id + 'CancelConsoleLogin'] },
             ...(current.consoleLoginUrl ? [{ label: '打开登录页', href: current.consoleLoginUrl }] : []),
+            ...(current.consoleLoginUrl ? [{ label: '复制登录地址', call: [id + 'CopyConsoleLoginUrl'] }] : []),
           ] : [
             { label: current.hasConsoleSession ? '重新登录' : '浏览器登录', call: [id + 'ConsoleLogin'], primary: !current.hasConsoleSession },
             ...(current.consoleQuotaUrl ? [{ label: '打开控制台', href: current.consoleQuotaUrl }] : []),
@@ -350,11 +355,15 @@ function createApiKeyActions(provider, { getState, publish, mutate, request, per
       if (consoleLoginControllers.has(id)) return false
       const controller = new AbortController()
       consoleLoginControllers.set(id, controller)
+      // 手机主路径：回环反代官方登录页（系统浏览器打开），代理层收割 Set-Cookie；
+      // 桌面保持独立临时 Profile 浏览器收割。
+      const proxy = isMobileClient() && provider.caps.consoleProxyLogin === true
       const options = {
         scope: `console-login:${id}`, controller, refresh: false,
         progress: `正在打开 ${title} 控制台登录…`,
         message: value => value?.signedIn === true ? `${title} 控制台会话已保存，额度将自动读取。`
-          : value?.manual === true ? `${title} 当前环境无法自动打开浏览器，请打开登录页后粘贴 Cookie。` : `${title} 登录未完成，请重试。`,
+          : value?.manual === true ? `${title} 当前环境无法自动打开浏览器，请打开登录页后粘贴 Cookie。`
+          : `${title} 登录未完成，请重试。`,
         result(value) {
           if (value?.signedIn === true) {
             applyConsoleSession(value)
@@ -364,7 +373,7 @@ function createApiKeyActions(provider, { getState, publish, mutate, request, per
           }
         },
       }
-      const login = mutate('apikey.consoleLogin', {}, options)
+      const login = mutate('apikey.consoleLogin', proxy ? { method: 'proxy' } : {}, options)
       // 轮询快照拿登录地址（宿主 onUrl 写入），显示在控制台会话行；登录结束即停。
       // 与 managed 登录同款守卫：测试 VM 无 setTimeout 时跳过轮询（登录本身不受影响）。
       let polling = true
@@ -391,6 +400,19 @@ function createApiKeyActions(provider, { getState, publish, mutate, request, per
       if (!controller || controller.signal.aborted) return false
       controller.abort()
       return true
+    },
+    // WebView 拦截/剪贴板受限时的可见兜底：复制回环登录地址到系统浏览器粘贴。
+    async [id + 'CopyConsoleLoginUrl']() {
+      const url = getState().apikeys?.[id]?.consoleLoginUrl
+      if (!url) { publish({ notice: '登录地址尚未就绪，请稍后重试。' }); return false }
+      try {
+        await navigator.clipboard.writeText(url)
+        publish({ notice: '登录地址已复制，请在系统浏览器地址栏粘贴打开。' })
+        return true
+      } catch {
+        publish({ notice: '复制失败，请长按「打开登录页」复制链接。' })
+        return false
+      }
     },
   }
 }

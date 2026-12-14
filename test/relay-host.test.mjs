@@ -62,7 +62,7 @@ async function fixture(t) {
     if (saved.state === undefined) delete process.env.DSH_CHANNEL_PACK_STATE_DIR; else process.env.DSH_CHANNEL_PACK_STATE_DIR = saved.state
     await rm(dir, { recursive: true, force: true, maxRetries: 3 })
   })
-  function mount(backend = 'standalone') {
+  function mount(backend = 'standalone', extraDeps = {}) {
     const routes = new Map(), adapters = new Map()
     const ctx = {
       profileContext: { home: dir }, logger: { warn() {}, info() {}, error() {}, debug() {} },
@@ -86,7 +86,7 @@ async function fixture(t) {
       inject(deps, fn) { if (deps.every(key => ctx[key])) fn(ctx) },
     }
     apply(ctx, { backend }, { providerSwitchMigration: false, autoCollect: backend === 'standalone',
-      snapshotFile: join(dir, 'settings.json'), managedProviderIds: ['quwork'] })
+      snapshotFile: join(dir, 'settings.json'), managedProviderIds: ['quwork'], ...extraDeps })
     const call = async (method, data, signal) => {
       const reply = await routes.get('/api/unified-router').fetch(new Request('http://dsh.internal/api/unified-router', {
         method: 'POST', signal, headers: { 'content-type': 'application/json' },
@@ -257,4 +257,21 @@ test('回调已到、资料仍在读取时撤销：终止在途写入，空行�
   assert.equal(f.credentials.size, 0)
   assert.deepEqual(await h.rows(), [])
   await waitFor(async () => (await h.rows(true))?.length === 0)
+})
+
+test('宿主：API Key 渠道不接转接——画面/输入/取消与 relay 登录一律拒', async t => {
+  const f = await fixture(t), h = f.mount()
+  const key = { provider: 'bailu', relaySession: 'b'.repeat(32) }
+  assert.equal((await h.call('relay.frame', key)).ok, false)
+  assert.equal((await h.call('relay.input', { ...key, type: 'click' })).ok, false)
+  assert.equal((await h.call('relay.cancel', key)).ok, false)
+  const login = await h.call('apikey.consoleLogin', { ...key, method: 'relay' })
+  assert.equal(login.ok, false)
+  // 宿主对外只投影安全文案，原始拒绝原因在管理器层用例里断言。
+  assert.equal(typeof login.error.message, 'string')
+  // 账号池转接不受影响：小浣熊仍能起转接。
+  const first = await h.start(1)
+  assert.equal(first.value.loginMode, 'relay')
+  assert.equal((await h.call('relay.frame', owner('raccoon', 1))).value.url, 'https://xiaohuanxiong.com')
+  assert.equal((await h.call('relay.cancel', owner('raccoon', 1))).value.ok, true)
 })

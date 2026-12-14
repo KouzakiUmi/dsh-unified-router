@@ -622,3 +622,122 @@ test('千帆与阿里云百炼卡片：控制台会话行、月度额度与百�
     assert.match(text, /剩余 87\.5%/)
   } finally { react.dispose() }
 })
+
+// ── 白鹿控制台会话手机登录：proxy 主路径 + 转接镜像兜底（能力位驱动） ──────────
+const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
+function mobileConsoleFixture() {
+  let sequence = 0
+  const jobs = new Map()
+  const copied = []
+  const { module, react } = loadClient({
+    navigator: { userAgent: ANDROID_UA, clipboard: { writeText: async value => { copied.push(value) } } },
+    crypto: globalThis.crypto,
+    setTimeout(fn, ms) { const id = ++sequence; jobs.set(id, { fn, ms }); return id },
+    clearTimeout(id) { jobs.delete(id) },
+  })
+  const run = async ms => {
+    const due = [...jobs].filter(([, job]) => job.ms === ms)
+    for (const [id, job] of due) if (jobs.delete(id)) void job.fn()
+    await tick()
+  }
+  return { module, react, run, copied }
+}
+const RELAY_FRAME = { ok: true, value: { image: 'data:image/jpeg;base64,QUJD', url: 'https://bailucode.com/auth/login', width: 390, height: 844 } }
+
+test('白鹿控制台登录：手机走 proxy 反代，桌面保持独立浏览器收割', async () => {
+  for (const [id, mobile] of [['bailu', true], ['bailu', false], ['unisound', true], ['unisound', false]]) {
+    const { module } = mobile ? mobileConsoleFixture() : loadClient()
+    const host = hostFixture()
+    host.state[id] = snapshotOf(id, { hasConsoleSession: false })
+    host.overrides.set('apikey.consoleLogin', async () => ({ ok: true, value: { signedIn: true, hasConsoleSession: true } }))
+    const store = module.createRouterStore(host.call, id)
+    try {
+      await store.load(id)
+      assert.equal(await store[id + 'ConsoleLogin'](), true)
+      const call = host.calls.find(c => c.method === 'apikey.consoleLogin')
+      assert.equal(call.payload.method, mobile ? 'proxy' : undefined)
+    } finally { store.dispose() }
+  }
+})
+
+test('反代宿主侧失败只提示重试：白鹿不接转接，不再起转接画面', async () => {
+  const { module } = mobileConsoleFixture()
+  const host = hostFixture()
+  host.state.bailu = snapshotOf('bailu', { hasConsoleSession: false })
+  host.overrides.set('apikey.consoleLogin', async () => ({ ok: false, error: { code: 'unified-router/proxy', message: '反代不可用' } }))
+  const store = module.createRouterStore(host.call, 'bailu')
+  try {
+    await store.load('bailu')
+    assert.equal(await store.bailuConsoleLogin(), false)
+    assert.ok(!store.getSnapshot().relay)
+    assert.equal(host.calls.some(c => c.method.startsWith('relay.')), false)
+    assert.equal(typeof store.bailuConsoleRelayLogin, 'undefined', '转接入口已撤掉')
+  } finally { store.dispose() }
+})
+
+test('渠道分区：白鹿任何端都不显示转接入口，浏览器登录入口保留', async t => {
+  for (const mobile of [true, false]) {
+    const { module, react, run } = mobile ? mobileConsoleFixture() : loadClient({ setTimeout, clearTimeout })
+    t.after(() => react.dispose())
+    const host = hostFixture()
+    host.state.bailu = snapshotOf('bailu', { hasConsoleSession: false })
+    const login = Promise.withResolvers()
+    host.overrides.set('apikey.consoleLogin', () => login.promise)
+    host.overrides.set('relay.frame', async () => RELAY_FRAME)
+    let Settings
+    const ctx = { slots: { inject(_slot, fn) { fn() }, register(_spec, view) { Settings = view } },
+      connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+    module.apply(ctx)
+    const nodes = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return treeNodes(tree) }
+    const click = label => nodes().find(node => node.type === 'button' && node.children.includes(label)).props.onClick()
+    nodes()
+    // 视图用的是 apply 内部 store：切卡必须走界面按钮，外部 store 实例不共享状态。
+    nodes().find(node => node.props?.['aria-label'] === '切换到 白鹿 OpenAPI').props.onClick()
+    await tick(); await tick(); await tick()
+    nodes().find(node => node.props?.id === 'eac-tab-advanced').props.onClick()
+    await tick()
+    const labels = () => nodes().filter(node => node.type === 'button').flatMap(node => node.children.filter(child => typeof child === 'string'))
+    // 白鹿不接转接兜底（cap PoW 过不了合成输入）：任何端都不该有转接入口。
+    assert.equal(labels().includes('转接画面登录'), false)
+    assert.equal(labels().includes('浏览器登录'), true)
+    login.resolve({ ok: true, value: { signedIn: false } })
+  }
+})
+
+test('反代登录地址是 http 回环：「打开登录页」必须是可点链接而非死按钮', async t => {
+  const { module, react, run, copied } = mobileConsoleFixture()
+  t.after(() => react.dispose())
+  const host = hostFixture()
+  host.state.bailu = snapshotOf('bailu', { hasConsoleSession: false })
+  const login = Promise.withResolvers()
+  host.overrides.set('apikey.consoleLogin', () => login.promise)
+  host.overrides.set('apikey.snapshot', payload => payload.localOnly
+    ? { ok: true, value: { consoleLoginUrl: 'http://127.0.0.1:39999' } }
+    : { ok: true, value: host.state.bailu })
+  let Settings
+  const ctx = { slots: { inject(_slot, fn) { fn() }, register(_spec, view) { Settings = view } },
+    connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const nodes = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return treeNodes(tree) }
+  nodes()
+  nodes().find(node => node.props?.['aria-label'] === '切换到 白鹿 OpenAPI').props.onClick()
+  await tick(); await tick(); await tick()
+  nodes().find(node => node.props?.id === 'eac-tab-advanced').props.onClick()
+  await tick()
+  const pending = nodes().find(node => node.type === 'button' && node.children.includes('浏览器登录')).props.onClick()
+  await run(800)
+  const anchor = nodes().find(node => node.type === 'a' && node.props?.href === 'http://127.0.0.1:39999')
+  assert.ok(anchor, 'http 回环登录地址必须渲染成链接（只认 https 会落成死按钮）')
+  assert.equal(anchor.props.target, '_blank')
+  // 手机主路径是同站 iframe 内嵌：父页存活，维持反代的长请求才不会被导航中止。
+  const frame = nodes().find(node => node.type === 'iframe')
+  assert.ok(frame, '反代登录页必须内嵌在渠道分区')
+  assert.equal(frame.props.src, 'http://127.0.0.1:39999')
+  const copy = nodes().find(node => node.type === 'button' && node.children.includes('复制登录地址'))
+  assert.ok(copy, '剪贴板兜底入口必须可见')
+  copy.props.onClick()
+  await tick()
+  assert.deepEqual(copied, ['http://127.0.0.1:39999'])
+  login.resolve({ ok: true, value: { signedIn: false } })
+  await pending
+})
