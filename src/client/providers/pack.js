@@ -3,6 +3,7 @@
 export function packSettings(provider) {
   const { id, caps = {}, family } = provider
   const sides = family ?? [{ id }]
+  const rewardLabel = `领${caps.rewardName ?? '新手任务'}`
   // 统一免费与订阅模型（仅小浣熊家族卡）：自动化状态声明本卡可用该开关，
   // 且用户已打开。开着时模型分区只显示一个「统一模型」组（合并目录由后端
   // 免费面适配器提供），订阅模型面整组隐藏。
@@ -102,7 +103,8 @@ export function packSettings(provider) {
             quick: [
               // 宿主明确声明不支持时（共用模式）不渲染：这条走 `automation.run`，点下去只会报「不支持」。
               caps.onboarding && state.automation?.tasks?.[id]?.capabilities?.claimRewards !== false && !taskAction.hidden
-                && { label: caps.rewardLabel ?? '领新手任务', accessible: `为 ${nickname} 领取登录奖励`, call: ['onboarding', accountId], quick: true,
+                && { label: rewardLabel, accessible: `为 ${nickname} ${rewardLabel}`, call: ['onboarding', accountId], quick: true,
+                  scope: taskScope(id, 'claimRewards'),
                   disabled: !enabled || taskAction.disabled, title: taskAction.reason },
               checkin && !checkinAction.hidden && !checkin.rejected && { label: '查询状态', accessible: `查询 ${nickname} 的签到状态`, quick: true,
                 call: ['queryAutomationTask', id, 'checkin', accountId], scope: taskScope(id, 'checkin') },

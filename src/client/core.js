@@ -609,9 +609,11 @@ const AUTOMATION_OUTCOME_LABELS = {
   empty: '暂无可领', failed: '失败', pending: '待确认', settling: '待结算', 'not-claimed': '可领未领', unsupported: '暂无记录',
 }
 
-export function taskMessage(value, mode, querying = false) {
+export function taskMessage(value, mode, querying = false, { provider = value?.provider, accountId } = {}) {
   const records = Array.isArray(value?.results) ? value.results : []
   if (!records.length) return '没有可操作的账号。'
+  const rewardMessage = mode === 'claimRewards' && providerCaps(provider)?.rewardMessage
+  if (rewardMessage) return rewardMessage(records, { querying, accountId })
   const counts = new Map()
   for (const record of records) {
     const kind = record.outcome?.kind

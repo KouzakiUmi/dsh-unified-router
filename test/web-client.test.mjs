@@ -116,6 +116,78 @@ test('CodeArts 签到查询区分读取失败、可领未领和已提交待结�
   } finally { store.dispose() }
 })
 
+test('登录奖励已领过：按钮撤掉后仍解释每个账号限领一次，本次未新增积分', async t => {
+  const { module, react } = loadClient(); const host = hostFixture(); let Settings
+  t.after(() => react.dispose())
+  const accountId = 'raccoon-a'
+  const prior = { kind: 'done', claimed: 0, points: 3000 }
+  let submitted = false
+  host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: String(submitted), entries: {
+    'automation/automation.status': { value: { tasks: { raccoon: {
+      doneScope: 'account', capabilities: { claimRewards: true }, claimRewards: submitted ? [{ accountId, ...prior }] : [],
+    } } } },
+  } } }))
+  host.overrides.set('automation.run', async () => {
+    submitted = true
+    return { ok: true, value: { results: [{ accountId, repeated: false, outcome: prior }] } }
+  })
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } },
+    connection: { rpc: { call(_path, _service, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const nodes = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return treeNodes(tree) }
+  nodes(); await tick()
+  nodes().find(n => n.props.id === 'eac-tab-accounts').props.onClick()
+  const reward = n => n.props['aria-label'] === '为 账号 A 领一次性登录奖励'
+  const action = nodes().find(reward)
+  assert.ok(action?.children.includes('领一次性登录奖励'))
+  action.props.onClick()
+  assert.equal(nodes().find(reward).props.disabled, true, '领取结果返回前不能重复点击')
+  await tick()
+  const after = nodes()
+  assert.ok(!after.some(reward))
+  const notice = after.find(n => n.props.className === 'eac-notice')
+  assert.equal(notice.props.role, 'status')
+  assert.ok(treeNodes(notice).some(n => n.children.includes('桌面端登录奖励已领过，本次未新增积分。每个账号限领一次。')))
+  assert.deepEqual(host.calls.filter(c => c.method.startsWith('automation.')).map(c => [c.method, c.payload.accountId]), [['automation.run', accountId]])
+  after.find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+  assert.ok(nodes().some(n => n.props['aria-label'] === '自动领取一次性登录奖励'))
+})
+
+test('登录奖励：本次发放、历史记录、只读核实和批量结果不会混报', async t => {
+  const { module } = loadClient(); const host = hostFixture(); const store = module.createRouterStore(host.call)
+  t.after(() => store.dispose())
+  await store.load('raccoon')
+  const fresh = { repeated: false, outcome: { kind: 'claimed', claimed: 1, points: 3000 } }
+  const prior = { ...fresh, repeated: true }
+  const pending = { repeated: true, outcome: { kind: 'pending' } }
+  let results = [fresh]
+  const reply = async () => ({ ok: true, value: { results } })
+  host.overrides.set('automation.run', reply); host.overrides.set('automation.query', reply)
+  const notice = () => store.getSnapshot().notice
+  await store.onboarding('raccoon-a')
+  assert.equal(notice(), '本次已领取桌面端登录奖励。每个账号限领一次。')
+  results = [prior]
+  await store.onboarding('raccoon-a')
+  assert.equal(notice(), '桌面端登录奖励已领过，本次未新增积分。每个账号限领一次。')
+  for (const uncertain of [pending, { outcome: fresh.outcome }, { repeated: false, outcome: { kind: 'claimed', claimed: 0 } }]) {
+    results = [uncertain]
+    await store.onboarding('raccoon-a')
+    assert.equal(notice(), '桌面端登录奖励：待确认。')
+  }
+  results = [fresh, prior, pending, { outcome: { kind: 'failed' } }]
+  await store.runAutomationTask('raccoon', 'claimRewards')
+  assert.equal(notice(), '桌面端登录奖励（每个账号限领一次）：1 个账号本次领取，1 个账号此前已领，1 个账号待确认，1 个账号失败。')
+  results = [prior]
+  await store.runAutomationTask('raccoon', 'claimRewards')
+  assert.match(notice(), /1 个账号此前已领，本次未新增积分/)
+  results = [{ ...fresh, verified: true }, { ...prior, verified: false }]
+  await store.queryAutomationTask('raccoon', 'claimRewards')
+  assert.equal(notice(), '桌面端登录奖励状态：1 个账号已领取，1 个账号已领取（本地记录）。')
+  results = [{ outcome: { kind: 'completed' } }]
+  await store.runAutomationTask('raccoon', 'completeTasks')
+  assert.equal(notice(), '任务执行：1 个成功。')
+})
+
 function fixtureImageToolView() {
   const { module, react } = loadClient()
   const registrations = new Map()

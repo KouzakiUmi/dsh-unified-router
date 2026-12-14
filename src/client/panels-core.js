@@ -563,7 +563,7 @@ function automationRowsFor(provider, state) {
   // 否则会出现「能关但选号根本不看路由」的空开关。
   if (provider.caps?.routeCheck === true) add('avoid-restricted-routes', '自动避开有问题路由', 'avoidRestrictedRoutes')
   if (supportsCheckin) add('auto-checkin', '自动每日签到', 'autoCheckin', [query('checkin')])
-  if (supportsRewards) add('auto-claim-rewards', '自动领取奖励', 'autoClaimRewards', [run('claimRewards', '立即领取'), query('claimRewards')])
+  if (supportsRewards) add('auto-claim-rewards', `自动领取${provider.caps?.rewardName ?? '奖励'}`, 'autoClaimRewards', [run('claimRewards', '立即领取'), query('claimRewards')])
   if (supportsTasks) add('auto-complete-tasks', '自动完成任务', 'autoCompleteTasks', [run('completeTasks', '立即执行'), query('completeTasks')])
   return rows
 }

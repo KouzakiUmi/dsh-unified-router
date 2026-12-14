@@ -231,6 +231,7 @@ Cookie）、鉴权头（XSRF 只给云知声）、成功码（`code:'200'` vs `e
 | `freeTier` | 有「免费额度面」：额度恒为 0 是正常态，有 API Key 余额时余额优先 | Agnes |
 | `preferCreditsWindows` | credits / requests 两类窗口并存时以 credits 为主口径 | Agnes |
 | `claimActionHint` | 领取结果需要用户去官方客户端开通时给的入口文案 | Qoder CN |
+| `rewardName` / `rewardMessage` | 账号与渠道页的奖励名称，手动领取及只读查询的结果提示；区分本次发放和历史已领 | Raccoon |
 | `checkinLabels` | 覆盖通用签到文案（如「未查到今日签到记录」） | CodeArts |
 | `catalogIssue` | 渠道声明的目录诊断码与短文案映射；宿主投影只透出已知码，区分未登录、格式错误和可确认的部分目录 | Qoder CN |
 | `modelNotice` | 模型分区的渠道说明，不作为账号余额或倍率 | MiniMax Code（赠分、套餐窗口和 1M 用量） |

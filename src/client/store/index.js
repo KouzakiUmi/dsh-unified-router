@@ -847,13 +847,14 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       writes.add(controller)
       const release = pending.enter(scope)
       writeRevision++
-      publish({ notice: querying ? '正在查询状态…' : mode === 'completeTasks' ? '正在执行任务…' : '正在领取奖励…' })
+      const payload = { provider: target, mode, ...(accountId ? { accountId } : {}) }
+      publish({ notice: querying ? '正在查询状态…' : mode === 'completeTasks' ? '正在执行任务…' : `正在领取${providerCaps(target)?.rewardName ?? '奖励'}…` })
       try {
-        const value = await request(querying ? 'automation.query' : 'automation.run', { provider: target, mode, ...(accountId ? { accountId } : {}) }, controller.signal)
+        const value = await request(querying ? 'automation.query' : 'automation.run', payload, controller.signal)
         // 与 mutate / setAutomationConfig 同口径：执行期间发起的快照读取可能带着执行前的状态，
         // 成功后再递增一次写版本，让那些旧读作废。
         writeRevision++
-        if (!disposed && state.provider === target) publish({ notice: taskMessage(value, mode, querying) })
+        if (!disposed && state.provider === target) publish({ notice: taskMessage(value, mode, querying, payload) })
         return true
       } catch {
         if (!disposed && state.provider === target) publish({ notice: querying ? '状态查询未完成。' : mode === 'completeTasks' ? '任务执行未完成。' : '奖励领取未完成。' })
