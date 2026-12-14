@@ -586,6 +586,7 @@ test('模型输出规格与渠道硬上限：官方规格表正确，CodeArts �
   assert.equal(officialModelSpec('MiniMax-M4', 'quwork')?.maxOutput, 128_000)
   assert.equal(officialModelSpec('minimax-m4')?.context, 1_000_000)
   assert.equal(officialModelSpec('deepseek-v4.1-flash')?.maxOutput, 393_216)
+  assert.deepEqual(officialModelSpec('deepseek-v4.1-flash-1214'), officialModelSpec('deepseek-v4.1-flash-1017'))
   assert.equal(officialModelSpec('glm-5.3')?.maxOutput, 131_072)
   assert.equal(officialModelSpec('hy4std')?.maxOutput, 65_536)
   assert.equal(channelOutputHardCap('codearts'), 65_536)

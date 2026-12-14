@@ -260,6 +260,33 @@ test('云知声控制台额度：兼容字符串积分与赠送额度 giftQuotas
   ])
 })
 
+test('DeepSeek 1214 沿用 1017 的渠道参数、思考档位与图片能力', () => {
+  for (const id of ['qianfan', 'bailian']) {
+    const spec = apikeyProvider(id)
+    const previous = spec.catalog.parse({ data: [{ id: 'deepseek-v4.1-flash-1017' }] })[0]
+    for (const date of ['1214', '1301']) {
+      const latest = spec.catalog.parse({ data: [{ id: `deepseek-v4.1-flash-${date}` }] })[0]
+      assert.ok(previous && latest, `${id} 应解析同族日期快照`)
+      assert.deepEqual({ ...latest, id: previous.id, name: previous.name }, previous, `${id} 的 ${date} 参数应继承 1017`)
+    }
+  }
+  for (const date of ['1214', '1301']) {
+    const latestId = `deepseek-v4.1-flash-${date}`
+    const qianfanApi = apikeyProvider('qianfan-api').catalog.parse({ data: [{
+      id: latestId, type: 'multimodal', status: 'active',
+      context_length: 1_441_792, max_tokens: 393_216, endpoints: ['/v2/chat/completions'],
+    }] })[0]
+    assert.deepEqual(qianfanApi.efforts, ['high', 'max'])
+    assert.equal(qianfanApi.context, 1_048_576)
+    assert.equal(qianfanApi.output, 393_216)
+    const unisound = apikeyProvider('unisound').catalog.parse({ data: [{
+      id: latestId, display_name: `DeepSeek V4.1 Flash ${date}`,
+      context_window: 1_048_576, max_output: 393_216,
+    }] })[0]
+    assert.equal(unisound.attachment, true)
+  }
+})
+
 test('云知声 U Plan 只展示本账号订阅接口明确返回的已知档位', async () => {
   const read = result => readApiKeyQuota(SPEC_UNISOUND, async ({ url }) => {
     assert.equal(url, 'https://maas.unisound.com/manager/u-plan/subscription/current')

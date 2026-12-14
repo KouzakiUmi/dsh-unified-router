@@ -37,10 +37,11 @@ test('千帆按量：multimodal / image2text 也是对话模型，不被丢', ()
   const parsed = spec.catalog.parse({ data: [
     row('glm-5.3-flash', 'multimodal', 1179648, 131072),
     row('deepseek-v4.1-flash-1017', 'multimodal', 1441792, 393216),
+    row('deepseek-v4.1-flash-1214', 'multimodal', 1441792, 393216),
     row('qwen3.5-397b-a17b', 'image2text', 407552, 65536),
   ]})
   assert.deepEqual(parsed.map(model => model.id), [
-    'glm-5.3-flash', 'deepseek-v4.1-flash-1017', 'qwen3.5-397b-a17b',
+    'glm-5.3-flash', 'deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash-1214', 'qwen3.5-397b-a17b',
   ])
 })
 

@@ -84,6 +84,41 @@ test('推荐按发版批次和同渠道性能倍率筛选，保留能力有差�
   )
 })
 
+test('DeepSeek 1214 在所有渠道均为最新，1017 与无后缀旧版让位', () => {
+  const providers = [
+    'qodercn', 'trae', 'workbuddy', 'codearts', 'sensenova-token-plan',
+    'agnes', 'unisound', 'qianfan', 'bailian', 'minimax-code', 'quwork',
+  ]
+  for (const provider of providers) {
+    for (const date of ['1214', '1301']) {
+      const latest = `deepseek-v4-1-flash-${date}`
+      const exclusions = modelRecommendationExclusions([
+        { id: 'deepseek-v4-1-flash' },
+        { id: 'deepseek-v4-1-flash-1017' },
+        { id: latest },
+      ], provider)
+      assert.equal(exclusions.has(latest), false, `${provider} 的 ${date} 不应标旧版`)
+      assert.equal(exclusions.get('deepseek-v4-1-flash-1017')?.alternative, latest, provider)
+    }
+  }
+  for (const suffix of ['', '-p']) {
+    const exclusions = modelRecommendationExclusions([
+      { id: `sn-deepseek-v4-1-flash${suffix}` },
+      { id: `sn-deepseek-v4-1-flash-1017${suffix}` },
+      { id: `sn-deepseek-v4-1-flash-1214${suffix}` },
+    ], suffix ? 'raccoon-pro' : 'raccoon')
+    assert.equal(exclusions.has(`sn-deepseek-v4-1-flash-1214${suffix}`), false)
+    assert.equal(exclusions.get(`sn-deepseek-v4-1-flash-1017${suffix}`)?.alternative, `sn-deepseek-v4-1-flash-1214${suffix}`)
+  }
+  const loomy = modelRecommendationExclusions([
+    { id: 'DeepSeek-V4.1-Flash' },
+    { id: 'deepseek-v4-flash-1017' },
+    { id: 'deepseek-v4-flash-1214' },
+  ], 'loomy')
+  assert.equal(loomy.has('deepseek-v4-flash-1214'), false)
+  assert.equal(loomy.get('deepseek-v4-flash-1017')?.alternative, 'deepseek-v4-flash-1214')
+})
+
 test('old badges distinguish exact Qoder generations and WorkBuddy pricing lanes', () => {
   const rows = (...ids) => ids.map(id => ({ id, name: '同一展示名' }))
   const qoder = modelRecommendationExclusions(rows('qmodel_38max', 'qfmodel', 'qwen3.8-plus', 'qmodel_latest', 'gmodel', 'gmodel_latest', 'gfmodel'), 'qodercn')
