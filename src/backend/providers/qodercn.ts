@@ -1,7 +1,7 @@
 import { QoderAuth } from '../../../vendor/channel-pack/src/qoder-auth.js'
 import { QODER_CN } from '../../../vendor/channel-pack/src/qoder-product.js'
 import { registerQoderLlm } from '../../../vendor/channel-pack/src/qoder-adapter.js'
-import { type QoderCredential } from '../../../vendor/channel-pack/src/qoder.js'
+import { isQoderExpired, isQoderRefreshable, type QoderCredential } from '../../../vendor/channel-pack/src/qoder.js'
 import { accountCredentialContextOf } from '../../../vendor/channel-pack/src/account-pool.js'
 import type { ProviderContext } from './context.js'
 import { pooledCredentials } from './pool-credentials.js'
@@ -10,6 +10,16 @@ export function mountQoderCN(context: ProviderContext, cliCatalogFile?: string) 
   const { ctx, pool, readImage, readImageRequest } = context
   let currentAccountId: string | undefined
   const qoderCn = new QoderAuth(ctx, { product: QODER_CN })
+  pool.setInferenceEligibility(QODER_CN.id, stored => {
+    const credential = stored as QoderCredential
+    if (typeof credential.access_token !== 'string') return false
+    if (isQoderExpired(credential)) {
+      const until = credential.refresh_token_expire_time
+      return isQoderRefreshable(credential) && !(typeof until === 'number' && until > 0 && until <= Date.now())
+    }
+    // 当前挂载没有 resolveUid；非续期路径缺 uid 时 ensureUid 必然失败。
+    return credential.access_token.length > 0 && typeof credential.uid === 'string' && credential.uid.length > 0
+  })
   const qoderCnAdapter = registerQoderLlm(ctx, {
     ...pooledCredentials<QoderCredential>(context, QODER_CN, qoderCn, id => { currentAccountId = id }),
     readImage,
@@ -19,7 +29,7 @@ export function mountQoderCN(context: ProviderContext, cliCatalogFile?: string) 
     accountPool: pool,
     product: QODER_CN,
     cliCatalogFile,
-    // 低余额换号：出错时该账号已知余额 < 50 即立即冷却换号（不等 5 次兜底）。
+    // 首发由账号池排序；仅可重放的未分类错误才走余额兜底。
     ...(context.lowBalanceAccount ? { lowBalanceAccount: context.lowBalanceAccount } : {}),
     // 额度受限时用它标记「当前账号」（见 `QoderAdapter.switchAccountOnQuota`）。
     // ⚠️ 取「**本次实际使用**的账号」而非池里默认那一个：池的默认账号可能与之
@@ -35,5 +45,6 @@ export function mountQoderCN(context: ProviderContext, cliCatalogFile?: string) 
     },
   })
 
+  pool.setFreeInferenceCheck(QODER_CN.id, id => qoderCnAdapter.isFreeInference(id))
   return { auth: qoderCn, adapters: { [QODER_CN.id]: qoderCnAdapter }, maintain: () => qoderCn.refreshAll(pool) }
 }

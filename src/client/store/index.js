@@ -67,6 +67,9 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       if (payload?.provider !== undefined && !allowed(payload.provider) && !packAllowed(payload.provider)) throw new Error('不支持此渠道')
     } else if (method.startsWith('relay.')) {
       // 全局转接画面/输入/取消：会话由宿主管理，payload 不带渠道（relay.start 带 url）。
+    } else if (method === 'managed.relayFrame' || method === 'managed.relayInput') {
+      // 转接画面与输入只属于**当前卡**：切走后残留的回调（迟到的轮询、旧面板的事件）不得再向宿主发请求。
+      if (payload?.provider !== state.provider) throw new Error('转接画面已不属于当前渠道')
     } else if (!managedMethod && (method === 'settings.refresh' ? (payload?.provider !== 'all' && !allowed(payload?.provider))
       : method !== 'settings.snapshot' && !packAllowed(payload?.provider))) throw new Error('不支持此渠道')
     let result

@@ -415,12 +415,22 @@ export function PlanModelParams({ model, providerId, disabled, value, onSave }) 
       setError('输出上限须小于上下文窗口。')
       return false
     }
-    if (!Object.keys(params).length) return true
+    const editingOutput = Object.hasOwn(patch, 'maxTokens')
+    if (!Object.keys(params).length) {
+      if (editingOutput) { setOutputDraft(null); setError('') }
+      return true
+    }
     setPending(true); setError(''); setSaved(false)
-    const ok = await onSave(params)
-    setPending(false)
-    if (ok === false) setError('保存失败，可重试。'); else setSaved(true)
-    return ok !== false
+    try {
+      if (await onSave(params) !== false) {
+        if (editingOutput) setOutputDraft(null)
+        setSaved(true)
+        return true
+      }
+    } catch { /* 保存失败时保留输入，允许用户重试。 */ }
+    finally { setPending(false) }
+    setError('保存失败，可重试。')
+    return false
   }
   const choose = (label, field, selected, values, labels, fallback, fallbackLabel) => h('label', { className: 'eac-field', key: label },
     h('span', null, label), h('select', { className: 'eac-input', value: selected ?? fallback ?? '', disabled: locked,
@@ -431,7 +441,7 @@ export function PlanModelParams({ model, providerId, disabled, value, onSave }) 
     if (outputDraft === null) return
     const raw = outputDraft.trim()
     const patch = { maxTokens: raw === '' ? null : Number(raw) }
-    if (await save(patch)) setOutputDraft(null)
+    await save(patch)
   }
   return h('div', { className: 'eac-params', 'aria-label': modelDisplayName(model) + ' 的模型设置' },
     modelTokenValue(contextCeiling) || modelTokenValue(Number(current.contextWindow))

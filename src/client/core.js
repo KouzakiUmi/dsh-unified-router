@@ -27,6 +27,19 @@ export const packAllowed = id => PACK_PROVIDERS.some(p => p.id === id)
 export const text = (value, max = 160) => typeof value === 'string' ? value.slice(0, max) : ''
 export const textPoints = (value, max = 160) => typeof value === 'string' ? Array.from(value).slice(0, max).join('') : ''
 export const number = value => typeof value === 'number' && Number.isFinite(value) ? value : null
+/**
+ * 转接画面按「渠道 + 登录代次」归属。
+ *
+ * 帧由发起登录的渠道写进 `state.relay`（带 `provider` 与 `session`），**只有归属本卡的帧**
+ * 才交给界面：切到别的卡立即隐藏（不做跨卡展示），切回仍在；没有转接能力的卡一律拿不到画面。
+ * 旧实现只判「有没有画面」，QuWork 的登录画面会留在 CodeArts / 小浣熊卡上，
+ * 取消按钮还会指向当前卡的不存在动作。
+ */
+export function relayFrameFor(state, id) {
+  const relay = state?.relay
+  if (!relay || typeof relay !== 'object' || Array.isArray(relay)) return null
+  return typeof relay.provider === 'string' && relay.provider === id ? relay : null
+}
 export const initial = provider => ({ provider, accounts: [], models: [], balances: [], statuses: {}, selected: '', loadFailed: false,
   checkin: null,
   automation: null,
@@ -272,17 +285,29 @@ export function statusFrom(value) {
 }
 export const planNumber = number
 export function planModelFields(value) {
+  const source = value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const params = normalizePlanParams(source.params)
+  // 旧字段 `maxTokensOverride`（商汤）：**只在来源真的声明它时**才解释，缺席 ≠ 显式清除。
+  //  - 声明了真实数字 → 它是该来源的权威值，覆盖 params；
+  //  - 声明 null → 只表示「已清除」，但仅当 params 自己没有真实值时才清除。
+  // 真实缺陷（0.9.63 / 0.9.64）：宿主给未声明该字段的行补了 `maxTokensOverride: null`，
+  // 客户端按「键存在」就用它覆盖，把真实保存的 `params.maxTokens` 抹成空 —— 编辑器显示为空、
+  // 「恢复默认」算出无差异而不保存。显式清空仍按旧字段走（商汤的 params 与旧字段恒同步）。
+  const legacyDeclared = Object.hasOwn(source, 'maxTokensOverride')
+  const legacyMaxTokens = number(source.maxTokensOverride)
+  if (legacyDeclared && (legacyMaxTokens !== null || params.maxTokens == null)) params.maxTokens = legacyMaxTokens
   return {
-    vision: value?.vision === true, contextWindow: number(value?.contextWindow),
-    maxOutputLength: number(value?.maxOutputLength), maxTokensOverride: number(value?.maxTokensOverride),
-    thinkingLevels: Array.isArray(value?.thinkingLevels) ? PLAN_EFFORTS.filter(level => value.thinkingLevels.includes(level)) : [],
-    ...(Array.isArray(value?.contextOptions) ? { contextOptions: value.contextOptions.filter(modelTokenValue).slice(0, 16) } : {}),
-    ...(value?.contextUnavailable === true ? { contextUnavailable: true } : {}),
-    thinkingToggle: value?.thinkingToggle === true,
-    thinkingAutomatic: value?.thinkingAutomatic === true,
-    params: { ...normalizePlanParams(value?.params), ...(Object.hasOwn(value ?? {}, 'maxTokensOverride') ? { maxTokens: number(value?.maxTokensOverride) } : {}) },
-    defaultEffort: text(value?.defaultEffort, 40), defaultVision: typeof value?.defaultVision === 'boolean' ? value.defaultVision : null,
-    defaultContextWindow: number(value?.defaultContextWindow), defaultMaxOutputLength: number(value?.defaultMaxOutputLength),
+    vision: source.vision === true, contextWindow: number(source.contextWindow),
+    maxOutputLength: number(source.maxOutputLength),
+    ...(legacyDeclared ? { maxTokensOverride: legacyMaxTokens } : {}),
+    thinkingLevels: Array.isArray(source.thinkingLevels) ? PLAN_EFFORTS.filter(level => source.thinkingLevels.includes(level)) : [],
+    ...(Array.isArray(source.contextOptions) ? { contextOptions: source.contextOptions.filter(modelTokenValue).slice(0, 16) } : {}),
+    ...(source.contextUnavailable === true ? { contextUnavailable: true } : {}),
+    thinkingToggle: source.thinkingToggle === true,
+    thinkingAutomatic: source.thinkingAutomatic === true,
+    params,
+    defaultEffort: text(source.defaultEffort, 40), defaultVision: typeof source.defaultVision === 'boolean' ? source.defaultVision : null,
+    defaultContextWindow: number(source.defaultContextWindow), defaultMaxOutputLength: number(source.defaultMaxOutputLength),
   }
 }
 
@@ -305,12 +330,15 @@ export function mergePlanSnapshot(value) {
 }
 
 // API Key 渠道快照：模型字段与商汤同形（planModelFields），另带目录来源与可选的用量。
-// 用量只收 { error } 或 { used, limit, unlimited, unit }；单位只认 USD / CNY。
+// 用量只收 { error } 或 { available?, used, limit, unlimited, unit }；单位只认 USD / CNY。
+// `available` 是上游直读的可用余额（真实 0 也是读数）；`used` / `limit` 缺读数时是 null，
+// 界面不得把「只有可用余额」显示成「已用 0」。
 export function apikeyBalanceFrom(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   if (value.error === true) return { error: true }
   if (value.unit !== 'USD' && value.unit !== 'CNY') return null
-  return { used: number(value.used), limit: number(value.limit), unlimited: value.unlimited === true,
+  const available = number(value.available)
+  return { ...(available !== null ? { available } : {}), used: number(value.used), limit: number(value.limit), unlimited: value.unlimited === true,
     unit: value.unit, updatedAt: number(value.updatedAt) }
 }
 export function apikeySnapshotFrom(value) {
@@ -550,6 +578,7 @@ export function automationFrom(value) {
       avoidRestrictedRoutes: cfg.avoidRestrictedRoutes !== false,
       cotLoopGuardOptions: normalizeCotLoopGuardOptions(cfg.cotLoopGuardOptions),
       preferExpiringQuota: cfg.preferExpiringQuota === true,
+      lowBalanceRotation: cfg.readError !== true && cfg.lowBalanceRotation !== false,
       raccoonUnifiedModels: cfg.raccoonUnifiedModels === true,
       traeMaxMode: cfg.traeMaxMode !== false,
       quotaIngest: cfg.quotaIngest === true,
@@ -895,19 +924,8 @@ export function workbuddyAccountCredits(windows) {
   const creditsWin = creditWindows.find(win => /^Credits$/i.test(win.name))
   const extraWin = creditWindows.find(win => /^Extra credits$/i.test(win.name))
   const prepaidWin = creditWindows.find(win => /^Prepaid credits$/i.test(win.name))
-  let selected
-  if (totalWin) {
-    selected = [totalWin, ...(prepaidWin && prepaidWin !== totalWin ? [prepaidWin] : [])]
-  } else if (creditsWin) {
-    selected = [
-      creditsWin,
-      ...(prepaidWin && prepaidWin !== creditsWin ? [prepaidWin] : []),
-      ...creditWindows.filter(win => win !== creditsWin && win !== prepaidWin && !win.aside),
-    ]
-  } else {
-    const primary = creditWindows.filter(win => !win.aside)
-    selected = primary.length ? primary : creditWindows
-  }
+  const selected = selectedCreditWindows(creditWindows)
+  if (!selected.length) return null
   const amount = Math.round(selected.reduce((sum, win) => sum + windowRemainingAmount(win), 0) * 100) / 100
   const rawUnit = selected.find(win => win.unit)?.unit || creditWindows.find(win => win.unit)?.unit || 'credits'
   const unit = displayCreditUnit(rawUnit) || '积分'

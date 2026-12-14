@@ -563,6 +563,95 @@ test('千问办公：无错误码但正文明确额度耗尽的拒单同样账�
   await other.body?.cancel()
 })
 
+// 用真实千问办公传输和流解析，只替换最后的上游发送；每一项都是该账号的第一份回执。
+async function runRotation(sequence, { beforeSelect, low = false } = {}) {
+  const sent = [], marked = []
+  const quota = { code: '110', message: '积分不足' }
+  const frame = value => `data: ${envelope(JSON.stringify(value))}\n\n`
+  const responses = {
+    H: () => Response.json(quota, { status: 429 }), S: () => sse(frame(quota)),
+    P: () => Response.json({ message: '请先同意数据使用政策' }, { status: 403 }),
+    U: () => sse(frame({ code: '999', message: '积分不足' })),
+    R: () => sse(`data: ${JSON.stringify({ statusCodeValue: 429, body: JSON.stringify({ code: 999, message: '积分不足' }) })}\n\n`),
+    J: () => Response.json({ choices: [{ message: { content: '已完成' } }], usage: { total_tokens: 42 } }),
+    M: () => sse(frame({ message: '上下文超过上限' })),
+    O: () => sse(`data: ${envelope(chunk({ content: '已经输出' }))}\n\n` + frame(quota)),
+    T: () => sse(frame({ choices: [{ index: 0, delta: { tool_calls: [{ index: -1 }] } }], usage: { total_tokens: 7 } })),
+    L: () => sse(frame({ code: '999', message: 'internal' })),
+    E: () => new Response('connection failed', { status: 502 }),
+    Y: () => sse(`data: ${envelope(chunk({ content: '成功' }))}\n\ndata: [DONE]\n\n`),
+  }
+  const { adapter } = await createManagedAdapter({
+    spec: qwenworkSpec, rows: [{ id: 'flash', name: '标准', enabled: true }],
+    lowBalanceAccount: () => low,
+    async selectTransport(_model, _request, tried) {
+      await beforeSelect?.(tried.size)
+      const index = tried.size, id = 'ABCDE'[index], reply = responses[sequence[index]]
+      if (!id || !reply) throw new Error('没有候选')
+      const handle = makeHandle(() => { sent.push(id); return reply() })
+      handle.entry.id = id
+      return { ...await qwenworkSpec.createTransport(handle), accountId: id, markRateLimited(_ms, scope) { marked.push([id, scope]) } }
+    },
+  }, {
+    assemblePiAiAdapter: options => ({ adapter: options }),
+    openAICompletionsApi: () => ({ stream: (_model, _ctx, options) => options }), anthropicMessagesApi: () => ({}),
+  })
+  const sdk = adapter.api.stream(adapter.models[0], {}, {})
+  const response = await sdk.fetch('https://gateway.qwenwork.cn/v1/chat/completions', {
+    method: 'POST', body: JSON.stringify({ model: 'flash', messages: [], stream: true }),
+  })
+  return { response, sent, marked }
+}
+
+test('千问办公同一额度预算覆盖所有 HTTP 与流内组合；最后被拒账号也冷却', async () => {
+  for (const sequence of ['HHHHY', 'SSSSY', 'HHSHY', 'HHSSY', 'SHHSY', 'HSHSY', 'SHSSY']) {
+    const f = await runRotation(sequence)
+    assert.match(await f.response.text(), /积分不足/, sequence)
+    assert.deepEqual(f.sent, ['A', 'B', 'C'], sequence)
+    assert.deepEqual(f.marked, f.sent.map(id => [id, 'account']), sequence)
+  }
+  for (const sequence of ['ELLEY', 'LEELY']) {
+    const f = await runRotation(sequence, { low: true })
+    await f.response.text()
+    assert.deepEqual(f.sent, ['A', 'B', 'C'], sequence)
+    assert.deepEqual(f.marked, [], '全低池不能靠低余额连锁锁死')
+  }
+})
+
+test('千问办公未知码或一般上限不当作额度，政策明确拒绝不重发，正文后只冷却', async () => {
+  for (const kind of ['U', 'M', 'P', 'O', 'T', 'R', 'J']) {
+    const f = await runRotation(kind + 'Y', { low: kind !== 'M' })
+    const body = await f.response.text()
+    if (kind === 'P') assert.match(body, /数据使用政策/)
+    if (kind === 'O') assert.match(body, /已经输出/)
+    assert.deepEqual(f.sent, ['A'])
+    assert.deepEqual(f.marked, kind === 'O' ? [['A', 'account']] : kind === 'R' ? [['A', 'provider']] : [])
+  }
+})
+
+test('千问办公下游在等备号时取消，取得备号后也不再发送', async () => {
+  let started, release
+  const selecting = new Promise(resolve => { started = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  const f = await runRotation('SY', { beforeSelect(index) { if (index === 1) { started(); return gate } } })
+  const reader = f.response.body.getReader()
+  const read = reader.read()
+  await selecting
+  const cancel = reader.cancel()
+  await nextTick()
+  release()
+  await Promise.all([read, cancel])
+  assert.deepEqual(f.sent, ['A'])
+  assert.deepEqual(f.marked, [['A', 'account']])
+})
+
+test('千问办公过期且无法续期的账号在选号时就失败，不携旧票试发', async () => {
+  const handle = makeHandle(() => new Response('no', { status: 401 }))
+  handle.getCredential = async () => ({ ...CREDENTIAL, refreshToken: '', expiresAt: Date.now() - 1 })
+  await assert.rejects(qwenworkSpec.createTransport(handle), /过期/)
+  assert.equal(handle.captured.length, 0)
+})
+
 // 真实事故回归：点数不够时上游以 HTTP 200 的流内拒绝收尾（不带额度码），
 // 旧实现判成「流式请求错误」，账号不冷却也不换号，坏号一直报错。
 test('千问办公流内额度拒单经适配器立即换号重试；单账号冷却该号供下次选号', async () => {

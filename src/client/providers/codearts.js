@@ -1,3 +1,4 @@
+const codeartsWindows = channelSpec('codearts').capabilities.quotaPriority
 export const codearts = managedChannel({
   id: 'codearts',
   title: 'CodeArts',
@@ -17,9 +18,9 @@ export const codearts = managedChannel({
     quotaWindow: { resetKind: 'cycleEnd' },
     // 账号额度行按模型的免费/付费属性挑窗口；模型额度属性未知时宁可不显示窗口。
     quotaAccount: {
-      gateWindowsByModelFree: true, summaryMode: 'modelAmount', poolMode: 'sumAmounts',
-      freeWindowName: '免费日额度', paidPrimaryWindowName: '总积分包',
-      summaryEchoWindows: ['总积分包', '免费日额度'],
+      gateWindowsByModelFree: codeartsWindows.byModel, summaryMode: 'modelAmount', poolMode: 'sumAmounts',
+      freeWindowName: codeartsWindows.daily, paidPrimaryWindowName: codeartsWindows.total,
+      summaryEchoWindows: [codeartsWindows.total, codeartsWindows.daily],
     },
   },
 })

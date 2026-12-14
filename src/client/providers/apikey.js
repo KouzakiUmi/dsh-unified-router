@@ -108,9 +108,9 @@ export function apiKeyChannel({
   consoleMeta = '用于读取控制台额度',
   consoleFormHint = '',
   consoleFormGuide = '',
-  freeTier = false,
-  preferCreditsWindows = false,
-  creditMillions = false,
+  freeTier = channelSpec(id)?.capabilities.freeTier === true,
+  preferCreditsWindows = channelSpec(id)?.capabilities.preferCreditsWindows === true,
+  creditMillions = channelSpec(id)?.capabilities.creditMillions === true,
   metered = false,
   keyGuide,
 }) {
@@ -235,15 +235,45 @@ export function apiKeyChannel({
         ...(current?.rateLimit?.until > Date.now() ? [{ id: 'rate-limit', name: '限速提醒',
           meta: h(ApiKeyCooldown, { key: current.rateLimit.until, limit: current.rateLimit }) }] : []),
         ...apiQuotaRows(current?.quota, current?.consoleQuotaUrl, capabilities, usage, !!current && 'hasConsoleSession' in current),
-        ...(usage && current?.quota?.status !== 'ready' && !(capabilities.freeTier && isFreeTierIdle(current?.quota, usage)) ? [{ id: 'usage', name: '账户用量',
-          meta: usage.error ? undefined : `已用 ${apikeyMoney(usage.used, usage.unit)}${usage.limit !== null ? ` / ${apikeyMoney(usage.limit, usage.unit)}` : ''}`,
-          metric: !usage.error && Number.isFinite(usage.limit) && usage.limit > 0 && Number.isFinite(usage.used)
-            ? percentMetric(remainingFraction(Math.max(0, usage.limit - usage.used), usage.limit)) : undefined,
-          tags: [usage.error && ['读取失败', 'warn'], usage.unlimited && ['无限额度', 'info']] }] : []),
+        ...(usage && current?.quota?.status !== 'ready' && !(capabilities.freeTier && isFreeTierIdle(current?.quota, usage)) ? [keyBillingRow(usage)] : []),
       ]
     },
   }
   return provider
+}
+
+/**
+ * Key 直读账单行。
+ *
+ * 上游给了**可用余额**（`available`）时以可用金额为主，「已用 / 总额」只在真的推算得出来时留作明细；
+ * 上游只给余额时 `used` 是 null —— 不填 0，不把「仅含余额」显示成「已用 0 元」。
+ * 没有 `available` 读数的渠道（如 Agnes）保持原有「账户用量」形状不变。
+ */
+function keyBillingRow(usage) {
+  if (usage.error) return { id: 'usage', name: '账户用量', tags: [['读取失败', 'warn']] }
+  const available = Number.isFinite(usage.available) ? usage.available : null
+  const used = Number.isFinite(usage.used) ? usage.used : null
+  const limit = Number.isFinite(usage.limit) ? usage.limit : null
+  const tags = [usage.unlimited && ['无限额度', 'info']]
+  if (available === null) {
+    return {
+      id: 'usage', name: '账户用量',
+      meta: `已用 ${apikeyMoney(used, usage.unit)}${limit !== null ? ` / ${apikeyMoney(limit, usage.unit)}` : ''}`,
+      metric: limit !== null && limit > 0 && used !== null ? percentMetric(remainingFraction(Math.max(0, limit - used), limit)) : undefined,
+      tags,
+    }
+  }
+  // 比例一律是**剩余**比例：行名与文案按「可用 / 剩余」写，不再把剩余百分比挂在「已用」旁边。
+  const fraction = limit !== null && limit > 0 ? remainingFraction(available, limit) : null
+  return {
+    id: 'usage', name: '账户余额',
+    meta: [`可用 ${apikeyMoney(available, usage.unit)}`,
+      fraction !== null ? `剩余 ${quotaPercentText(fraction)}` : '',
+      used !== null ? `已用 ${apikeyMoney(used, usage.unit)}` : '',
+      limit !== null ? `总额 ${apikeyMoney(limit, usage.unit)}` : ''].filter(Boolean).join(' · '),
+    metric: fraction !== null ? percentMetric(fraction) : undefined,
+    tags,
+  }
 }
 
 function createApiKeyActions(provider, { getState, publish, mutate, request, persistCards }) {

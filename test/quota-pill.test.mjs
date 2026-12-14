@@ -164,6 +164,7 @@ test('同账号池共用轮询，仅请求已有宿主快照，失败保留上�
       ['settings.snapshot', 'automation', 'automation.status'],
     ])
     const lastGood = store.getSnapshot().entries
+    assert.deepEqual(Object.keys(lastGood).sort(), ['account.list', 'automation.status', 'credits.balances'])
     fail = true
     focus.dispatchEvent(new Event('focus'))
     await tick()

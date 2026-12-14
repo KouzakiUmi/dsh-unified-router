@@ -29,6 +29,9 @@ export function packSettings(provider) {
     accounts(state) {
       const balances = new Map(state.balances.map(balance => [balance.accountId, balance]))
       const routingMode = state.automation?.config?.routingMode ?? 'manual'
+      // 转接画面只认归属本卡、且本卡声明了转接能力的帧（账号池渠道当前都不声明）：
+      // 别的渠道的登录画面不得留在本卡，取消/输入也不会指向本卡不存在的动作。
+      const relayFrame = channelSpec(id)?.capabilities?.relayLogin === true ? relayFrameFor(state, id) : null
       const pool = summarizePoolCredits(
         state.accounts.filter(account => account.enabled !== false).map(account => {
           const bal = balances.get(account.id)
@@ -39,7 +42,7 @@ export function packSettings(provider) {
       return {
         ready: !state.loading || state.accounts.length > 0,
         failed: state.loadFailed,
-        relay: state.relay?.url ? state.relay : null,
+        relay: relayFrame && (relayFrame.url || relayFrame.image) ? relayFrame : null,
         poolSummary: pool.known ? `总计 ${pool.summary}` : '',
         autoCheckin: checkinEnabled(state, id),
         actions: [

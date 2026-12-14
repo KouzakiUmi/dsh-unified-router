@@ -14,8 +14,6 @@ interface QueueOptions {
    * 即立即冷却换号，不等「连续 5 次未识别失败」的兜底阈值。
    */
   lowBalanceAccount?: (provider: string, accountId: string) => boolean
-  /** 渠道已有专属错误处理时，低余额只缩短未识别错误的换号阈值，不扩大重放范围。 */
-  lowBalanceOnlyOnUnclassifiedError?: boolean
   /** 共享模型面可将会话型号翻译为账号实际出站型号；冷却和连续失败按后者记。 */
   outboundModelId?: (model: string, accountId: string | undefined) => string
   resolveCredential?: (model?: string) => Promise<unknown>
@@ -53,6 +51,11 @@ export function notePossibleInferenceOutput(): void {
 
 /** 单请求内兜底强制换号的上限，防止在所有坏号之间无限循环。 */
 const FALLBACK_MAX_ROTATIONS = 3
+
+/** 已有重放决策的错误只由适配器处理；余额与累计次数均不能推翻决定或续加预算。 */
+export function allowsInferenceFallback(error: unknown): boolean {
+  return error instanceof LlmError && !('replayAllowed' in error) && !FALLBACK_EXCLUDED_CODES.has(error.code)
+}
 
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted()
@@ -227,26 +230,32 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
     return true
   }
 
-  const fallback = async (request: QueueRequest, error: unknown): Promise<boolean> => {
+  const fallback = async (request: QueueRequest, error: unknown, signal?: AbortSignal): Promise<boolean> => {
     const account = request.account
-    if (!pool || !account) return false
+    if (!pool || !account || !allowsInferenceFallback(error)) return false
     const { entry, wireModel } = account
-    const unclassified = error instanceof LlmError && !FALLBACK_EXCLUDED_CODES.has(error.code)
     const expectedGeneration = accountCredentialContextOf(account.credential)?.generation
-    if ((unclassified || !options.lowBalanceOnlyOnUnclassifiedError) && options.lowBalanceAccount?.(provider, entry.id) === true) {
-      await pool.updateModelRateLimit(entry.id, wireModel, Date.now() + FALLBACK_COOLDOWN_MS, expectedGeneration)
-      return rotate(request)
+    const acquireAlternative = async () => {
+      const selected = await rotate(request)
+      signal?.throwIfAborted()
+      return selected
     }
-    if (!unclassified || typeof pool.noteInferenceFailure !== 'function') return false
+    if (!pool.isFreeInference?.(provider, request.model) && options.lowBalanceAccount?.(provider, entry.id) === true) {
+      if (!await acquireAlternative()) return false
+      // 全低时仍可以在请求内尝试下一个号，但不要依次锁死整个池。
+      if (!options.lowBalanceAccount(provider, request.account!.entry.id)) {
+        await pool.updateModelRateLimit(entry.id, wireModel, Date.now() + FALLBACK_COOLDOWN_MS, expectedGeneration)
+      }
+      return true
+    }
+    if (typeof pool.noteInferenceFailure !== 'function') return false
     // 账号所属池、会话提供方和余额快照的归属可以不同。达到阈值时才按策略选备号；
     // 成功后 request 已经指向备号，冷却仍写入上面捕获的旧账号与真实出站型号。
-    const cooled = options.nextAccount
-      ? await pool.noteInferenceFailure(entry.provider, entry.id, wireModel, {
-          acquireAlternative: () => rotate(request), expectedGeneration,
-        })
-      : await pool.noteInferenceFailure(provider, entry.id, wireModel)
-    // 单提供方与只支持旧签名的外部池只负责冷却，仍需在此执行选号。
-    return cooled && (request.account !== account || rotate(request))
+    const cooled = await pool.noteInferenceFailure(entry.provider ?? provider, entry.id, wireModel, {
+      acquireAlternative, expectedGeneration,
+    })
+    // 只支持旧签名的外部池只负责冷却，仍需在此执行选号。
+    return cooled && (request.account !== account || acquireAlternative())
   }
 
   const stream = async function* (input: unknown, open: () => AsyncIterable<unknown>): AsyncIterable<unknown> {
@@ -275,7 +284,7 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
       } catch (error) {
         if (request.outputPossible) throw error
         if (!(error instanceof ModelQueuedError)) {
-          if (!signal?.aborted && fallbackRotations < FALLBACK_MAX_ROTATIONS && await fallback(request, error)) {
+          if (!signal?.aborted && fallbackRotations < FALLBACK_MAX_ROTATIONS && await fallback(request, error, signal)) {
             fallbackRotations += 1
             continue
           }

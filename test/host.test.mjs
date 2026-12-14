@@ -202,6 +202,33 @@ test('全局设置保存完成前同步宿主快照：已有和冷启动快照�
   }
 })
 
+test('启动用当前宿主和实际配置恢复，已挂载管理器首次选号和失败兜底同步响应全局开关', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-live-balance-'))
+  const snapshotFile = join(dir, 'settings.json'), at = Date.now(), provider = 'qwenwork'
+  await writeFile(snapshotFile, JSON.stringify({ version: 1, entries: {
+    'automation/automation.status': { at, value: { config: { lowBalanceRotation: true }, unifiedModelProviders: ['raccoon'], maxModeProviders: ['trae'] } },
+    'qwenwork/managed.snapshot': { at, value: { provider, accounts: ['a', 'b'].map((id, i) => ({ id, signedIn: true, updatedAt: at, balance: i ? 100 : 0 })) } },
+  } }))
+  await writeFile(join(dir, 'automation.json'), JSON.stringify({ version: 1, lowBalanceRotation: false }))
+  let routing
+  const f = fixture({ snapshotFile, testDeps: { managedProviderIds: [provider], createManagedManager(_host, _spec, deps) {
+    routing = deps
+    return { call: async () => ({ accounts: [] }), dispose() {} }
+  } } })
+  t.after(async () => { f.dispose(); await rm(dir, { recursive: true, force: true, maxRetries: 3 }) })
+  const status = (await f.call('settings.snapshot', {})).result.value.entries['automation/automation.status'].value
+  assert.equal(status.config.lowBalanceRotation, false)
+  assert.deepEqual(status.unifiedModelProviders, [])
+  assert.deepEqual(status.maxModeProviders, [])
+  await f.call('managed.snapshot', { provider })
+  for (const enabled of [false, true, false]) {
+    const result = (await f.call('automation.setConfig', { lowBalanceRotation: enabled })).result
+    assert.equal(result.value.config.lowBalanceRotation, enabled)
+    assert.equal(routing.lowBalanceAccount(provider, 'a'), enabled)
+    assert.deepEqual(routing.quotaAccountOrder(provider, ['a', 'b']), enabled ? ['b', 'a'] : ['a', 'b'])
+  }
+})
+
 test('额度账号 RPC 仅返回命中的会话和模型，不写入设置快照，且经宿主授权', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'router-quota-account-'))
   let note, reject, order

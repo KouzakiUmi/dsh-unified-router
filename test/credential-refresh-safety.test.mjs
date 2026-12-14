@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { createBalanceRouting } from '../lib/low-balance.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const kernel = new URL('./kernel.mjs', import.meta.url).href
@@ -24,7 +25,9 @@ const { outputFiles } = await build({
       export { RaccoonAdapter } from './vendor/channel-pack/src/raccoon-adapter.ts'
       export { withQueueAccountRotation } from './vendor/channel-pack/src/queue-rotation.ts'
       export { TRAE } from './vendor/channel-pack/src/trae-product.ts'
-      export { claimTraeDailyCheckin } from './vendor/channel-pack/src/trae-credits.ts'
+      export { claimTraeDailyCheckin, fetchTraePayStatus, clearTraePayStatusCache } from './vendor/channel-pack/src/trae-credits.ts'
+      export { mountTrae } from './src/backend/providers/trae.ts'
+      export { mountQoderCN } from './src/backend/providers/qodercn.ts'
       export { pooledCredentials } from './src/backend/providers/pool-credentials.ts'
       export { recordThroughStream } from './vendor/channel-pack/src/llm-register-compat.ts'
       export {
@@ -55,6 +58,7 @@ const {
   TraeAdapter,
   registerTraeLlm,
   claimTraeDailyCheckin,
+  fetchTraePayStatus, clearTraePayStatusCache, mountTrae, mountQoderCN,
   RaccoonAdapter,
   withQueueAccountRotation,
   TRAE,
@@ -192,6 +196,116 @@ async function consume(adapter, model = 'fixture-model') {
   const chunks = []
   for await (const chunk of adapter.stream({ provider: 'trae', model, messages: [] })) chunks.push(chunk)
   return chunks
+}
+
+function mountedPool(provider, records, low = []) {
+  const accounts = Object.keys(records).map(id => entry(id, `REF_${id}`, provider))
+  const settings = settingsStore({ accounts, disabledModels: {}, providerEnabled: { [provider]: true } })
+  const credentials = credentialStore(Object.fromEntries(accounts.map(a => [a.credentialRef, JSON.stringify(records[a.id])])))
+  const ctx = context(credentials, settings.service)
+  ctx.llm = { registerAdapter() {} }; ctx.effect = fn => fn()
+  const seen = [], orders = [], selected = []
+  const at = Date.now(), snapshot = { at, value: { accounts: accounts.map(({ id }) =>
+    ({ accountId: id, updatedAt: at, balance: { total: low.includes(id) ? 1 : 50 } })) } }
+  const routing = createBalanceRouting({ read: key => key === `${provider}/credits.balances` ? snapshot : null })
+  const pool = new AccountPool(ctx, (provider, ids, context) => {
+    orders.push([context.modelId, ids])
+    return routing.quotaAccountOrder(provider, ids, context)
+  }, (_p, id) => selected.push(id))
+  const mount = provider === 'trae' ? mountTrae : mountQoderCN
+  const mounted = mount(providerContext(pool, ctx, { lowBalanceAccount: routing.lowBalanceAccount }))
+  const adapter = mounted.adapters[provider]
+  if (provider === 'trae') mounted.auth.fetchModels = async () => []
+  else adapter.options.createEncryptedInfer = async ({ user }) => ({
+    prepareInfer: () => ({ url: 'https://fixture.invalid', headers: {}, body: user.uid }), dispose() {},
+  })
+  const fixture = { pool, seen, orders, selected, credentials, adapter,
+    run: (model, signal) => Array.fromAsync(adapter.stream({ model, provider, messages: [], signal })) }
+  adapter.fetchImpl = async (_url, init) => {
+    seen.push(provider === 'trae' ? init.headers.get('X-Uid') : init.body)
+    if (fixture.fail) {
+      if (provider === 'trae') throw new Error('offline fixture')
+      return new Response('', { status: 500 })
+    }
+    return provider === 'trae' ? sseResponse() : new Response('data: {"body":{"choices":[{"delta":{"content":"ok"}}]}}\n\ndata: {"body":"[DONE]"}\n\n')
+  }
+  return fixture
+}
+
+test('TRAE 真挂载：优先级不能覆盖旧票、过期或确切的订阅门槛；未确认身份仍放行', async () => {
+  clearTraePayStatusCache()
+  const records = {
+    old: { ...traeCredential('old'), device_info: { ClientVersion: 'legacy' } },
+    expired: { ...traeCredential('expired'), expires_at: '1', refresh_token: '' },
+    free: traeCredential('free'), unknown: traeCredential('unknown'),
+  }
+  const f = mountedPool('trae', records, ['unknown'])
+  try {
+    await fetchTraePayStatus(records.free, TRAE, async () => Response.json({ user_pay_identity_str: 'Free' }))
+    await f.run('glm-5.4'); await f.run('other')
+    assert.deepEqual(f.seen, ['unknown-uid', 'free-uid'])
+    assert.deepEqual(f.selected, ['unknown', 'free'])
+    assert.equal(f.orders[0][0], 'glm-5.4')
+    assert.equal((await f.pool.getAvailableAccount('trae', '')).entry.id, 'old')
+    assert.equal(await f.pool.getAvailableAccount('trae', 'glm-5.4', new Set(['unknown'])), null)
+    await f.pool.updateAccount('unknown', { enabled: false })
+    f.credentials.values.set(TRAE.defaultCredentialRef, JSON.stringify(traeCredential('default')))
+    await assert.rejects(f.run('glm-5.4'), { code: 'MISSING_CREDENTIAL' })
+    assert.equal(f.seen.length, 2)
+    await fetchTraePayStatus(records.free, TRAE, async () => new Response('', { status: 500 }), { force: true })
+    await f.run('glm-5.4')
+    assert.equal(f.seen.at(-1), 'free-uid', '失败读数不作为免费证据')
+  } finally { clearTraePayStatusCache() }
+})
+
+test('Qoder 真挂载：发送前跳过无效高余额号；有续期材料的过期号仍可被选中', async () => {
+  const expired = { ...qoderCredential('old'), uid: 'old', expire_time: 1 }
+  const f = mountedPool('qodercn', {
+    good: { uid: 'good', access_token: 'fixture' }, missing: qoderCredential('missing'),
+    old: { ...expired, refresh_token: '' }, invalid: { ...expired, refresh_token_expire_time: 1 },
+  }, ['good'])
+  await f.run('fixture')
+  assert.deepEqual(f.seen, ['good']); assert.deepEqual(f.selected, ['good'])
+  assert.equal(f.orders[0][0], 'fixture')
+  assert.equal(await f.pool.getAvailableAccount('qodercn', 'fixture', new Set(['good'])), null)
+  f.credentials.values.set('REF_old', JSON.stringify(expired))
+  assert.equal((await f.pool.getAvailableAccount('qodercn', 'fixture')).entry.id, 'old')
+  assert.deepEqual(f.credentials.writes, [])
+})
+
+for (const provider of ['qodercn', 'trae']) {
+  test(`${provider} 含价目录只对扣积分的模型提前换号，明确零倍率不换`, async () => {
+    const good = id => provider === 'trae' ? traeCredential(id) : { ...qoderCredential(id), uid: id }
+    const f = mountedPool(provider, { a: good('a'), b: good('b') }, ['a'])
+    if (provider === 'trae') f.adapter.remoteMeta.set('free', { creditsRate: 0 })
+    else f.adapter.cliCatalog = [{ id: 'free', name: 'Free', priceFactor: 0 }, { id: 'paid', name: 'Paid', priceFactor: 1 }]
+    await f.run('paid')
+    await f.run('free')
+    f.fail = true
+    await assert.rejects(f.run('free'), { code: provider === 'trae' ? 'TRANSPORT' : 'SERVER' })
+    assert.deepEqual(f.seen.map(uid => uid.replace(/-uid$/, '')), ['b', 'a', 'a'])
+  })
+
+  test(`${provider} 无合格备用号不锁死唯一可用号，全低只轮换不连锁冷却`, async () => {
+    for (const low of [[], ['a'], ['a', 'b']]) {
+      const good = id => provider === 'trae' ? traeCredential(id) : { ...qoderCredential(id), uid: id }
+      const f = mountedPool(provider, { a: good('a'), b: low.length === 2 ? good('b') : {} }, low)
+      f.fail = true
+      for (let i = 0; i < (low.length ? 1 : 5); i++) await assert.rejects(f.run('fixture'), { code: provider === 'trae' ? 'TRANSPORT' : 'SERVER' })
+      assert.equal(f.pool.findAccount('a').modelRateLimits, undefined)
+      assert.equal(f.pool.findAccount('b').modelRateLimits, undefined)
+      const sent = provider === 'trae' ? f.seen.map(uid => uid.replace(/-uid$/, '')) : f.seen
+      assert.deepEqual(sent, low.length === 2 ? ['a', 'b'] : Array(low.length ? 1 : 5).fill('a'))
+    }
+  })
+
+  test(`${provider} 选号中取消不会触发首发`, async () => {
+    const f = mountedPool(provider, { a: { ...traeCredential('a'), uid: 'a' } })
+    const controller = new AbortController(), resolve = f.credentials.resolve.bind(f.credentials)
+    f.credentials.resolve = async ref => { controller.abort(); return resolve(ref) }
+    await assert.rejects(f.run('fixture', controller.signal), { name: 'AbortError' })
+    assert.deepEqual(f.seen, [])
+  })
 }
 
 test('AccountPool 持久化成功后才提交内存，失败保留前一快照', async () => {

@@ -210,6 +210,8 @@ export function managedChannel({
       const methods = current.authMethods?.length ? authMethods.filter(method => current.authMethods.includes(method)) : authMethods
       // 浏览器转接渠道：短信只是备用入口，画面面板不能被短信表单声明压掉。
       const relayCapable = capabilities?.relayLogin === true
+      // 画面只认**归属本卡**的帧：切走立即隐藏，切回仍在；没有转接能力的卡不接收画面。
+      const relayFrame = relayCapable ? relayFrameFor(state, id) : null
       // 设备授权的链接和公开手输码属于这一次登录，不来自账号/卡片快照。
       // 长轮询登录（Loomy 短信人机验证）使用非阻塞 pending：只锁重复提交，
       // 不锁整页；因此这里按登录状态本身判断，不能再用 pending 作为链接/取消按钮的显示条件。
@@ -240,13 +242,14 @@ export function managedChannel({
         canRefreshQuota,
         notice: accountNotice,
         emptyText: accountSetup,
-        relay: (!extraCaps.websiteSms || relayCapable) && state.relay?.image ? state.relay : null,
+        relay: relayFrame?.image ? { ...relayFrame, inputCall: [`${id}RelayInput`, relayFrame.session], cancelCall: [`${id}CancelLogin`, relayFrame.session] } : null,
         poolSummary: pool?.known ? `总计 ${pool.summary}` : '',
         autoCheckin: checkin ? automationEffective(state, id, 'autoCheckin') : undefined,
         // 路由检测（只有声明 `routeCheck` 的渠道会用到）：批量入口 + 实时进度。
         routeCheck: extraCaps.routeCheck ? routeCheckView(state, id, current) : undefined,
         quotaRefresh: extraCaps.routeCheck ? state.quotaRefresh?.[id] : undefined,
-        login: loginUrl ? { url: loginUrl, userCode: deviceLogin?.userCode, canCopy: true, cancel: loginCancellable ? [`${id}CancelLogin`] : null } : null,
+        login: loginUrl ? { url: loginUrl, userCode: deviceLogin?.userCode, canCopy: true,
+          cancel: loginCancellable ? [`${id}CancelLogin`, ...(deviceLogin?.session ? [deviceLogin.session] : [])] : null } : null,
         importForm: methods.includes('credential') ? {
           hint: current.credentialHint || credentialHint,
           call: [`${id}ImportCredential`],
@@ -454,6 +457,11 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
   const ephemeralLoginUrl = deviceOrigin || capabilities?.loginUrlEphemeral
   let activeLogin = null
   let activeLoginFlow = ''
+  // 转接会话按「渠道 + 登录代次」归属：每次转接登录换一个代次，帧、输入与取消都只认当前代次。
+  // 旧会话的迟到帧 / 收尾不得覆盖或清空新会话的画面。
+  let relayGeneration = 0
+  let activeRelaySession = null
+  const relayOwned = session => activeRelaySession !== null && activeRelaySession.provider === id && activeRelaySession.session === session
   const clearDeviceLogin = () => { if (getState().login?.provider === id) publish({ login: null }) }
   const entry = state => state.managed?.[id] ?? EMPTY_MANAGED
   const patchEntry = update => {
@@ -520,7 +528,7 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         const loginUrl = safeLoginUrl(value?.loginUrl, deviceOrigin)
         if (ephemeralLoginUrl) {
           const userCode = publicLoginUserCode(deviceOrigin, loginUrl, value?.loginUserCode)
-          publish({ login: { provider: id, url: loginUrl, userCode } })
+          publish({ login: { provider: id, url: loginUrl, userCode, ...(isRelay ? { session: relaySession } : {}) } })
         } else patchEntry(cur => ({ ...cur, loginUrl }))
       } catch { if (ephemeralLoginUrl && activeLogin === controller) clearDeviceLogin() }
     }
@@ -537,13 +545,16 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
     if (polling) schedule(250)
     // 浏览器转接：轮询画面帧，发布到 state.relay 供面板渲染。
     const isRelay = options.relay === true
+    const relaySession = isRelay ? ++relayGeneration : 0
+    if (isRelay) activeRelaySession = { provider: id, session: relaySession }
     let relayTimer = null
     const fetchFrame = async () => {
       if (!isRelay || controller.signal.aborted || isDisposed() || getState().provider !== id) return
       try {
         const frame = await request('managed.relayFrame', { provider: id }, controller.signal)
-        if (!controller.signal.aborted && !isDisposed() && getState().provider === id) {
-          publish({ relay: frame?.image ? frame : null })
+        // 只发布**本代次**的帧：切走期间不写（切回仍显示最后一帧），旧会话的迟到帧不覆盖新会话。
+        if (!controller.signal.aborted && !isDisposed() && getState().provider === id && relayOwned(relaySession)) {
+          publish({ relay: frame?.image ? { ...frame, provider: id, session: relaySession } : null })
         }
       } catch {}
     }
@@ -567,7 +578,8 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
       writes.delete(controller)
       if (timer !== null) { clearTimeout(timer); loginUrlTimers.delete(timer) }
       if (relayTimer !== null) { clearTimeout(relayTimer); loginUrlTimers.delete(relayTimer) }
-      if (isRelay && !isDisposed()) publish({ relay: null })
+      // 只清自己这一代：旧请求收尾不能清空新会话的画面。
+      if (isRelay && !isDisposed() && relayOwned(relaySession)) { activeRelaySession = null; publish({ relay: null }) }
       if (ephemeralLoginUrl) clearDeviceLogin()
       else if (!isDisposed()) patchEntry(cur => ({ ...cur, loginUrl: '' }))
     })
@@ -601,17 +613,19 @@ function createManagedActions(provider, { getState, isDisposed, hasSnapshots, re
         },
       })
     },
-    [`${id}CancelLogin`]() { activeLogin?.abort() },
-    [`${id}RelayInput`](event) {
-      return request('managed.relayInput', { provider: id, ...event }).catch(() => ({ ok: false }))
+    [`${id}CancelLogin`](session) {
+      // 检查的是发出事件的画面，而非重新读取当前位置来猜测事件归属。
+      if (session !== undefined && (!relayOwned(session) || getState().provider !== id)) return
+      if (activeRelaySession) {
+        activeRelaySession = null
+        if (!isDisposed() && relayFrameFor(getState(), id)) publish({ relay: null })
+      }
+      activeLogin?.abort()
     },
-    // 共享 RelayPanel 用固定动作名转发输入。只有声明转接能力的渠道接受，
-    // 其余渠道（含归档视图）静默丢弃，不给宿主发无效请求。
-    // 按**当前渠道**分派：多个自管渠道都可能声明转接，闭包里的 id 不一定是它。
-    relayInput(event) {
-      const target = getState().provider
-      return channelSpec(target)?.capabilities?.relayLogin === true
-        ? request('managed.relayInput', { provider: target, ...event }).catch(() => ({ ok: false }))
+    [`${id}RelayInput`](session, event) {
+      const state = getState()
+      return state.provider === id && relayOwned(session) && relayFrameFor(state, id)?.session === session
+        ? request('managed.relayInput', { ...event, provider: id }, activeLogin.signal).catch(() => ({ ok: false }))
         : Promise.resolve({ ok: false })
     },
     // 短信表单可能只是空着打开；取消不能误终止同渠道正在进行的浏览器授权。

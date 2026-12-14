@@ -87,8 +87,9 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   /** TRAE「上下文扩展」（Max 模式）实时开关。 */
   isTraeMaxMode?: () => boolean
   noteQuotaAccount?: (provider: string, accountId: string, model?: string) => void
-  /** 低余额换号判据（宿主注入，只读已采集快照）：出错时余额 < 50 即换号。 */
+  /** 只读宿主余额证据：统一模型跨套餐前还需证实备号余额充足。 */
   lowBalanceAccount?: (provider: string, accountId: string) => boolean
+  hasSufficientBalance?: (provider: string, accountId: string) => boolean
 } = {}) {
   const pool = new AccountPool(ctx, options.quotaAccountOrder, (provider, accountId, model) => {
     if (provider === 'trae' || provider === 'qodercn') options.noteQuotaAccount?.(provider, accountId, model)
@@ -119,17 +120,13 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
       try {
         const override = pool.modelParamsFor(args[0], args[1])
         if (!info || override === undefined) return info
-        const next = {
-          ...info,
-          ...(['qodercn', 'trae'].includes(args[0]) || override.contextWindow === undefined ? {} : { context: { ...info.context, contextWindow: override.contextWindow } }),
-          ...(['qodercn', 'trae', 'raccoon', 'raccoon-pro'].includes(args[0]) || override.maxTokens === undefined ? {} : { defaultMaxTokens: override.maxTokens }),
-        }
+        // 窗口与输出由各适配器按真实目录约束，不能拿旧设置二次覆盖已校验的值。
         const effort = override.reasoningEffort
-        const efforts = next.reasoning?.efforts
-        if (effort === undefined || !Array.isArray(efforts)) return next
+        const efforts = info.reasoning?.efforts
+        if (effort === undefined || !Array.isArray(efforts)) return info
         // 档位必须真的存在：给一个模型不支持的默认档，DSH 会拿它直接发请求。
-        if (!efforts.some((item: any) => String(item?.id) === effort)) return next
-        return { ...next, reasoning: { ...next.reasoning, defaultEffort: effort } }
+        if (!efforts.some((item: any) => String(item?.id) === effort)) return info
+        return { ...info, reasoning: { ...info.reasoning, defaultEffort: effort } }
       } catch {
         return info
       }
@@ -213,7 +210,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   }
   const providerContext: ProviderContext = {
     ctx, pool, accountForRefresh, throwIfAllAccountsRateLimited, noteQuotaAccount: options.noteQuotaAccount,
-    lowBalanceAccount: options.lowBalanceAccount,
+    lowBalanceAccount: options.lowBalanceAccount, hasSufficientBalance: options.hasSufficientBalance,
     readImage: makeReadImage(ctx), readImageRequest: makeReadImageRequest(ctx),
     catalogFile: provider => options.catalogDir && join(options.catalogDir, `${provider}-catalog.json`),
   }

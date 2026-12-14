@@ -93,42 +93,47 @@ function renderLogin(login, ui) {
 }
 
 // 浏览器转接面板：proot 无头 Chrome 画面 ↔ GUI 输入，全程本地回环。
+// 拖动状态按「渠道 + 登录代次」记：帧轮询会跨拖动重渲染（新树要继承「已拖动」），
+// 但换了渠道或换了一代登录就必须作废，否则会把按下/移动/抬起发到别的会话上。
 let relayDrag = null
-let relayMoved = false
+let relaySuppressClick = null
 function RelayPanel({ frame, ui, providerId }) {
   if (!frame?.image && !frame?.url) return null
-  // 输入动作由渠道声明（frame.inputCall）：自管渠道的共享动作叫 `relayInput`，
-  // 小浣熊叫 `raccoonRelayInput`。共享层不猜渠道、也不按渠道名分支 ——
-  // 曾因名称被覆盖，点击全部静默丢弃（2026-12-13 实缺陷）。
-  const send = event => ui.act(...(frame.inputCall || ['relayInput']), event)
+  // 画面按渠道归属：不属于当前卡的帧一律不渲染（跨卡展示会把输入与取消指向错误对象）。
+  if (frame.provider && providerId && frame.provider !== providerId) return null
+  const owner = frame.provider ?? providerId
+  const session = frame.session ?? null
+  const sameRelay = record => !!record && record.owner === owner && record.session === session
+  // 动作携带来源代次；真正执行时再用当前状态验证，绝不把旧事件转交给新会话。
+  const send = event => {
+    if (frame.inputCall) ui.act(...frame.inputCall, event)
+  }
   const coords = e => {
     const rect = e.currentTarget.getBoundingClientRect()
     return { x: (e.clientX - rect.left) / rect.width * (frame.width || 390), y: (e.clientY - rect.top) / rect.height * (frame.height || 844) }
   }
-  // 拖动时不额外补 click：pointerup 已经发过 mouseReleased，再补一次会落到
-  // 滑块的落点上造成误触。
+  // 按下/松开本身就是一次完整点击，浏览器随后生成的 click 不能再发第二次。
   const onDown = e => {
     e.currentTarget.setPointerCapture?.(e.pointerId)
     const { x, y } = coords(e)
-    relayDrag = { x, y }
-    relayMoved = false
+    relayDrag = { owner, session, pointerId: e.pointerId }
+    relaySuppressClick = null
     send({ type: 'mousePressed', x, y })
   }
   const onMove = e => {
-    if (!relayDrag) return
+    if (!sameRelay(relayDrag) || relayDrag.pointerId !== e.pointerId) return
     const { x, y } = coords(e)
-    relayMoved = true
     send({ type: 'mouseMoved', x, y })
   }
   const onUp = e => {
-    if (!relayDrag) return
+    if (!sameRelay(relayDrag) || relayDrag.pointerId !== e.pointerId) return
     const { x, y } = coords(e)
+    relaySuppressClick = { owner, session }
     relayDrag = null
     send({ type: 'mouseReleased', x, y })
   }
   const onClick = e => {
-    // 短按（无拖动）才补一次 click。
-    if (relayMoved) { relayMoved = false; return }
+    if (sameRelay(relaySuppressClick)) { relaySuppressClick = null; return }
     const { x, y } = coords(e)
     send({ type: 'click', x, y })
   }
@@ -149,7 +154,10 @@ function RelayPanel({ frame, ui, providerId }) {
     img.onload = () => { try { ctx.drawImage(img, 0, 0, el.width, el.height) } catch { /* 帧已过期 */ } }
     img.src = frame.image
   }
-  return h('div', { className: 'eac-relay-panel', key: 'relay' },
+  const clearPointer = e => {
+    if (sameRelay(relayDrag) && relayDrag.pointerId === e.pointerId) relayDrag = null
+  }
+  return h('div', { className: 'eac-relay-panel', key: `relay:${owner}:${session}` },
     h('p', { className: 'eac-muted eac-relay-url' }, frame.url || '官方登录页'),
     h('canvas', {
       ref: canvasRef, width: frame.width || 390, height: frame.height || 844,
@@ -157,18 +165,22 @@ function RelayPanel({ frame, ui, providerId }) {
       // 窄屏窄画面用 420 上限；桌面视口（领取工作台）给满宽度，否则缩到看不清。
       style: { width: '100%', maxWidth: (frame.width || 390) > 600 ? '100%' : 420, height: 'auto', touchAction: 'none', cursor: 'pointer', borderRadius: 8, border: '1px solid var(--eac-border)', WebkitTouchCallout: 'none', userSelect: 'none' },
       onPointerDown: onDown, onPointerMove: onMove, onPointerUp: onUp, onClick,
+      onPointerCancel: clearPointer, onLostPointerCapture: clearPointer,
     }),
-    h('div', { className: 'eac-relay-input', style: { display: 'flex', gap: 8, marginTop: 8 } },
+    h('div', { className: 'eac-relay-input', style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 } },
       h('input', {
         type: 'text', placeholder: '点击页面输入框后，在此输入文字',
         ref: el => { inputRef = el },
-        style: { flex: 1 },
+        className: 'eac-input', style: { flex: '1 1 180px', minWidth: 0 },
         onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); sendText() } },
       }),
       button('发送', sendText, false, { key: 'relay-send' }),
-      // 取消动作由渠道视图声明（共享层不按渠道名分支）：自管转接登录是
-      // `<id>CancelLogin`；小浣熊渲染领取是 `raccoonCancelRelay`（关画面 + relay.cancel）。
-      button(frame.cancelLabel || '取消登录', () => ui.act(...(frame.cancelCall || [`${providerId}CancelLogin`])), false, { key: 'relay-cancel' }),
+      // 取消动作由渠道视图声明（共享层不按渠道名分支）：自管转接登录是 `<id>CancelLogin`；
+      // 兜底也按**画面归属渠道**取，不按当前卡 —— 归属不符时直接不执行。
+      button(frame.cancelLabel || '取消登录', () => {
+        if (ui.providerId && owner && ui.providerId !== owner) return
+        ui.act(...(frame.cancelCall || [`${owner}CancelLogin`]))
+      }, false, { key: 'relay-cancel' }),
     ),
     h('p', { className: 'eac-muted', style: { fontSize: 12, marginTop: 4 } }, '画面来自本机无头浏览器，输入直接转发到官方页面。滑块请直接在画面上拖动。'),
   )

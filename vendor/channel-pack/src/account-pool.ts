@@ -70,9 +70,12 @@ export function accountCredentialContextOf(credential: unknown): AccountCredenti
 export interface QuotaAccountOrderContext {
   modelId: string
   provider?: string
+  freeInference?: boolean
 }
 
 export type QuotaAccountOrder = (provider: string, ids: string[], context: QuotaAccountOrderContext) => readonly string[]
+
+type InferenceEligibility = (credential: StoredTokenCredential, modelId: string) => boolean
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -255,6 +258,8 @@ export class AccountPool {
   private readonly accountTombstones = new Set<string>()
   /** 兜底：账号×模型的连续未识别失败计数（仅内存；成功或触发冷却即清零）。 */
   private readonly inferenceFailures = new Map<string, number>()
+  private readonly inferenceChecks = new Map<string, InferenceEligibility>()
+  private readonly freeInferenceChecks = new Map<string, (model: string) => boolean>()
   /** dispose 后不再接受新写方；已排队操作 drain 完即结束。 */
   private closed = false
   private closePromise: Promise<void> | undefined
@@ -264,6 +269,24 @@ export class AccountPool {
     if (this.store.kind === 'memory') {
       this.ctx.logger?.warn?.('[channel-pack] 无可用持久化后端，账号列表与模型黑名单仅存在于内存中')
     }
+  }
+
+  /** 只检查已经读出的凭据与本地证据。空模型是目录/维护，不做推理资格过滤。 */
+  setInferenceEligibility(provider: string, check: InferenceEligibility): void {
+    this.inferenceChecks.set(provider, check)
+  }
+
+  canInfer(provider: string, credential: StoredTokenCredential, modelId: string): boolean {
+    return !modelId || this.inferenceChecks.get(provider)?.(credential, modelId) !== false
+  }
+
+  // 免费价只影响余额是否相关，不授予账号模型权益。每次读取当前目录，促销到期后不能沿用。
+  setFreeInferenceCheck(provider: string, check: (model: string) => boolean): void {
+    this.freeInferenceChecks.set(provider, check)
+  }
+
+  isFreeInference(provider: string, modelId: string): boolean {
+    return !!modelId && this.freeInferenceChecks.get(provider)?.(modelId) === true
   }
 
   /** 首次访问时从后端载入账号列表、黑名单与锁定表。 */
@@ -1227,7 +1250,9 @@ export class AccountPool {
     // 手动顺序是基线。只有独立宿主明确开启额度优先时，才重排已过滤的候选。
     if (modelId && this.quotaAccountOrder && candidates.length > 1) {
       // 共用账号池的模型面可按会话模型查粘滞记录，限流仍按上游模型 ID 过滤。
-      const order = this.quotaAccountOrder(provider, candidates.map(entry => entry.id), selectionContext ?? { modelId })
+      const context = selectionContext ?? { modelId }
+      const free = this.isFreeInference(context.provider ?? provider, context.modelId)
+      const order = this.quotaAccountOrder(provider, candidates.map(entry => entry.id), free ? { ...context, freeInference: true } : context)
       const positions = new Map(order.map((id, index) => [id, index]))
       candidates.sort((a, b) => (positions.get(a.id) ?? order.length) - (positions.get(b.id) ?? order.length))
     }
@@ -1260,6 +1285,7 @@ export class AccountPool {
           failures.push(`${entry.id}: 读取凭据期间账号状态已变化`)
           continue
         }
+        if (!this.canInfer(provider, credential, modelId)) continue
         withAccountCredentialContext(credential, lease)
         if (failures.length > 0) {
           this.ctx.logger?.warn?.(

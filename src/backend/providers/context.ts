@@ -7,8 +7,9 @@ export interface ProviderContext {
   ctx: Context
   pool: AccountPool
   noteQuotaAccount?: (provider: string, accountId: string, model?: string) => void
-  /** 低余额换号判据（宿主注入，只读已采集快照）：出错时余额 < 50 即换号。 */
+  /** 首发和失败兜底只读宿主已采集快照，未知既不算低，也不算足。 */
   lowBalanceAccount?: (provider: string, accountId: string) => boolean
+  hasSufficientBalance?: (provider: string, accountId: string) => boolean
   catalogFile(provider: string): string | undefined
   readImage: ReturnType<typeof makeReadImage>
   readImageRequest: ReturnType<typeof makeReadImageRequest>

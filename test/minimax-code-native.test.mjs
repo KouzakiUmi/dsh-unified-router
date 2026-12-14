@@ -275,6 +275,11 @@ test('额度耗尽拒单转账号级 429 换号；频率限制 429 原样透传�
   const denied = await ask(mk(() => new Response('{"error":{"message":"model not allowed"}}', { status: 403 })))
   assert.equal(denied.status, 403)
   assert.equal(spec.rateLimitScope(denied), 'provider')
+  for (const message of ['权限不足', '上下文达到上限', 'failed to query credit balance', '积分即将用完']) {
+    const other = await ask(mk(() => Response.json({ error: { message } }, { status: 429 })))
+    assert.equal(spec.rateLimitScope(other), 'provider', message)
+    assert.equal((await other.json()).error.message, message)
+  }
 })
 
 const panel = (todayStatus, extra = {}) => ({ scene: 2, days: Array.from({ length: 7 }, (_, i) => ({

@@ -17,14 +17,14 @@ const frame = (event, data) => `event:${event}\ndata:${JSON.stringify(data)}\n\n
 const ok = () => new Response(frame('output', { response: 'ok' }) + frame('done', {}))
 const request = { model: 'fixture', messages: [] }
 const marker = 'private-fixture-detail'
-function fixture(replies, { registered = false, pinned = 'present' } = {}) {
+function fixture(replies, { registered = false, pinned = 'present', lowBalanceAccount, threshold = true } = {}) {
   const users = [], rates = [], chosen = [], sends = []
   const credential = (id, generation = 3) => ({ uid: id, access_token: `fixture-${id}`, machine_id: 'fixture', device_id: 'fixture',
     [Symbol.for('dsh-unified-router/account-credential-context')]: { accountId: id, credentialRef: `fixture-${id}`, generation } })
-  const options = { resolveCredential: async () => credential('a'),
+  const options = { resolveCredential: async () => credential('a'), lowBalanceAccount,
     refreshAccount: async id => { assert.equal(id, 'a'); return credential(id) },
     accountPool: { updateModelRateLimit: async (...args) => rates.push(args), isAccountCredentialLeaseCurrent: () => true,
-      noteInferenceFailure: async () => true, // 模拟已到五次失败兜底阈值
+      noteInferenceFailure: async () => threshold,
       isProviderEnabled: () => true, listAccountsByProvider: () => ['a', 'b'].map(id => ({ id, enabled: true })),
       async getAvailableAccount(_provider, _model, excluded) {
         chosen.push([...excluded])
@@ -239,6 +239,34 @@ test('TRAE 429 明示排队留在原账号，普通 429 不重发', async () => 
     await assert.rejects(rejected.run(), safeRejection(body.error ? 'PERMISSION_DENIED' : 'RATE_LIMIT'))
     assert.deepEqual(rejected.users, ['a'])
     assert.deepEqual(rejected.rates, [])
+  }
+})
+
+test('TRAE 已分类拒绝和缓冲中的输出不进入低余额或五次失败兜底', async () => {
+  for (const low of [false, true]) for (const [reply, code] of [
+    [() => Response.json({}, { status: 429 }), 'RATE_LIMIT'],
+    [() => Response.json({ type: 'risk_control' }, { status: 403 }), 'PERMISSION_DENIED'],
+    [() => Response.json({ code: 4011 }, { status: 429 }), 'PERMISSION_DENIED'],
+    [() => new Response(frame('error', { code: 4001 })), 'SERVER'],
+    [() => new Response(frame('token_usage', { prompt_tokens: 2 }) + frame('error', { code: 4017 })), 'TRAE_STREAM_INTERRUPTED'],
+    [() => new Response(frame('output', { tool_calls: [{ index: -1, function: { partial_arguments: '{' } }] })), 'MALFORMED_RESPONSE'],
+  ]) {
+    let checked = 0
+    const t = fixture([reply, ok], { registered: true, lowBalanceAccount: () => { checked++; return low } })
+    await assert.rejects(t.run(), safeRejection(code))
+    assert.deepEqual(t.users, ['a']); assert.deepEqual(t.rates, []); assert.equal(checked, 0)
+  }
+})
+
+test('TRAE 首块前未分类传输失败只有低余额开启才立即换号', async () => {
+  for (const low of [false, true]) {
+    const t = fixture([() => { throw new Error(marker) }, ok], {
+      registered: true, threshold: false, lowBalanceAccount: (_provider, id) => low && id === 'a',
+    })
+    if (low) await t.run()
+    else await assert.rejects(t.run(), safeRejection('TRANSPORT'))
+    assert.deepEqual(t.users, low ? ['a', 'b'] : ['a'])
+    assert.equal(t.rates.length, Number(low))
   }
 })
 

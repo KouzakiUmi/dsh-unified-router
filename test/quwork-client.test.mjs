@@ -64,7 +64,7 @@ async function fixture(t, options = {}) {
   const provider = client.providerById('quwork')
   const ui = {
     providerId: 'quwork', page: 0, query: '', more: {}, loading: false, smsOpen: '', isPending: () => false,
-    act(method, arg) { if (method === 'toggleSmsForm') ui.smsOpen = arg; else return store[method](arg) },
+    act(method, ...args) { if (method === 'toggleSmsForm') ui.smsOpen = args[0]; else return store[method](...args) },
     invoke: (method, ...args) => store[method](...args),
   }
   const panel = () => client.AccountsPanel(provider.accounts(store.getSnapshot()), ui)
@@ -205,13 +205,13 @@ test('QuWork 浏览器登录走内嵌画面：非阻塞发起、轮询出画面�
   assert.equal(img.type, 'canvas')
   assert.equal(img.props.width, frame.width)
   assert.equal(img.props.height, frame.height)
-  // 短按转发一次 click；宿主按当前渠道分派，不会发到别的渠道。
+  // 短按的按下和松开构成一次点击，不能再补发第二次。
   img.props.onPointerDown({ currentTarget: { setPointerCapture() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 100, clientY: 200, pointerId: 1 })
   img.props.onPointerUp({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 100, clientY: 200, pointerId: 1 })
   img.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) }, clientX: 100, clientY: 200 })
   await new Promise(resolve => setImmediate(resolve))
   const sent = calls.filter(call => call.method === 'managed.relayInput')
-  assert.ok(sent.length >= 2, '按下与抬起都要转发')
+  assert.deepEqual(sent.map(call => call.payload.type), ['mousePressed', 'mouseReleased'])
   assert.equal(sent[0].payload.provider, 'quwork')
   assert.equal(sent[0].payload.type, 'mousePressed')
   // 拖动（按下 + 移动 + 抬起）不再补 click，避免落点误触。

@@ -27,7 +27,8 @@ import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { randomUUID } from 'node:crypto'
-import { AccountPool, accountCredentialContextOf, providerCatalogVisible, withAccountCredentialContext, FALLBACK_EXCLUDED_CODES, FALLBACK_COOLDOWN_MS, type AccountCredentialLease } from './account-pool.js'
+import { AccountPool, accountCredentialContextOf, providerCatalogVisible, withAccountCredentialContext, FALLBACK_COOLDOWN_MS, type AccountCredentialLease } from './account-pool.js'
+import { allowsInferenceFallback } from './queue-rotation.js'
 import { isModelDisabled } from './model-selection.js'
 import { isQoderExpired, type QoderCredential } from './qoder.js'
 import { QoderEncryptedInfer, type QoderInferMessage, type QoderInferRequest, type QoderInferTool, type QoderInferToolCall } from './qoder-request.js'
@@ -718,6 +719,13 @@ export class QoderAdapter extends LlmAdapter {
     return { source: this.catalogSource, issue: this.catalogIssue }
   }
 
+  isFreeInference(id: string): boolean {
+    const model = (this.cliCatalog ?? this.product.fallbackModels).find(row => row.id === id)
+    if (!model) return false
+    const rate = qoderRate(model, new Date())
+    return rate.kind === 'free' || rate.kind === 'discount' && rate.effective === 0
+  }
+
   listAllModels(): readonly { id: string; name: string; contextWindow?: number; contextOptions?: readonly number[]; maxTokens?: number; defaultMaxTokens?: number; efforts?: readonly string[]; defaultEffort?: string; supportsImage?: boolean; subscriptionOnly?: boolean; stale?: boolean; staleReason?: string; rateBadge?: ModelRateBadge }[] {
     return (this.cliCatalog ?? this.product.fallbackModels).map((model) => {
       const fallback = this.fallbackIndex.get(model.id)
@@ -929,6 +937,7 @@ export class QoderAdapter extends LlmAdapter {
 
     // 1. 获取凭据（过期则先静默续期）
     let initialCredential = await this.options.resolveCredential(options.model)
+    options.signal?.throwIfAborted()
     let activeLease = accountCredentialContextOf(initialCredential)
     let activeAccountId = activeLease?.accountId
       ?? (initialCredential === undefined ? undefined : await this.accountIdForCredential(initialCredential))
@@ -1174,7 +1183,14 @@ export class QoderAdapter extends LlmAdapter {
     // SSE 消费器归为 `SERVER` 直接抛给 harness，以 500…8000ms 快退避重试
     // 5 次，而服务端要求等 30 秒，**永远等不到**）。
     for (;;) {
-      response = await this.sendEncrypted(await buildRequest(credential), options)
+      options.signal?.throwIfAborted()
+      const request = await buildRequest(credential)
+      options.signal?.throwIfAborted()
+      if (activeLease && this.options.accountPool && (!this.options.accountPool.isAccountCredentialLeaseCurrent(activeLease)
+        || this.options.accountPool.findAccount?.(activeLease.accountId)?.enabled === false)) {
+        throw new LlmError('qoder: 当前请求的账号已移除或停用', 'MISSING_CREDENTIAL')
+      }
+      response = await this.sendEncrypted(request, options)
 
       if (!response.ok && (response.status === 401 || response.status === 403)) {
         // ⚠️ 必须**先读体再判断**，且 body 只能读一次 —— 排队信息就藏在
@@ -1218,19 +1234,7 @@ export class QoderAdapter extends LlmAdapter {
           activeLease = accountCredentialContextOf(credential) ?? activeLease
           continue
         }
-        const authFailure = new LlmError(`qoder: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
-        const fbAuth = await this.fallbackRotate(options, triedAccounts, activeAccountId, authFailure, emittedAnyChunk)
-        if (fbAuth !== undefined) {
-          credential = fbAuth.credential
-          activeAccountId = fbAuth.accountId
-          activeLease = accountCredentialContextOf(fbAuth.credential)
-          authRefreshed = false
-          accountQueueAttempts = 0
-          accountQueueStartedAt = undefined
-          accountQueueLastCheckAt = undefined
-          continue
-        }
-        throw authFailure
+        throw new LlmError(`qoder: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
       }
 
       // 重复请求（客户端 `duplicate_request`）：凭据没问题，重发一次即可。
@@ -1245,7 +1249,7 @@ export class QoderAdapter extends LlmAdapter {
           throw rateLimitedFailure(errorText, options.model, response.status)
         }
         const httpFailure = new LlmError(`qoder: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
-        const fbHttp = await this.fallbackRotate(options, triedAccounts, activeAccountId, httpFailure, emittedAnyChunk)
+        const fbHttp = await this.fallbackRotate(options, triedAccounts, activeAccountId, httpFailure, emittedAnyChunk, activeLease?.generation)
         if (fbHttp !== undefined) {
           credential = fbHttp.credential
           activeAccountId = fbHttp.accountId
@@ -1323,7 +1327,7 @@ export class QoderAdapter extends LlmAdapter {
             }
             throw error
           }
-          const fbSse = await this.fallbackRotate(options, triedAccounts, activeAccountId, error, emittedAnyChunk)
+          const fbSse = await this.fallbackRotate(options, triedAccounts, activeAccountId, error, emittedAnyChunk, activeLease?.generation)
           if (fbSse !== undefined) {
             credential = fbSse.credential
             activeAccountId = fbSse.accountId
@@ -1342,6 +1346,7 @@ export class QoderAdapter extends LlmAdapter {
         yield step.value
       }
       if (queued) continue
+      if (activeAccountId) this.options.accountPool?.noteInferenceSuccess?.(activeAccountId, options.model)
       return
     }
   }
@@ -1413,27 +1418,32 @@ export class QoderAdapter extends LlmAdapter {
     activeAccountId: string | undefined,
     error: unknown,
     emittedAnyChunk: boolean,
+    expectedGeneration?: number,
   ): Promise<{ credential: QoderCredential; accountId: string } | undefined> {
     const pool = this.options.accountPool
-    if (pool === undefined || !activeAccountId || emittedAnyChunk) return undefined
-    // 例外（用户要求 2026-12-13）：该账号**已知余额 < 50** 时不等阈值，
-    // 立即冷却换号 —— 低余额是快照证实的账号事实，不是盲目重放。
-    const lowBalance = this.options.lowBalanceAccount?.(this.product.id, activeAccountId) === true
-    let cooled = lowBalance
-    if (!lowBalance) {
-      if (!(error instanceof LlmError) || FALLBACK_EXCLUDED_CODES.has(error.code)) return undefined
-      // 能力检测：测试替身与共用模式的外部池可能没有该方法。
-      if (typeof pool.noteInferenceFailure !== 'function') return undefined
-      cooled = await pool.noteInferenceFailure(this.product.id, activeAccountId, options.model)
+    if (!pool || !activeAccountId || emittedAnyChunk || options.signal?.aborted || !allowsInferenceFallback(error)) return undefined
+    // 低余额只缩短可重放的未分类失败的等待次数。
+    const lowBalance = !this.isFreeInference(options.model) && this.options.lowBalanceAccount?.(this.product.id, activeAccountId) === true
+    let selected: { credential: QoderCredential; accountId: string } | undefined
+    const acquireAlternative = async () => {
+      tried.add(activeAccountId)
+      const next = await pool.getAvailableAccount(this.product.id, options.model, tried)
+      options.signal?.throwIfAborted()
+      if (!next || tried.has(next.entry.id)) return false
+      const credential = await this.bindAccountCredential(next.credential as QoderCredential, next.entry)
+      options.signal?.throwIfAborted()
+      tried.add(next.entry.id)
+      selected = { credential, accountId: next.entry.id }
+      return true
     }
-    if (!cooled) return undefined
-    if (lowBalance) await pool.updateModelRateLimit(activeAccountId, options.model, Date.now() + FALLBACK_COOLDOWN_MS)
-    tried.add(activeAccountId)
-    const next = await pool.getAvailableAccount(this.product.id, options.model, tried)
-    if (next === null || tried.has(next.entry.id)) return undefined
-    tried.add(next.entry.id)
-    const credential = next.credential as QoderCredential
-    return { credential: await this.bindAccountCredential(credential, next.entry), accountId: next.entry.id }
+    if (!lowBalance && !await pool.noteInferenceFailure?.(this.product.id, activeAccountId, options.model, {
+      acquireAlternative, expectedGeneration,
+    })) return undefined
+    if (!selected && !await acquireAlternative()) return undefined
+    if (lowBalance && !this.options.lowBalanceAccount?.(this.product.id, selected!.accountId)) {
+      await pool.updateModelRateLimit(activeAccountId, options.model, Date.now() + FALLBACK_COOLDOWN_MS, expectedGeneration)
+    }
+    return selected
   }
 
   private async bindAccountCredential(

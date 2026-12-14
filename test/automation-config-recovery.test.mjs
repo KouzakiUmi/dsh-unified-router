@@ -35,14 +35,17 @@ test('初装 ENOENT 保留启动默认、不发告警或写盘；旧版配置仍
 test('破损或错型配置：拒绝按启动默认值提交，公开提示不带原文，任意写不覆盖原件', async t => {
   const { file } = await temp(t)
   for (const raw of ['{"autoCheckin": false, "PRIVATE', 'null', '42', '[]', '{}', '{"unrelated":"PRIVATE"}',
-    '{"version":2,"autoCheckin":true}', '{"autoCheckin":"false"}', '{"providers":[]}',
-    '{"autoCheckin":true,"providers":{"codearts":null}}',
+    '{"version":2,"autoCheckin":true}', '{"autoCheckin":"false"}', '{"providers":[]}', '{"lowBalanceRotation":"false"}',
+    '{"autoCheckin":true,"providers":{"codearts":null}}', '{"quotaIngest":"false"}',
     '{"autoCheckin":true,"providers":{"codearts":{"autoClaimRewards":"false"}}}']) {
     await writeFile(file, raw)
     const state = createAutomationSettings({ file, defaults })
     assert.deepEqual(enabled(state, 'codearts'), [false, false, false])
     const projected = publicResult('automation.status', { config: state.snapshot() }).config
     assert.equal(projected.readError, true)
+    assert.equal(projected.lowBalanceRotation, false)
+    assert.equal(state.isLowBalanceRotationEnabled(), false)
+    assert.equal(createAutomationSettings({ file, defaults: { quotaIngest: true } }).isQuotaIngestEnabled(), false)
     assert.deepEqual(submits.map(field => projected[field]), [false, false, false])
     assert.doesNotMatch(JSON.stringify(projected), /PRIVATE|router-auto-recovery/)
     for (const patch of [{ autoCheckin: true }, { quotaIngest: true }, { provider: 'codearts', autoClaimRewards: true }]) {

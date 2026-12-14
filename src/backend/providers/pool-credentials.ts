@@ -1,4 +1,5 @@
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import { reportLedgerAccount } from '../../../vendor/channel-pack/src/token-ledger.js'
 import {
   accountCredentialContextOf,
@@ -49,14 +50,19 @@ export function pooledCredentials<T>(
         return bind(available.credential as T, lease)
       }
       throwIfAllAccountsRateLimited(product, modelId)
+      // 旧默认 ref 只兼容真正的单凭据模式，不能越过池内停用、身份或套餐限制。
+      if (modelId && pool.listAccountsByProvider(product.id).length) {
+        throw new LlmError(`${product.displayName}: 当前模型没有可用账号，请检查账号授权与套餐`, 'MISSING_CREDENTIAL')
+      }
       const resolved = await ctx.credentials.resolve(ref)
       if (!resolved) return undefined
-      try {
-        const credential = JSON.parse(resolved.value) as T
-        return typeof credential === 'object' && credential !== null
-          ? withDefaultCredentialContext(credential)
-          : credential
-      } catch { return undefined }
+      let credential
+      try { credential = JSON.parse(resolved.value) } catch { return undefined }
+      if (modelId && (!credential || !pool.canInfer(product.id, credential, modelId))) {
+        throw new LlmError(`${product.displayName}: 请检查账号授权与套餐`, 'MISSING_CREDENTIAL')
+      }
+      return typeof credential === 'object' && credential !== null
+        ? withDefaultCredentialContext(credential) as T : credential
     },
     async refresh(accountId?: string) {
       const available = await accountForRefresh(product.id, accountId)

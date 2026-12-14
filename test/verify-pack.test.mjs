@@ -53,6 +53,22 @@ test('隔离发布包可加载宿主入口与客户端工厂，不依赖源码�
   const host = await import(pathToFileURL(join(dir, 'lib/web-host.js')).href)
   assert.equal(host.name, 'dsh-unified-router')
   assert.equal(typeof host.apply, 'function')
+  const { MANAGED_PROVIDER_IDS } = await import(pathToFileURL(join(dir, 'lib/rpc.js')).href)
+  const { loadManagedProvider } = await import(pathToFileURL(join(dir, 'lib/managed-providers/load.js')).href)
+  for (const id of MANAGED_PROVIDER_IDS) assert.equal((await loadManagedProvider(id)).id, id)
+  assert.equal(await loadManagedProvider('loomy'), undefined)
+  // 模拟发布缺少某一渠道的浏览器登录子模块，宿主和其它适配器仍须可用。
+  const broken = join(dir, 'isolated')
+  for (const file of files) {
+    if (file === 'lib/managed-providers/quwork-login.js') continue
+    mkdirSync(dirname(join(broken, file)), { recursive: true })
+    copyFileSync(join(cwd, file), join(broken, file))
+  }
+  const isolated = await import(pathToFileURL(join(broken, 'lib/web-host.js')).href)
+  assert.equal(typeof isolated.apply, 'function')
+  const loader = await import(pathToFileURL(join(broken, 'lib/managed-providers/load.js')).href)
+  await assert.rejects(loader.loadManagedProvider('quwork'), /quwork-login/)
+  assert.equal((await loader.loadManagedProvider('qwenwork')).id, 'qwenwork')
   let client
   const react = { createElement: () => ({}), useState: () => [], useRef: () => ({}), useEffect: () => {} }
   vm.runInNewContext(readFileSync(join(dir, 'lib/client.js'), 'utf8'), {

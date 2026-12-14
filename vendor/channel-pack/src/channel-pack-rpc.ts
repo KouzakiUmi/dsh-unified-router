@@ -36,6 +36,7 @@ import type { QoderAuth } from './qoder-auth.js'
 import type { TraeAuth } from './trae-auth.js'
 import { creditExpiringWindowDays } from './credit-expiry-window.js'
 import { RACCOON, RACCOON_PRO, type RaccoonProduct } from './raccoon-product.js'
+import { raccoonBudget } from './raccoon-budget.js'
 import type { RaccoonAuth } from './raccoon-auth.js'
 import type { RaccoonCredential } from './raccoon.js'
 import { QODER, QODER_CN, type QoderProduct } from './qoder-product.js'
@@ -1872,12 +1873,14 @@ function registerChannelPackEndpoints(
           const target = value ?? capacity
           const supported = target !== undefined && (row?.contextOptions !== undefined
             ? row.contextOptions.includes(target) : capacity !== undefined && capacity > 0 && target <= capacity)
-          if (!supported || (target !== undefined && output !== undefined && target <= output)) {
-            return failure('上下文窗口超出目录容量范围或小于等于输出预留')
-          }
           const merged: ModelParamOverride = { ...current }
           if (value === null) delete merged.contextWindow
           else merged.contextWindow = value
+          const valid = isRaccoonFamily(req.provider) ? raccoonBudget(row, merged).valid
+            : supported && (output === undefined || target > output)
+          if (!valid) {
+            return failure('上下文窗口超出目录容量范围或小于等于输出预留')
+          }
           return {
             next: merged,
             result: { previous: current, next: merged, changed: JSON.stringify(current) !== JSON.stringify(merged) },
@@ -1892,6 +1895,9 @@ function registerChannelPackEndpoints(
           const row = modelAdapters?.[req.provider]?.listAllModels().find(model => model.id === req.modelId)
           if (next?.maxTokens != null && row?.maxTokens != null && next.maxTokens > row.maxTokens) {
             return failure('输出上限超出目录容量范围')
+          }
+          if (isRaccoonFamily(req.provider) && (field === undefined || field === 'maxTokens') && !raccoonBudget(row, next).valid) {
+            return failure('上下文窗口超出目录容量范围或小于等于输出预留')
           }
           if (['qodercn', 'trae'].includes(req.provider) && (field === undefined || field === 'maxTokens')) {
             const requestedContext = next?.contextWindow

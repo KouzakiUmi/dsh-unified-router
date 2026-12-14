@@ -248,11 +248,14 @@ test('一次性登录奖励领取完成后不再挂标签：账号行只留订�
 })
 
 test('转接画面输入动作由渠道声明，共享面板不写死动作名', () => {
-  // 2026-12-13 实缺陷：某渠道的动作与自管渠道共享动作同名时会被覆盖，点击全部
-  // 静默丢弃。现在共享面板按 `frame.inputCall` 派发，缺省仍回落 `relayInput`。
-  const view = { relay: { url: 'http://127.0.0.1:1', image: '', width: 390, height: 844,
-    cancelLabel: '关闭画面', cancelCall: ['fixtureCancel'], inputCall: ['fixtureInput'] } }
-  assert.deepEqual(Array.from(view.relay.inputCall), ['fixtureInput'])
-  const panels = readFileSync(new URL('../src/client/panels-core.js', import.meta.url), 'utf8')
-  assert.match(panels, /ui\.act\(\.\.\.\(frame\.inputCall \|\| \['relayInput'\]\), event\)/)
+  // 测实际打包的面板是否把画面自己的会话参数和用户事件交给所声明的动作。
+  const react = reactHarness(), client = loadClient(react), calls = []
+  const view = { rows: [], ready: true, relay: { url: 'http://127.0.0.1:1', width: 390, height: 844,
+    cancelLabel: '关闭画面', cancelCall: ['fixtureCancel', 7], inputCall: ['fixtureInput', 7] } }
+  const panel = client.AccountsPanel(view, makeUi({ act: (...args) => calls.push(args) }))
+  treeNodes(panel).find(n => n.type === 'canvas').props.onClick({ clientX: 10, clientY: 20,
+    currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) } })
+  buttonsOf(panel).find(n => n.children.includes('关闭画面')).props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['fixtureInput', 7, { type: 'click', x: 10, y: 20 }], ['fixtureCancel', 7]])
+  react.dispose()
 })

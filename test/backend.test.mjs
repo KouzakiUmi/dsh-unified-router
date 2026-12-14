@@ -194,7 +194,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       assert.equal((await rpc('model.setDisabled', { provider, modelId, disabled: false })).ok, true)
     }
     await pool.addAccount({ id: 'trae-second', provider: 'trae', nickname: '第二账号', credentialRef: 'FIXTURE_TWO', enabled: true, refreshable: false, createdAt: 2 })
-    credentials.set('FIXTURE', { value: '{}' }); credentials.set('FIXTURE_TWO', { value: '{}' })
+    credentials.set('FIXTURE', { value: '{"access_token":"fixture-a"}' }); credentials.set('FIXTURE_TWO', { value: '{"access_token":"fixture-b"}' })
     await t.test('额度排序只重排现有候选，关掉恢复手动顺序；不影响目录选取', async () => {
       for (const [enabled, first] of [[false, 'trae-fixture'], [true, 'trae-second'], [false, 'trae-fixture']]) {
         prioritize = enabled
@@ -853,6 +853,34 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         await rpc('model.setParams', { provider, modelId, params: {} })
       }
       assert.equal((await adapter.resolveModel(provider, modelId)).context?.contextWindow, original.context?.contextWindow)
+    })
+
+    await t.test('小浣熊双面：输出与窗口双向校验，旧冲突在解析和预备调用时收紧', async () => {
+      for (const [provider, modelId] of [['raccoon', 'sn-glm-5-3'], ['raccoon-pro', 'sn-glm-5-3-p']]) {
+        const adapter = adapters.get(provider)
+        const write = (params, field) => rpc('model.setParams', { provider, modelId, field, params })
+        const valid = { maxTokens: 4096, contextWindow: 32768 }
+        const previous = pool.modelParamsFor(provider, modelId)
+        try {
+          await pool.setModelParams(provider, modelId, undefined)
+          assert.equal((await write({ maxTokens: 4096 }, 'maxTokens')).ok, true)
+          assert.equal((await write({ contextWindow: 32768 }, 'contextWindow')).ok, true)
+          for (const maxTokens of [32768, 65536]) {
+            assert.equal((await write({ maxTokens }, 'maxTokens')).ok, false)
+            assert.equal((await write({ ...valid, maxTokens })).ok, false)
+          }
+          assert.equal((await write({}, 'maxTokens')).ok, false)
+          assert.equal((await write({ contextWindow: 4096 }, 'contextWindow')).ok, false)
+          assert.equal((await write({ ...valid, contextWindow: 9999999 })).ok, false)
+          assert.deepEqual(pool.modelParamsFor(provider, modelId), valid)
+          assert.equal((await write({ ...valid, maxTokens: 32767 })).ok, true)
+          await pool.setModelParams(provider, modelId, { ...valid, maxTokens: 65536 })
+          for (const info of [await adapter.resolveModel(provider, modelId), (await adapter.prepareCall(provider, modelId)).model]) {
+            assert.equal(info.context.contextWindow, 32768)
+            assert.equal(info.defaultMaxTokens, 32767)
+          }
+        } finally { await pool.setModelParams(provider, modelId, previous) }
+      }
     })
 
     await t.test('思考默认档：设置页的档位进入解析结果，但不覆盖会话里的显式选择', async () => {

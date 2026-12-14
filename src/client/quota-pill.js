@@ -1,8 +1,10 @@
 function QuotaDetail({ detail }) {
+  const metric = detail.fractionLabel ?? detail.label
   return h('div', { className: 'eac-quota-detail' },
     h('span', null, detail.label), h('strong', null, detail.value || '—'),
     detail.meter !== false && Number.isFinite(detail.fraction)
-      ? quotaMeter(`${detail.label}剩余比例`, detail.fraction, 'eac-quota-track', quotaTone(detail.fraction)) : null,
+      // 比例一律是**剩余**比例：标签里已经写了「剩余」的不要再叠成「剩余…剩余比例」。
+      ? quotaMeter(/剩余/.test(metric) ? `${metric}比例` : `${metric}剩余比例`, detail.fraction, 'eac-quota-track', quotaTone(detail.fraction)) : null,
     detail.note ? h('small', null, detail.note) : null,
     [[detail.reset, '重置'], [detail.expires, '到期'], [detail.cycleEnd, '周期结束']].map(([when, text]) =>
       displayTime(when) !== '—' ? h('small', { key: text }, `${text} ${displayTime(when)}${text === '到期' && detail.expiringAmount ? ` · ${detail.expiringAmount}` : ''}`) : null))
@@ -28,7 +30,7 @@ function QuotaAccount({ row, titled, badge, stale }) {
   return h('section', { className: 'eac-quota-account' },
     titled ? h('header', null, h('strong', null, row.label), planBadge ? h('span', { className: 'eac-quota-plan' }, planBadge) : null) : null,
     h('div', { className: 'eac-quota-group', 'aria-label': '额度明细' },
-      row.amount !== null ? QuotaDetail({ detail: { label: row.money ? '控制台余额' : '剩余额度', value: quotaAmountText(row) } }) : null,
+      row.amount !== null ? QuotaDetail({ detail: { label: row.amountLabel ?? (row.money ? '控制台余额' : '剩余额度'), value: quotaAmountText(row) } }) : null,
       row.details.map((detail, i) => h(QuotaDetail, { key: i, detail })),
       row.empty || row.amount === null && !row.details.length ? h('span', { className: 'eac-quota-status' }, row.empty || (stale ? '额度读取失败' : '暂无适用额度数据')) : null))
 }

@@ -1,4 +1,4 @@
-import { withQueueAccountRotation } from './queue-rotation.js'
+import { notePossibleInferenceOutput, withQueueAccountRotation } from './queue-rotation.js'
 import { checkQueuedResponse, ModelQueuedError, throwIfModelQueued } from './model-queue.js'
 /**
  * TRAE（字节跳动 TRAE IDE）LLM 适配器。
@@ -706,13 +706,22 @@ export class TraeAdapter extends LlmAdapter {
     return (override ?? declared) === true ? ['text', 'image'] : ['text']
   }
 
-  private rateBadgeFor(model: string) {
+  private currentRate(model: string) {
     const remote = this.remoteMeta.get(model)
     const base = remote?.originalCreditsRate
     const hasDiscount = base !== undefined
     const canUseDiscount = this.catalogSource === 'remote'
       && (remote?.discountEndsAtSec === undefined || remote.discountEndsAtSec > Date.now() / 1000)
     const rate = hasDiscount && !canUseDiscount ? base : remote?.creditsRate
+    return { rate, base, canUseDiscount }
+  }
+
+  isFreeInference(model: string): boolean {
+    return this.currentRate(model).rate === 0
+  }
+
+  private rateBadgeFor(model: string) {
+    const { rate, base, canUseDiscount } = this.currentRate(model)
     if (rate === undefined) {
       return modelRateBadge(TRAE_REFERENCE_RATES[model], { reference: true })
     }
@@ -1435,6 +1444,10 @@ export class TraeAdapter extends LlmAdapter {
     let malformedOutput = false
     // 不可重放的证据包括思考、工具分片与 usage，不只是正文。
     let sawModelProgress = false
+    const noteProgress = () => {
+      if (!sawModelProgress) notePossibleInferenceOutput()
+      sawModelProgress = true
+    }
     // 上游是否**明确**说本次请求挂了缓存池（`metadata.prompt_cache_pool_record`）。
     //
     // - `true`：池记录非空 ⇒ 缓存计数可信，`0` 就是「本次没命中」。
@@ -1519,7 +1532,7 @@ export class TraeAdapter extends LlmAdapter {
               if (rawEvent === 'output' && hasData && rawData.trim() !== 'null'
                 && !ev.response && !ev.reasoningContent && !ev.toolCalls && !isCompleteJsonObject(rawData)) {
                 malformedOutput = true
-                sawModelProgress = true
+                noteProgress()
               }
 
               // 分发事件
@@ -1546,7 +1559,7 @@ export class TraeAdapter extends LlmAdapter {
 
                   if (Object.keys(delta).length > 0) {
                     // 包括未命名工具分片、纯思考；从此处起不再重发本请求。
-                    sawModelProgress = true
+                    noteProgress()
                     // 按块类型分发
                     const textDelta = delta.content === undefined ? undefined : proseSuppressor.feed(delta.content as string)
                     if (textDelta !== undefined) {
@@ -1642,7 +1655,7 @@ export class TraeAdapter extends LlmAdapter {
                 }
                 case 'token_usage': {
                   if (ev.usage !== undefined) {
-                    sawModelProgress = true
+                    noteProgress()
                     const promptTokens = typeof ev.usage.prompt_tokens === 'number' ? ev.usage.prompt_tokens : 0
                     const completionTokens = typeof ev.usage.completion_tokens === 'number' ? ev.usage.completion_tokens : 0
                     const reasoningTokens = typeof ev.usage.reasoning_tokens === 'number' ? ev.usage.reasoning_tokens : undefined

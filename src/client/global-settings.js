@@ -20,7 +20,7 @@ function GlobalSettingsPanel(state, ui, notice) {
   const save = patch => ['setAutomationConfig', patch, { globalNotice: true }]
   const rows = config ? [{
     id: 'quota-ingest', name: '向 subusage 推送额度',
-    meta: '每 60 秒按渠道推送已采集的额度',
+    meta: '仅推送渠道可用额度摘要，不含账号名和账单明细。关闭后撤回摘要。',
     enabled: config.quotaIngest, toggle: save({ quotaIngest: !config.quotaIngest }),
   }, {
     // 全局图像开关：所有会生图的渠道共用一个 `image_generate` 工具，
@@ -32,11 +32,16 @@ function GlobalSettingsPanel(state, ui, notice) {
   if (config && quotaProviders?.length) rows.push({
     id: 'routing-mode', name: '智能选号模式', value: config.routingMode,
     meta: { manual: '按账号列表顺序', free: '先用每日与赠送额度',
-      expiring: '每日 → 赠送 → 7 天内到期', sticky: '同一账号用尽或受限才切换' }[config.routingMode],
+      expiring: '每日 → 赠送 → 7 天内到期', sticky: '优先沿用最近服务此模型的账号' }[config.routingMode],
     options: [
       { value: 'manual', label: '手动' }, { value: 'free', label: '免费优先' },
       { value: 'expiring', label: '临期优先' }, { value: 'sticky', label: '缓存优先' },
     ].map(option => ({ ...option, call: save({ routingMode: option.value }) })),
+  })
+  if (config) rows.push({
+    id: 'low-balance-rotation', name: '低余额自动换号',
+    meta: `发送前优先避开不足 ${LOW_BALANCE_THRESHOLD} 积分或当前模型额度已用尽的账号。没有可用备号时仍用原号。`,
+    enabled: config.lowBalanceRotation, toggle: save({ lowBalanceRotation: !config.lowBalanceRotation }),
   })
   const defaults = config ? GLOBAL_AUTOMATION_OPTIONS
     .filter(([field]) => field !== 'avoidRestrictedRoutes' || PROVIDERS.some(p => p.caps?.routeCheck))
@@ -80,7 +85,7 @@ function GlobalSettingsPanel(state, ui, notice) {
     h('summary', { className: 'eac-global-summary' }, '全局设置'),
     h('div', { className: 'eac-global-body', 'aria-busy': ui.isPending(scope) },
       notice,
-      config?.readError && h('p', { className: 'eac-summary', role: 'alert' }, '自动化配置读取失败，自动签到、领奖和任务已暂停。恢复配置后重试保存。'),
+      config?.readError && h('p', { className: 'eac-summary', role: 'alert' }, '自动化配置读取失败，自动签到、领奖和任务已暂停，低余额自动换号已关闭。恢复配置后重试保存。'),
       config ? settingsList(rows) : h('div', { className: 'eac-empty' },
         h('span', { role: 'status' }, state.automationFailed ? '全局设置读取失败，点「重新读取」重试。' : '正在读取全局设置…'),
         button('重新读取', () => ui.act('readHostSnapshots'), false, { 'aria-label': '重新读取全局设置' })),

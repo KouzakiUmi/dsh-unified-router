@@ -5,7 +5,7 @@ import { RaccoonAuth } from '../../../vendor/channel-pack/src/raccoon-auth.js'
 import { RACCOON, RACCOON_PRO, type RaccoonProduct } from '../../../vendor/channel-pack/src/raccoon-product.js'
 import { registerRaccoonLlm } from '../../../vendor/channel-pack/src/raccoon-adapter.js'
 import type { RaccoonRemoteModel } from '../../../vendor/channel-pack/src/raccoon-adapter.js'
-import { type RaccoonCredential } from '../../../vendor/channel-pack/src/raccoon.js'
+import { isRaccoonExpired, isRaccoonRefreshable, type RaccoonCredential } from '../../../vendor/channel-pack/src/raccoon.js'
 import { accountCredentialContextOf, withAccountCredentialContext, withDefaultCredentialContext, type AccountPool } from '../../../vendor/channel-pack/src/account-pool.js'
 import type { ProviderContext } from './context.js'
 
@@ -55,11 +55,15 @@ export function mergeUnifiedRaccoonCatalogs(
 }
 
 export function mountRaccoon(
-  { ctx, pool, throwIfAllAccountsRateLimited, readImage, readImageRequest, catalogFile, noteQuotaAccount, lowBalanceAccount }: ProviderContext,
+  { ctx, pool, throwIfAllAccountsRateLimited, readImage, readImageRequest, catalogFile, noteQuotaAccount, lowBalanceAccount, hasSufficientBalance }: ProviderContext,
   /** 「统一免费与订阅模型」开关（live getter：切换即时生效，无需重启）。 */
   isUnifiedModels?: () => boolean,
 ) {
   type RaccoonSide = 'free' | 'pro'
+  pool.setInferenceEligibility(RACCOON.id, stored => {
+    const credential = stored as unknown as RaccoonCredential
+    return !!credential?.access_token && (!isRaccoonExpired(credential) || isRaccoonRefreshable(credential))
+  })
   /**
    * 会话关联（`X-RACCOON-Turn-ID` / `X-RACCOON-Title`）的宿主侧来源。
    *
@@ -222,8 +226,8 @@ export function mountRaccoon(
   }
   const raccoonPick = async (side: RaccoonSide, modelId: string, exclude: ReadonlySet<string> = new Set()) => {
     const selection = { provider: side === 'free' ? RACCOON.id : RACCOON_PRO.id, modelId }
-    const pick = async (accountSide: RaccoonSide, wireModelId: string) => {
-      const available = await pool.getAvailableAccount(RACCOON.id, wireModelId, unionIds(exclude, raccoonOtherSideIds(accountSide)), selection)
+    const pick = async (accountSide: RaccoonSide, wireModelId: string, excluded = exclude) => {
+      const available = await pool.getAvailableAccount(RACCOON.id, wireModelId, unionIds(excluded, raccoonOtherSideIds(accountSide)), selection)
       // 读凭据期间续期/套餐探测可能更新条目，不可拿对侧凭据去发当前路由。
       return available && raccoonSideOf(available.entry) === accountSide ? available : null
     }
@@ -231,7 +235,19 @@ export function mountRaccoon(
     const route = unifiedRoute(modelId)
     if (route.free) {
       const free = await pick('free', modelId)
-      if (free) return free
+      if (free) {
+        // 仅用户已合并两侧且此型号确有订阅路由时，才允许提前用余额充足的订阅号。
+        // 未知余额不证明有余量；没有可用订阅凭据时，仍使用刚刚选到的体验号。
+        if (route.proId && hasSufficientBalance && !pool.isFreeInference(RACCOON.id, modelId) && lowBalanceAccount?.(RACCOON.id, free.entry.id)) {
+          const skip = new Set(exclude)
+          for (const entry of raccoonAccountsOf('pro')) {
+            if (!hasSufficientBalance(RACCOON.id, entry.id)) skip.add(entry.id)
+          }
+          const paid = await pick('pro', route.proId, skip)
+          if (paid && unified() && hasSufficientBalance(RACCOON.id, paid.entry.id)) return paid
+        }
+        return free
+      }
     }
     return route.proId === null ? null : pick('pro', route.proId)
   }
@@ -268,7 +284,7 @@ export function mountRaccoon(
     proRemoteFetch?: () => Promise<RaccoonRemoteModel[]>,
   ): ReturnType<typeof registerRaccoonLlm> => registerRaccoonLlm(ctx, {
     catalogFile: catalogFile(product.id),
-    // 低余额换号：出错时该账号已知余额 < 50 即立即冷却换号（不等 5 次兜底）。
+    // 预选之后，余额刚变化时仍保留未分类失败的有界兜底。
     ...(lowBalanceAccount ? { lowBalanceAccount } : {}),
     // 会话关联头注入：免费/订阅两面共用同一宿主会话域（turn 号与标题
     // 都是会话属性，不是账号/套餐属性）。宿主服务缺席时该字段为
@@ -421,6 +437,8 @@ export function mountRaccoon(
     raccoonPro,
     'pro',
   )
+  pool.setFreeInferenceCheck(RACCOON.id, id => raccoonAdapter.isFreeInference(id))
+  pool.setFreeInferenceCheck(RACCOON_PRO.id, id => raccoonProAdapter.isFreeInference(id))
 
   return { auth: raccoon, subscriptionAuth: raccoonPro, adapters: { [RACCOON.id]: raccoonAdapter, [RACCOON_PRO.id]: raccoonProAdapter },
     maintain: () => raccoon.refreshAll(pool) }

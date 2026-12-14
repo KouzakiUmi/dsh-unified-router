@@ -23,6 +23,7 @@ const bundled = await build({
     contents: `
       export { AccountPool, FALLBACK_FAILURE_THRESHOLD, FALLBACK_COOLDOWN_MS, FALLBACK_EXCLUDED_CODES }
         from './vendor/channel-pack/src/account-pool.ts'
+      export { QoderAdapter } from './vendor/channel-pack/src/qoder-adapter.ts'
     `,
     resolveDir: root, sourcefile: 'quota-fallback-entry.ts', loader: 'ts',
   },
@@ -34,7 +35,7 @@ const bundled = await build({
   },
   bundle: true, platform: 'node', format: 'esm', write: false,
 })
-const { AccountPool, FALLBACK_FAILURE_THRESHOLD, FALLBACK_COOLDOWN_MS, FALLBACK_EXCLUDED_CODES } =
+const { AccountPool, QoderAdapter, FALLBACK_FAILURE_THRESHOLD, FALLBACK_COOLDOWN_MS, FALLBACK_EXCLUDED_CODES } =
   await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`)
 
 function authContext(values = new Map()) {
@@ -70,6 +71,51 @@ async function twoAccounts() {
   await ctx.credentials.set('REF_B', cred())
   return { ctx, pool }
 }
+
+async function qoderFixture(low = false) {
+  const { ctx, pool } = fixturePool()
+  const provider = 'qodercn', model = 'fixture', sends = []
+  for (const id of ['A', 'B']) {
+    await ctx.credentials.set(`REF_${id}`, JSON.stringify({ uid: id, access_token: 'fixture' }))
+    await pool.addAccount({ ...entry(id, `REF_${id}`, id === 'A' ? 1 : 2), provider })
+  }
+  let status
+  const adapter = new QoderAdapter({ product: { id: provider, fallbackModels: [], clientMetadata: {} }, accountPool: pool,
+    resolveCredential: async () => (await pool.getAvailableAccount(provider, model)).credential,
+    refreshAccount: async id => pool.resolveCredentialForAccount(id), lowBalanceAccount: (_provider, id) => low && id === 'A',
+    createEncryptedInfer: async ({ user }) => ({ prepareInfer: () => ({ url: 'https://fixture.invalid', headers: {}, body: user.uid }), dispose() {} }),
+    fetchImpl: async (_url, init) => {
+      sends.push(init.body)
+      if (init.body === 'A' && status !== 200) return new Response('', { status })
+      return new Response('data: {"body":{"choices":[{"delta":{"content":"ok"}}]}}\n\ndata: {"body":"[DONE]"}\n\n')
+    },
+  })
+  return { pool, sends, run(code) { status = code; return Array.fromAsync(adapter.stream({ model, messages: [] })) } }
+}
+
+test('Qoder 真池：四次失败后成功清零，再连续五次才切换，备号成功也按实际账号结算', async () => {
+  const { pool, sends, run } = await qoderFixture()
+  const successes = [], success = pool.noteInferenceSuccess.bind(pool)
+  pool.noteInferenceSuccess = (...args) => { successes.push(args); success(...args) }
+  for (let i = 0; i < 4; i++) await assert.rejects(run(500), { code: 'SERVER' })
+  await run(200)
+  for (let i = 0; i < 4; i++) await assert.rejects(run(500), { code: 'SERVER' })
+  assert.equal(pool.findAccount('A').modelRateLimits, undefined)
+  await run(500)
+  assert.deepEqual(sends, [...Array(10).fill('A'), 'B'])
+  assert.deepEqual(successes, [['A', 'fixture'], ['B', 'fixture']])
+  assert.ok(pool.findAccount('A').modelRateLimits.fixture > Date.now())
+})
+
+test('Qoder 真池：低余额立即切换未分类错误，认证失败只续本账号', async () => {
+  for (const code of [401, 403, 500]) {
+    const { pool, sends, run } = await qoderFixture(true)
+    if (code === 500) await run(code)
+    else await assert.rejects(run(code), { code: 'AUTH' })
+    assert.deepEqual(sends, ['A', code === 500 ? 'B' : 'A'])
+    assert.equal((pool.findAccount('A').modelRateLimits?.fixture ?? 0) > Date.now(), code === 500)
+  }
+})
 
 test('兜底：未识别失败连续到第 5 次冷却该号并强制换号', async () => {
   const { pool } = await twoAccounts()

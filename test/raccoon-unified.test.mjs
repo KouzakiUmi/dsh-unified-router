@@ -51,6 +51,7 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
   let freeCatalogFails = false
   let proCatalogFails = false
   let exhaustedPaidModel
+  let lowBalanceFailure = false
   globalThis.fetch = async (url, init = {}) => {
     const target = String(url)
     const token = String(init.headers?.Authorization ?? '')
@@ -71,6 +72,7 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     if (target.includes('chat/completions')) {
       chatBodies.push({ body: JSON.parse(init.body), token })
       const model = chatBodies.at(-1).body.model
+      if (lowBalanceFailure) return new Response('', { status: 503 })
       if ((/^sn-c(?:-p)?$/.test(model) && (!token.endsWith('pro-token') || model !== 'sn-c-p')) || model === 'sn-d-p') {
         return Response.json({ error: { message: 'model not found' } }, { status: 404 })
       }
@@ -124,6 +126,7 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     const pool = mountBackend(ctx, call => { rpc = call }, {
       catalogDir: scratch, isRaccoonUnifiedModels: () => unifiedFlag,
       quotaAccountOrder, noteQuotaAccount: quotaCalls.note,
+      lowBalanceAccount: () => lowBalanceFailure,
     })
     for (const provider of ['raccoon', 'raccoon-pro']) await rpc('provider.setEnabled', { provider, enabled: true })
 
@@ -259,6 +262,28 @@ test('统一免费与订阅模型：合并目录、跨侧选号、出站 -p 翻�
     assert.equal((await adapter.options.nextAccount('sn-a', new Set())).accountId, 'free-acc')
     assert.equal((await adapter.options.nextAccount('sn-a', new Set(['free-acc']))).accountId, 'pro-acc')
     assert.equal(await adapter.options.nextAccount('sn-a', new Set(['free-acc', 'pro-acc'])), undefined)
+
+    await t.test('低余额未分类错误：零倍率不跨套餐，计费时可以有限轮换，两者都不锁死池', async () => {
+      const row = freeCatalog.data.categories[0].models.find(m => m.name === 'sn-a')
+      lowBalanceFailure = true
+      try {
+        for (const [model, multiplier, expected] of [['sn-c', 0, ['sn-c-p']], ['sn-a', 0, ['sn-a']], ['sn-a', 1, ['sn-a', 'sn-a-p']]]) {
+          if (row.billing_effective_multiplier !== multiplier) {
+            row.billing_multiplier = row.billing_effective_multiplier = multiplier
+            await rpc('model.refresh', { provider: 'raccoon' })
+          }
+          chatBodies.length = 0
+          await assert.rejects(Array.fromAsync(adapter.stream({ model, messages: [] })), { code: 'SERVER' })
+          assert.deepEqual(chatBodies.map(row => row.body.model), expected, `${model} ×${multiplier}`)
+          assert.equal(pool.findAccount('free-acc').modelRateLimits?.[model], undefined)
+          assert.equal(pool.findAccount('pro-acc').modelRateLimits?.[`${model}-p`], undefined)
+        }
+      } finally {
+        lowBalanceFailure = false
+        row.billing_multiplier = row.billing_effective_multiplier = 0
+        await rpc('model.refresh', { provider: 'raccoon' })
+      }
+    })
 
     // ---- 流式跨侧换号：免费号 402 → 限流键按统一 id → 换订阅号 → 出站 -p ----
     chatBodies.length = 0

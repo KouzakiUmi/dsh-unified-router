@@ -160,6 +160,8 @@
 
 **额度读取**：StepFun 按量用推理 Key 直读 `GET /v1/accounts`（`balance` 可用余额，`total_cash_balance` / `total_voucher_balance` 为累计充值/赠送，单位 CNY）；白鹿走门户会话 Cookie（见上「白鹿 OpenAPI」）。千帆 / 百炼按量只有 AK/SK 签名的账单接口（百炼 `GetBillingOverview` / `GetBillingTrend`，千帆量包 `DescribePackageResources` 与账户级 `cash/balance`），均为**已发生费用或账户级财务**、非「剩余额度」，Bearer Key 读不到，故两者不配 `balance` / `consoleQuota`。
 
+**展示与上报**：`available` 表示上游直接给出的可用金额，零也保留。累计充值和赠送都已知、合计为正且不低于可用金额时，才可推算 `used` 与 `limit`。否则只显示可用金额，不补「已用 0」。控制台与独立 Key 账单各用自己的时间和币种。Subusage 不列账单流水，套餐优先显示余量比例最低的周期；详情在设置页查看。多账号低余额开关不适用于单 Key。
+
 三个已修的解析缺陷（都会表现为「拉不到模型」）：
 
 - **千帆 `type` 是可选字段**（官方模型列表文档标可选）：旧实现写 `type === 'chat'`，把省略该字段的在线对话模型整条丢掉；现改为「只有明确写了别的类型才排除」。

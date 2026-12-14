@@ -1,3 +1,4 @@
+const raccoon = raccoonSettings(channelSpec('raccoon'))
 // 按类型排布：Agent（账号池 + 自管多账号）在前，API（单 Key / Token Plan）在后。
 const registeredProviders = [
   raccoon, raccoonPro, qodercn, trae, workbuddy, codearts, qwenwork, minimaxCode, quwork,

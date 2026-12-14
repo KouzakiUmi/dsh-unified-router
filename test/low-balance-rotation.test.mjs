@@ -1,7 +1,6 @@
 /**
  * 低余额换号回归（用户要求 2026-12-13，全部离线）：
- * 推理出错时，若该账号**已知余额 < 50**（宿主已采集快照），默认立即冷却该账号
- * 并切换下一个账号重试，不再等「连续 5 次未识别失败」的兜底阈值。
+ * 先验实际首发，再单独验证额度在途变化时仍允许的未分类失败兜底。
  *
  * 覆盖：判据本身（阈值/新鲜度/未知余额）、自管渠道 HTTP 失败与千问办公流内
  * 未分类错误、账号池 queue-rotation 兜底分支。余额未知 / 读数过期 / 余额充足
@@ -12,7 +11,12 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
-import { createLowBalanceCheck, balanceOf, LOW_BALANCE_THRESHOLD } from '../lib/low-balance.js'
+import { createBalanceRouting, createLowBalanceCheck, balanceOf, LOW_BALANCE_THRESHOLD } from '../lib/low-balance.js'
+import { createQuotaAccountOrder } from '../lib/quota-priority.js'
+import { publicResult } from '../lib/web-host.js'
+import { settingsResources } from '../lib/settings-providers.js'
+import { codeartsSpec } from '../lib/managed-providers/codearts.js'
+import { minimaxCodeSpec } from '../lib/managed-providers/minimax-code.js'
 import { createQuotaCallAccounts } from '../lib/quota-call-account.js'
 import { createManagedAdapter } from '../lib/managed-llm.js'
 import { qwenworkSpec } from '../lib/managed-providers/qwenwork.js'
@@ -46,7 +50,7 @@ test('低余额判据：阈值 50，只认新鲜快照；未知余额/过期/sta
   const now = 1_700_000_000_000
   const snapshots = new Map()
   const check = createLowBalanceCheck({ read: key => snapshots.get(key) ?? null, clock: () => now })
-  const put = (key, accounts, at = now, stale = false) => snapshots.set(key, { value: { accounts }, at, stale })
+  const put = (key, accounts, at = now, stale = false) => snapshots.set(key, { value: { accounts: accounts.map(a => ({ updatedAt: now, ...a })) }, at, stale })
 
   // 自管渠道：balance 是数字。
   put('qwenwork/managed.snapshot', [{ id: 'a', balance: 49.9 }, { id: 'b', balance: 50 }, { id: 'c', balance: null }])
@@ -76,6 +80,87 @@ test('低余额判据：阈值 50，只认新鲜快照；未知余额/过期/sta
   assert.equal(balanceOf({ accounts: [{ id: 'x', balance: -3 }] }, 'x'), null, '负数不是有效读数')
   // WorkBuddy 行没有统一余额标量：保持未知。
   assert.equal(balanceOf({ accounts: [{ id: 'x', windows: [{ balance: 1 }] }] }, 'x'), null)
+})
+
+test('失败合并后旧余额仅供展示；资源刷新不能使旧行变成换号或签到证据', () => {
+  const resources = settingsResources(() => {}, publicResult)
+  for (const [provider, method] of [['trae', 'credits.balances'], ['qwenwork', 'managed.snapshot']]) {
+    const key = `${provider}/${method}`, resource = resources.get(key)
+    const account = (id, balance, updatedAt, error) => method === 'credits.balances'
+      ? { accountId: id, balance: balance === null ? null : { total: balance }, updatedAt, error }
+      : { id, signedIn: true, balance, unit: '积分', updatedAt, error }
+    const now = Date.now(), old = now - 7_200_000
+    const previous = { at: old, value: resource.restore({ provider, accounts: [account('A', 12, old)] }) }
+    const restored = resource.merge(previous.value, null)
+    assert.equal(restored.value.accounts[0].updatedAt, old, '已知采样时间不能改为本次合并时刻')
+    const merged = resource.merge(resource.restore({ provider, accounts: [account('A', null, null, 'upstream_error'), account('B', 80, now)] }), previous)
+    const routing = createBalanceRouting({ read: k => k === key ? merged : null })
+    assert.ok(merged.at >= now)
+    assert.equal(balanceOf(merged.value, 'A'), 12)
+    assert.equal(routing.lowBalanceAccount(provider, 'A'), false)
+    assert.equal(routing.readBalance(provider, 'A'), null)
+    assert.equal(routing.readBalance(provider, 'B'), 80)
+    assert.deepEqual(routing.quotaAccountOrder(provider, ['A', 'B']), ['A', 'B'])
+    for (const patch of [{ updatedAt: now, error: 'upstream_error' }, { updatedAt: old }, { updatedAt: null },
+      { updatedAt: now + 1e5 }, { updatedAt: now, stale: true }, { updatedAt: now, enabled: false }, { updatedAt: now, signedIn: false }]) {
+      merged.value.accounts[0] = { ...account('A', 12, now), ...patch }
+      assert.equal(routing.lowBalanceAccount(provider, 'A'), false, JSON.stringify(patch))
+    }
+  }
+})
+
+test('首发排序：手动与粘滞均避低，稳定保留候选；单号及关闭不查余额', () => {
+  let enabled = true, reads = 0, mode = 'manual'
+  const now = Date.now(), ids = ['low', 'unknown', 'full', 'zero', 'enough']
+  const snapshot = { at: now, value: { accounts: ids.map((id, i) => ({ id, balance: [49.99, null, 90, 0, 50][i], updatedAt: now })) } }
+  const read = () => { reads++; return snapshot }
+  const { quotaAccountOrder: order, lowBalanceAccount } = createBalanceRouting({
+    read, enabled: () => enabled, order: createQuotaAccountOrder({ read, mode: () => mode, lastAccount: () => 'zero' }),
+  })
+  const rank = candidates => order('quwork', candidates, { modelId: 'm' })
+  assert.deepEqual(rank(['low']), ['low'])
+  assert.equal(reads, 0)
+  assert.deepEqual(rank(ids), ['full', 'enough', 'unknown', 'low', 'zero'])
+  assert.equal(reads, 1)
+  assert.deepEqual(rank(['low', 'unknown']), ['unknown', 'low'])
+  const other = snapshot.value.accounts[1]
+  for (const error of ['auth_expired', 'credential_error', 'not_configured']) {
+    other.error = error
+    assert.deepEqual(rank(['low', 'unknown']), ['low', 'unknown'], error)
+  }
+  other.error = 'upstream_error'
+  assert.deepEqual(rank(['low', 'unknown']), ['unknown', 'low'], '钱包暂不可读不等于凭据失效')
+  delete other.error
+  assert.deepEqual(rank(['low', 'zero']), ['low', 'zero'])
+  assert.deepEqual(rank(['unknown', 'full']), ['unknown', 'full'])
+  mode = 'sticky'
+  assert.deepEqual(rank(ids), ['full', 'enough', 'unknown', 'zero', 'low'])
+  enabled = false
+  const before = reads
+  assert.deepEqual(rank(ids), ['zero', 'low', 'unknown', 'full', 'enough'])
+  assert.equal(lowBalanceAccount('quwork', 'zero'), false)
+  assert.equal(reads, before)
+})
+
+test('按真实模型窗口预选：免费和教育不看普通积分；套餐 1% 不是 1 积分，仅适用窗口明确见底才避让', () => {
+  const now = Date.now(), ids = ['A', 'B']
+  const accounts = ids.map((id, i) => ({ id, signedIn: true, updatedAt: now, balance: i ? 90 : 1,
+    windows: [{ name: '免费日额度', unit: 'Tokens', balance: i ? 0 : 20 }] }))
+  const { quotaAccountOrder } = createBalanceRouting({ read: () => ({ at: now, value: { accounts } }) })
+  const rank = (spec, model) => quotaAccountOrder(spec.id, ids, { model, balanceForModel: spec.balanceForModel, quotaStateForModel: spec.quotaStateForModel })
+  assert.deepEqual(rank(codeartsSpec, { free: false }), ['B', 'A'])
+  assert.deepEqual(rank(codeartsSpec, { free: true, meta: { maasType: 'education' } }), ids)
+  assert.deepEqual(rank(codeartsSpec, { free: true, meta: { maasType: 'benefit' } }), ids)
+  accounts[0].windows[0].balance = 0; accounts[1].windows[0].balance = 23
+  assert.deepEqual(rank(codeartsSpec, { free: true, meta: { maasType: 'benefit' } }), ['B', 'A'])
+  for (const [i, account] of accounts.entries()) {
+    account.plan = 'M Plan Build'
+    account.windows = [{ name: '5 小时额度', unit: '%', balance: i ? 12 : 0 }, { name: '每周额度', unit: '%', balance: i ? 90 : 1 }]
+  }
+  assert.deepEqual(rank(minimaxCodeSpec, { id: 'MiniMax-M4' }), ids)
+  assert.deepEqual(rank(minimaxCodeSpec, { id: 'MiniMax-M3.1-Flash' }), ['B', 'A'])
+  accounts[0].windows[0].resetsAt = new Date(now - 1).toISOString()
+  assert.deepEqual(rank(minimaxCodeSpec, { id: 'MiniMax-M3.1-Flash' }), ids)
 })
 
 // ── 自管渠道：HTTP 未识别失败 ───────────────────────────────────────────────
@@ -236,13 +321,13 @@ function authContext(values = new Map()) {
   }
 }
 
-function fixturePool() {
+function fixturePool(order) {
   let state
   const values = new Map()
   const scope = { get: () => state, replace: async next => { state = structuredClone(next) } }
   const ctx = authContext(values)
   ctx.get = name => name === 'settings' ? { register: () => scope } : undefined
-  return { ctx, pool: new AccountPool(ctx), values }
+  return { ctx, pool: new AccountPool(ctx, order), values }
 }
 
 test('queue-rotation：余额 < 50 时首次未识别失败即冷却换号，不等 5 次', async () => {
@@ -280,21 +365,22 @@ test('queue-rotation：余额 < 50 时首次未识别失败即冷却换号，不
 
 // 真实装配的家族双面 + 单池 + 统一目录 + 排队包装；只替换上游与宿主服务。
 // 池内故意交错套餐，直接按真池顺序换号会挑到不符合策略的另一侧。
-async function raccoonFixture({ low = [], unified = false } = {}) {
-  const { ctx, pool } = fixturePool()
+async function raccoonFixture({ low = [], unified = false, preselect = false, overlap = false, rate } = {}) {
+  const snapshot = { at: Date.now(), value: { accounts: [] } }
+  const routing = createBalanceRouting({ read: key => key === 'raccoon/credits.balances' ? snapshot : null, enabled: () => fixture.enabled })
+  const { ctx, pool, values } = fixturePool(preselect ? routing.quotaAccountOrder : undefined)
   ctx.llm = { registerAdapter() {} }
   const calls = createQuotaCallAccounts(new Set(['raccoon', 'raccoon-pro']))
-  const snapshot = { at: Date.now(), value: { accounts: [] } }
   const accounts = ['pro-a', 'free-a', 'pro-b', 'free-b']
   for (const [index, id] of accounts.entries()) {
     const credentialRef = `REF_${index}`
     await ctx.credentials.set(credentialRef, JSON.stringify({ access_token: id }))
     await pool.addAccount({ id, credentialRef, nickname: id, provider: 'raccoon', enabled: true,
       plan: id.startsWith('pro-') ? 'pro' : 'free', createdAt: index + 1 })
-    snapshot.value.accounts.push({ accountId: id, balance: { total: low.includes(id) ? 12 : 500 } })
+    snapshot.value.accounts.push({ accountId: id, updatedAt: snapshot.at, balance: { total: low.includes(id) ? 12 : 500 } })
   }
   const seen = []
-  const fixture = { pool, calls, seen, unified, reject: () => new Response('', { status: 503 }) }
+  const fixture = { pool, calls, seen, unified, snapshot, values, enabled: true, reject: () => new Response('', { status: 503 }) }
   const original = globalThis.fetch
   // 适配器在构造时捕获 fetch；目录另用两侧不同的远端结果，绝不访问真实上游。
   globalThis.fetch = async (_url, init) => {
@@ -309,11 +395,11 @@ async function raccoonFixture({ low = [], unified = false } = {}) {
   let mounted
   try {
     mounted = mountRaccoon({ ctx, pool, catalogFile: () => undefined, noteQuotaAccount: calls.note,
-      lowBalanceAccount: createLowBalanceCheck({ read: key => key === 'raccoon/credits.balances' ? snapshot : null }),
+      lowBalanceAccount: routing.lowBalanceAccount, hasSufficientBalance: preselect ? routing.hasSufficientBalance : undefined,
     }, () => fixture.unified)
   } finally { globalThis.fetch = original }
-  mounted.auth.fetchModelsWithCredential = async () => [{ id: 'sn-free', name: 'Free' }]
-  mounted.subscriptionAuth.fetchModelsWithCredential = async () => [{ id: 'sn-paid-p', name: 'Paid' }]
+  mounted.auth.fetchModelsWithCredential = async () => [{ id: 'sn-free', name: 'Free', effectiveMultiplier: rate }]
+  mounted.subscriptionAuth.fetchModelsWithCredential = async () => [{ id: 'sn-paid-p', name: 'Paid' }, ...(overlap ? [{ id: 'sn-free-p', name: 'Also paid' }] : [])]
   fixture.run = async (provider, model) => {
     const input = { sessionId: 'test', provider, model, messages: [] }
     const call = await mounted.adapters[provider].prepareCall(provider, model)
@@ -321,6 +407,42 @@ async function raccoonFixture({ low = [], unified = false } = {}) {
   }
   return fixture
 }
+
+test('真实首发只送合格备号：没有低号试错、不写冷却；切换开关即时生效', async () => {
+  const f = await raccoonFixture({ low: ['free-a', 'pro-a'], preselect: true })
+  await f.run('raccoon', 'sn-free')
+  await f.run('raccoon-pro', 'sn-paid-p')
+  assert.deepEqual(f.seen, [['free-b', 'sn-free'], ['pro-b', 'sn-paid-p']])
+  assert.equal(f.pool.findAccount('free-a').modelRateLimits, undefined)
+  assert.equal(f.calls.lastFor('raccoon', 'sn-free'), 'free-b')
+  f.enabled = false
+  await assert.rejects(f.run('raccoon', 'sn-free'), { code: 'SERVER' })
+  assert.equal(f.seen.length, 3)
+  assert.equal(f.seen.at(-1)[0], 'free-a')
+  f.enabled = true
+  f.reject = () => null
+  f.values.set('REF_3', { value: JSON.stringify({ access_token: 'free-b', expires_at: '1' }) })
+  await f.run('raccoon', 'sn-free')
+  assert.equal(f.seen.at(-1)[0], 'free-a', '高余额备号已过期且不可续，首发回到仍可用的原号')
+})
+
+test('仅统一目录中两面都可用且订阅号余额确实充足时才提前跨面，按真实出站键检查冷却', async () => {
+  const f = await raccoonFixture({ low: ['free-a', 'free-b'], preselect: true, unified: true, overlap: true })
+  f.reject = () => null
+  await f.pool.updateModelRateLimit('pro-a', 'sn-free-p', Date.now() + 60_000)
+  await f.run('raccoon', 'sn-free')
+  assert.deepEqual(f.seen, [['pro-b', 'sn-free-p']])
+  f.snapshot.value.accounts.find(a => a.accountId === 'pro-b').balance = null
+  await f.run('raccoon', 'sn-free')
+  assert.deepEqual(f.seen.at(-1), ['free-a', 'sn-free'])
+})
+
+test('统一模式下体验侧明确零倍率：不因积分少绕到订阅号或换号重发', async () => {
+  const f = await raccoonFixture({ low: ['free-a'], preselect: true, unified: true, overlap: true, rate: 0 })
+  await assert.rejects(f.run('raccoon', 'sn-free'), { code: 'SERVER' })
+  assert.deepEqual(f.seen, [['free-a', 'sn-free']])
+  assert.equal(f.pool.findAccount('free-a').modelRateLimits, undefined)
+})
 
 test('独立订阅面：低余额首次失败按主卡片快照换到下一个订阅号', async () => {
   const { run, seen, pool, calls } = await raccoonFixture({ low: ['pro-a'] })

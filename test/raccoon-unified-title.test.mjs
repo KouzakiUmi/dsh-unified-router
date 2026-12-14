@@ -7,11 +7,12 @@
 // `titleFor(state)`；设置页卡片/页头与额度药丸都走它。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { raccoon } from '../src/client/providers/raccoon.js'
+import { raccoonSettings } from '../src/client/providers/raccoon.js'
 import { packSettings } from '../src/client/providers/pack.js'
 import { channelSpec } from '../lib/channel-specs.js'
 
 const spec = channelSpec('raccoon')
+const raccoon = raccoonSettings(spec)
 const provider = packSettings(raccoon)
 const unifiedState = {
   automation: {
@@ -33,6 +34,10 @@ test('统一模型模式：卡片标题去掉「体验版」后缀', () => {
 
 test('独立模式：标题回落到 provider 原标题', () => {
   assert.equal(provider.titleFor(splitState), raccoon.title)
+  assert.equal(provider.family, spec.family, '无需复制模型面清单')
+  const groupTitles = state => provider.models({ ...state, models: [], accounts: [], modelSource: {} }).groups.map(group => group.title)
+  assert.deepEqual(groupTitles(splitState), ['体验模型', '订阅模型'])
+  assert.deepEqual(groupTitles(unifiedState), ['统一模型'])
 })
 
 test('caps.unifiedTitle 只在统一模式生效，不改写规格表', () => {

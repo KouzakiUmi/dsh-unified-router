@@ -8,10 +8,10 @@
 
 | 层 | 文件 | 职责 |
 |---|---|---|
-| 渠道规格 | `lib/managed-providers/*.js` + `index.js` | 认证（本机导入/浏览器/粘贴凭据）、目录、额度、签到、奖励/任务与推理传输 |
+| 渠道规格 | `lib/managed-providers/<id>.js` + `load.js` | 按注册白名单单独加载渠道的默认导出。认证、目录、额度、任务和推理传输留在本渠道；全量 `index.js` 只用于兼容和契约验证 |
 | 管理器 | `lib/managed-channel.js` | 多账号索引（上限 8）、独立凭据隔离、软失败保护、目录缓存、适配器注册 |
 | 模型设置 | `lib/managed-models.js` | 模型开关、参数与合法 `compat` 字段落盘（原子写 + 串行队列） |
-| 推理适配器 | `lib/managed-llm.js` | 统一装配 `openai-completions` / `openai-responses` / `anthropic-messages` |
+| 推理适配器 | `lib/managed-llm.js` + `lib/managed-retry.js` | 统一装配协议；单次推理的账号集合、发送预算、取消和流内拒单切换归同一个请求管理 |
 
 客户端新增同类渠道只需在 `src/client/providers/<id>.js` 调用 `managedChannel({ id, title, authMethods, checkin, claimRewards, completeTasks })` 并登记注册表与 `scripts/build.mjs`。
 
@@ -40,11 +40,13 @@
 
 - 自管适配器遇到 429 时按上游 `Retry-After` 的秒数或 HTTP 日期记冷却；只有缺失或无效才估算 60 秒。零或过去日期不是缺失，同一账号和模型仍保留 5 秒的本地最短冷却。
 - **额度耗尽拒单统一转「账号级 429 + retry-after」换号**（2026-12-06，对齐 magpie 各渠道「A refusal that says the credits or quota ran out goes on as a 429」的口径；此前 402/400 形态的额度拒单不换号，坏号一直挡在队首）：
-  - **MiniMax Code**：402/403/429 且正文明确说积分/额度用尽（`insufficient|balance|credit|quota|exhaust|余额|积分|额度|不足|用完|上限`）→ 429 + 内部弱引用标记（`miniMaxQuotaRefusals`），`rateLimitScope` 据此判账号级；冷却取上游 `Retry-After`，缺失则到 UTC+8 次日 0 点。**与 magpie 的差异**：无额度信号的 429 是频率限制，原样透传、provider 级、不换号（magpie 把所有 429 都当换号信号，会把短暂频控误记成账号耗尽）。回归 `test/minimax-code-native.test.mjs`。
+  - **MiniMax Code**：402/403/429 只有错误信息明确表示额度耗尽时才转为带内部标记的账号级 429；冷却使用 `Retry-After`，缺失时到 UTC+8 次日 0 点。普通频控不跨号重放；「权限不足」「上下文上限」和「查询余额失败」都不是额度耗尽。回归 `test/minimax-code-native.test.mjs`。
   - **千问办公**：额度码（110–119/122）→ 429 + `retry-after` 到 UTC+8 次日 0 点、内部弱引用标记判账号级；其余 429 是频控，provider 级。无错误码但正文明确说积分/额度/点数用尽的拒单同样账号级（有未知码不按文案猜）。**流内拒单**（2026-12-13 修真实缺陷）：点数不够时上游可能以 HTTP 200 的流内错误信封/错误事件收尾、不带额度码，旧实现判成「流式请求错误」，账号不冷却也不换号，坏号一直报错。现在流规范化（`qwenwork-stream.js`）把额度码/额度文案的拒绝事件识别为账号级拒单，经 `onQuotaRefusal` 报告装配层（`managed-llm.js`）：**尚未向宿主投递任何字节**时冷却该账号并立即换号重放（返回已规范化的替代流原样透传）；已投递、预算耗尽或池耗尽只冷却到每日重置、按拒单帧收尾，绝不重放已开始的流。正文 delta 里出现「积分不足」字样不是拒单证据。回归 `test/qwenwork-channel.test.mjs` + `test/qwenwork-stream.test.mjs`。
   - **WorkBuddy**：14018 / `credits exhausted` / `额度已用尽`（整码匹配，140185 不算；vendor 只加提示、状态码多为 400）纳入既有 429 换号循环；无重置文案不猜冷却时刻。回归 `test/workbuddy.test.mjs`。
   - 账号池渠道（Raccoon/Qoder/TRAE）本就把 `QUOTA_EXCEEDED` 记到 UTC+8 日界并换号，不在此列。CodeArts 暂无已核实的额度拒单码，不凭猜测添加。
-- **低余额出错即换号**（2026-12-13 用户要求）：任何推理失败（HTTP 未识别失败、千问办公流内未分类错误、账号池未识别 `LlmError`），若该账号**已知余额 < 50**（`lib/low-balance.js`，阈值 `LOW_BALANCE_THRESHOLD`），默认立即冷却该账号（5 分钟兜底窗口，账号级）并切换下一个账号重试，不再等「连续 5 次未识别失败」的兜底阈值。判据**只读宿主已采集快照**（`credits.balances` / `managed.snapshot`），不发上游请求；快照缺失、stale、超过 10 分钟或余额未知（null）都不是低余额证据，保持既有行为。接线：自管渠道经 `managed-llm` 的失败分支与 `onLowBalanceFailure` 流内钩子（低余额换号有独立重放预算）；账号池经 `queue-rotation` 兜底分支与 Qoder `fallbackRotate`（选项 `lowBalanceAccount` 由 web-host → mountBackend → 各 mount 透传）。**WorkBuddy 不参与**：没有可比口径的总余额（窗口混积分/Token/百分比，含 429 合成 0），其余额耗尽由既有 429/14018 逐账号轮换覆盖；API Key 渠道单 Key 无号可换。已投递的流绝不重放。回归 `test/low-balance-rotation.test.mjs`。
+- **低余额自动换号**：全局 `lowBalanceRotation` 默认开，作用于首发和可安全重放的低余额失败兜底。先按启停、目录、模型权益、冷却过滤，再在已有顺序上避开已知低号。`lib/low-balance.js` 只读取 `lib/quota-evidence.js` 验证的最近 10 分钟快照与账号行；缺值、失败或保留的旧读数不算余额。预选不写冷却，单号或全低时仍可用。阈值是 **不足 50 积分**，正好 50 不避让。
+  - **口径按模型**：WorkBuddy 仅对确认按正倍率收费且无免费档的模型使用适用的总积分与独立预付积分，排除合成窗口、重复分项和比例。CodeArts 普通计费看积分，免费日权益只看当日 Token 是否见底，不向教育权益套用积分。MiniMax 看当前型号适用的套餐窗口，不拿辅助积分或剩余百分比和 50 比较。千问办公不因零倍率模型的余额切号。QuWork 多号可预选，普通 429 不换号重发。
+  - **失败边界**：低余额不是推翻明确拒绝的理由。HTTP 和流内拒单共用已尝试账号集合，同一原因不重新领次数；千问办公的额度预算含首发共三次，未分类低余额失败单独限次。凭据、政策、普通频控按各自范围处理；取消、一次性请求体和已向下游投递的流不重放。关闭开关不影响正常额度冷却、连续失败保护或签到核实。回归 `test/low-balance-rotation.test.mjs`、`test/qwenwork-channel.test.mjs`、`test/workbuddy.test.mjs`。
 - CodeArts 末帧可能同时带 `delta` 与完整 `message`。正文和思考按 choice 分别对照已输出的前缀，只补能确认的后缀；相同、落后或冲突的快照不覆盖已有输出。[离线回归](../test/codearts-native-stream.test.mjs)。
 - CodeArts 推理使用 `/api/v2/chat/completions`。`openpangu-2.0-flash` 在旧 v1 路径出现无正文的结束帧；同账号的 v2 请求返回标准 OpenAI 正文和用量帧。旧版累计 `text`、顶层 `delta.content` 和完整 `choices[].message` 仍转为增量，去除重复快照；已返回工具调用时将 `stop`、`other` 或仅有 `[DONE]` 的收尾归一为 `tool_calls`。裸断流不补成功终止，业务错误返回固定摘要。
 - CodeArts 的并发限制按账号计算。同一插件实例每个账号最多同时发送 3 条推理请求；第 4 条起在本地排队，最多等候 8 条，等待者可取消；其他账号不受影响。单条流持有名额达到 15 分钟时会中止该流，同时释放名额与会话心跳。明确的 HTTP 400 `TM.00001041` 会转为 429 交给现有选号逻辑；已经进入 200 响应流的错误不换号重放。
@@ -74,7 +76,7 @@
 - **版本**：个人版钱包、账号的现有实现取样于桌面 2.1.0-26111906，并非对当前安装版本的探测。当前国内桌面、内置办公工具和企业开放平台分别维护；见[发行依据与边界](AGENT-PROVIDER-PROTOCOL-AUDIT.md#国内客户端发行与接入版本)。
 - **推理**：请求体由纯 JS 的 `lib/managed-providers/qwenwork-request.js` 生成（2026-12 复现原 WASM 行为：body 只是 base64 三段倒序编码，不是加密），身份参数为 `Cosy-ClientType: 6`、`business.product: qoder_work`、`session_type: qoder_work`、`Cosy-Version: 1.1.32`。`business` 必须带 `product/version/type/stage`，`parameters.context_length` 恒发，`tools` 恒发空数组（无工具时）。响应是 `data:{"headers":…,"body":"<OpenAI chunk JSON>","statusCodeValue":200}` 嵌套信封。
 - **额度**：先核实本次账号上下文为同一账号且明确为个人；商务、企业、未知或身份信息矛盾时不查个人钱包。上下文只给 `remaining` 时不推导使用率；钱包分项单独被拒（403）时，保留登录与已读总额，不把未读到的分项当作零。
-- **目录**：动态解析 `qwork` 桶全部条目（`price_factor` 倍率、`thinking_config` 档位、`is_vl` 视觉、`max_input_tokens` 上下文）；空 `qwork` 是有效目录，`chat`/其他桶或错误载荷返回 `null`。无已核实的离线兜底表，拉不到目录时设置页显示空列表而不是编造模型。
+- **目录**：各账号独立解析 `qwork`，合并显示；选号和出站同时核对该账号的模型 ID、上下文、输出、视觉和思考档位等规格，不向无该模型或规格不符的高余额号试发。空 `qwork` 是有效目录；其他桶或错误载荷不构造模型。明确的政策拒绝撤去相应目录证据，不能借其他账号授权。
 - **思考档位（2026-12-08 活体探针后修正）**：桌面 `chat-modes` 的 `thinking_policy.levels` 每个 level（**含 `auto`**）都带自己的 wire effort；把全部声明值发布为可选档位（DSH 规范名），默认 = `default_level` 的声明值，不再只取 low/high 经 controls/automatic 间接映射（旧实现丢掉 auto 对应的中档，且默认省略 effort）。探针实证：`low/medium/high/xhigh/max` 与 `none+enable_thinking=false` 在旧推理入口均被接受；省略 effort 时上游自行兜底（≈auto），但那不是声明。上下文档位与默认取 `context_config` 的 `token_count` / `is_default`（上游标签如 `20k`/`50K` 是笔误，不采信）；出站 `context_length` / `max_input_tokens` 跟随 DSH 所选档。回归 `test/qwenwork-data.test.mjs` + `test/qwenwork-channel.test.mjs`。
 
 ## 6. MiniMax Code（国内版）

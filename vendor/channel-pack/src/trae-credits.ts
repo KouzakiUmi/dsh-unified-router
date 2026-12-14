@@ -346,6 +346,15 @@ const PAY_STATUS_CACHE_TTL_MS = 60_000
 const payStatusCache = new Map<string, { at: number; value: TraePayStatus | null }>()
 const payStatusInFlight = new Map<string, Promise<TraePayStatus | null>>()
 
+/** 推理选号只消费同一 UID 的新鲜成功记录，不补查，不把未知身份当成免费。 */
+export function isKnownTraeFree(uid: string): boolean {
+  if (!uid || payStatusInFlight.has(uid)) return false
+  const cached = payStatusCache.get(uid)
+  if (cached?.value?.identity !== 'Free') return false
+  const age = Date.now() - cached.at
+  return age >= 0 && age < PAY_STATUS_CACHE_TTL_MS
+}
+
 /**
  * 查询账号付费/订阅状态（只读）。
  *

@@ -1,78 +1,14 @@
 // 向 subusage 推送额度（ingest 被动接入）的载荷构造。
 // 契约见 dsh-subusage 的 docs/ingest-handoff.md 与 lib/ingest.js。
-// 关键口径：**按渠道拆源**（一渠道一张卡，卡标题 = 渠道名），条目才是账号名。
+// 关键口径：**按渠道拆源**（一渠道一张卡，卡标题 = 渠道名），条目只有可用额度，不含账号明细。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildQuotaIngestPayloads, quotaIngestSourcesToRevoke, quotaIngestResourceKeys } from '../lib/quota-ingest.js'
 
 const NOW = Date.parse('2026-11-27T10:00:00Z')
-const build = resources => buildQuotaIngestPayloads(resources, { now: () => NOW })
+const build = resources => buildQuotaIngestPayloads(Object.fromEntries(Object.entries(resources).map(([key, entry]) =>
+  [key, entry && { at: NOW, ...entry }])), { now: () => NOW })
 const card = (resources, source) => build(resources).find(payload => payload.source === source)
-
-test('账号池渠道：一张卡一个渠道，balance.total 变成 amount 元素', () => {
-  const payload = card({
-    'trae/credits.balances': { value: { accounts: [
-      { accountId: 'trae-1', nickname: '账号一', balance: { total: 2196.998, packages: [] } },
-    ] } },
-  }, 'unified-router-trae')
-  assert.ok(payload, '应生成 TRAE 卡')
-  assert.equal(payload.label, 'TRAE')
-  assert.equal(payload.state, 'ok')
-  assert.equal(payload.ttlMs, 600000)
-  assert.equal(payload.receivedAt, NOW)
-  const [quota] = payload.quotas
-  assert.equal(quota.type, 'amount')
-  assert.equal(quota.role, 'balance')
-  assert.equal(quota.label, '余额')
-  assert.equal(quota.poolLabel, '账号一')
-  assert.equal(quota.amount.value, 2196.998)
-  assert.equal(quota.amount.unitKind, 'credit')
-  assert.match(quota.id, /^unified-router:trae:[0-9a-z]+$/)
-})
-
-test('按渠道拆源：不同渠道各自成卡，不混在一张卡里', () => {
-  const payloads = build({
-    'trae/credits.balances': { value: { accounts: [{ accountId: 't1', nickname: 'T', balance: { total: 1 } }] } },
-    'codearts/managed.snapshot': { value: { accounts: [{ id: 'c1', name: 'C', balance: 2, unit: '积分' }] } },
-  })
-  assert.deepEqual(payloads.map(payload => payload.source).sort(), ['unified-router-codearts', 'unified-router-trae'])
-  const trae = payloads.find(payload => payload.source === 'unified-router-trae')
-  assert.equal(trae.label, 'TRAE')
-  assert.equal(trae.quotas.length, 1)
-})
-
-test('自管渠道：balance 数字 + 渠道单位', () => {
-  const payload = card({
-    'codearts/managed.snapshot': { value: { accounts: [
-      { id: 'codearts-1', name: 'CodeArts 账号', balance: 3264.75, unit: '积分' },
-    ] } },
-  }, 'unified-router-codearts')
-  const [quota] = payload.quotas
-  assert.equal(quota.amount.value, 3264.75)
-  assert.equal(quota.amount.unit, '积分')
-  assert.equal(quota.amount.unitKind, 'credit')
-})
-
-test('WorkBuddy：used 已是百分比，缺失时按绝对已用量换算', () => {
-  const payload = card({
-    'workbuddy/workbuddy.snapshot': { value: { accounts: [
-      { id: 'workbuddy-1', name: 'WB', windows: [
-        { name: 'Total credits', used: 51, amount: 510, limit: 1000, resetsAt: '2026-11-30T15:59:59.000Z' },
-        { name: 'Credits', used: 100, aside: true },
-        { name: 'Tokens', used: null, amount: 31.13, limit: 500 },
-        { name: 'Percent only', used: 100, limit: null },
-      ] },
-    ] } },
-  }, 'unified-router-workbuddy')
-  const [quota] = payload.quotas
-  assert.equal(quota.type, 'window')
-  assert.equal(quota.percent, 51)
-  assert.equal(payload.quotas[1].percent, 6.2)
-  assert.equal(payload.quotas[2].status, 'rate-limited')
-  assert.equal(payload.quotas.length, 3, '参考窗口不进入接收端限流判断')
-  assert.equal(quota.resetsAt, '2026-11-30T15:59:59.000Z')
-  assert.equal(quota.poolScope, 'independent')
-})
 
 test('没有可用额度时不产出卡（不伪造空成功）', () => {
   assert.deepEqual(build({}), [])
@@ -100,10 +36,10 @@ test('五种渠道的权威关闭撤回旧卡，余额不再上报；读失败�
   const rows = {
     'provider.status': entry({ statuses: { trae: { closed: true } } }),
     'trae/credits.balances': entry({ accounts: [{ accountId: 'a', balance: { total: 8 } }] }),
-    'minimax-code/managed.snapshot': entry({ enabled: false, registered: true, accounts: [{ id: 'a', balance: 8 }] }),
-    'workbuddy/workbuddy.snapshot': entry({ enabled: false, accounts: [{ id: 'a', windows: [{ name: '旧窗口', used: 10 }] }] }),
+    'minimax-code/managed.snapshot': entry({ enabled: false, registered: true, accounts: [mini('a', 90, 80)] }),
+    'workbuddy/workbuddy.snapshot': entry({ enabled: false, accounts: [{ id: 'a', windows: [{ name: 'Credits', unit: 'credits', balance: 10 }] }] }),
     'stepfun/apikey.snapshot': entry({ registerProvider: false, hasApiKey: true, providerRegistered: true, quota: { status: 'ready', balance: 8 } }),
-    'sensenova-token-plan/plan.snapshot': entry({ registerProvider: false, hasApiKey: true, quota: { status: 'ready', pools: [{ name: '旧', grantBalance: 8 }] } }),
+    'sensenova-token-plan/plan.snapshot': entry({ registerProvider: false, hasApiKey: true, quota: { status: 'ready', pools: [{ name: '通用', window7d: { limit: 10, remaining: 8 } }] } }),
   }
   const providers = ['trae', 'minimax-code', 'workbuddy', 'stepfun', 'sensenova-token-plan']
   const revoked = r => quotaIngestSourcesToRevoke(r).filter(id => !['unified-router-astudio', 'unified-router-loomy', 'unified-router-teleagent'].includes(id)).sort()
@@ -168,7 +104,7 @@ test('Raccoon 旧单卡迁移：按套餐推到对应模型面；合并或关停
   assert.deepEqual(report(), [[pro, [80]]])
   rows['provider.status'].value.statuses.raccoon.closed = false
   rows['automation/automation.status'].value.config.raccoonUnifiedModels = true
-  assert.deepEqual(report(), [[owner, [0, 80]]]); assert.ok(revoked().includes(pro))
+  assert.deepEqual(report(), [[owner, [80]]]); assert.ok(revoked().includes(pro))
   rows['automation/automation.status'].stale = true
   assert.ok(!revoked().includes(pro), '历史合并设置不能作为新的一次撤回依据')
   rows['automation/automation.status'].stale = false; rows['automation/automation.status'].value.config.raccoonUnifiedModels = false
@@ -177,214 +113,197 @@ test('Raccoon 旧单卡迁移：按套餐推到对应模型面；合并或关停
   rows['raccoon/account.list'].value.accounts = []
   rows['raccoon/account.list'].stale = true
   assert.ok(!revoked().includes(pro), '账号列表读取失败不应使已知的订阅卡消失')
+  rows['raccoon/credits.balances'].value.accounts = []
+  assert.ok(!revoked().includes(pro), '余额临时为空不能代替账号列表确认删号')
 })
 
-test('MiniMax：只推真实套餐窗（已用比例）、按来源单列辅助积分，不算成通用余额', () => {
-  const flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4', resetsAt = new Date(NOW + 3600_000).toISOString()
-  const key = 'minimax-code/managed.snapshot', id = 'unified-router-minimax-code'
-  const quota = (windows, plan = 'M Plan Build', extra = {}) => card({ [key]: { at: NOW, value: { enabled: true, accounts: [{ id: 'a', plan, windows, ...extra }] } } }, id)
-  const primary = (period, name, remaining) => ({ name, quotaRole: 'primary', period, models: period === '5h' ? [flash] : [flash, m4], unit: '%', balance: remaining, resetsAt })
-  const reference = (creditKind, balance) => ({ name: creditKind, quotaRole: 'reference', creditKind, balance, unit: '积分' })
-  const five = primary('5h', '5 小时额度', 0), weekly = primary('7d', '每周额度', 80)
-  const amounts = [reference('total', 400), reference('free', 400), reference('purchased', 0), reference('checkin', 40)]
-  const ok = quota([five, weekly, ...amounts])
-  assert.equal(ok.coverage, 'complete')
-  const windows = ok.quotas.filter(q => q.type === 'window')
-  assert.deepEqual(windows.map(w => [w.period, w.percent, w.resetsAt]), [['5h', 100, new Date(resetsAt).toISOString()], ['7d', 20, new Date(resetsAt).toISOString()]])
-  assert.ok(windows[0].scope.includes(flash) && !windows[0].scope.includes(m4)); assert.ok(windows[1].scope.includes(m4))
-  const money = ok.quotas.filter(q => q.type === 'amount')
-  assert.deepEqual(money.map(q => q.role).sort(), ['bonus', 'bonus', 'wallet'])
-  assert.deepEqual(money.filter(q => q.role === 'wallet').map(q => q.amount.value), [0])
-  assert.ok(money.every(q => !q.status && !Object.hasOwn(q, 'updatedAt') && q.aggregation?.balance === 'forbid'))
-  const scale = quota([five, weekly], 'M Plan Scale'); assert.deepEqual(scale.quotas.map(q => q.period), ['7d'])
-  const missing = quota([five, ...amounts]); assert.equal(missing.coverage, 'partial')
-  assert.deepEqual(missing.quotas.filter(q => q.type === 'window').map(w => w.period), ['5h'])
-  const expired = quota([{ ...five, resetsAt: new Date(NOW).toISOString() }, weekly])
-  assert.equal(expired.coverage, 'partial'); assert.deepEqual(expired.quotas.map(q => [q.period, q.percent]), [['7d', 20]])
-  const onlyGrant = quota(amounts); assert.equal(onlyGrant.coverage, 'partial')
-  assert.ok(!onlyGrant.quotas.some(q => q.type === 'window' || q.role === 'balance'))
-  const legacy = quota([{ name: '积分', balance: 399, unit: '积分', display: '赠送 399' }], 'M Plan Build', { balance: 399 })
-  assert.equal(legacy.quotas.some(q => q.role === 'bonus' || q.role === 'wallet'), false)
-  assert.match(JSON.stringify(legacy.quotas), /适用范围未核实/)
-  const unlimited = quota([{ ...weekly, balance: null, unlimited: true }], 'M Plan Scale')
-  assert.deepEqual(unlimited.quotas.map(q => q.type), ['status']); assert.match(JSON.stringify(unlimited), /不限量/)
-  assert.deepEqual(quota([]), undefined, '完全缺失保留上次，不推算窗口、更不编零')
+const managed = (accounts, id = 'qwenwork') => card({ [`${id}/managed.snapshot`]: { value: { accounts } } }, `unified-router-${id}`)
+const api = (quota, balance = null, id = 'agnes') => card({ [`${id}/apikey.snapshot`]: { value: { quota, balance } } }, `unified-router-${id}`)
+const buddy = accounts => card({ 'workbuddy/workbuddy.snapshot': { value: { accounts } } }, 'unified-router-workbuddy')
+const plan = pools => card({ 'sensenova-token-plan/plan.snapshot': { value: {
+  quota: { status: 'ready', plan: '套餐名称不外传', pools, updatedAt: NOW },
+} } }, 'unified-router-sensenova-token-plan')
+
+test('账号池聚合成一条：每号只算一次，不再发 40 行；姓名、分项和内部标识不出现在上报里', () => {
+  const accounts = Array.from({ length: 45 }, (_, i) => ({ accountId: `private-${i}`, nickname: '同名用户',
+    updatedAt: NOW - i, balance: { total: i, packages: [{ name: 'private-gift', remaining: 10 }] } }))
+  const c = card({ 'trae/credits.balances': { value: { accounts } } }, 'unified-router-trae')
+  assert.deepEqual(c.quotas, [{ id: 'balance', type: 'amount', label: '可用合计', role: 'balance', amount: { value: 990, unit: '积分', unitKind: 'credit' } }])
+  assert.equal(c.coverage, 'complete')
+  assert.equal(c.receivedAt, NOW - 44)
+  assert.equal(c.ttlMs, 180_000)
+  assert.ok(JSON.stringify(c).length < 300)
+  assert.doesNotMatch(JSON.stringify(c), /private|同名用户|packages|nickname|poolLabel/)
 })
 
-test('自管渠道只推明确声明的独立套餐窗及该账号自己的余额，不把钱包分项当窗口', () => {
-  const payload = card({ 'qwenwork/managed.snapshot': { value: { accounts: [{ id: 'a', balance: 9, unit: '积分', windows: [
-    { name: '日钱包', used: 100, limit: 10, balance: 0 },
-    { name: '5 小时任务', period: '5h', quotaRole: 'primary', used: 20 },
-    { name: '周任务', period: '7d', quotaRole: 'primary', amount: 30, limit: 200 },
-    { name: '周参考', period: '7d', quotaRole: 'reference', used: 100 },
-  ] }] } } }, 'unified-router-qwenwork')
-  assert.deepEqual(payload.quotas.filter(q => q.type === 'amount').map(q => q.amount.value), [9])
-  assert.deepEqual(payload.quotas.filter(q => q.type === 'window').map(q => [q.label, q.period, q.percent]), [['5 小时任务', '5h', 20], ['周任务', '7d', 15]])
+test('账号列表才是启用依据：剔除停用、失效、账号冷却与失去归属的余额，模型冷却不代表全号不可用', () => {
+  for (const provider of ['trae', 'qodercn']) {
+    const ids = ['disabled', 'bad', 'limited', 'model', 'gone', 'expired']
+    const resources = {
+      [`${provider}/account.list`]: { value: { accounts: [{ id: ids[0], enabled: false }, { id: ids[1], reloginRequired: true },
+        { id: ids[2], accountRateLimitResetAtMs: NOW + 10 }, { id: ids[3], modelRateLimits: { m: NOW + 10 } },
+        { id: 'expired', expiresAt: NOW - 1, refreshable: false }] } },
+      [`${provider}/credits.balances`]: { value: { accounts: ids.map((accountId, i) => ({ accountId, balance: { total: i + 1 } })) } },
+    }
+    assert.ok(quotaIngestResourceKeys().includes(`${provider}/account.list`))
+    assert.equal(build(resources)[0].quotas[0].amount.value, 4)
+    assert.equal(build(resources)[0].coverage, 'partial')
+    resources[`${provider}/account.list`].value.accounts = [{ id: 'model', enabled: false }]
+    assert.deepEqual(build(resources), [])
+    assert.ok(quotaIngestSourcesToRevoke(resources).includes(`unified-router-${provider}`))
+  }
 })
 
-test('API Key 渠道：quota.windows 折算百分比，*-percent 直接用 used', () => {
-  const payloads = build({
-    'qianfan/apikey.snapshot': { value: {
-      quota: { status: 'ready', balance: null, updatedAt: NOW, windows: [
-        { id: 'monthly-credits', used: 8661.32, limit: 22000, remaining: 13338.68, resetInMs: 2413997701 },
-      ] },
-      balance: null,
-    } },
-    'bailian/apikey.snapshot': { value: {
-      quota: { status: 'ready', windows: [{ id: 'monthly-percent', used: 39.4, limit: 100, remaining: 60.6 }] },
-      balance: null,
-    } },
-    'agnes/apikey.snapshot': { value: {
-      quota: { status: 'needs-console' },
-      balance: { used: 0, limit: null, unlimited: true, unit: 'USD' },
-    } },
-  })
-  const qianfan = payloads.find(payload => payload.source === 'unified-router-qianfan')
-  const credits = qianfan.quotas[0]
-  assert.equal(credits.percent, 39.4)
-  // 重置时间由数据时间（quota.updatedAt）+ resetInMs 推出，不随推送时刻后移。
-  assert.equal(credits.resetsAt, new Date(NOW + 2413997701).toISOString())
-  const bailian = payloads.find(payload => payload.source === 'unified-router-bailian')
-  assert.equal(bailian.quotas[0].percent, 39.4)
-  // needs-console + 无限额度 → 无条目，接收端会整条拒收，故不产出该卡。
-  assert.equal(payloads.some(payload => payload.source === 'unified-router-agnes'), false)
+test('自管账号仅合计当前可用积分，绝不把钱包组成、重复身份或停用账号加到合计', () => {
+  const rows = [{ id: 'a', uid: 'first', name: '私有', balance: 20, unit: '积分', windows: [{ name: '赠送', balance: 10 }] },
+    { id: 'b', uid: 'second', balance: 0, unit: '积分' }, { id: 'c', enabled: false, balance: 100 }, { id: 'd', uid: 'first', balance: 20 }]
+  for (const id of ['qwenwork', 'quwork', 'codearts']) {
+    const c = managed(rows, id)
+    assert.equal(c.quotas.length, 1)
+    assert.equal(c.quotas[0].amount.value, 20)
+    assert.doesNotMatch(JSON.stringify(c), /first|second|赠送|私有/)
+  }
+  assert.equal(managed([{ id: 'a', balance: 0 }]).quotas[0].amount.value, 0)
+  assert.equal(managed([{ id: 'a', signedIn: false, balance: 5 }]), undefined)
+  assert.equal(managed([{ id: 'a', enabled: false, balance: 5 }]), undefined)
 })
 
-test('控制台余额 0 优先于 API 余额，且不借 API 的 USD 单位', () => {
-  const payload = card({
-    'agnes/apikey.snapshot': { value: {
-      quota: { status: 'ready', balance: 0, windows: [], updatedAt: NOW },
-      balance: { used: 12, limit: 12, unlimited: false, unit: 'USD', updatedAt: NOW },
-    } },
-  }, 'unified-router-agnes')
-  const balance = payload.quotas.find(quota => quota.type === 'amount')
-  assert.ok(balance)
-  assert.equal(balance.amount.value, 0, '控制台明确 0 要如实报')
-  assert.equal(balance.amount.unit, undefined, '控制台投影没有单位字段，不能借 USD')
+test('过期或失败行不拖累整张卡，不用发送时间洗新快照；有效项取最旧采样时间', () => {
+  const a = { id: 'a', balance: 99 }
+  for (const extra of [{ updatedAt: NOW - 300_000 }, { updatedAt: NOW + 1 }, { updatedAt: 0 }, { error: 'upstream_error' }, { stale: true }]) {
+    const row = { ...a, ...extra }
+    assert.equal(managed([row]), undefined)
+    const c = managed([row, { id: 'b', balance: 13, updatedAt: NOW - 2000 }, { id: 'c', balance: 9, updatedAt: NOW }])
+    assert.equal(c.receivedAt, NOW - 2000)
+    assert.equal(c.coverage, 'partial')
+    assert.equal(c.quotas[0].amount.value, 22)
+  }
+  const value = { accounts: [a] }
+  for (const entry of [{ value }, { at: NOW, value, stale: true }, { at: NOW - 300_000, value }, { at: NOW + 2, value }]) {
+    assert.deepEqual(buildQuotaIngestPayloads({ 'qwenwork/managed.snapshot': entry }, { now: () => NOW }), [])
+  }
+  assert.equal(managed([{ ...a, updatedAt: NOW - 299_999 }]).receivedAt, NOW - 299_999)
 })
 
-test('quota 非 ready 时仍报 API 余额', () => {
-  const payload = card({
-    'agnes/apikey.snapshot': { value: {
-      quota: { status: 'needs-console' },
-      balance: { used: 4, limit: 10, unlimited: false, unit: 'USD', updatedAt: NOW },
-    } },
-  }, 'unified-router-agnes')
-  assert.equal(payload.quotas.find(quota => quota.type === 'amount')?.amount.value, 6)
+test('WorkBuddy 只报 Total 与独立预付积分之和，估算窗口不产生 100% 限流', () => {
+  const credit = (name, extra) => ({ name, unit: 'credits', ...extra })
+  const estimate = { name: '免费额度（token 窗口）', used: 100, estimate: true, balance: 0 }
+  const a = { id: 'a', windows: [credit('Credits', { amount: 10, limit: 100, aside: true }),
+    credit('Extra credits', { amount: 10, limit: 20, aside: true }), credit('Total credits', { amount: 20, limit: 120 }),
+    credit('Prepaid credits', { balance: 40 }), estimate] }
+  const c = buddy([a, { id: 'b', windows: [credit('Prepaid credits', { balance: 60 })] }])
+  assert.equal(c.quotas.length, 1)
+  assert.equal(c.quotas[0].amount.value, 200)
+  assert.equal(c.coverage, 'complete')
+  assert.doesNotMatch(JSON.stringify(c), /rate-limited|免费额度|预付|Prepaid|Total credits/)
+  assert.equal(buddy([{ id: 'a', windows: [estimate] }]), undefined)
+  assert.equal(buddy([{ id: 'a', windows: [credit('Total credits', { used: 51 })] }]).quotas[0].percent, 51)
+  assert.equal(buddy([{ id: 'a', windows: [{ name: 'Total credits', unit: 'Tokens', used: 100 }] }]), undefined)
+  assert.equal(buddy([{ ...a, error: 'auth_error' }]), undefined)
 })
 
-test('窗口只给 remaining 时按 limit - remaining 折算', () => {
-  const payload = card({
-    'agnes/apikey.snapshot': { value: {
-      quota: { status: 'ready', updatedAt: NOW, windows: [{ id: 'monthly-credits', used: null, limit: 10, remaining: 5 }] },
-      balance: null,
-    } },
-  }, 'unified-router-agnes')
-  assert.equal(payload.quotas[0].percent, 50)
+test('CodeArts 免费日 Token 与计费积分分别汇总，日界不把旧额度带到今天', () => {
+  const a = { id: 'a', balance: 7, windows: [{ name: '总积分包', balance: 7, unit: '积分' },
+    { name: '免费日额度', balance: 450, limit: 500, unit: 'Tokens', period: 'day', quotaRole: 'primary' }] }
+  const c = managed([a, { ...a, id: 'b' }], 'codearts')
+  assert.deepEqual(c.quotas.map(q => [q.amount.value, q.amount.unit]), [[14, '积分'], [900, 'Token']])
+  const midnight = Date.parse('2026-11-28T00:01:00+08:00')
+  const [next] = buildQuotaIngestPayloads({ 'codearts/managed.snapshot': { at: midnight, value: { accounts: [{ ...a, updatedAt: midnight - 120000 }] } } }, { now: () => midnight })
+  assert.deepEqual(next.quotas.map(q => q.amount.value), [7])
 })
 
-test('商汤池窗口用绝对 resetAt 与真实周期（5h / 7d）', () => {
-  const payload = card({
-    'sensenova-token-plan/plan.snapshot': { value: {
-      updatedAt: NOW,
-      quota: { status: 'ready', plan: 'Free Plan', updatedAt: NOW, pools: [
-        { name: '通用积分池', window5h: { limit: 120000, remaining: 60000, resetAt: 1795784382 },
-          window7d: { limit: 1200000, remaining: 1200000, resetAt: 1796169582 }, grantBalance: 0 },
-      ] },
-    } },
-  }, 'unified-router-sensenova-token-plan')
-  const five = payload.quotas.find(quota => quota.id.includes(':window5h:'))
-  assert.equal(five.period, '5h')
-  assert.equal(five.percent, 50)
-  assert.equal(five.resetsAt, new Date(1795784382 * 1000).toISOString())
-  assert.equal(payload.quotas.find(quota => quota.id.includes(':window7d:')).period, '7d')
-  assert.equal(payload.quotas.find(quota => quota.type === 'plan').value, 'Free Plan')
+const mini = (id, five, week, extra = {}) => ({ id, plan: 'M Plan Build', windows: [
+  { name: '5 小时额度', unit: '%', balance: five, period: '5h', quotaRole: 'primary' },
+  { name: '每周额度', unit: '%', balance: week, period: '7d', quotaRole: 'primary' },
+  { name: '赠送积分', creditKind: 'free', quotaRole: 'reference', balance: 999, unit: '积分' },
+], ...extra })
+
+test('MiniMax 主窗已用比例正确，套餐档位决定是否需要短窗；不报账号辅助积分', () => {
+  const summary = row => managed([row], 'minimax-code')
+  const row = mini('account-1', 0, 80)
+  const c = summary(row)
+  assert.deepEqual(c.quotas.map(w => [w.period, w.percent]), [['5h', 100], ['7d', 20]])
+  assert.match(c.quotas[0].label, /M3.1/)
+  assert.equal(c.quotas[0].status, 'rate-limited')
+  assert.doesNotMatch(JSON.stringify(c), /赠送|积分|999|account-1|模型|M Plan/)
+  assert.deepEqual(summary({ ...row, plan: 'M Plan Scale' }).quotas.map(w => w.period), ['7d'])
+  row.windows[0].resetsAt = new Date(NOW).toISOString()
+  assert.equal(summary(row).coverage, 'partial')
+  assert.deepEqual(summary(row).quotas.map(w => w.period), ['7d'])
+  row.windows[1].unlimited = true
+  assert.match(summary(row).quotas[0].value, /不限量/)
+  assert.equal(summary(mini('a', null, null)), undefined)
 })
 
-test('按接收端分别限制 16 个窗口和 40 个其他元素，截断标 partial', () => {
-  const windows = Array.from({ length: 60 }, (_, index) => ({ id: `w-${index}`, used: 1, limit: 10 }))
-  const payloads = build({
-    'trae/credits.balances': { value: { accounts: Array.from({ length: 41 }, (_, i) => ({ accountId: `t${i}`, balance: { total: 5 }, updatedAt: i === 40 ? NOW - 1000 : NOW })) } },
-    'agnes/apikey.snapshot': { value: { quota: { status: 'ready', updatedAt: NOW, windows, balance: 5 }, balance: null } },
-  })
-  const agnes = payloads.find(payload => payload.source === 'unified-router-agnes')
-  assert.equal(agnes.quotas.filter(quota => quota.type === 'window').length, 16)
-  assert.equal(agnes.quotas[0].type, 'amount')
-  assert.equal(agnes.coverage, 'partial')
-  const trae = payloads.find(payload => payload.source === 'unified-router-trae')
-  assert.equal(trae.quotas.length, 40)
-  assert.equal(trae.coverage, 'partial')
-  assert.equal(trae.receivedAt, NOW, '被截断项的数据时间不影响已推送结果')
+test('多套餐按单号瓶颈而非跨号拼接：90/10 和 20/80 对 M3.1 最高只剩 20%', () => {
+  const c = managed([mini('a', 90, 10), mini('b', 20, 80)], 'minimax-code')
+  assert.deepEqual(c.quotas.map(w => [w.label, w.percent]), [['M3.1 单号最高', 80], ['周单号最高', 20]])
 })
 
-test('API Key 窗口使用可读名称，不重复渠道前缀', () => {
-  const payload = card({
-    'stepfun/apikey.snapshot': { value: { quota: { status: 'ready', updatedAt: NOW, windows: [
-      { id: 'monthly-credits', used: 1, limit: 10, remaining: 9 },
-    ] } } },
-  }, 'unified-router-stepfun')
-  assert.equal(payload.quotas[0].label, '月度 Credit')
-  assert.equal(payload.quotas[0].poolLabel, 'Step Plan')
+test('API 套餐只发主要窗口，百分比为已用，绝对量折算；不混入旧请求数、赠送明细和重复计量', () => {
+  const windows = [{ id: 'window-percent', used: 39.4, remaining: 60.6, resetInMs: 1000 },
+    { id: 'monthly-credits', used: 8661.32, limit: 22000, remaining: 13338.68 }, { id: 'weekly-points', remaining: 5, limit: 10 },
+    { id: 'weekly-requests', used: 100, limit: 100 }, { id: 'pack-credits', remaining: 40 }]
+  const c = api({ status: 'ready', plan: 'private', windows, gifts: [{ modelId: 'private', remaining: 900 }] })
+  assert.deepEqual(c.quotas.map(w => [w.period, w.percent]), [['week', 50]])
+  for (const w of windows.slice(0, 2)) assert.equal(api({ status: 'ready', windows: [w] }).quotas[0].percent, 39.4)
+  assert.doesNotMatch(JSON.stringify(c), /private|900|8661|poolLabel|resetsAt|rate-limited/)
+  assert.equal(api({ status: 'ready', windows: [{ id: 'pack-credits', remaining: 40 }] }).quotas[0].amount.value, 40)
+  assert.equal(api({ status: 'ready', gifts: [{ modelId: 'private', remaining: 100 }] }), undefined)
 })
 
-test('云知声赠送额度是次要金额，不作为可耗尽窗口', () => {
-  const payload = card({
-    'unisound/apikey.snapshot': { value: { quota: { status: 'ready', updatedAt: NOW, windows: [
-      { id: 'window-points', used: 0, limit: 100, remaining: 100 },
-      { id: 'weekly-points', used: 10, limit: 100, remaining: 90 },
-    ], gifts: [
-      { modelId: 'u2-radimed', used: 10, limit: 10, remaining: 0, unit: 'TOKEN' },
-    ] } } },
-  }, 'unified-router-unisound')
-  assert.deepEqual(payload.quotas.filter(row => row.type === 'window').map(row => row.label), ['5 小时积分', '周积分'])
-  const gift = payload.quotas.find(row => row.type === 'amount')
-  assert.equal(gift.role, 'bonus')
-  assert.equal(gift.label, 'u2-radimed 赠送')
-  assert.equal(gift.amount.value, 0)
-  assert.equal(gift.amount.unit, 'Token')
-  assert.equal(gift.status, undefined)
+test('只有实际耗尽才报限流和重置，重置后不继续上报；百分比不靠舍入造假限流', () => {
+  const q = remaining => api({ status: 'ready', updatedAt: NOW - 200, windows: [{ id: 'monthly-percent', remaining, resetInMs: 1000 }] })
+  assert.equal(q(0.01).quotas[0].percent, 99.9)
+  assert.equal(q(0.01).quotas[0].status, undefined)
+  assert.equal(q(0).quotas[0].status, 'rate-limited')
+  assert.equal(q(0).quotas[0].resetsAt, new Date(NOW + 800).toISOString())
+  assert.equal(api({ status: 'ready', updatedAt: NOW - 2000, windows: [{ id: 'monthly-percent', used: 100, resetInMs: 1000 }] }), undefined)
 })
 
-test('账号与窗口标签只保留本地名称，池标题不重复账号', () => {
-  const payload = card({
-    'workbuddy/workbuddy.snapshot': { value: { accounts: [{ id: 'w1', name: '主号', windows: [
-      { name: 'Total credits', used: 10, limit: 100, unit: 'credits' },
-    ] }] } },
-  }, 'unified-router-workbuddy')
-  assert.equal(payload.quotas[0].poolLabel, '主号')
-  assert.equal(payload.quotas[0].label, 'Total credits')
+test('云知声：设置页估算的 5 小时满额不能冒充真实读数；无总量时保留真实周余量', () => {
+  const short = { id: 'window-points', limit: 2000, remaining: 2000, estimate: true }
+  const current = windows => api({ status: 'ready', windows }, null, 'unisound')
+  assert.equal(current([short]), undefined)
+  assert.equal(current([short, { id: 'weekly-points', limit: 500, remaining: 500 }]).quotas[0].period, 'week')
+  const c = current([short, { id: 'weekly-points', remaining: 0, limit: null }])
+  assert.equal(c.quotas[0].amount.value, 0)
+  assert.equal(c.quotas[0].percent, undefined)
 })
 
-test('商汤赠送积分是 bonus，不进入主余额', () => {
-  const payload = card({
-    'sensenova-token-plan/plan.snapshot': { value: { quota: { status: 'ready', updatedAt: NOW, pools: [
-      { name: '通用池', window5h: { limit: 100, remaining: 50 }, grantBalance: 0 },
-    ] } } },
-  }, 'unified-router-sensenova-token-plan')
-  const bonus = payload.quotas.find(row => row.type === 'amount')
-  assert.equal(bonus.role, 'bonus')
-  assert.equal(bonus.label, '赠送')
+test('控制台明确零优先；读不到才回退独立 Key 的币种和采样时刻，按量账单只有可用金额也能上报', () => {
+  const key = { used: 4, limit: 10, unit: 'USD', updatedAt: NOW - 1000 }
+  const zero = api({ status: 'ready', balance: 0 }, key)
+  assert.deepEqual(zero.quotas[0].amount, { value: 0, unit: 'CNY', unitKind: 'cash' })
+  const fallback = api({ status: 'needs-console', updatedAt: NOW }, key)
+  assert.equal(fallback.receivedAt, NOW - 1000)
+  assert.deepEqual(fallback.quotas[0].amount, { value: 6, unit: 'USD', unitKind: 'cash' })
+  for (const available of [0, 13.5]) {
+    const result = api(null, { available, used: null, limit: null, unit: 'CNY', updatedAt: NOW }, 'stepfun-api')
+    assert.equal(result.quotas[0].amount.value, available)
+  }
+  assert.equal(api(null, { used: 0, unlimited: true }), undefined)
+  assert.equal(api(null, { ...key, error: true }), undefined)
 })
 
-test('receivedAt 取保留项里最旧的数据时间（新快照不能把旧数据洗成 fresh）', () => {
-  const payload = card({
-    'trae/credits.balances': { value: { accounts: [
-      { accountId: 'trae-old', nickname: '旧', balance: { total: 10 }, updatedAt: NOW - 3600_000 },
-      { accountId: 'trae-new', nickname: '新', balance: { total: 20 }, updatedAt: NOW },
-    ] } },
-  }, 'unified-router-trae')
-  assert.equal(payload.receivedAt, NOW - 3600_000)
+test('商汤每池只报当前较紧的真实周期，池不相加；不重复发套餐名、赠分与正常重置时间', () => {
+  const row = { name: '通用池', window5h: { limit: 1200, remaining: 600, resetAt: 1795784382 },
+    window7d: { limit: 9000, remaining: 9000 }, grantBalance: 50 }
+  const single = plan([row])
+  assert.deepEqual(single.quotas.map(q => [q.period, q.percent]), [['5h', 50]])
+  assert.doesNotMatch(JSON.stringify(single), /套餐名称|赠送|reset|通用池|poolLabel/)
+  const multi = plan([row, { name: '专用池', window7d: { limit: 100, remaining: 0 } }])
+  assert.deepEqual(multi.quotas.map(q => [q.poolLabel, q.period, q.percent]), [['通用池', '5h', 50], ['专用池', '7d', 100]])
+  assert.ok(multi.quotas.every(q => q.poolScope === 'independent'))
+  assert.equal(plan([{ name: '赠送', grantBalance: 15 }]), undefined)
 })
 
-test('账号级 error 与目录失败报 partial；needs-console 不算', () => {
-  const failed = card({
-    'workbuddy/workbuddy.snapshot': { value: { accounts: [
-      { id: 'wb-1', name: 'WB', error: 'auth_error', windows: [{ name: 'Credits', used: 1, limit: 10 }] },
-    ] } },
-  }, 'unified-router-workbuddy')
-  assert.equal(failed.coverage, 'partial')
-  const consoleMissing = card({
-    'qianfan/apikey.snapshot': { value: { quota: { status: 'needs-console' }, balance: null } },
-  }, 'unified-router-qianfan')
-  assert.equal(consoleMissing, undefined, '无条目时不产出卡（接收端会拒收空载荷）')
+test('窗口与摘要数量有硬上限，意外坏数据不能把下一个渠道一起阻断', () => {
+  const c = plan(Array.from({ length: 80 }, () => ({ name: 'sk-PRIVATE-DO-NOT-SEND', window7d: { limit: 100, remaining: 30 } })))
+  assert.equal(c.quotas.length, 3)
+  assert.equal(c.coverage, 'partial')
+  assert.doesNotMatch(JSON.stringify(c), /PRIVATE/)
+  const data = { 'trae/credits.balances': { at: NOW, value: { get accounts() { throw new Error('bad') } } },
+    'qwenwork/managed.snapshot': { at: NOW, value: { accounts: [{ id: 'a', balance: 7 }] } } }
+  assert.deepEqual(buildQuotaIngestPayloads(data, { now: () => NOW }).map(p => p.source), ['unified-router-qwenwork'])
 })

@@ -1978,6 +1978,7 @@ test('推理 429：自动切到下一个启用账号，跳过已停用账号', a
     assert.deepEqual(hits, [a.uid, c.uid], '先试主号，再跳过停用账号直接用备号')
     // 429 的「重置时刻」必须记下来（换号成功会吞掉 429，所以记账发生在换号之前）。
     const limits = JSON.parse((await import('node:fs')).readFileSync(join(dir, 'workbuddy-limits.json'), 'utf8'))
+    // 没有模型上下文的调用走账号级记账（模型范围未知，只用于面板显示，不参与避让）。
     assert.equal(limits[a.id], resetAtMs, '应按上游文案记下重置时刻')
     assert.equal(limits[c.id], undefined, '成功的账号不记账')
     // 快照要如实多出一条「已满」窗口：credits 窗口无法回答「这个号还能不能继续用」。
@@ -2063,6 +2064,191 @@ test('推理 14018 额度耗尽（非 429）：同样切到下一个启用账号
     manager.dispose()
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+// ── 推理选号：出站前按余额/限流重排（低余额换号） ──────────────────────────
+
+// 三个已启用账号 + 只记推理调用的 transport；`respond` 决定每个账号的应答。
+async function inferenceFixture(respond, extraDeps = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-order-'))
+  const creds = credentialsFixture()
+  const accounts = [['aaaaaaaa', 'AAAAAA', '主号'], ['bbbbbbbb', 'BBBBBB', '备号'], ['cccccccc', 'CCCCCC', '末号']]
+    .map(([hex, ref6, name], i) => ({ id: `workbuddy-${hex}`, credentialRef: `${WORKBUDDY_ACCOUNT_REF_PREFIX}${ref6}`, uid: `u-${hex}`, name, createdAt: i + 1 }))
+  creds.values.set(WORKBUDDY_ACCOUNTS_REF, JSON.stringify(accounts))
+  for (const row of accounts) {
+    creds.values.set(row.credentialRef, JSON.stringify({ type: 'oauth', access: `token-${row.uid}`, accountId: row.uid }))
+  }
+  const hits = []
+  let lastBuild
+  const provider = 'workbuddy'
+  const catalog = [
+    { id: 'hy4std', name: 'HY4 Std', enabled: true, free: false, freeTier: false, rate: 0.03, api: { npm: '@ai-sdk/openai-compatible' }, limit: { context: 128_000, output: 64_000 } },
+    { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', enabled: true, free: true, freeTier: true, rate: 0, api: { npm: '@ai-sdk/openai-compatible' }, limit: { context: 128_000, output: 64_000 } },
+  ]
+  const deps = {
+    plugin: {
+      // 上游 hook 返回 `{ id: 条目 }` 映射（不是数组）；条目里的价格事实原样保留。
+      provider: { models: async () => Object.fromEntries(catalog.map(({ id, ...rest }) => [id, rest])) },
+      auth: {
+        async usage(getAuth) { const auth = await getAuth(); return { accountId: auth.accountId, windows: [], signIn: 'kept' } },
+        async loader(getAuth) {
+          const auth = await getAuth()
+          return {
+            fetch: async (input, init) => {
+              const url = new URL(input instanceof Request ? input.url : String(input))
+              // 负载探针（`POST /v2/chat/busy`）不是推理，不进换号顺序的断言。
+              if (url.pathname !== '/v2/chat/completions') return new Response('{"data":[]}', { status: 200 })
+              hits.push(auth.accountId)
+              return respond(auth.accountId, JSON.parse(String(init?.body ?? '{}')).model ?? '')
+            },
+          }
+        },
+      },
+    },
+    loadLlmAdapter: async () => ({
+      createWorkBuddyAdapter(options) {
+        lastBuild = options
+        return { adapter: { listModels: () => options.catalog }, providerIds: [provider] }
+      },
+    }),
+    ...extraDeps,
+  }
+  const config = { stateFile: join(dir, 'state.json'), modelSettingsFile: join(dir, 'preferences.json'), catalogFile: join(dir, 'catalog.json') }
+  const manager = createWorkBuddyManager(context(creds, { llm: { registerAdapter() { return () => {} } } }), config, deps)
+  await manager.call('workbuddy.setEnabled', { provider, enabled: true })
+  await manager.call('workbuddy.models', { provider })
+  const limits = async () => JSON.parse((await import('node:fs')).readFileSync(join(dir, 'workbuddy-limits.json'), 'utf8'))
+  const send = async (modelId) => {
+    const fetch = await lastBuild.getFetch(modelId)
+    return fetch('https://copilot.tencent.com/v2/chat/completions', { method: 'POST', body: JSON.stringify({ model: modelId, messages: [] }) })
+  }
+  return { dir, accounts, hits, manager, catalog, limits, send, deps, getFetch: id => lastBuild.getFetch(id), stop: async () => { manager.dispose(); await rm(dir, { recursive: true, force: true }) } }
+}
+
+test('WorkBuddy 不克隆重放 Request 自带的一次性流，保留限流响应', async () => {
+  const f = await inferenceFixture(() => new Response('limited', { status: 429 }))
+  try {
+    const send = await f.getFetch('hy4std')
+    const result = await send(new Request('https://copilot.tencent.com/v2/chat/completions', { method: 'POST', body: '{}' }))
+    assert.equal(await result.text(), 'limited')
+    assert.deepEqual(f.hits, [f.accounts[0].uid])
+  } finally { await f.stop() }
+})
+
+test('推理选号：出站前把已筛候选交给排序方重排，并传入真实模型与 balanceForModel', async () => {
+  const calls = []
+  const fixture = await inferenceFixture(() => new Response('{"ok":true}', { status: 200 }), {
+    quotaAccountOrder(provider, ids, ctx) {
+      calls.push({ provider, ids: [...ids], modelId: ctx.modelId, model: ctx.model, balanceForModel: ctx.balanceForModel })
+      // 排序方故意返回：未知 id、重复 id、漏掉的 id —— 宿主必须只取候选内的排列。
+      return ['workbuddy-zzzzzzzz', fixture.accounts[2].id, fixture.accounts[0].id, fixture.accounts[2].id]
+    },
+  })
+  try {
+    const { balanceForModel } = await import('../lib/workbuddy-balance.js')
+    const response = await fixture.send('hy4std')
+    assert.equal(response.status, 200)
+    assert.equal(calls.length, 1, '排序在出站前调用一次')
+    assert.equal(calls[0].provider, 'workbuddy')
+    assert.deepEqual(calls[0].ids, fixture.accounts.map(row => row.id), '只收到已筛候选（首选账号置前）')
+    assert.equal(calls[0].modelId, 'hy4std', '传入的是本次出站的真实模型')
+    assert.equal(calls[0].model?.id, 'hy4std')
+    assert.equal(calls[0].model?.rate, 0.03, '传的是目录行（含价格事实），不是裸 id')
+    assert.equal(calls[0].balanceForModel, balanceForModel)
+    // 实际出站顺序按排序结果（末号 → 主号），未知 id 被忽略，漏掉的备号仍在末尾。
+    assert.deepEqual(fixture.hits, [fixture.accounts[2].uid])
+    // 免费模型的请求同样带上该模型自己的目录行。
+    await fixture.send('deepseek-v4.1-flash')
+    assert.equal(calls[1].modelId, 'deepseek-v4.1-flash')
+    assert.equal(calls[1].model?.freeTier, true)
+  } finally { await fixture.stop() }
+})
+
+test('实际积分预选：收费模型首发备号；免费模型和关闭开关直接沿用主号', async () => {
+  const { createBalanceRouting } = await import('../lib/low-balance.js')
+  let enabled = true
+  const at = Date.now(), snapshot = { at, value: { accounts: [] } }
+  const { quotaAccountOrder } = createBalanceRouting({ read: key => key === 'workbuddy/workbuddy.snapshot' ? snapshot : null, enabled: () => enabled })
+  const f = await inferenceFixture(() => new Response('ok'), { quotaAccountOrder })
+  try {
+    snapshot.value.accounts = f.accounts.map(({ id }, i) => ({ id, signedIn: true, updatedAt: at,
+      windows: [{ name: 'Credits', unit: 'credits', amount: i === 1 ? 10 : 90, limit: 100 }] }))
+    await f.send('hy4std')
+    await f.send('deepseek-v4.1-flash')
+    enabled = false
+    await f.send('hy4std')
+    assert.deepEqual(f.hits, [f.accounts[1].uid, f.accounts[0].uid, f.accounts[0].uid])
+  } finally { await f.stop() }
+})
+
+test('同模型撞过 429 的账号排后；其它模型不受影响（不猜跨模型）', async () => {
+  const resetAtMs = Math.floor((Date.now() + 3_600_000) / 1000) * 1000
+  const resetAtCst = new Date(resetAtMs + 8 * 3_600_000).toISOString().slice(0, 19).replace('T', ' ')
+  const [a, b, c] = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'].map(hex => `u-${hex}`)
+  const fixture = await inferenceFixture((uid, model) => uid === a && model === 'hy4std'
+    // 中国站的真实文案：中文重置时刻 + 「也可以切换其他模型继续使用」。
+    ? new Response(`429 WorkBuddy: 您的使用量已超出频率限制，将在 ${resetAtCst} UTC+8 重置，您也可以切换其他模型继续使用。`, { status: 429 })
+    : new Response('{"ok":true}', { status: 200 }))
+  try {
+    const first = await fixture.send('hy4std')
+    assert.equal(first.status, 200)
+    assert.deepEqual(fixture.hits, [a, b], '首次请求：主号 429 后换备号')
+    assert.deepEqual(await fixture.limits(), { 'workbuddy-aaaaaaaa': { models: { 'hy4std': resetAtMs } } }, '按 (账号, 模型) 记账')
+
+    // 同模型再次请求：主号排后，直接用备号，不再先撞一次墙。
+    fixture.hits.length = 0
+    assert.equal((await fixture.send('hy4std')).status, 200)
+    assert.deepEqual(fixture.hits, [b])
+
+    // 其它模型不受影响：主号仍然排第一，并且这次成功也不解除同模型的记账。
+    fixture.hits.length = 0
+    assert.equal((await fixture.send('deepseek-v4.1-flash')).status, 200)
+    assert.deepEqual(fixture.hits, [a], '不同模型不得被同一记账避让')
+    assert.deepEqual(await fixture.limits(), { 'workbuddy-aaaaaaaa': { models: { 'hy4std': resetAtMs } } })
+
+    // 面板仍如实显示该账号已满（到重置时刻为止）。
+    const snapshot = await fixture.manager.call('workbuddy.snapshot', { provider: 'workbuddy' })
+    const window = snapshot.accounts.find(row => row.id === 'workbuddy-aaaaaaaa').windows.find(row => row.name === '免费额度（token 窗口）')
+    assert.equal(window.resetsAt, new Date(resetAtMs).toISOString())
+    assert.equal(window.estimate, true)
+    // 全部账号都撞墙时仍按顺序试完（排序不新增重发）。
+    fixture.hits.length = 0
+    fixture.deps.plugin.auth.loader = async getAuth => {
+      const auth = await getAuth()
+      return { fetch: async () => { fixture.hits.push(auth.accountId); return new Response('429', { status: 429 }) } }
+    }
+    const all = await fixture.send('hy4std')
+    assert.equal(all.status, 429)
+    assert.deepEqual(fixture.hits, [b, c, a], '冷却账号排最后，仍在候选内')
+  } finally { await fixture.stop() }
+})
+
+test('凭据缺失的账号不挡住可用原号；全部候选都不可用才抛错', async () => {
+  const fixture = await inferenceFixture(() => new Response('{"ok":true}', { status: 200 }))
+  try {
+    const [a, b] = fixture.accounts
+    fixture.deps.plugin.auth.loader = async getAuth => {
+      const auth = await getAuth()
+      // 主号凭据失效：上游 loader 给不出 transport（宿主抛「请重新登录」）。
+      if (auth.accountId === a.uid) return {}
+      return { fetch: async () => { fixture.hits.push(auth.accountId); return new Response('{"ok":true}', { status: 200 }) } }
+    }
+    const response = await fixture.send('hy4std')
+    assert.equal(response.status, 200, '坏号不得让整个请求失败')
+    assert.deepEqual(fixture.hits, [b.uid], '跳过凭据缺失的主号，直接用备号')
+
+    // 全部候选都不可用：抛第一个账号级错误（与单账号时的行为一致）。
+    fixture.deps.plugin.auth.loader = async () => ({})
+    await assert.rejects(fixture.send('hy4std'), /请重新登录 WorkBuddy/)
+    // 网络/上游错误不换号（那会变成重发）：原样抛出。
+    fixture.deps.plugin.auth.loader = async getAuth => {
+      const auth = await getAuth()
+      return { fetch: async () => { fixture.hits.push(auth.accountId); throw new TypeError('fetch failed') } }
+    }
+    fixture.hits.length = 0
+    await assert.rejects(fixture.send('hy4std'), /fetch failed/)
+    assert.deepEqual(fixture.hits, [a.uid], '网络错误只试首选账号，不重发到备号')
+  } finally { await fixture.stop() }
 })
 
 test('WorkBuddy 重登快照乐观补丁按 id upsert，不追加双行或覆盖停用/备注', async () => {

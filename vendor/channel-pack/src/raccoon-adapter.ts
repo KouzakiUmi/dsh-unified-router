@@ -76,7 +76,8 @@ import {
 import { parseRateLimitError, RATE_LIMIT_FALLBACK_MS } from './rate-limit.js'
 import { retryAfterMsFromResponse } from './retry-after.js'
 import { modelRateBadge, type ModelRateBadge } from './model-rate-badge.js'
-import { defaultModelOutputTokens, readableModelName, modelRecommendationExclusions } from '../../../lib/model-catalog.js'
+import { readableModelName, modelRecommendationExclusions } from '../../../lib/model-catalog.js'
+import { raccoonBudget } from './raccoon-budget.js'
 
 /** 本适配器注册的 provider 路由名（等价于 `RACCOON.id`）。 */
 export const PROVIDER = 'raccoon'
@@ -255,6 +256,13 @@ function positiveMaxTokens(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
 
+function catalogLimits(entry?: RaccoonRemoteModel, fallback?: RaccoonFallbackModel) {
+  return {
+    contextWindow: positiveMaxTokens(entry?.contextWindow) ?? fallback?.contextWindow,
+    maxTokens: positiveMaxTokens(entry?.maxTokens) ?? fallback?.maxTokens,
+  }
+}
+
 /** 兜底表条目转远端形状。 */
 function fallbackToRemote(model: RaccoonFallbackModel): RaccoonRemoteModel {
   return {
@@ -423,6 +431,15 @@ export class RaccoonAdapter extends LlmAdapter {
     return { source: this.catalogSource }
   }
 
+  isFreeInference(id: string): boolean {
+    this.syncCatalogScope()
+    const fallback = !this.remoteModels && this.fallbackIndex.get(id)
+    const model = fallback ? fallbackToRemote(fallback) : this.remoteModels?.find(row => row.id === id)
+    if (!model) return false
+    const current = applyRaccoonBillingDiscounts(model)
+    return current.status === 'limited_free' || current.effectiveMultiplier === 0
+  }
+
   /** model.list 只能据本轮完整的远端目录清理模型偏好，单侧结果不是下架证据。 */
   isRemoteCatalog(): boolean {
     this.syncCatalogScope()
@@ -435,7 +452,8 @@ export class RaccoonAdapter extends LlmAdapter {
     return source.map((model) => {
       const current = applyRaccoonBillingDiscounts(model)
       const fallback = this.fallbackIndex.get(model.id)
-      const defaultMaxTokens = defaultModelOutputTokens(positiveMaxTokens(model.maxTokens) ?? fallback?.maxTokens, model.contextWindow)
+      const limits = catalogLimits(model, fallback)
+      const defaultMaxTokens = raccoonBudget(limits).maxTokens
       // 逐模型思考档位：有托管档位就按上游目录给（含允许关闭时的 `off`），
       // 没有则回退旧方言两态（开 / 关）。
       const reasoning = raccoonReasoningInfo(model.thinking ?? fallback?.thinking)
@@ -443,8 +461,8 @@ export class RaccoonAdapter extends LlmAdapter {
         id: model.id,
         rateBadge: modelRateBadge(current.effectiveMultiplier, { status: current.status, baseMultiplier: current.baseMultiplier }),
         name: model.name,
-        ...(typeof (model as any).contextWindow === 'number' ? { contextWindow: (model as any).contextWindow } : {}),
-        ...(typeof (model as any).maxTokens === 'number' ? { maxTokens: (model as any).maxTokens } : {}),
+        ...(limits.contextWindow === undefined ? {} : { contextWindow: limits.contextWindow }),
+        ...(limits.maxTokens === undefined ? {} : { maxTokens: limits.maxTokens }),
         ...(defaultMaxTokens === undefined ? {} : { defaultMaxTokens }),
         // 目录行同样只暴露 DSH 规范档位名（宿主聚合会丢弃 level_N 这类私有 id）。
         efforts: reasoning.efforts.map(effort => effort.id),
@@ -553,19 +571,13 @@ export class RaccoonAdapter extends LlmAdapter {
       name: readableModelName(model, entry !== undefined ? entry.name.replace(/ · .*$/, '') : bareName),
       inputModalities: this.inputModalitiesFor(entry),
     }
-    const contextWindow = entry?.contextWindow ?? fallback?.contextWindow
+    const saved = this.options.accountPool?.modelParamsFor?.(provider, model)
+    const { contextWindow, maxTokens } = raccoonBudget(catalogLimits(entry, fallback), saved)
     // 未知模型不编造 context（宁可让 DSH 用默认值，也不报一个假窗口）。
     if (contextWindow !== undefined && contextWindow > 0) {
       resolved.context = { contextWindow }
     }
-    // ⚠️ 远端非法值必须过滤（见 positiveMaxTokens）：不声明就让 DSH 用默认值。
-    const outputCeiling = positiveMaxTokens(entry?.maxTokens) ?? fallback?.maxTokens
-    const savedOutput = this.options.accountPool?.modelParamsFor?.(provider, model)?.maxTokens
-    resolved.defaultMaxTokens = Math.min(
-      savedOutput ?? defaultModelOutputTokens(outputCeiling, contextWindow),
-      outputCeiling ?? Infinity,
-      contextWindow !== undefined && contextWindow > 1 ? contextWindow - 1 : Infinity,
-    )
+    resolved.defaultMaxTokens = maxTokens
     // 思考档位：**逐模型**（有托管档位时按上游目录，否则旧方言两态）。
     // 实测与方言说明见 `raccoon-product.ts` 文件头。
     resolved.reasoning = raccoonReasoningInfo(entry?.thinking ?? fallback?.thinking)
@@ -686,13 +698,8 @@ export class RaccoonAdapter extends LlmAdapter {
     const thinking = thinkingInfo === undefined
       ? raccoonThinkingExtraBody(options.reasoningEffort)
       : undefined
-    const outputCeiling = positiveMaxTokens(entry?.maxTokens) ?? this.fallbackIndex.get(options.model)?.maxTokens
-    const contextWindow = entry?.contextWindow ?? this.fallbackIndex.get(options.model)?.contextWindow
-    const requested = typeof options.maxTokens === 'number' && Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0
-      ? options.maxTokens
-      : defaultModelOutputTokens(outputCeiling, contextWindow)
-    const maxTokens = Math.min(requested, outputCeiling ?? Infinity,
-      contextWindow !== undefined && contextWindow > 1 ? contextWindow - 1 : Infinity)
+    const saved = this.options.accountPool?.modelParamsFor?.(this.product.id, options.model)
+    const { maxTokens } = raccoonBudget(catalogLimits(entry, this.fallbackIndex.get(options.model)), saved, options.maxTokens)
 
     /** 构造请求体。 */
     const buildBody = (): string => JSON.stringify({
@@ -1031,7 +1038,7 @@ export function registerRaccoonLlm(ctx: Context, options: RaccoonAdapterOptions)
   const product = options.product ?? RACCOON
   // 排队只续原租约；风控、权限、频控等已有专属处理，不能因余额低而额外重放。
   const adapter = withQueueAccountRotation(product.id, {
-    ...options, rotateQueuedAccounts: false, lowBalanceOnlyOnUnclassifiedError: true,
+    ...options, rotateQueuedAccounts: false,
   }, scoped => new RaccoonAdapter(scoped))
   registerAdapterIdempotent(ctx.llm, [product.id], adapter, undefined, options.accountPool && (() => options.accountPool!.isProviderEnabled(product.id)))
   return adapter

@@ -111,6 +111,10 @@ function memoryHost() {
 test('自管注册表与 RPC 同步；停服渠道保留规格但不装配、不清数据', () => {
   assert.deepEqual(MANAGED_PROVIDER_IDS, rpcManagedIds)
   assert.deepEqual(MANAGED_PROVIDERS.map(spec => spec.id), rpcManagedIds)
+  for (const spec of MANAGED_PROVIDERS) {
+    assert.equal(typeof spec.checkin === 'function', channelSpec(spec.id).claim, spec.id)
+    assert.equal(typeof spec.checkinStatus === 'function', channelSpec(spec.id).claim, spec.id)
+  }
   for (const id of ['astudio', 'loomy', 'teleagent']) {
     assert.equal(channelSpec(id).registered, false)
     assert.equal(channelSpec(id).card, false)
@@ -614,6 +618,51 @@ test('cleanupPending 行保持不可用：拒绝启用且不参与选号', async
     assert.deepEqual(sent, ['ready'])
     assert.deepEqual((await manager.listAccounts()).map(row => row.id), [readyId])
   } finally { manager.dispose() }
+})
+
+test('千问办公按账号目录真实首发：高余额但无型号、已拒绝、无凭据都不能挡住合格号', async t => {
+  const { createBalanceRouting } = await import('../lib/low-balance.js')
+  const host = memoryHost(), provider = 'qwenwork', sent = []
+  const at = Date.now(), snapshot = { at, value: { accounts: [] } }
+  let active = true, seq = 0, blocked = false
+  const routing = createBalanceRouting({ read: () => snapshot, enabled: () => active })
+  const manager = createManagedChannelManager(host, {
+    ...managedProvider(provider), sanitizeCredential: c => c,
+    async loginWithBrowser() { return { uid: String(++seq), credential: { uid: String(seq) } } },
+    async fetchModels(handle) {
+      if (blocked && handle.entry.uid === '3') throw Object.assign(new Error('fixture'), { code: 'data_policy_required' })
+      return [{ id: handle.entry.uid === '2' ? 'other' : 'm', name: 'M', rate: 1 }]
+    },
+    async createTransport(handle) { return { fetch: () => handle.fetch(handle.entry.uid) } },
+  }, { ...routing,
+    createAdapter: async ({ selectTransport }) => ({ providerIds: [provider], adapter: { selectTransport } }),
+    fetch: async uid => { sent.push(uid); return new Response('ok') },
+  })
+  t.after(() => manager.dispose())
+  for (const balance of [12, 999, 70, 80]) {
+    const { id } = await manager.call('managed.login', { provider })
+    snapshot.value.accounts.push({ id, balance, signedIn: true, updatedAt: at })
+  }
+  await manager.call('managed.refreshModels', { provider })
+  await manager.call('managed.setEnabled', { provider, enabled: true })
+  const send = async () => (await host.registered.at(-1).adapter.selectTransport('m', {})).fetch()
+  await send()
+  assert.deepEqual(sent, ['3'], '不是先发低号或无权号再重试')
+  active = false
+  await send()
+  active = true
+  blocked = true
+  const { policyBlocked } = await manager.call('managed.refreshModels', { provider })
+  assert.deepEqual(policyBlocked, [snapshot.value.accounts[2].id])
+  await send()
+  const last = JSON.parse(host.store.get('UNIFIED_ROUTER_QWENWORK_ACCOUNTS')).at(-1)
+  host.store.delete(last.credentialRef)
+  await send()
+  assert.deepEqual(sent, ['3', '1', '4', '1'])
+  const select = host.registered.at(-1).adapter.selectTransport
+  const only = await select('m', {})
+  for (let i = 0; i < 5; i++) assert.equal(await only.noteFailure(), false)
+  assert.equal((await select('m', {})).accountId, only.accountId, '不能拿已拒绝、无凭据或无型号的账号抵作备号')
 })
 
 test('千问办公同意按账号保存，拒绝原因随目录发布，撤回阻止已选请求沿用旧同意', async t => {

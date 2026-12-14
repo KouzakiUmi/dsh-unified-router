@@ -1,4 +1,4 @@
-// Agnes 设置页视图。渠道差异只剩三件事：端点、工具文案、以及两个能力声明。
+// Agnes 设置页视图。额度能力从 channel-specs 的同一份声明取得。
 //
 // freeTier：Agnes 给免费用户一个额度恒为 0 的账户面 —— 界面要说「免费用户
 //   （额度读取为 0）」，而不是把 0 当成「读取失败」或「没有额度」；有 API Key
@@ -12,6 +12,4 @@ export const agnes = apiKeyChannel({
   toolsLabel: '图像生成与编辑',
   toolsMeta: '需同时开启「全局设置 → 图像生成」',
   toolsNeedGlobalImage: true,
-  freeTier: true,
-  preferCreditsWindows: true,
 })

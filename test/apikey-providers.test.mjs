@@ -230,13 +230,13 @@ test('云知声控制台额度：兼容字符串积分与赠送额度 giftQuotas
   }), undefined, {}, 'session=fake')
   assert.equal(u.status, 'ready')
   assert.deepEqual(u.windows, [
-    { id: 'window-points', used: 0, limit: 2000, remaining: 2000 },
+    { id: 'window-points', used: 0, limit: 2000, remaining: 2000, estimate: true },
     { id: 'weekly-points', used: 0, limit: 10000, remaining: 10000 },
   ])
   const projected = projectApiKeyQuota(u)
   assert.equal(projected.status, 'ready')
   assert.deepEqual(projected.windows, [
-    { id: 'window-points', used: 0, limit: 2000, remaining: 2000 },
+    { id: 'window-points', used: 0, limit: 2000, remaining: 2000, estimate: true },
     { id: 'weekly-points', used: 0, limit: 10000, remaining: 10000 },
   ])
   assert.deepEqual(projected.gifts, [
@@ -249,7 +249,7 @@ test('云知声控制台额度：兼容字符串积分与赠送额度 giftQuotas
     errorCode: '0',
     result: { planCode: 'U-FREE', weeklyPointsTotal: '2500', weeklyPointsUsed: '100', weeklyPointsRemain: '2400' },
   }), undefined, {}, 'session=fake')
-  assert.deepEqual(freeIdle.windows[0], { id: 'window-points', used: 0, limit: 500, remaining: 500 })
+  assert.deepEqual(freeIdle.windows[0], { id: 'window-points', used: 0, limit: 500, remaining: 500, estimate: true })
   const clamped = await readApiKeyQuota(SPEC_UNISOUND, async () => ({
     errorCode: '0',
     result: { window5hLimit: '500', window5hRemain: '-3.5', weeklyPointsTotal: 10000, weeklyPointsRemain: -1 },
@@ -1145,10 +1145,23 @@ test('StepFun 按量：余额用 /v1/accounts 直读 Key（可用余额 + 累计
   assert.deepEqual(requests, [{ url: 'https://api.stepfun.com/v1/accounts', headers: { authorization: 'Bearer sk-fixture' } }])
   // 官方示例：可用余额 0、赠送 26 → 已用 26 / 总额 26。
   assert.deepEqual(spec.balance.parse([{ object: 'account', type: 'prepaid', balance: 0, total_cash_balance: 0, total_voucher_balance: 26 }]),
-    { used: 26, limit: 26, unlimited: false, unit: 'CNY' })
+    { available: 0, used: 26, limit: 26, unlimited: false, unit: 'CNY' })
   // 部分消费：可用 13.5、累计 26.5 → 已用 13。
   assert.deepEqual(spec.balance.parse([{ balance: 13.5, total_cash_balance: 20, total_voucher_balance: 6.5 }]),
-    { used: 13, limit: 26.5, unlimited: false, unit: 'CNY' })
+    { available: 13.5, used: 13, limit: 26.5, unlimited: false, unit: 'CNY' })
+  // 真实响应可能**只带余额**：累计额缺席 / 为 0 / 口径对不上时，已用与总额都是未知，不填 0。
+  assert.deepEqual(spec.balance.parse([{ object: 'account', type: 'prepaid', balance: 13.5 }]),
+    { available: 13.5, used: null, limit: null, unlimited: false, unit: 'CNY' })
+  assert.deepEqual(spec.balance.parse([{ balance: 13.5, total_cash_balance: 0, total_voucher_balance: 0 }]),
+    { available: 13.5, used: null, limit: null, unlimited: false, unit: 'CNY' })
+  assert.deepEqual(spec.balance.parse([{ balance: 30, total_cash_balance: 20, total_voucher_balance: 5 }]),
+    { available: 30, used: null, limit: null, unlimited: false, unit: 'CNY' })
+  // 只给了一半累计额（另一项缺席）同样推不出总额：缺席不等于 0。
+  assert.deepEqual(spec.balance.parse([{ balance: 13.5, total_cash_balance: 20 }]),
+    { available: 13.5, used: null, limit: null, unlimited: false, unit: 'CNY' })
+  // 真实零余额是读数，不是缺失；上游给字符串金额按官方口径接受。
+  assert.deepEqual(spec.balance.parse([{ balance: 0 }]), { available: 0, used: null, limit: null, unlimited: false, unit: 'CNY' })
+  assert.equal(spec.balance.parse([{ balance: '13.50' }]).available, 13.5)
   // 无 balance 字段 → 不产出余额。
   assert.equal(spec.balance.parse([{}]), null)
 })

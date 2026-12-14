@@ -1,5 +1,5 @@
 const quotaRoute = id => {
-  const pool = isRaccoonFamily(id) ? 'raccoon' : id
+  const pool = familyOwnerOf(id)
   const provider = providerById(pool)
   if (!provider) return null
   // 额度形态直接用规格表的 `kind`，不再按渠道名推断。`type` 沿用界面既有词汇：
@@ -16,6 +16,10 @@ const quotaResources = {
   pack: ['account.list', 'credits.balances'], api: ['apikey.snapshot'],
   buddy: ['workbuddy.snapshot'], managed: ['managed.snapshot'], plan: ['plan.snapshot'],
 }
+function quotaResourceNames(provider, type) {
+  const extra = providerCaps(provider)?.quotaExtraResources
+  return [...new Set([...quotaResources[type], ...(Array.isArray(extra) ? extra : [])])]
+}
 
 // One poller per visible provider pool, shared by any mounted composer. The
 // single-resource snapshot reads use the host cache and do not start collectors.
@@ -23,7 +27,7 @@ function createQuotaSnapshotStore(call, visible = globalThis.document, focus = g
   const pools = new Map()
   return route => {
     if (pools.has(route.provider)) return pools.get(route.provider)
-    let state = { loading: true, refreshing: false, failed: false, entries: [] }, running, timer, queuedRefresh = false
+    let state = { loading: true, refreshing: false, failed: false, entries: {} }, running, timer, queuedRefresh = false
     const listeners = new Set()
     const publish = patch => { state = { ...state, ...patch }; for (const notify of listeners) notify() }
     const read = (manual = false) => {
@@ -38,17 +42,14 @@ function createQuotaSnapshotStore(call, visible = globalThis.document, focus = g
       // 请求的 provider 必须是 'automation'，不能跟渠道走。
       // 额外资源由渠道声明（如 CodeArts 要读模型目录挑免费/付费窗口、Raccoon 要读
       // 统一模型开关）。缺省就只读本形态的基础资源。
-      const extra = providerCaps(route.provider)?.quotaExtraResources
-      const requested = (Array.isArray(extra) && extra.length
-        ? [...quotaResources[route.type], ...extra] : quotaResources[route.type]).map(resource =>
-        [resource, resource === 'automation.status' ? 'automation' : route.provider])
+      const requested = quotaResourceNames(route.provider, route.type)
       void Promise.all(requested.map(async resource => {
-        const [resourceId, provider] = resource
-        const reply = await call('settings.snapshot', { resource: resourceId, provider }, controller.signal)
+        const provider = resource === 'automation.status' ? 'automation' : route.provider
+        const reply = await call('settings.snapshot', { resource, provider }, controller.signal)
         if (reply?.ok !== true) throw new Error('读取失败')
-        return reply.value && typeof reply.value === 'object' ? reply.value : null
-      })).then(entries => {
-        if (running === controller && !controller.signal.aborted) publish({ loading: false, failed: false, entries })
+        return [resource, reply.value && typeof reply.value === 'object' ? reply.value : null]
+      })).then(pairs => {
+        if (running === controller && !controller.signal.aborted) publish({ loading: false, failed: false, entries: Object.fromEntries(pairs) })
       }, () => {
         if (running === controller) publish({ loading: false, failed: true })
       }).finally(() => {
@@ -118,8 +119,8 @@ function quotaAccountSummary(row) {
     : ''
   const summary = row?.scopedSummary || (amountMode && amount ? amount : tight !== null ? quotaPercent(tight) : amount || row?.windowReading || row?.empty || row?.plan || '')
   const metrics = amountMode
-    ? Number.isFinite(row?.toneFraction) ? [{ label: '积分', fraction: row.toneFraction }] : []
-    : primaryMetrics.slice(0, 3)
+    ? Number.isFinite(row?.toneFraction) ? [{ label: row?.amountLabel ?? '积分', fraction: row.toneFraction }] : []
+    : primaryMetrics.slice(0, 3).map(item => item.fractionLabel ? { ...item, label: item.fractionLabel } : item)
   const windowSummary = primaryMetrics.length > 1
     ? primaryMetrics.map(item => `${quotaShortWindowLabel(item.label)} ${quotaPercent(item.fraction)}`).join(' · ')
     : ''
@@ -128,19 +129,25 @@ function quotaAccountSummary(row) {
 }
 
 function quotaPillData(id, type, snapshot, selection, viewedId, model) {
-  const [first, second] = snapshot.entries
+  const owner = familyOwnerOf(id)
+  // 旧版数组只在这里兼容。新快照用资源名，增加或重排额外资源不改变消费语义。
+  const entries = Array.isArray(snapshot.entries)
+    ? Object.fromEntries(quotaResourceNames(owner, type).map((name, i) => [name, snapshot.entries[i]])) : snapshot.entries
+  const first = entries[quotaResources[type][0]], second = entries['credits.balances']
   let rows = [], empty = ''
   // 渠道能力声明读一次，后面所有渠道差异都从这里取。
   const caps = providerCaps(id)
   // 家族成员代表哪一侧（`free` / `pro`）：账号按 plan 分流用。
   const familySide = caps?.familySide ?? null
   // 统一模型模式下小浣熊药丸展示全部账号（服务账号可能是任意套餐）；
-  // 订阅面（raccoon-pro）只服务旧会话，保持按套餐过滤。
-  const unified = caps?.unifiedModels === true && snapshot.entries[2]?.value?.config?.raccoonUnifiedModels === true
+  // 订阅面（raccoon-pro）只服务旧会话，保持按套餐过滤。判据与宿主共用
+  // `unifiedModelsMode`（宿主允许 + 用户开启）：共用模式（允许名单为空）下旧开关
+  // 残留不得把订阅积分混进免费面。
+  const unified = caps?.unifiedModels === true && unifiedModelsMode(entries['automation.status']?.value, owner) === true
   if (type === 'pack') {
     const balances = new Map(balancesFrom(second?.value).map(row => [row.accountId, row]))
-    rows = accountsFrom(first?.value, isRaccoonFamily(id) ? 'raccoon' : id)
-      .filter(account => account.enabled && (!isRaccoonFamily(id) || unified || (account.plan === 'pro') === (familySide === 'pro')))
+    rows = accountsFrom(first?.value, owner)
+      .filter(account => account.enabled && (!familySide || unified || (account.plan === 'pro') === (familySide === 'pro')))
       .map(account => {
         const bal = balances.get(account.id)
         const packages = bal?.packages ?? []
@@ -165,6 +172,9 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
   } else if (type === 'api') {
     const quota = projectApiKeyQuota(first?.value?.quota)
     const balance = apikeyBalanceFrom(first?.value?.balance)
+    // Key 账单是该渠道**声明**的能力（规格带 `balance` 配方），与「有免费档」无关：
+    // 按量渠道没有控制台额度时，Key 直读的账单与读取失败都要如实显示。
+    const keyBilling = channelSpec(id)?.capabilities?.keyBilling === true
     if (caps?.freeTier && isFreeTierIdle(quota, balance)) {
       rows = [{
         id, label: '账户状态', plan: '免费用户', amount: null,
@@ -181,23 +191,45 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
           ...(quota.gifts ?? []).filter(row => row.modelId === model).map(row => ({ label: '模型赠送额度', primary: false,
             value: row.remaining === null ? `已用 ${quotaValue(row.used, row.unit)}` : quotaValue(row.remaining, row.unit) })),
         ] }]
-    } else if (caps?.freeTier && balance && !balance.error) {
-      const fraction = Number.isFinite(balance.limit) && balance.limit > 0 && Number.isFinite(balance.used)
-        ? remainingFraction(Math.max(0, balance.limit - balance.used), balance.limit) : null
-      rows = [{
-        id, label: '账户用量', plan: balance.unlimited ? '无限额度' : '', amount: null,
-        at: balance.updatedAt ?? first?.value?.updatedAt ?? null,
-        details: [{
-          label: '已用额度', fraction, primary: fraction !== null, meter: fraction !== null,
-          value: `${apikeyMoney(balance.used, balance.unit)}${balance.limit !== null ? ` / ${apikeyMoney(balance.limit, balance.unit)}` : ''}`,
-        }],
-      }]
-    } else empty = { 'needs-console': '未配置控制台会话', expired: '控制台会话已过期', error: '读取失败' }[quota?.status] ?? ''
+    } else if (keyBilling && balance && !balance.error) {
+      const available = Number.isFinite(balance.available) ? balance.available : null
+      const used = Number.isFinite(balance.used) ? balance.used : null
+      const limit = Number.isFinite(balance.limit) ? balance.limit : null
+      if (available !== null) {
+        // 上游直读了**可用余额**：以可用金额为主，「已用 / 总额」只在真的推算得出来时留作明细。
+        // 上游只给余额时 `used` 是 null —— 不填 0、不把余额读成「已用 0 元」。
+        const fraction = limit !== null && limit > 0 ? remainingFraction(available, limit) : null
+        rows = [{
+          id, label: '账户余额', plan: balance.unlimited ? '无限额度' : '', amount: available, money: balance.unit === 'CNY',
+          amountLabel: '可用余额', summaryMode: 'amount', toneFraction: fraction,
+          at: balance.updatedAt ?? first?.value?.updatedAt ?? null,
+          details: [
+            // 带比例的明细必须叫「剩余」：旧实现把剩余比例挂在「已用额度」上，药丸提示与读屏标签都反了。
+            ...(fraction !== null ? [{ label: '剩余额度', fraction, primary: true, meter: true,
+              value: `${apikeyMoney(available, balance.unit)}${limit !== null ? ` / ${apikeyMoney(limit, balance.unit)}` : ''}` }] : []),
+            ...(used !== null ? [{ label: '已用额度', primary: false, meter: false, fraction: null, value: apikeyMoney(used, balance.unit) }] : []),
+            ...(limit !== null && fraction === null ? [{ label: '总额度', primary: false, meter: false, fraction: null, value: apikeyMoney(limit, balance.unit) }] : []),
+          ],
+        }]
+      } else {
+        const fraction = limit !== null && limit > 0 && used !== null
+          ? remainingFraction(Math.max(0, limit - used), limit) : null
+        rows = [{
+          id, label: '账户用量', plan: balance.unlimited ? '无限额度' : '', amount: null,
+          at: balance.updatedAt ?? first?.value?.updatedAt ?? null,
+          details: [{
+            label: '已用额度', fractionLabel: '剩余额度', fraction, primary: fraction !== null, meter: fraction !== null,
+            value: `${apikeyMoney(used, balance.unit)}${limit !== null ? ` / ${apikeyMoney(limit, balance.unit)}` : ''}`,
+          }],
+        }]
+      }
+    } else if (keyBilling && balance?.error === true) empty = '读取失败'
+    else empty = { 'needs-console': '未配置控制台会话', expired: '控制台会话已过期', error: '读取失败' }[quota?.status] ?? ''
   } else {
     const project = type === 'buddy' ? workbuddyAccountFrom : managedAccountFrom
     const noQuotaQuery = channelSpec(id)?.capabilities?.quota === false
     const raw = Array.isArray(first?.value?.accounts) ? first.value.accounts : []
-    const catalog = snapshot.entries[1]?.value?.models
+    const catalog = entries['managed.models']?.value?.models
     // `gateWindowsByModelFree`：该渠道的额度窗口按「免费 / 付费」分流，得先按当前
     // 模型在目录里查它的免费属性；模型属性未知时宁可先不显示窗口，避免把付费窗口
     // 当成免费额度报给用户（真实缺陷：用户以为有免费额度却调不动）。
@@ -255,7 +287,8 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
   const pill = showPoolTrigger
     ? { summary: quotaValue(pool.total, pool.unit), windowSummary: '', tight: null, tone: null, metrics: [] }
     : (accountMetrics.get(primary) ?? { summary: rows.length > 1 ? empty || `${rows.length} 个账号` : '', windowSummary: '', tight: null, tone: null, metrics: [] })
-  const staleOf = row => !!(snapshot.failed || (type === 'pack' ? second?.stale : first?.stale) || (row ? row.stale : rows.some(item => item.stale)))
+  const staleSource = snapshot.failed || Object.values(entries).some(entry => entry?.stale)
+  const staleOf = row => !!(staleSource || (row ? row.stale : rows.some(item => item.stale)))
   const viewedAt = Number.isFinite(viewed?.at) && viewed.at > 0 && viewed.at <= Date.now() ? viewed.at : null
   const poolTimes = rows.map(row => row.at).filter(value => Number.isFinite(value) && value > 0 && value <= Date.now())
   const at = showPoolTrigger && poolTimes.length ? Math.min(...poolTimes) : viewedAt
@@ -263,5 +296,5 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
     stale: staleOf(primary), detailStale: staleOf(viewed),
     // 统一模型模式下标题去掉套餐后缀（与设置页卡片同一口径）。
     title: unified && caps?.unifiedTitle ? caps.unifiedTitle : '',
-    empty: empty || (snapshot.loading ? '读取中…' : snapshot.failed || first?.stale || second?.stale ? '读取失败' : '暂无额度数据') }
+    empty: empty || (snapshot.loading ? '读取中…' : staleSource ? '读取失败' : '暂无额度数据') }
 }
