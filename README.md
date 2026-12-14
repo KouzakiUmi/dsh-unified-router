@@ -33,7 +33,7 @@ dsh plugin --profile <profile> add <路径>
 
 1. **重载插件**：让 Host 与 Client 一起生效。只刷新页面不保证宿主侧代码已升级。
 2. **打开设置页**：进入 **设置 → 能力 → Unified Router**，在渠道卡片网格里选择要配置的渠道。
-3. **账号池渠道**（Raccoon、Qoder 中国版、TRAE）：点「添加账号」准备授权地址，再点「打开登录页面」链接，在浏览器完成授权后回到设置页点「检查登录」，列表自动刷新，不需要再手动刷新。[凭据怎么拿](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md)
+3. **账号池渠道**（Raccoon、Qoder 中国版、TRAE）：点「添加账号」。手机上使用小浣熊时，如果出现内嵌画面，直接在画面中登录并确认授权，列表会自动刷新。如果显示「打开登录页」，在浏览器完成授权后回到设置页点「检查登录」。[凭据怎么拿](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md)
 4. **自管账号渠道**：在「账号与额度」添加账号，到「渠道」打开「模型提供方」。MiniMax Code 国内版默认关闭推理，已有签到账号也不会自动开启；只想签到可保持关闭。[MiniMax Code 配置步骤](docs/credentials.md#minimax-code国内版)
 5. **API Key 渠道**：选择对应的套餐或按量卡片，在「渠道」分区填入 API Key 并保存。保存 Key 时，若模型提供方仍是关闭状态，插件会将其启用。
 6. **核对结果**：有模型的渠道在「模型」分区核对目录与开关；账号状态与支持的用量信息在「账号与额度」查看。MiniMax Code 查看签到记录，余额在官方客户端查看。
@@ -65,7 +65,7 @@ dsh plugin --profile <profile> add <路径>
 
 | 渠道 | 类型 | 登录或鉴权方式 | 额度或用量 | 签到 | 模型目录来源 |
 |---|---|---|---|---|---|
-| Raccoon（小浣熊） | 账号池 | 浏览器授权登录（登录后按套餐分流） | 账号积分与额度包 | 每日积分在官方 App 领取（插件不代领） | 上游 `GET /api/web/llm/v2/model_catalog`，免费面与订阅面各用本侧账号凭据 |
+| Raccoon（小浣熊） | 账号池 | 浏览器授权，手机支持内嵌转接（登录后按套餐分流） | 账号积分与额度包 | 每日积分在官方 App 领取（插件不代领） | 上游 `GET /api/web/llm/v2/model_catalog`，免费面与订阅面各用本侧账号凭据 |
 | Qoder 中国版 | 账号池 | 浏览器授权登录；备用的官方 CLI 目录使用 CLI 自己的登录 | 账号积分 | 有（每日 10:00 UTC+8 进入新周期） | 优先账号的结构化目录，其次本机官方 CLI、上次目录或策展表 |
 | TRAE | 账号池 | 浏览器 OAuth 登录（本机回调） | 积分与余额；订阅类型读自付费状态接口 | 有 | 上游 `POST /api/ide/v1/batch_get_detail_param`（`solo_agent` 通道） |
 | WorkBuddy | 自管账号 | 官方浏览器授权（主机轮询授权结果，最长约 5 分钟） | 套餐与积分窗口（Credits / Extra credits） | 有 | 上游 `GET /v3/config` 的 `agents[cli].models` |

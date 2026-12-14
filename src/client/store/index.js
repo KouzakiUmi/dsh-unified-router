@@ -66,7 +66,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     } else if (AUTOMATION_METHODS.has(method)) {
       if (payload?.provider !== undefined && !allowed(payload.provider) && !packAllowed(payload.provider)) throw new Error('不支持此渠道')
     } else if (method.startsWith('relay.')) {
-      // 全局转接画面/输入/取消：会话由宿主管理，payload 不带渠道（relay.start 带 url）。
+      if (method !== 'relay.start' && (!payload?.provider || !payload?.relaySession)) throw new Error('请求已结束')
     } else if (method === 'managed.relayFrame' || method === 'managed.relayInput') {
       // 转接画面与输入只属于**当前卡**：切走后残留的回调（迟到的轮询、旧面板的事件）不得再向宿主发请求。
       if (payload?.provider !== state.provider) throw new Error('转接画面已不属于当前渠道')
@@ -146,11 +146,47 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
   })
   const { refreshRouteStatus, runRouteChecks, cancelRouteChecks } = routeChecks
 
+  const relays = createLoginRelays({ getState: () => state, isDisposed: () => disposed, request, publish })
   const loginFor = target => {
     const login = logins.get(target)
     if (login && Date.now() - login.createdAt < 10 * 60_000) return login
+    if (login?.relay) void relays.expire(target, login.session)
     logins.delete(target)
     return null
+  }
+
+  // 移动端判定：手机系统浏览器不放行 127.0.0.1 回环导航，声明了转接能力的渠道
+  // （小浣熊）在移动端走 relay 登录（无头浏览器承载官方授权页，画面镜像到设置页）。
+  const isMobileClient = () => typeof navigator !== 'undefined'
+    && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
+
+  // 自动和手动检查共用同一个在途请求及终态。登录成功后的首次读取绕过旧快照。
+  const checking = new WeakMap()
+  function checkLogin(channel, login, signal, manual = false) {
+    if (checking.has(login)) return checking.get(login)
+    const check = (async () => {
+      const value = await request('login.poll', { provider: loginProviderOf(channel), accountId: login.accountId }, signal)
+      if (logins.get(channel) !== login || disposed) return false
+      if (!value?.done) {
+        if (manual && state.provider === channel) publish({ notice: '尚未完成，请继续授权。' })
+        return true
+      }
+      if (login.relay) relays.finish(channel, login.session)
+      logins.delete(channel)
+      writeRevision++
+      if (state.provider !== channel) return true
+      publish({ login: null })
+      const read = value.success && load(channel, false, true, { live: true })
+      const ticket = revision
+      const refreshed = await read
+      if (!disposed && ticket === revision && state.provider === channel && !logins.has(channel)) publish({
+        notice: !value.success ? '登录失败，请重新添加账号。'
+          : refreshed ? '登录成功，账号列表已刷新。' : '登录成功，但账号列表读取失败，请刷新重试。',
+      })
+      return true
+    })().finally(() => checking.delete(login))
+    checking.set(login, check)
+    return check
   }
 
   function planVisible() {
@@ -701,7 +737,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       }
       return options.returnResult === true ? result : true
     } catch (error) {
-      if (!disposed && state.provider === channel) publish({ notice: controller.signal.aborted
+      if (!disposed && state.provider === channel && !(options.relay && controller.signal.aborted)) publish({ notice: controller.signal.aborted
         ? '请求已取消。' : safePublicErrorMessage(error?.message, options.failure || '操作失败。') })
       return controller.signal.aborted && options.blocking === false ? null : false
     } finally {
@@ -766,7 +802,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     refreshRouteStatus,
     ...Object.assign({}, ...PROVIDERS.map(item => item.createActions?.({
       getState: () => state, isDisposed: () => disposed, hasSnapshots: () => sync.hasSnapshots(),
-      request, publish, mutate, planMutate, loadManaged, loginUrlTimers, writes,
+      request, publish, mutate, planMutate, loadManaged, loginUrlTimers, writes, relays,
       runRouteChecks, cancelRouteChecks,
       persistCards: () => cache.persistCards(state),
       rememberChannel: target => cache.rememberChannel(target, state),
@@ -925,44 +961,70 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       if (!state.accounts.some(a => a.id === target)) { publish({ notice: '账号已变化，请刷新后重试。' }); return Promise.resolve(false) }
       return store.runAutomationTask(state.provider, 'claimRewards', target)
     },
-    startLogin() {
+    async startLogin() {
       const channel = state.provider
       const existing = loginFor(channel)
-      if (existing) { publish({ login: existing, notice: '已有登录等待中，请继续完成。' }); return Promise.resolve(false) }
+      if (existing) { publish({ login: existing, notice: '已有登录等待中，请继续完成。' }); return false }
+      if (disposed || state.loading || pending.has(`login:${channel}`)) return false
       const loginProvider = loginProviderOf(channel)
-      return mutate('account.create', { provider: loginProvider }, { refresh: false, progress: '正在准备登录…', message: '登录地址已准备好，请点打开登录页面完成授权。',
+      const mobile = providerById(channel)?.caps?.relayLogin === true && isMobileClient()
+      const controller = new AbortController()
+      const clear = session => {
+        if (!session || logins.get(channel)?.session !== session) return
+        logins.delete(channel)
+        if (state.provider === channel) publish({ login: null })
+      }
+      const attempt = mobile && relays.available()
+      const relay = attempt ? relays.begin(channel, { onCancel(session) { controller.abort(); clear(session) } }) : null
+      if (attempt && !relay) return false
+      if (relay) {
+        const waiting = { relay: true, session: relay.session, createdAt: Date.now() }
+        logins.set(channel, waiting); publish({ login: waiting })
+      }
+      const ok = await mutate('account.create', { provider: loginProvider, ...(relay ? { method: 'relay', relaySession: relay.session } : {}) }, {
+        controller, relay: !!relay, blocking: !relay, refresh: false, progress: '正在准备登录…',
+        message: value => value.loginMode === 'relay' ? '请在下方画面完成授权。'
+          : mobile ? '转接不可用，请在运行宿主的设备上用浏览器完成授权。' : '登录地址已准备好，请点打开登录页面完成授权。',
         result(value) {
-          if (typeof value?.accountId !== 'string') throw new Error('登录未准备好')
-          const login = { accountId: value.accountId, url: safeLoginUrl(value.loginUrl), createdAt: Date.now() }
+          if (!value?.accountId || typeof value.accountId !== 'string' || controller.signal.aborted) throw new Error('登录未准备好')
+          const confirmed = value.loginMode === 'relay'
+          if (confirmed && (!relay || value.relaySession !== relay.session || !relays.owns(channel, relay.session))) throw new Error('转接登录未就绪，请重试。')
+          if (!confirmed) relay?.finish()
+          const login = { accountId: value.accountId, createdAt: Date.now(), ...(confirmed
+            ? { relay: true, session: relay.session } : { url: safeLoginUrl(value.loginUrl) }) }
           logins.set(channel, login)
           if (state.provider === channel) publish({ login })
+          if (confirmed) relay.watch(signal => checkLogin(channel, login, signal))
         },
       })
+      if (!ok && relay) { relay.cancel('silent'); clear(relay.session) }
+      return !!ok
     },
-    pollLogin() {
+    relayInput(session, event) { return relays.input(state.provider, session, event) },
+    relayCancel(session) { return relays.cancel(state.provider, session) },
+    pollLogin(accountId) {
       const channel = state.provider
       const login = loginFor(channel)
+      if (accountId && login?.accountId !== accountId) return Promise.resolve(false)
       if (!login) { publish({ login: null, notice: '登录等待已结束，请重新添加账号。' }); return Promise.resolve(false) }
-      let refreshed = null
-      return mutate('login.poll', { provider: loginProviderOf(channel), accountId: login.accountId }, { refresh: false, progress: '正在检查登录…',
-        message: value => !value?.done ? '尚未完成，请在登录页继续授权后再检查。'
-          : !value.success ? '登录失败，请重新添加账号。'
-            : refreshed === false ? '登录成功，但账号列表读取失败，请点「刷新」重试。'
-              : '登录成功，账号列表已刷新。',
-        async result(value) {
-          if (!value?.done) return
-          logins.delete(channel)
-          if (state.provider !== channel) return
-          publish({ login: null })
-          // 登录写已成功，但宿主快照可能还没采集到新账号；仅这次重读取实时路径，
-          // 首屏与普通写后读取仍继续优先宿主持久化快照。
-          if (value.success) refreshed = await load(channel, false, true, { live: true })
-        },
-      })
+      if (!login.accountId || pending.has(`login:${channel}`)) return Promise.resolve(false)
+      const release = pending.enter(`login:${channel}`)
+      publish({ notice: '正在检查登录…' })
+      return checkLogin(channel, login, lifetime.signal, true).catch(() => {
+        if (state.provider === channel && logins.get(channel) === login) publish({ notice: '检查失败，请重试。' })
+        return false
+      }).finally(release)
     },
-    forgetLogin() { logins.delete(state.provider); publish({ login: null, notice: '已结束等待；已打开的授权流程可能仍在进行。' }) },
+    forgetLogin(accountId) {
+      const channel = state.provider
+      const login = logins.get(channel)
+      if (!login || (accountId && accountId !== login.accountId)) return
+      if (login.relay) return relays.cancel(channel, login.session)
+      logins.delete(channel); publish({ login: null, notice: '已结束等待；已打开的授权流程可能仍在进行。' })
+    },
     dispose() {
       if (disposed) return
+      relays.dispose()
       lifetime.abort()
       if (state.login?.provider) state = { ...state, login: null }
       disposed = true; revision++

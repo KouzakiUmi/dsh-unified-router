@@ -108,7 +108,7 @@ test('每个类别写方法的成功响应过真实投影后，至少更新一�
     const provider = CHANNEL_SPECS.find(spec => spec.kind === kind && spec.registered !== false && spec.card !== false).id
     const previous = { statuses: { [provider]: {} }, models: [{ id: modelId }], accounts: [{ id, accountId: id }] }
     const payload = { provider, enabled: false, accountId: id, modelId, patch: { enabled: false } }
-    const raw = { id, accountId: id, modelId, name: '新名', enabled: false, success: true, signedIn: true,
+    const raw = { id, accountId: id, modelId, name: '新名', enabled: false, done: true, success: true, signedIn: true,
       loginUrl: 'https://login.example/', enabledModelIds: [], routeObservation: { status: 'restricted', checkedAt: 1 } }
     for (const method of write) {
       const touched = []
@@ -141,11 +141,20 @@ test('失效规则本身自洽：资源名合法、不重复、不吞掉只有�
     assert.equal(invalidationRule(readOnly), null, `${readOnly} 是只读端点，不该有失效规则`)
   }
   assert.equal(invalidationRule('raccoon.checkin'), null, '小浣熊签到端点已移除')
-  // 抽查两条最关键的行为：登录轮询只在成功时算写操作；领取只刷额度。
-  assert.equal(invalidationRule('login.poll').whenSuccess, true)
+  // 登录结束（含失败清占位）才刷新；等待中不刷新。领取只刷额度。
+  assert.equal(invalidationRule('login.poll').whenDone, true)
   assert.deepEqual([...invalidationRule('onboarding.claim').resources], ['credits.balances'])
   assert.deepEqual([...invalidationRule('account.delete').resources].sort(),
     ['account.list', 'credits.balances', 'provider.status'])
+})
+
+test('登录轮询只在终态刷新账号与额度，取消或失败也不能残留占位', async () => {
+  for (const done of [false, true]) for (const success of [false, true]) {
+    const touched = []
+    await updateSettingsSnapshots({ changed(key) { touched.push(key) } }, 'login.poll',
+      { provider: 'raccoon', accountId: 'fixture' }, { done, success })
+    assert.deepEqual(touched, done ? ['provider.status', 'raccoon/account.list', 'raccoon/credits.balances'] : [])
+  }
 })
 
 test('账号池渠道的 vendor 形参位：规格表登记的必须真实存在、且不重复', async () => {

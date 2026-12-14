@@ -1,11 +1,15 @@
 // Extracted from OFM 999e9f784ea3ea7a11cae383b142697b1ff2c42f (MIT).
 export { mergeUnifiedRaccoonCatalogs }
+// 宿主侧转接登录（lib/raccoon-relay-login.js）复用官方回环收码机器：无头浏览器
+// 承载官方授权页，授权码仍重定向回本机回环接收器。导出供 lib 复用，避免重写协议。
+export { startRaccoonLoopbackLogin } from '../vendor/channel-pack/src/raccoon-loopback-login.js'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { AccountPool, allAccountsRateLimitedForModel, type QuotaAccountOrder } from '../vendor/channel-pack/src/account-pool.js'
 import { configureDeadModelStore, withDeadModelPruning } from '../vendor/channel-pack/src/dead-model-store.js'
 import { attachTokenLedgerStore } from '../vendor/channel-pack/src/token-ledger.js'
 import { createTokenLedgerStore } from '../vendor/channel-pack/src/token-ledger-store.js'
 import { registerPackRpc } from './backend/pack-bridge.js'
+import type { LoginScope } from '../vendor/channel-pack/src/raccoon-logins.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ImageRequestTarget } from '../vendor/channel-pack/src/image-budget.js'
 import { mergeUnifiedRaccoonCatalogs } from './backend/providers/raccoon.js'
@@ -90,6 +94,10 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   /** 只读宿主余额证据：统一模型跨套餐前还需证实备号余额充足。 */
   lowBalanceAccount?: (provider: string, accountId: string) => boolean
   hasSufficientBalance?: (provider: string, accountId: string) => boolean
+  /** 手机转接登录工厂（宿主 lib/raccoon-relay-login.js 注入）；缺席则 relay 回退 loopback。 */
+  raccoonRelayLogin?: import('../vendor/channel-pack/src/raccoon-auth.js').RaccoonRelayLoginFactory
+  onLoginScope?: (scope: LoginScope) => void
+  onLoginSettled?: (provider: string, accountId: string, success: boolean) => void
 } = {}) {
   const pool = new AccountPool(ctx, options.quotaAccountOrder, (provider, accountId, model) => {
     if (provider === 'trae' || provider === 'qodercn') options.noteQuotaAccount?.(provider, accountId, model)
@@ -222,6 +230,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
       qoderCatalogFile: options.qoderCatalogFile,
       isRaccoonUnifiedModels: options.isRaccoonUnifiedModels,
       isTraeMaxMode: options.isTraeMaxMode,
+      raccoonRelayLogin: options.raccoonRelayLogin,
     }),
   }))
   const providers = mounted.map(item => item.result)
@@ -230,9 +239,12 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   const allowedProviders = Object.keys(modelAdapters)
   const slots = Object.fromEntries(mounted.map(item => [item.entry.slot, item.result.auth]))
   const subscriptionAuth = mounted.find(item => item.result.subscriptionAuth !== undefined)?.result.subscriptionAuth
+  let loginScope: LoginScope | undefined
   registerPackRpc(ctx, pool, slots as Record<string, unknown>, modelAdapters, {
     nativeOnly: true, allowedProviders, onRpc,
-      ...(subscriptionAuth === undefined ? {} : { raccoonPro: subscriptionAuth }),
+    onLoginScope(scope: LoginScope) { loginScope = scope; options.onLoginScope?.(scope) },
+    onLoginSettled: options.onLoginSettled,
+    ...(subscriptionAuth === undefined ? {} : { raccoonPro: subscriptionAuth }),
   })
   ctx.provide('unifiedRouterPool', pool)
   const maintenance = new Set<(typeof providers)[number]>()
@@ -254,6 +266,8 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
     // maintain 不能再覆盖新实例的状态文档。
     disposed = true
     clearInterval(timer)
+    // 先让未完成授权撤销本代空占位，再封住旧池的写队列。
+    await loginScope?.dispose()
     await pool.close()
     await Promise.allSettled([...maintenanceTasks])
   }, 'channel-pack-maintenance')

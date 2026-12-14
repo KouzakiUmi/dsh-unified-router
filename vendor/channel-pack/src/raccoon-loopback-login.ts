@@ -333,10 +333,15 @@ export async function startRaccoonLoopbackLogin(
   const port = await listenOnRandomPort(server)
   authority = `127.0.0.1:${port}`
 
-  // RFC 8252：原生应用回环回调优先用 `localhost`（部分手机系统浏览器只对 localhost
-  // 放行回环导航，且 kiro 等已验证可用）；监听仍只绑 127.0.0.1，localhost 解析到它。
-  // 接收器同时接受 `127.0.0.1:<port>` 与 `localhost:<port>` 两个 Host（见下）。
-  const redirect = `http://localhost:${port}${RACCOON_LOOPBACK_CALLBACK_PATH}`
+  // ⚠️ redirect 必须用 `127.0.0.1`，**不能用 localhost**（2026-12-14 上游收紧）：
+  // 官网授权页对 `desktop_callback=loopback` 的 redirect 做严格正则校验
+  // `^http://127\.0\.0\.1:[1-9][0-9]{3,4}/auth/callback$`，localhost 直接被拒
+  // （页面报「授权链接无效」）。官方桌面端一直用 127.0.0.1，故照抄它。
+  // 0.9.9 曾为「部分手机浏览器只放行 localhost 回环导航」改用 localhost —— 那条
+  // 路现在被上游堵死；手机改走转接登录（无头浏览器在 proot 内直达 127.0.0.1，
+  // 见 lib/raccoon-relay-login.js），不再依赖系统浏览器的回环导航。
+  // 接收器仍同时接受 `127.0.0.1:<port>` 与 `localhost:<port>` 两个 Host（见下）。
+  const redirect = `http://127.0.0.1:${port}${RACCOON_LOOPBACK_CALLBACK_PATH}`
   const loginUrl = buildRaccoonAuthorizationUrl(product, { redirect, state })
 
   /**

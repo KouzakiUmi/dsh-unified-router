@@ -496,9 +496,10 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         const created = await rpc('account.create', { provider: 'raccoon-pro' })
         assert.equal(created.ok, true)
         const id = created.value.accountId
+        // 仅在实际保存后才成为公开账号，不能把「已预留」断言成「已登录」。
+        assert.equal(await waitForPlan(id), 'pro')
         assert.ok((await rpc('account.list', { provider: 'raccoon' })).value.accounts.some(a => a.id === id))
         assert.deepEqual((await rpc('account.list', { provider: 'raccoon-pro' })).value.accounts, [])
-        assert.equal(await waitForPlan(id), 'pro')
         assert.deepEqual((await rpc('login.poll', { provider: 'raccoon-pro', accountId: id })).value, { done: true, success: true })
         assert.deepEqual((await rpc('login.poll', { provider: 'trae', accountId: id })).value, { done: false })
         assert.ok(sawUrls.some(url => url.endsWith('/api/web/auth/v1/entitlement_info')), '套餐探测打的是权益端点')
@@ -547,8 +548,11 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         assert.deepEqual((await rpc('login.poll', { provider: 'raccoon', accountId: failed.id })).value, status)
 
         const old = await create(), entry = pool.findAccount(old.id)
+        assert.equal(entry.pendingLogin, true)
+        assert.ok(!(await rpc('account.list', { provider: 'raccoon' })).value.accounts.some(a => a.id === old.id))
+        assert.ok(!pool.listAccountsByProvider('raccoon').some(a => a.id === old.id))
         await pool.removeAccount(old.id)
-        await pool.addAccount({ ...entry, nickname: 'new-generation' })
+        await pool.addAccount({ ...entry, pendingLogin: false, nickname: 'new-generation' })
         await ctx.credentials.set(entry.credentialRef, '{}')
         old.reject()
         await new Promise(resolve => setImmediate(resolve))

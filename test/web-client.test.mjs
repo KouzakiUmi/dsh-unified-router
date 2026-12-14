@@ -28,7 +28,7 @@ function reactHarness() {
 }
 function loadClient(react = reactHarness(), extraGlobals = {}, clientSource = source) {
   let module
-  const context = { URL, AbortController, AbortSignal, navigator: {}, ...extraGlobals, window: { __ModuleLoader__: { load(spec) {
+  const context = { URL, AbortController, AbortSignal, crypto: globalThis.crypto, setTimeout, clearTimeout, setImmediate, navigator: {}, ...extraGlobals, window: { __ModuleLoader__: { load(spec) {
     assert.equal(spec.id, 'dsh-unified-router')
     module = spec.factory(name => { assert.equal(name, 'react'); return react })
   } } } }
@@ -50,7 +50,8 @@ function hostFixture() {
     if (method === 'model.list') return { ok: true, value: { models: Array.from({ length: 31 }, (_, i) => ({ id: `${p}-m${i}`, name: `模型 ${i}`, disabled: false, dead: i === 1 })) } }
     if (method === 'model.params') return { ok: true, value: { provider: p, params: {} } }
     if (method === 'model.setParams') return { ok: true, value: { provider: p, params: payload.params ? { [payload.modelId]: payload.params } : {} } }
-    if (method === 'account.create') return { ok: true, value: { accountId: `${p}-pending`, loginUrl: 'http://127.0.0.1:3311/login?state=fixture' } }
+    if (method === 'account.create') return { ok: true, value: { accountId: `${p}-pending`, ...(payload.method === 'relay'
+      ? { loginMode: 'relay', relaySession: payload.relaySession } : { loginUrl: 'http://127.0.0.1:3311/login?state=fixture' }) } }
     if (method === 'login.poll') return { ok: true, value: { done: true, success: true } }
     if (method === 'credits.balances') return { ok: true, value: { accounts: [
       { accountId: `${p}-a`, nickname: '账号 A', balance: { total: 0, packages: [{ name: '今日', remaining: 0, unit: '积分' }] } },
@@ -3007,4 +3008,234 @@ test('刷新额度与刷新渠道同时进行：都等同一个在途读取时�
     assert.equal(await channel, true, '渠道刷新也完成：强制重读排队而不是直接判失败')
     assert.equal(reads, 4, '在途读取之后各补一次真正的新读')
   } finally { store.dispose() }
+})
+
+// ── 小浣熊转接登录（移动端）：手机系统浏览器不放行 127.0.0.1 回环导航，故移动端经
+// 转接无头浏览器承载官方授权页，画面镜像到设置页；桌面仍走官方 loopback 授权。
+const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
+const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+function mobileLoginFixture(t) {
+  let sequence = 0, Settings
+  const jobs = new Map(), host = hostFixture()
+  const { module, react } = loadClient(reactHarness(), {
+    navigator: { userAgent: ANDROID_UA },
+    setTimeout(fn, ms) { const id = ++sequence; jobs.set(id, { fn, ms }); return id },
+    clearTimeout(id) { jobs.delete(id) },
+  })
+  host.overrides.set('relay.frame', async () => ({ ok: true, value: {
+    image: 'data:image/jpeg;base64,QUJD', url: 'https://xiaohuanxiong.com/authorize?state=PRIVATE#code', width: 390, height: 844,
+  } }))
+  host.overrides.set('login.poll', async () => ({ ok: true, value: { done: false } }))
+  const calls = method => host.calls.filter(c => c.method === method)
+  const run = async ms => {
+    const due = [...jobs].filter(([, job]) => job.ms === ms)
+    for (const [id, job] of due) if (jobs.delete(id)) void job.fn()
+    await tick()
+  }
+  const mount = async () => {
+    const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } },
+      connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+    module.apply(ctx)
+    const nodes = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return treeNodes(tree) }
+    const buttons = label => nodes().filter(n => n.type === 'button' && n.children.includes(label))
+    nodes(); await tick(); nodes().find(n => n.props.id === 'eac-tab-accounts').props.onClick()
+    const start = async () => { buttons('添加账号')[0].props.onClick(); await tick() }
+    return { nodes, buttons, start, text: () => nodes().flatMap(n => n.children.filter(c => typeof c === 'string')).join(' ') }
+  }
+  t.after(() => react.dispose())
+  return { module, host, jobs, calls, run, mount, unmount: () => react.dispose() }
+}
+
+test('手机成品面板仅显示一个取消；旧画布、旧按钮及卸载都只能作用于自己的登录', async t => {
+  const f = mobileLoginFixture(t), ui = await f.mount()
+  await ui.start()
+  const waiting = ui.buttons('取消登录')[0]
+  assert.ok(waiting && !waiting.props.disabled)
+  assert.doesNotMatch(ui.text(), /打开登录页|复制链接|检查登录/)
+  await f.run(600)
+  const canvas = ui.nodes().find(n => n.type === 'canvas')
+  assert.ok(canvas)
+  assert.doesNotMatch(ui.text(), /PRIVATE|authorize|打开登录页|复制链接|检查登录/)
+  assert.equal(ui.nodes().filter(n => n.type === 'button' && n.children.some(c => /^取消/.test(c))).length, 1)
+  const cancel = ui.buttons('取消登录')[0].props.onClick
+  cancel(); await tick(); await ui.start(); await f.run(600)
+  const [a, b] = f.calls('account.create').map(c => c.payload.relaySession)
+  assert.notEqual(a, b)
+  const click = node => node.props.onClick({ clientX: 10, clientY: 20,
+    currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) } })
+  click(canvas); cancel(); waiting.props.onClick(); await tick()
+  assert.equal(f.calls('relay.input').length, 0)
+  assert.deepEqual(f.calls('relay.cancel').map(c => c.payload.relaySession), [a])
+  click(ui.nodes().find(n => n.type === 'canvas')); await tick()
+  assert.equal(f.calls('relay.input')[0].payload.relaySession, b)
+  f.unmount(); await tick()
+  assert.deepEqual(f.calls('relay.cancel').map(c => c.payload.relaySession), [a, b])
+  const count = f.calls('relay.frame').length
+  await f.run(400); assert.equal(f.calls('relay.frame').length, count)
+})
+
+test('手机成品面板：兼容旧宿主及明确回退，普通授权不获取转接画面', async t => {
+  for (const loginMode of [undefined, 'url']) {
+    const f = mobileLoginFixture(t), ui = await f.mount()
+    f.host.overrides.set('account.create', async () => ({ ok: true, value: {
+      accountId: 'pending', loginUrl: 'https://xiaohuanxiong.com/authorize', loginMode,
+    } }))
+    await ui.start(); await f.run(600)
+    assert.match(ui.text(), /转接不可用/)
+    assert.ok(ui.nodes().some(n => n.type === 'a' && n.children.includes('打开登录页')))
+    assert.equal(ui.buttons('检查登录').length, 1)
+    assert.equal(f.calls('relay.frame').length + f.calls('login.poll').length, 0)
+    f.unmount(); assert.equal(f.calls('relay.cancel').length, 0)
+  }
+})
+
+test('登录切卡暂停截图，切回恢复，超时清空，不累积已执行定时器', async t => {
+  const f = mobileLoginFixture(t), store = f.module.createRouterStore(f.host.call, 'raccoon')
+  t.after(() => store.dispose())
+  await store.load(); await store.startLogin(); await f.run(600)
+  const count = f.jobs.size
+  for (let i = 0; i < 16; ++i) { await f.run(400); await f.run(1500) }
+  assert.equal(f.jobs.size, count)
+  await store.load('trae'); await f.run(400)
+  assert.equal(f.calls('relay.frame').length, 17)
+  await store.load('raccoon'); await f.run(400)
+  assert.equal(f.calls('relay.frame').length, 18)
+  await f.run(600_000)
+  assert.equal(store.getSnapshot().login, null); assert.equal(store.getSnapshot().relay, null)
+  assert.equal(f.calls('relay.cancel').length, 1)
+  assert.match(store.getSnapshot().notice, /超时/)
+  await f.run(400); await f.run(1500)
+  assert.equal(f.calls('relay.frame').length, 18)
+})
+
+test('切卡后只查本地登录回执，成功时释放画面且不改当前卡，切回可重新添加', async t => {
+  const f = mobileLoginFixture(t), store = f.module.createRouterStore(f.host.call, 'raccoon')
+  t.after(() => store.dispose())
+  await store.load(); await store.startLogin(); await f.run(600)
+  await store.load('trae'); store.message('当前卡操作')
+  f.host.overrides.set('login.poll', async () => ({ ok: true, value: { done: true, success: true } }))
+  await f.run(400); await f.run(1500)
+  assert.equal(f.calls('relay.frame').length, 1)
+  assert.equal(store.getSnapshot().provider, 'trae')
+  assert.equal(store.getSnapshot().notice, '当前卡操作')
+  assert.equal(store.getSnapshot().relay, null)
+  await store.load('raccoon'); assert.equal(store.getSnapshot().login, null)
+  assert.equal(await store.startLogin(), true)
+})
+
+test('转接登录只完成一次：慢截图不阻塞回执，手动检查合并，成功只实时刷新一次', async t => {
+  const f = mobileLoginFixture(t), store = f.module.createRouterStore(f.host.call, 'raccoon')
+  t.after(() => store.dispose())
+  const frame = deferred(), poll = deferred()
+  f.host.overrides.set('relay.frame', () => frame.promise)
+  f.host.overrides.set('login.poll', () => poll.promise)
+  await store.load(); await store.startLogin(); await f.run(600)
+  const checking = store.pollLogin()
+  assert.equal(f.calls('login.poll').length, 1)
+  const before = f.calls('account.list').length
+  poll.resolve({ ok: true, value: { done: true, success: true } })
+  assert.equal(await checking, true)
+  frame.resolve({ ok: true, value: { image: 'late' } }); await tick(); await f.run(1500)
+  assert.equal(store.getSnapshot().login, null); assert.ok(!store.getSnapshot().relay)
+  assert.equal(f.calls('account.list').length, before + 1)
+  assert.equal(f.calls('login.poll').length, 1)
+  assert.match(store.getSnapshot().notice, /登录成功/)
+})
+
+test('启动期间取消：未确认的会话不会开始截图，延迟回执也不会复活', async t => {
+  const f = mobileLoginFixture(t), ui = await f.mount(), gate = deferred()
+  f.host.overrides.set('account.create', () => gate.promise)
+  await ui.start()
+  const pending = f.calls('account.create')[0]
+  assert.ok(!ui.buttons('取消登录')[0].props.disabled)
+  ui.buttons('取消登录')[0].props.onClick(); await tick()
+  assert.ok(pending.signal.aborted)
+  assert.equal(f.calls('relay.cancel')[0].payload.relaySession, pending.payload.relaySession)
+  gate.resolve({ ok: true, value: { accountId: 'late', loginMode: 'relay', relaySession: pending.payload.relaySession } })
+  await tick(); await f.run(600)
+  assert.equal(f.calls('relay.frame').length, 0); assert.equal(ui.buttons('取消登录').length, 0)
+  assert.equal(ui.buttons('添加账号').length, 1)
+})
+
+test('转接连续失败自动退出，不重复取消，失败不显示上游内容', async t => {
+  const f = mobileLoginFixture(t), ui = await f.mount()
+  f.host.overrides.set('login.poll', async () => { throw new Error('PRIVATE') })
+  await ui.start(); await f.run(600)
+  for (let i = 0; i < 6; i++) await f.run(1500)
+  assert.equal(f.calls('login.poll').length, 5)
+  assert.equal(f.calls('relay.cancel').length, 1)
+  assert.equal(ui.buttons('取消登录').length, 0)
+  assert.match(ui.text(), /转接连接中断/); assert.doesNotMatch(ui.text(), /PRIVATE/)
+  f.unmount(); assert.equal(f.calls('relay.cancel').length, 1)
+})
+
+test('移动端小浣熊登录走转接：account.create 带 method=relay，轮询画面与回执，输入/取消接线', async () => {
+  const { module } = loadClient(reactHarness(), { navigator: { userAgent: ANDROID_UA } })
+  const host = hostFixture()
+  host.overrides.set('relay.frame', async () => ({ ok: true, value: { image: 'data:image/jpeg;base64,AAA', url: 'https://xiaohuanxiong.com/authorize', width: 390, height: 844 } }))
+  host.overrides.set('login.poll', async () => ({ ok: true, value: { done: false } }))
+  const store = module.createRouterStore(host.call, 'raccoon')
+  try {
+    await store.load('raccoon')
+    assert.equal(await store.startLogin(), true)
+    assert.equal(host.calls.find(call => call.method === 'account.create').payload.method, 'relay')
+    assert.equal(store.getSnapshot().login.relay, true)
+    // 轮询：画面帧 + 登录回执。
+    await new Promise(resolve => setTimeout(resolve, 900))
+    assert.ok(host.calls.some(call => call.method === 'relay.frame'), '应轮询转接画面')
+    assert.ok(host.calls.some(call => call.method === 'login.poll'), '应轮询登录回执')
+    const relay = store.getSnapshot().relay
+    assert.equal(relay?.provider, 'raccoon')
+    assert.equal(relay?.inputCall?.join(','), `relayInput,${relay.session}`)
+    assert.equal(relay?.cancelCall?.join(','), `relayCancel,${relay.session}`)
+    assert.equal(relay.session, host.calls.find(call => call.method === 'account.create').payload.relaySession)
+    await store.relayInput(relay.session, { type: 'click', x: 10, y: 20 })
+    const forwarded = host.calls.at(-1)
+    assert.equal(forwarded.method, 'relay.input')
+    assert.equal(forwarded.payload.type, 'click')
+    assert.equal(forwarded.payload.x, 10)
+    assert.equal(forwarded.payload.y, 20)
+    assert.equal(forwarded.payload.relaySession, relay.session)
+    assert.equal(forwarded.payload.provider, 'raccoon')
+    await store.relayCancel(relay.session)
+    assert.ok(host.calls.some(call => call.method === 'relay.cancel'))
+    assert.equal(store.getSnapshot().relay, null)
+    assert.equal(store.getSnapshot().login, null)
+  } finally { store.dispose() }
+})
+
+test('转接登录落定即自动刷新账号列表并收掉画面与登录等待', async () => {
+  const { module } = loadClient(reactHarness(), { navigator: { userAgent: ANDROID_UA } })
+  const host = hostFixture()
+  host.overrides.set('relay.frame', async () => ({ ok: true, value: { image: 'data:image/jpeg;base64,AAA', url: 'https://xiaohuanxiong.com/authorize', width: 390, height: 844 } }))
+  host.overrides.set('login.poll', async () => ({ ok: true, value: { done: true, success: true } }))
+  const store = module.createRouterStore(host.call, 'raccoon')
+  try {
+    await store.load('raccoon')
+    assert.equal(await store.startLogin(), true)
+    await new Promise(resolve => setTimeout(resolve, 900))
+    assert.equal(store.getSnapshot().relay, null)
+    assert.equal(store.getSnapshot().login, null)
+    const reads = host.calls.filter(call => call.method === 'account.list')
+    assert.equal(reads.at(-1).payload.snapshot, undefined, '登录后重读必须绕过旧快照')
+  } finally { store.dispose() }
+})
+
+test('桌面端小浣熊登录不带转接：仍走官方 loopback 授权，界面保留「打开登录页」', async () => {
+  const { module, react } = loadClient(reactHarness(), { navigator: { userAgent: DESKTOP_UA } })
+  const host = hostFixture(); let Settings
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  render(); await tick(); render()
+  treeNodes(render()).find(n => n.props.id === 'eac-tab-accounts').props.onClick()
+  treeNodes(render()).find(n => n.type === 'button' && n.children.includes('添加账号')).props.onClick()
+  await tick()
+  const create = host.calls.find(call => call.method === 'account.create')
+  assert.equal(create.payload.method, undefined, '桌面端不声明转接')
+  const tree = render()
+  assert.ok(treeNodes(tree).some(n => n.type === 'a' && n.children.includes('打开登录页')), '桌面端保留打开登录页入口')
+  assert.ok(!host.calls.some(call => call.method === 'relay.frame'), '桌面端不轮询转接画面')
+  react.dispose()
 })

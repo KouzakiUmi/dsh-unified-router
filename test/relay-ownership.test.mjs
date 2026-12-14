@@ -28,7 +28,7 @@ async function fixture(t) {
     useEffect() {},
   }
   vm.runInNewContext(source, {
-    URL, AbortController, AbortSignal,
+    URL, AbortController, AbortSignal, crypto: globalThis.crypto,
     localStorage: { getItem: () => null, setItem() {} },
     setTimeout: (fn, ms) => { const id = ++seq; scheduled.set(id, { fn, ms }); return id },
     clearTimeout: id => { scheduled.delete(id) },
@@ -104,7 +104,7 @@ test('切卡：QuWork 转接画面立即隐藏，输入与取消都不指向别�
   assert.equal(f.inputs().length, 0, '切走后不得向宿主转发输入')
 
   await f.store.load('raccoon')
-  assert.equal(f.canvas('raccoon'), undefined, '没有转接能力的账号池卡不接收画面')
+  assert.equal(f.canvas('raccoon'), undefined, '支持转接的账号池卡也不接收其他渠道的画面')
   assert.equal(f.cancelButton('raccoon'), undefined)
 
   // 切回：画面仍在，且输入重新可用。

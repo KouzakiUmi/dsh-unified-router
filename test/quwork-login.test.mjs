@@ -53,15 +53,16 @@ test('回执解析：只认成功回执，失败/半截/敏感回显一律拒收
   assert.equal(harvestQuWorkLogin('[]'), null)
 })
 
-test('转接编排：只观察两个登录回执端点，收割即停并清理会话', async () => {
+test('转接编排：只观察两个登录回执端点，收割即停并清理会话', async t => {
   const seen = []
   let disposed = 0
   let observer = null
-  const { cancelRelay } = await import('../lib/relay-manager.js')
+  __testing.setBrowserFinder(() => '/fixture')
+  t.after(() => { __testing.setBrowserFinder(null); __testing.setRelayFactory(null) })
   __testing.setRelayFactory(async ({ url, observeResponses }) => {
     seen.push(url)
     observer = observeResponses
-    return { url: 'http://127.0.0.1:9999' }
+    return { url: 'http://127.0.0.1:9999', dispose() { disposed++ } }
   })
   const controller = new AbortController()
   const job = loginQuWorkWithRelay({ signal: controller.signal })
@@ -81,16 +82,17 @@ test('转接编排：只观察两个登录回执端点，收割即停并清理�
     body: async () => '{"success":false,"message":"阿里云验证码校验失败，请重试"}' })
   await new Promise(resolve => setTimeout(resolve, 800))
   assert.equal(controller.signal.aborted, false)
-  // 成功回执：收割、返回、清理（cancelRelay 对空会话幂等）。
+  // 成功回执：收割、返回、只关闭本次资源一次。
   observer({ url: 'https://platform.quwork.cn/api/user/client/login', status: 200, body })
   const result = await job
   assert.equal(result.uid, '42')
   assert.equal(result.credential.modelKey, 'model-fixture-key')
-  cancelRelay()
-  __testing.setRelayFactory(null)
+  assert.equal(disposed, 1)
 })
 
-test('转接编排：取消立刻退出并清理；错误文案全部可公开', async () => {
+test('转接编排：取消立刻退出并清理；错误文案全部可公开', async t => {
+  __testing.setBrowserFinder(() => '/fixture')
+  t.after(() => { __testing.setBrowserFinder(null); __testing.setRelayFactory(null) })
   __testing.setRelayFactory(async () => ({ url: 'http://127.0.0.1:9999' }))
   const controller = new AbortController()
   const job = loginQuWorkWithRelay({ signal: controller.signal })

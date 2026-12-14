@@ -154,7 +154,9 @@ test('合法回调成功兑换：200、凭据结清、请求体带 authorization
   const flow = await startRaccoonLoopbackLogin({ product: RACCOON, fetcher, timeoutMs: 10_000 })
   const { state, redirect } = partsOf(flow.loginUrl)
   assert.match(state, /^[a-f0-9]{64}$/)
-  assert.equal(redirect, `http://localhost:${flow.port}${RACCOON_LOOPBACK_CALLBACK_PATH}`, 'RFC 8252：回环 redirect 用 localhost')
+  assert.equal(redirect, `http://127.0.0.1:${flow.port}${RACCOON_LOOPBACK_CALLBACK_PATH}`, '上游授权页只认 127.0.0.1 回环 redirect（localhost 被拒）')
+  // 上游严格正则：^http://127\.0\.0\.1:[1-9][0-9]{3,4}/auth/callback$
+  assert.match(redirect, /^http:\/\/127\.0\.0\.1:[1-9][0-9]{3,4}\/auth\/callback$/)
 
   const hit = await hitCallback(redirect, `code=auth-code-1&state=${state}`)
   assert.equal(hit.status, 200)
@@ -412,4 +414,40 @@ test('hasGraphicalDesktop：手机 proot（无 DISPLAY）判无图形桌面，�
   assert.equal(hasGraphicalDesktop({ WAYLAND_DISPLAY: 'wayland-0' }, 'linux'), true)
   assert.equal(hasGraphicalDesktop({}, 'win32'), true)
   assert.equal(hasGraphicalDesktop({}, 'darwin'), true)
+})
+
+test('RaccoonAuth.startLogin：手机转接模式走注入工厂；未注入时回退官方 loopback', async () => {
+  const { RaccoonAuth } = await import('../vendor/channel-pack/src/raccoon-auth.ts')
+  const ctx = {
+    provide() {},
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    credentials: { resolve: async () => undefined, set: async () => {}, unset: async () => {}, describe: async () => ({ configured: false }) },
+  }
+  const { fetcher } = exchangeOkFetcher()
+  // 注入了转接工厂：method:'relay' 交给工厂，并透传产品、账号 id 与取消信号。
+  const seen = []
+  const auth = new RaccoonAuth(ctx, {
+    fetcher,
+    relayLogin: async options => {
+      seen.push(options)
+      return { loginUrl: '', relaySession: options.relaySession, result: Promise.resolve({ access_token: 'relay-token' }), close: async () => {} }
+    },
+  })
+  const controller = new AbortController()
+  const relaySession = 'offline-relay-session'
+  const flow = await auth.startLogin({ method: 'relay', accountId: 'raccoon-1', relay: { signal: controller.signal, timeoutMs: 1000, relaySession } })
+  assert.equal(flow.loginUrl, '', '转接模式不返回回环地址或外站授权页')
+  assert.equal(flow.relaySession, relaySession)
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].product.id, 'raccoon')
+  assert.equal(seen[0].accountId, 'raccoon-1')
+  assert.equal(seen[0].signal, controller.signal)
+  assert.equal(seen[0].timeoutMs, 1000)
+  assert.equal((await flow.result).access_token, 'relay-token')
+
+  // 未注入工厂（共用模式 / 无本机浏览器）：不静默失败，回退官方 loopback。
+  const plain = new RaccoonAuth(ctx, { fetcher })
+  const fallback = await plain.startLogin({ method: 'relay', accountId: 'raccoon-2' })
+  assert.match(fallback.loginUrl, /^https:\/\/xiaohuanxiong\.com\/authorize\?/)
+  await fallback.close()
 })

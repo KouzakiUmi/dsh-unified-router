@@ -30,6 +30,8 @@ export interface ProviderAccountEntry {
   credentialRef: string
   /** 创建时间（毫秒时间戳） */
   createdAt: number
+  /** 仅本插件新建、尚未提交登录的空占位；不根据昵称或缺失凭据猜测。 */
+  pendingLogin?: boolean
   /** 凭据过期时间（毫秒时间戳），用于展示 */
   expiresAt?: number
   /**
@@ -151,26 +153,37 @@ export interface RpcCreateAccountRequest {
    * 行为必须逐字节不变。
    */
   zcodeProvider?: 'bigmodel' | 'zai'
+  /**
+   * 登录链路（**仅 Raccoon 家族使用**）。
+   *
+   * - `'loopback'`（缺省）：官方授权码 + 本机回环收码（桌面）。
+   * - `'relay'`：手机转接登录 —— 无头浏览器承载官方授权页，画面镜像到设置页。
+   *   手机系统浏览器不放行 127.0.0.1 回环导航，故由前端在移动端显式声明。
+   *   宿主未注入转接工厂时回退 loopback（不静默失败）。
+   */
+  method?: 'loopback' | 'relay'
+  relaySession?: string
 }
 export interface RpcCreateAccountResponse {
   accountId: string
   /**
    * 登录页地址。
    *
-   * ⚠️ `loginMode === 'sms'` 时为**空串** —— 短信登录没有可打开的 URL，
-   * 前端必须据此渲染验证码表单而不是弹窗。
+   * 短信或内嵌转接时为空，不向界面返回外站授权地址。
    */
   loginUrl: string
   /**
    * 登录交互形态。
    *
    * - `'url'`（或缺省）：前端 `window.open(loginUrl)` 并轮询 `login.poll`。
+   * - `'relay'`：只用同一 `relaySession` 请求画面、操作和取消。
    * - `'sms'`：前端渲染手机号 + 验证码表单，走 `login.sendSms` / `login.submitSms`。
    *
    * ⚠️ **缺省必须视为 `'url'`**：既有 7 个 provider 不传该字段，
    * 行为必须逐字节不变。
    */
-  loginMode?: 'url' | 'sms'
+  loginMode?: 'url' | 'sms' | 'relay'
+  relaySession?: string
   /**
    * 本次「添加账号」**没有新建条目**，而是复用了池里已有的账号。
    *

@@ -37,6 +37,7 @@ import type { TraeAuth } from './trae-auth.js'
 import { creditExpiringWindowDays } from './credit-expiry-window.js'
 import { RACCOON, RACCOON_PRO, type RaccoonProduct } from './raccoon-product.js'
 import { raccoonBudget } from './raccoon-budget.js'
+import { createRaccoonLogins, type LoginScope } from './raccoon-logins.js'
 import type { RaccoonAuth } from './raccoon-auth.js'
 import type { RaccoonCredential } from './raccoon.js'
 import { QODER, QODER_CN, type QoderProduct } from './qoder-product.js'
@@ -595,6 +596,8 @@ function providerIdsOf(
 export interface ChannelPackRpcConfig {
   nativeOnly?: boolean
   allowedProviders?: readonly string[]
+  onLoginScope?: (scope: LoginScope) => void
+  onLoginSettled?: (provider: string, accountId: string, success: boolean) => void
   onRpc?: (call: (method: string, payload: unknown, signal?: AbortSignal) => Promise<unknown>) => void
   /**
    * Raccoon **订阅版**（`raccoon-pro`）认证实例。
@@ -845,6 +848,10 @@ function registerChannelPackEndpoints(
     if (pendingLoginFailures.size >= 128 && !oldest.done) pendingLoginFailures.delete(oldest.value)
     pendingLoginFailures.set(id, { lease, provider, until: now + 600_000 })
   }
+  const raccoonLogins = createRaccoonLogins(ctx, pool, {
+    failed: failedLogin, nickname: buildRaccoonNickname, settled: config.onLoginSettled,
+  })
+  config.onLoginScope?.(raccoonLogins)
   const raccoonPlanCheckedAt = new Map<string, number>()
   let raccoonPlanJob: { force: boolean; result: Promise<boolean> } | undefined
 
@@ -1018,6 +1025,7 @@ function registerChannelPackEndpoints(
     switch (method) {
       case 'account.list': {
         const req = payload as RpcListAccountsRequest & { refreshPlan?: boolean; forcePlanRefresh?: boolean }
+        if (isRaccoonFamily(req.provider)) await raccoonLogins.recovery
         let accounts = await pool.listAccounts(req.provider)
         if (req.provider === RACCOON.id && req.refreshPlan === true
           && await refreshRaccoonPlans(accounts, req.forcePlanRefresh === true, signal)) {
@@ -1077,6 +1085,10 @@ function registerChannelPackEndpoints(
         // 免费/订阅共用 raccoon 池；其余产品保留自己的凭据前缀。
         const poolProvider = isRaccoonFamily(provider) ? RACCOON.id : provider
         const refName = `${poolProvider.toUpperCase().replace(/[^A-Z0-9]+/g, '')}_ACCOUNT_${shortId().toUpperCase()}`
+        if (isRaccoonFamily(provider)) {
+          const { auth } = requireRaccoonFamily(provider)
+          return { ok: true, value: await raccoonLogins.start(auth, req, id, refName, signal) }
+        }
         await pool.addAccount({ id, provider: poolProvider, nickname: id, enabled: true,
           credentialRef: refName, refreshable: false, createdAt: Date.now() })
         const lease = pool.credentialLeaseForAccount(id, refName)
@@ -1104,25 +1116,7 @@ function registerChannelPackEndpoints(
             void started.result.catch(() => failedLogin(lease, poolProvider))
             return { ok: true, value: { accountId: id, loginUrl: started.loginUrl } }
           }
-          // 官网授权地址立即交给界面；回环收码由本次流程独占。
-          const { auth } = requireRaccoonFamily(provider)
-          const started = await auth.startLogin()
-          void started.result.then(async credential => {
-            if (!pool.isAccountCredentialLeaseCurrent(lease)) return
-            const result = await auth.persistLogin(credential, target)
-            if (!pool.isAccountCredentialLeaseCurrent(lease)) return
-            const saved = JSON.parse(result.access) as RaccoonCredential
-            const updated = await pool.updateAccountCredentialMetadata(lease, {
-              nickname: buildRaccoonNickname(saved, id),
-              expiresAt: result.expires > 0 ? result.expires : undefined,
-              refreshable: result.refreshable,
-            }, result.access)
-            if (!updated) return
-            // 慢套餐探测只写 plan，不把旧票的到期时间覆盖回来。
-            const plan = await auth.fetchPlan(saved)
-            await pool.updateAccountCredentialMetadata(lease, { plan })
-          }).catch(() => failedLogin(lease, poolProvider))
-          return { ok: true, value: { accountId: id, loginUrl: started.loginUrl } }
+          throw new Error('不支持此登录渠道')
         } catch {
           // 启动异常可能含 URL 或一次性票据，不能进入 RPC 或日志。
           await pool.removeAccount(id, lease).catch(() => {})
@@ -1234,7 +1228,7 @@ function registerChannelPackEndpoints(
           try {
             const lease = pool.credentialLeaseForAccount(entry.id, entry.credentialRef)
             const saved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
-            if (lease && saved?.value && pool.isAccountCredentialLeaseCurrent(lease)) {
+            if (lease && saved?.value && !entry.pendingLogin && pool.isAccountCredentialLeaseCurrent(lease)) {
               pendingLoginFailures.delete(req.accountId)
               return { ok: true, value: { done: true, success: true } }
             }
@@ -1246,6 +1240,12 @@ function registerChannelPackEndpoints(
             return { ok: true, value: { done: true, success: false } }
           }
           pendingLoginFailures.delete(req.accountId)
+        }
+        // 重载丢失进程内终态后，旧页面仍可能持有本家族的登录编号。
+        // 本池先写占位再返回编号；行已不存在即不再有可等的授权。其它渠道的编号不作推断。
+        if (!entry && isRaccoonFamily(req.provider) && typeof req.accountId === 'string'
+          && raccoonFamily.some(({ product }) => req.accountId.startsWith(`${product.id}-`))) {
+          return { ok: true, value: { done: true, success: false } }
         }
         return { ok: true, value: { done: false } }
       }

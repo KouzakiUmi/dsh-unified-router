@@ -13,6 +13,8 @@ export const raccoonSettings = ({ id, familyTitle, family, capabilities }) => ({
   caps: {
     accountPlan: true, onboarding: true, rewardLabel: '领登录奖励',
     unifiedModels: capabilities.unifiedModels, dailyReward: false, autoCheckin: false,
+    // 手机转接登录（能力来自规格表）：移动端 startLogin 据此走 relay 并镜像画面。
+    relayLogin: capabilities.relayLogin === true,
     // 统一模型模式下的卡片标题（去掉「体验版」后缀）。
     unifiedTitle: familyTitle,
     familySide: 'free',

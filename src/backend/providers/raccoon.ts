@@ -1,7 +1,7 @@
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { reportLedgerAccount } from '../../../vendor/channel-pack/src/token-ledger.js'
-import { RaccoonAuth } from '../../../vendor/channel-pack/src/raccoon-auth.js'
+import { RaccoonAuth, type RaccoonRelayLoginFactory } from '../../../vendor/channel-pack/src/raccoon-auth.js'
 import { RACCOON, RACCOON_PRO, type RaccoonProduct } from '../../../vendor/channel-pack/src/raccoon-product.js'
 import { registerRaccoonLlm } from '../../../vendor/channel-pack/src/raccoon-adapter.js'
 import type { RaccoonRemoteModel } from '../../../vendor/channel-pack/src/raccoon-adapter.js'
@@ -58,6 +58,8 @@ export function mountRaccoon(
   { ctx, pool, throwIfAllAccountsRateLimited, readImage, readImageRequest, catalogFile, noteQuotaAccount, lowBalanceAccount, hasSufficientBalance }: ProviderContext,
   /** 「统一免费与订阅模型」开关（live getter：切换即时生效，无需重启）。 */
   isUnifiedModels?: () => boolean,
+  /** 手机转接登录工厂（宿主注入）；缺席时 relay 回退 loopback。 */
+  relayLogin?: RaccoonRelayLoginFactory,
 ) {
   type RaccoonSide = 'free' | 'pro'
   pool.setInferenceEligibility(RACCOON.id, stored => {
@@ -118,8 +120,13 @@ export function mountRaccoon(
   // ===== Raccoon（商汤小浣熊）：免费版 `raccoon` + 订阅版 `raccoon-pro` =====
   // 第九个产品线，模型层是**两个 provider**（同一上游账号体系的两个模型面），
   // 账号层只有**一个池**（`raccoon`）。
-  // 登录默认走**官方 loopback 浏览器授权**（上游授权页 + 本机回环收码），
-  // 旧微信扫码/短信本地页仅保留为显式 fallback；凭据可静默续期。
+  // 登录分两条：**桌面**走官方 loopback 浏览器授权（上游授权页 + 本机回环收码），
+  // **手机**走转接登录（`method:'relay'`：官方授权页装进 proot 内无头 Chrome，画面
+  // 镜像到设置页，授权码仍回本机回环接收器 —— 手机系统浏览器不放行 127.0.0.1
+  // 回环导航）；旧微信扫码/短信本地页仅保留为显式 fallback；凭据可静默续期。
+  //
+  // ⚠️ 回环 redirect 必须是 `127.0.0.1`（2026-12-14 上游收紧，localhost 被拒），
+  // 详见 `raccoon-loopback-login.ts` 与 `lib/raccoon-relay-login.js`。
   //
   // ⚠️ **不依赖客户端**：宿主 Node 进程收不到 `office-raccoon://auth/callback`
   // 自定义协议，但官方支持 `desktop_callback=loopback`，故默认完全绕开该回调。
@@ -417,9 +424,9 @@ export function mountRaccoon(
   })
 
   /** 免费版：目录 = 免费账号在上游看到的那一份（不按倍率过滤）。 */
-  const raccoon = new RaccoonAuth(ctx)
+  const raccoon = new RaccoonAuth(ctx, relayLogin ? { relayLogin } : {})
   /** 订阅版：目录 = 订阅账号在上游看到的那一份（同样不按倍率过滤）。 */
-  const raccoonPro = new RaccoonAuth(ctx, { product: RACCOON_PRO, serviceName: 'raccoonProAuth' })
+  const raccoonPro = new RaccoonAuth(ctx, { product: RACCOON_PRO, serviceName: 'raccoonProAuth', ...relayLogin ? { relayLogin } : {} })
   /** 订阅侧远端目录（统一模式给免费面合并用；独立模式下无人调用）。 */
   const proRemoteFetch = async () => {
     const credential = await raccoonSideCredential('pro')

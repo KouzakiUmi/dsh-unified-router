@@ -431,7 +431,7 @@ export class AccountPool {
    * 仅在账号仍存在、ref 未变、代次未变且不在墓碑中时写回凭据。
    * 与删除账号共用串行队列，旧续期响应不能重建已删除 secret。
    */
-  async writeAccountCredential(lease: AccountCredentialLease, value: string, expectedValue?: string | null): Promise<boolean> {
+  async writeAccountCredential(lease: AccountCredentialLease, value: string, expectedValue?: string | null, signal?: AbortSignal): Promise<boolean> {
     return this.enqueueExclusive(async () => {
       this.ensureLoaded()
       if (this.accountTombstones.has(lease.accountId)) return false
@@ -440,6 +440,7 @@ export class AccountPool {
       if ((this.accountGenerations.get(lease.accountId) ?? 0) !== lease.generation) return false
       const ref = credentialRef(lease.credentialRef)
       if (expectedValue !== undefined && ((await this.ctx.credentials.resolve(ref))?.value ?? null) !== expectedValue) return false
+      signal?.throwIfAborted()
       await this.ctx.credentials.set(ref, value)
       return true
     })
@@ -449,7 +450,7 @@ export class AccountPool {
   async updateAccountCredentialMetadata(
     lease: AccountCredentialLease,
     patch: Partial<Pick<ProviderAccountEntry,
-      'nickname' | 'enabled' | 'expiresAt' | 'refreshable' | 'plan' | 'planLabel'>>,
+      'nickname' | 'enabled' | 'expiresAt' | 'refreshable' | 'plan' | 'planLabel' | 'pendingLogin'>>,
     expectedValue?: string | null,
   ): Promise<boolean> {
     return this.changeState(async state => {
@@ -844,7 +845,7 @@ export class AccountPool {
 
   /** 列出某个 provider 的所有账号（含状态信息） */
   async listAccounts(provider: string): Promise<ProviderAccountStatus[]> {
-    const filtered = this.readAccounts().filter(a => a.provider === provider)
+    const filtered = this.listAccountsByProvider(provider)
     const results: ProviderAccountStatus[] = []
     for (const entry of filtered) {
       const status: ProviderAccountStatus = { ...entry }
@@ -1016,7 +1017,7 @@ export class AccountPool {
       const indices: number[] = []
       const currentIds: string[] = []
       accounts.forEach((entry, index) => {
-        if (entry.provider === provider) {
+        if (entry.provider === provider && entry.pendingLogin !== true) {
           indices.push(index)
           currentIds.push(entry.id)
         }
@@ -1054,8 +1055,8 @@ export class AccountPool {
     if (identity.length === 0) return ''
 
     const identifierKey = 'access_token'
-    for (const entry of this.readAccounts()) {
-      if (entry.provider !== provider || !entry.enabled) continue
+    for (const entry of this.listAccountsByProvider(provider)) {
+      if (!entry.enabled) continue
       const resolved = await this.resolveCredentialByRef(entry.credentialRef)
       if (resolved === undefined) continue
       if (resolved[identifierKey] === identity) return entry.id
@@ -1098,8 +1099,7 @@ export class AccountPool {
     identity: string,
   ): Promise<string> {
     if (identity.length === 0) return ''
-    for (const entry of this.readAccounts()) {
-      if (entry.provider !== provider) continue
+    for (const entry of this.listAccountsByProvider(provider)) {
       const resolved = await this.resolveCredentialByRef(entry.credentialRef)
       if (resolved === undefined) continue
       const value = resolved[field]
@@ -1117,7 +1117,7 @@ export class AccountPool {
 
   /** 列出某 provider 的全部账号（含已停用），供「重测所有 / 重置所有」使用。 */
   listAccountsByProvider(provider: string): ProviderAccountEntry[] {
-    return this.readAccounts().filter(a => a.provider === provider)
+    return this.readAccounts().filter(a => a.provider === provider && a.pendingLogin !== true)
   }
 
   /**
@@ -1242,8 +1242,8 @@ export class AccountPool {
     excludeAccountIds?: ReadonlySet<string>,
     selectionContext?: QuotaAccountOrderContext,
   ): Promise<{ entry: ProviderAccountEntry; credential: StoredTokenCredential } | null> {
-    const candidates = this.readAccounts()
-      .filter(a => a.provider === provider && a.enabled)
+    const candidates = this.listAccountsByProvider(provider)
+      .filter(a => a.enabled)
       .filter(a => excludeAccountIds === undefined || !excludeAccountIds.has(a.id))
       .filter(a => inferenceResetAt(a, modelId) <= Date.now())
     if (candidates.length === 0) return null
@@ -1421,7 +1421,7 @@ export class AccountPool {
     }
     this.inferenceFailures.delete(key)
     const hasAlternative = policy ? await policy.acquireAlternative()
-      : this.readAccounts().some(a => a.provider === provider && a.enabled && a.id !== accountId)
+      : this.listAccountsByProvider(provider).some(a => a.enabled && a.id !== accountId)
     if (!hasAlternative) return false
     await this.updateModelRateLimit(accountId, modelId, Date.now() + FALLBACK_COOLDOWN_MS, policy?.expectedGeneration)
     this.ctx.logger?.warn?.(

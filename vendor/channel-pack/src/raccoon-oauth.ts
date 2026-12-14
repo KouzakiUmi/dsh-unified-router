@@ -340,13 +340,14 @@ export async function fetchRaccoonUserInfo(
   product: RaccoonProduct,
   credential: RaccoonCredential,
   fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<{ userId?: string; nickname?: string; officeIdentity?: string; phone?: string }> {
   try {
     const response = await fetcher(`${product.apiBase}${product.authApiPrefix}/user_info`, {
       method: 'GET',
       headers: raccoonHeaders(credential),
       redirect: 'error',
-      signal: AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS),
     })
     if (!response.ok) return {}
     const envelope = parseEnvelope(await response.json(), response.status)

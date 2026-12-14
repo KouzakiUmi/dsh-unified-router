@@ -73,6 +73,10 @@ function renderConfirmation(confirmation, ui) {
 
 function renderLogin(login, ui) {
   if (!login) return null
+  // 首帧未到或暂时断帧时也必须可取消；画面出现后只保留面板自己的取消按钮。
+  if (login.relay) return login.waiting ? h('div', { className: 'eac-callout' },
+    h('span', { className: 'eac-muted', role: 'status' }, '正在连接登录画面…'),
+    button('取消登录', () => ui.act(...login.cancel))) : null
   return h('div', { className: 'eac-callout' },
     h('div', { className: 'eac-callout-copy' },
       h('p', { className: 'eac-callout-title' }, '账号授权'),
@@ -88,8 +92,8 @@ function renderLogin(login, ui) {
           ui.act('message', '登录链接已复制。')
         } catch { ui.act('message', '复制失败。') }
       }, ui.disabled) : null,
-      login.canCheck ? button('检查登录', () => ui.act('pollLogin'), ui.disabled) : null,
-      login.canCheck ? button('取消', () => ui.act('forgetLogin'), ui.disabled) : null))
+      login.canCheck ? button('检查登录', () => ui.act('pollLogin', login.accountId), ui.disabled) : null,
+      login.canCheck ? button('取消', () => ui.act('forgetLogin', login.accountId), ui.disabled) : null))
 }
 
 // 浏览器转接面板：proot 无头 Chrome 画面 ↔ GUI 输入，全程本地回环。
@@ -175,11 +179,10 @@ function RelayPanel({ frame, ui, providerId }) {
         onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); sendText() } },
       }),
       button('发送', sendText, false, { key: 'relay-send' }),
-      // 取消动作由渠道视图声明（共享层不按渠道名分支）：自管转接登录是 `<id>CancelLogin`；
-      // 兜底也按**画面归属渠道**取，不按当前卡 —— 归属不符时直接不执行。
+      // 不猜测取消方法或当前代次：只执行这张画面携带的动作。
       button(frame.cancelLabel || '取消登录', () => {
         if (ui.providerId && owner && ui.providerId !== owner) return
-        ui.act(...(frame.cancelCall || [`${owner}CancelLogin`]))
+        if (frame.cancelCall) ui.act(...frame.cancelCall)
       }, false, { key: 'relay-cancel' }),
     ),
     h('p', { className: 'eac-muted', style: { fontSize: 12, marginTop: 4 } }, '画面来自本机无头浏览器，输入直接转发到官方页面。滑块请直接在画面上拖动。'),

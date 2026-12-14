@@ -29,9 +29,9 @@ export function packSettings(provider) {
     accounts(state) {
       const balances = new Map(state.balances.map(balance => [balance.accountId, balance]))
       const routingMode = state.automation?.config?.routingMode ?? 'manual'
-      // 转接画面只认归属本卡、且本卡声明了转接能力的帧（账号池渠道当前都不声明）：
-      // 别的渠道的登录画面不得留在本卡，取消/输入也不会指向本卡不存在的动作。
-      const relayFrame = channelSpec(id)?.capabilities?.relayLogin === true ? relayFrameFor(state, id) : null
+      const login = state.login
+      const relayFrame = caps.relayLogin && login?.relay ? relayFrameFor(state, id) : null
+      const frame = relayFrame?.session === login?.session ? relayFrame : null
       const pool = summarizePoolCredits(
         state.accounts.filter(account => account.enabled !== false).map(account => {
           const bal = balances.get(account.id)
@@ -42,16 +42,17 @@ export function packSettings(provider) {
       return {
         ready: !state.loading || state.accounts.length > 0,
         failed: state.loadFailed,
-        relay: relayFrame && (relayFrame.url || relayFrame.image) ? relayFrame : null,
+        relay: frame,
         poolSummary: pool.known ? `总计 ${pool.summary}` : '',
         autoCheckin: checkinEnabled(state, id),
         actions: [
           caps.dailyReward !== false && { label: '全部领取', call: ['claim'],
             disabled: !state.accounts.some(account => account.enabled !== false && !checkinEntry(state, id, account.id)?.locked),
             scope: `channel:${state.provider}` },
-          { label: '添加账号', call: ['startLogin'], primary: true },
+          !login?.relay && { label: '添加账号', call: ['startLogin'], primary: true },
         ],
-        login: state.login && { url: state.login.url, canCheck: true },
+        login: login?.relay ? { relay: true, waiting: !frame, cancel: ['relayCancel', login.session] }
+          : login && { url: login.url, canCheck: true, accountId: login.accountId },
         rows: state.accounts.map(account => {
           const { id: accountId, nickname, enabled, plan, planLabel, reloginRequired } = account
           const limited = Object.values(account.modelRateLimits).filter(expires => expires > Date.now()).length

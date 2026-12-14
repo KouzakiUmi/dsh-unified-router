@@ -29,7 +29,7 @@ async function fixture(t, options = {}) {
     },
   }
   vm.runInNewContext(source, {
-    URL, AbortController, AbortSignal,
+    URL, AbortController, AbortSignal, crypto: globalThis.crypto,
     localStorage: { getItem: () => null, setItem: (_key, value) => cache.push(value) },
     setTimeout: options.runTimers
       ? (fn, ms) => { const id = ++seq; scheduled.set(id, { fn, ms }); return id }
@@ -187,7 +187,7 @@ test('QuWork 浏览器登录走内嵌画面：非阻塞发起、轮询出画面�
   let finish, loginSignal
   const frame = { image: 'data:image/jpeg;base64,QUJD', url: 'https://quwork.cn/', width: 390, height: 844 }
   const { store, panel, calls, tick } = await fixture(t, {
-    frame,
+    frame, relayUrl: 'http://127.0.0.1:30303/',
     runTimers: true,
     login: signal => new Promise(resolve => { loginSignal = signal; finish = resolve }),
   })
@@ -195,10 +195,14 @@ test('QuWork 浏览器登录走内嵌画面：非阻塞发起、轮询出画面�
   // 转接登录不锁整页：发起后其它操作域仍可写。
   assert.equal(store.isPending('login:quwork'), true)
   assert.equal(store.getSnapshot().loading, false)
+  assert.ok(byText(panel(), '取消登录'), '首帧前可取消')
+  await tick(250)
+  assert.ok(byText(panel(), '打开登录页'), '保留本机全屏入口')
+  assert.ok(byText(panel(), '取消授权'))
   // 首帧轮询（800ms）把画面发布到 state.relay。
   await tick(800)
-  const view = client => client
   const tree = panel()
+  assert.ok(!byText(tree, '取消授权') && byText(tree, '取消登录'), '画面出现后只保留一个取消按钮')
   const img = flatten(tree).find(node => node.props.className === 'eac-relay-frame')
   assert.ok(img, '账号分区应出现转接画面')
   // 必须是 canvas：img 在 Android 上会被图片手势接管，点击与拖动会被吞掉。
@@ -213,6 +217,8 @@ test('QuWork 浏览器登录走内嵌画面：非阻塞发起、轮询出画面�
   const sent = calls.filter(call => call.method === 'managed.relayInput')
   assert.deepEqual(sent.map(call => call.payload.type), ['mousePressed', 'mouseReleased'])
   assert.equal(sent[0].payload.provider, 'quwork')
+  assert.equal(sent[0].payload.relaySession, calls.find(c => c.method === 'managed.login').payload.relaySession)
+  assert.equal(sent[0].payload.relaySession, calls.find(c => c.method === 'managed.relayFrame').payload.relaySession)
   assert.equal(sent[0].payload.type, 'mousePressed')
   // 拖动（按下 + 移动 + 抬起）不再补 click，避免落点误触。
   const before = calls.filter(call => call.method === 'managed.relayInput' && call.payload.type === 'click').length

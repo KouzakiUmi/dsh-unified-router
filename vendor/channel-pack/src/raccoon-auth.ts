@@ -124,11 +124,34 @@ export class RefreshTokenExpiredError extends Error {
 
 /** `startLogin` 的显式选项；默认走官方 loopback 浏览器授权。 */
 export interface RaccoonStartLoginOptions {
-  /** `loopback`（默认）= 官方授权码链路；`legacy` = 旧本地扫码/短信页。 */
-  method?: 'loopback' | 'legacy'
+  /**
+   * `loopback`（默认）= 官方授权码链路；`legacy` = 旧本地扫码/短信页；
+   * `relay` = 手机转接登录（无头浏览器承载官方授权页，画面镜像到设置页）。
+   * 手机系统浏览器不放行 127.0.0.1 回环导航，故手机走 relay；桌面走 loopback。
+   */
+  method?: 'loopback' | 'legacy' | 'relay'
   /** 仅 loopback 模式使用的超时、浏览器打开与取消选项。 */
   loopback?: Omit<RaccoonLoopbackLoginOptions, 'product' | 'fetcher'>
+  /** relay 模式的取消信号与超时（透传给注入的转接登录工厂）。 */
+  relay?: { signal?: AbortSignal; timeoutMs?: number; relaySession?: string }
+  /** 账号池预留的账号 id；转接操作另按渠道与 relaySession 校验。 */
+  accountId?: string
 }
+
+/**
+ * 注入的转接登录工厂（宿主侧 `lib/raccoon-relay-login.js`）。
+ *
+ * 由 `mountBackend` 经 `mountRaccoon` 注入。实际转接仅返回代次和空地址，
+ * 无浏览器时返回官方回环流程的普通授权链接，两种模式共享结果和关闭接口。
+ */
+export type RaccoonRelayLoginFactory = (options: {
+  product: RaccoonProduct
+  fetcher?: typeof fetch
+  signal?: AbortSignal
+  timeoutMs?: number
+  accountId?: string
+  relaySession?: string
+}) => Promise<StartedRaccoonLoginFlow & { relaySession?: string }>
 
 /** 登录/续期后的结果。 */
 export interface RaccoonLoginResult {
@@ -215,6 +238,8 @@ export interface RaccoonAuthOptions {
   product?: RaccoonProduct
   /** 服务名覆盖（默认由产品 id 派生为 `raccoonAuth`）。 */
   serviceName?: string
+  /** 手机转接登录工厂（宿主注入）；缺席时 `method:'relay'` 回退 loopback。 */
+  relayLogin?: RaccoonRelayLoginFactory
 }
 
 /** 解析凭据 JSON；形状不对返回 undefined（不抛错）。 */
@@ -396,12 +421,27 @@ export class RaccoonAuth extends Service {
    * 旧扫码/短信本地页仅保留为显式 `{ method: 'legacy' }` fallback，不再因
    * 图形桌面检测而暗中切换；手机 proot 与桌面环境使用同一条官方授权链路。
    */
-  async startLogin(options: RaccoonStartLoginOptions = {}): Promise<StartedRaccoonLoginFlow> {
-    if (options.method !== 'legacy') return this.startLoopbackLogin(options.loopback)
-    return startRaccoonLoginFlow({
-      product: this.product,
-      ...this.options.fetcher === undefined ? {} : { fetcher: this.options.fetcher },
-    })
+  async startLogin(options: RaccoonStartLoginOptions = {}): Promise<StartedRaccoonLoginFlow & { relaySession?: string }> {
+    if (options.method === 'legacy') {
+      return startRaccoonLoginFlow({
+        product: this.product,
+        ...this.options.fetcher === undefined ? {} : { fetcher: this.options.fetcher },
+      })
+    }
+    // 工厂缺席或找不到本机浏览器时返回普通授权链接；仅实际转接才有 relaySession。
+    if (options.method === 'relay' && this.options.relayLogin) {
+      return this.options.relayLogin({
+        product: this.product,
+        ...this.options.fetcher === undefined ? {} : { fetcher: this.options.fetcher },
+        ...options.relay,
+        ...options.accountId === undefined ? {} : { accountId: options.accountId },
+      })
+    }
+    if (options.method === 'relay' && options.relay) {
+      const { timeoutMs, signal } = options.relay
+      return this.startLoopbackLogin({ timeoutMs, signal, ...options.loopback })
+    }
+    return this.startLoopbackLogin(options.loopback)
   }
 
   /**
@@ -436,7 +476,7 @@ export class RaccoonAuth extends Service {
    */
   async persistLogin(
     credential: RaccoonCredential,
-    flowOptions: { refName?: string; accountId?: string; pool?: AccountPool; expectedGeneration?: number } = {},
+    flowOptions: { refName?: string; accountId?: string; pool?: AccountPool; expectedGeneration?: number; signal?: AbortSignal } = {},
   ): Promise<RaccoonLoginResult> {
     const refName = flowOptions.refName ?? this.credentialRefName
     const lease = flowOptions.accountId !== undefined && flowOptions.pool !== undefined
@@ -454,7 +494,7 @@ export class RaccoonAuth extends Service {
       || credential.user_id === undefined
       || credential.phone === undefined
     ) {
-      const info = await fetchRaccoonUserInfo(this.product, credential, this.fetchImpl)
+      const info = await fetchRaccoonUserInfo(this.product, credential, this.fetchImpl, flowOptions.signal)
       enriched = {
         ...credential,
         ...info.userId !== undefined && credential.user_id === undefined ? { user_id: info.userId } : {},
@@ -467,10 +507,11 @@ export class RaccoonAuth extends Service {
       }
     }
 
+    flowOptions.signal?.throwIfAborted()
     const ref = credentialRef(refName)
     if (lease !== undefined && flowOptions.pool !== undefined) {
       // 同一租约也只允许第一个成功回调填充占位；迟到的结果不能覆盖已落盘的凭据。
-      const written = await flowOptions.pool.writeAccountCredential(lease, JSON.stringify(enriched), null)
+      const written = await flowOptions.pool.writeAccountCredential(lease, JSON.stringify(enriched), null, flowOptions.signal)
       if (!written) throw new Error('登录占位账号已删除或凭据引用已变化，拒绝写回')
     } else {
       await this.ctx.credentials.set(ref, JSON.stringify(enriched))
