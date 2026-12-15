@@ -681,17 +681,19 @@ test('sessions 后到只更新引用，不重复注册键', () => {
 
 // ===== 媒体自动化开关（全局硬闸 + 渠道显式许可）=====
 
-function fixtureMediaSettings({ caps = {}, config = {} } = {}) {
+function fixtureMediaSettings({ caps = {}, config = {}, automation = {}, mountGate = [] } = {}) {
   const { module, react, providerById, providers } = loadClient()
   // 先清空真实规格的媒体能力，确保「无能力」fixture 不会受主仓声明影响。
   for (const provider of providers) if (provider.caps) delete provider.caps.media
   // fixture caps：真实规格由主仓 channel-specs 声明，集成后补真实断言。
   for (const [id, media] of Object.entries(caps)) providerById(id).caps.media = media
+  // 账号绑定媒体渠道的名单闸门（真实 TRAE / WorkBuddy 已声明）。
+  for (const id of mountGate) providerById(id).caps.mediaMountedGate = true
   const host = hostFixture()
   const writes = []
   let current = { ...config }
   host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: 'media-ui', entries: {
-    'automation/automation.status': { value: { config: current }, at: 100 },
+    'automation/automation.status': { value: { config: current, ...automation }, at: 100 },
   } } }))
   host.overrides.set('automation.setConfig', async payload => {
     writes.push(JSON.parse(JSON.stringify(payload)))
@@ -803,6 +805,92 @@ test('渠道媒体行三档未授权/允许/禁止；允许仍受全局硬闸控
   assert.match(mediaTextOf(onRow), /全局硬闸开启，可新建任务/)
   assert.equal(treeNodes(onRow).filter(n => n.props.className === 'eac-tier').find(n => n.props['aria-pressed'])?.children[0], '允许')
   on.react.dispose()
+})
+
+test('有效媒体名单：automationFrom 逐模态收编并丢弃未知 id，来源缺席 / 错型按空', async () => {
+  const { module } = loadClient()
+  const host = hostFixture()
+  const serve = value => host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: 'media-list', entries: {
+    'automation/automation.status': { value, at: 100 },
+  } } }))
+  const store = module.createRouterStore(host.call, 'agnes')
+  const empty = { image: [], audio: [], video: [] }
+  try {
+    serve({ config: {}, mediaProviders: { image: ['agnes', 'bailian'], audio: 'agnes', video: ['agnes', 'not-a-channel', 7] } })
+    await store.readHostSnapshots()
+    // 状态对象由客户端所在的 vm 上下文创建，先做 JSON 往返再比较（避免跨 realm 原型差异）。
+    assert.deepEqual(JSON.parse(JSON.stringify(store.getSnapshot().automation.mediaProviders)), { image: ['agnes', 'bailian'], audio: [], video: ['agnes'] },
+      '只收编客户端认识的渠道 id；错型的模态按空')
+    for (const [label, value] of [
+      ['来源缺席（旧宿主 / 旧快照）', { config: {} }],
+      ['来源为 null', { config: {}, mediaProviders: null }],
+      ['来源错型', { config: {}, mediaProviders: 'agnes' }],
+    ]) {
+      serve(value)
+      await store.readHostSnapshots()
+      assert.deepEqual(JSON.parse(JSON.stringify(store.getSnapshot().automation.mediaProviders)), empty, label)
+    }
+  } finally { store.dispose() }
+})
+
+test('账号绑定渠道的媒体许可行按有效名单显隐：对应模态已挂载才出现，名单为空 / 缺席一律隐藏（fail-closed）', async () => {
+  // 只在渠道分区的面板内找，且认「未授权 / 允许 / 禁止」三档控件：全局设置里的同名硬闸行是开关，不算。
+  const row = (tree, name) => {
+    const body = treeNodes(tree).find(n => n.props.role === 'tabpanel' && n.props.id === 'eac-panel-advanced')
+    return treeNodes(body).find(n => n.props.className === 'eac-row-item'
+      && treeNodes(n).some(c => c.props.className === 'eac-row-name' && c.children[0] === name)
+      && treeNodes(n).some(c => c.props.className === 'eac-tier'))
+  }
+  const open = async (ui, label) => {
+    ui.render(); await tick()
+    treeNodes(ui.render()).find(n => n.props['aria-label'] === label).props.onClick()
+    await tick()
+    treeNodes(ui.render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+    return ui.render()
+  }
+  const caps = { agnes: { audio: true, video: true } }
+  for (const [label, automation, video, audio] of [
+    ['名单缺席（旧宿主 / 旧快照）', {}, false, false],
+    ['名单为空（未挂载）', { mediaProviders: { image: [], audio: [], video: [] } }, false, false],
+    ['名单不含本渠道', { mediaProviders: { video: ['bailian'], audio: ['bailian'] } }, false, false],
+    ['名单只确认视频已挂载', { mediaProviders: { video: ['agnes'] } }, true, false],
+    ['名单确认视频与音频已挂载', { mediaProviders: { video: ['agnes'], audio: ['agnes'] } }, true, true],
+  ]) {
+    const ui = fixtureMediaSettings({ caps, config: {}, automation, mountGate: ['agnes'] })
+    try {
+      const tree = await open(ui, '切换到 Agnes')
+      assert.equal(!!row(tree, '视频生成'), video, `${label}：视频许可行`)
+      assert.equal(!!row(tree, '语音能力'), audio, `${label}：语音许可行按自己的模态独立判断`)
+    } finally { ui.react.dispose() }
+  }
+  // 名单闸门打开期间行隐藏，不会留下可点的写入口；名单到位后恢复的三档行仍可正常写入。
+  const ui = fixtureMediaSettings({ caps, config: {}, automation: { mediaProviders: { video: ['agnes'] } }, mountGate: ['agnes'] })
+  try {
+    const tree = await open(ui, '切换到 Agnes')
+    treeNodes(row(tree, '视频生成')).find(n => n.props.className === 'eac-tier' && n.children[0] === '允许').props.onClick()
+    await tick()
+    assert.deepEqual(ui.writes.at(-1), { provider: 'agnes', videoGeneration: true })
+  } finally { ui.react.dispose() }
+})
+
+test('TRAE / WorkBuddy 的媒体能力位探针前保持关闭：只声明名单闸门，设置页不出现媒体许可行', async () => {
+  const { providerById } = loadClient()
+  for (const id of ['trae', 'workbuddy']) {
+    assert.equal(providerById(id).caps.media, undefined, `${id}：未完成真实探针前不声明 caps.media`)
+    assert.equal(providerById(id).caps.mediaMountedGate, true, `${id}：媒体许可行受有效名单闸门约束`)
+  }
+  // 即使宿主名单里出现了这两个渠道，没有能力位也不渲染许可行（不留按了不生效的开关）。
+  const ui = fixtureMediaSettings({ config: {}, automation: { mediaProviders: { image: ['trae', 'workbuddy'], audio: ['trae', 'workbuddy'], video: ['trae', 'workbuddy'] } } })
+  try {
+    ui.render(); await tick()
+    treeNodes(ui.render()).find(n => n.props['aria-label'] === '切换到 TRAE').props.onClick()
+    await tick()
+    treeNodes(ui.render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+    const body = treeNodes(ui.render()).find(n => n.props.role === 'tabpanel' && n.props.id === 'eac-panel-advanced')
+    const labels = treeNodes(body).filter(n => n.props.className === 'eac-row-name').map(n => n.children[0])
+    assert.ok(!labels.includes('语音能力') && !labels.includes('视频生成'), '能力位关闭时不显示媒体许可行')
+    assert.ok(labels.includes('思考循环保护'), '既有自动化行不受影响')
+  } finally { ui.react.dispose() }
 })
 
 test('媒体卡样式覆盖变量作用域、亮暗、窄屏、forced-colors 与 reduced-motion', () => {

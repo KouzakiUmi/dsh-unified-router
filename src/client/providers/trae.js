@@ -11,7 +11,11 @@ export const trae = {
     modelNotice: '缓存命中率：上游未上报（按 0 计）',
     // 官方「上下文扩展」（Max 模式）开关，渠道分区显示。
     maxMode: true,
-    // 媒体能力（caps.media）留到 P2：TRAE 是 pack 渠道，须待 automation.status
-    // 的按模态有效 provider 名单贯通后，才在这份**原始声明**里加 media。
+    // 媒体许可行的显示闸门：本渠道的媒体 provider 由独立后端装配，共用模式下不会挂载。
+    // 声明后，语音 / 视频许可行还要求 automation.status 的有效媒体名单（mediaProviders）
+    // 确认对应模态已挂载才出现；名单缺席按未挂载（fail-closed，不留按了不生效的开关）。
+    mediaMountedGate: true,
+    // 媒体能力位（caps.media，如 { image: true }）**探针通过后才声明**：未完成真实探针前保持
+    // 关闭，宿主的有效名单同样以规格能力位为准（lib/channel-specs.js 的 capabilities.media）。
   },
 }

@@ -34,6 +34,20 @@ async function harness(t, { provider = fixtureProvider(), handlers = videoHandle
 }
 const lossless = value => assert.deepEqual(value, JSON.parse(JSON.stringify(value)), '输出必须是 canonical lossless JSON')
 
+/**
+ * 「取消只停本地等待」的确定性触发：等创建请求已受理、前台已进入轮询之后再取消。
+ * 不用定时器猜时序 —— 取消若早于提交回执，执行器会（正确地）把结果判成 submission-unknown。
+ */
+function abortOnFirstPoll() {
+  const controller = new AbortController()
+  const polled = Promise.withResolvers()
+  return {
+    signal: controller.signal,
+    poll: () => { polled.resolve(); return jsonResponse({ status: 'running' }) },
+    async abort() { await polled.promise; controller.abort() },
+  }
+}
+
 test('audio_generate：成功生成 done 绑定，token 只入 meta 不进模型文本', async t => {
   const { tools, bindings } = await harness(t, { handlers: [{ match: /\/tts$/, respond: () => jsonResponse({ audio: 'ID3fake' }) }] })
   const def = tools.registered.get(AUDIO_GENERATE_TOOL)
@@ -236,17 +250,18 @@ test('video_generate：取消只停本地等待 → interrupted，任务仍可�
   const provider = fixtureProvider()
   provider.video.foregroundMs = 5000
   provider.video.pollIntervalMs = 5
+  const cancel = abortOnFirstPoll()
   const handlers = [
     { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
-    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse({ status: 'running' }) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: cancel.poll },
   ]
   const { tools, taskStore } = await harness(t, { provider, handlers })
-  const controller = new AbortController()
-  const exec = mockExec({ signal: controller.signal })
+  const exec = mockExec({ signal: cancel.signal })
   const pending = tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, exec)
-  setTimeout(() => controller.abort(), 30)
+  await cancel.abort()
   const value = await pending
   assert.equal(value.state, 'interrupted')
+  assert.equal(value.phase, 'poll', '取消发生在轮询阶段')
   assert.ok(await taskStore.findById(value.taskId), '任务保留可恢复')
 })
 
@@ -715,13 +730,13 @@ test('取消 → interrupted(poll) 不带错误码；轮询网络错误 → inte
   const provider = fixtureProvider()
   provider.video.foregroundMs = 5000
   provider.video.pollIntervalMs = 5
+  const cancel = abortOnFirstPoll()
   const { tools } = await harness(t, { provider, handlers: [
     { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
-    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse({ status: 'running' }) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: cancel.poll },
   ] })
-  const controller = new AbortController()
-  const pending = tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec({ signal: controller.signal }))
-  setTimeout(() => controller.abort(), 30)
+  const pending = tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec({ signal: cancel.signal }))
+  await cancel.abort()
   const cancelled = await pending
   assert.equal(cancelled.state, 'interrupted')
   assert.equal(cancelled.phase, 'poll')

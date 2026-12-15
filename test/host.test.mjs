@@ -12,8 +12,10 @@ import { createSettingsSnapshots, SNAPSHOT_INTERVAL_MS } from '../lib/settings-s
 import { createDailyCheckin } from '../lib/daily-checkin.js'
 import { settingsCheckinAdapters, settingsResources } from '../lib/settings-providers.js'
 import { HOST_INTERNAL_METHODS, KIND_METHODS } from '../lib/channel-specs.js'
+import { registerMediaProvider as registerMediaEntry, listMediaProviders } from '../lib/media-registry.js'
+import { registerImageProvider, listImageProviders, listUsableImageProviders } from '../lib/image-registry.js'
 
-function fixture({ autoCollect = false, snapshotFile, balance, testDeps, requestRejection, subUsage, credentials = {}, logger } = {}) {
+function fixture({ autoCollect = false, snapshotFile, balance, testDeps, requestRejection, subUsage, credentials = {}, logger, backend = 'shared' } = {}) {
   const routes = new Map(); const calls = []; const cleanup = []; let disposed = false
   const account = { id: 'a', provider: 'raccoon', nickname: '测试', enabled: true, credentialRef: 'PRIVATE_REF', token: 'NEVER_DISPLAY', refreshToken: 'PRIVATE_REFRESH' }
   const raw = async (method, payload) => {
@@ -34,7 +36,7 @@ function fixture({ autoCollect = false, snapshotFile, balance, testDeps, request
     on(name, fn) { if (name === 'llm/stream') streamHooks.push(fn); return () => {} } }
   // 迁移默认关掉：本文件的 manager 都是测试替身，迁移会多打一次 setEnabled 污染调用断言。
   // 迁移集成测试会显式打开。
-  apply(ctx, { backend: 'shared' }, { providerSwitchMigration: false, autoCollect, snapshotFile, ...testDeps })
+  apply(ctx, { backend }, { providerSwitchMigration: false, autoCollect, snapshotFile, ...testDeps })
   const route = routes.get('/api/unified-router')
   const call = async (method, payload) => { const response = await route.fetch(new Request('http://dsh.internal/api/unified-router', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'test-rpc', method: 'unified-router', payload: { method, payload } }) })); return response.json() }
   return { routes, calls, call, route, streamHooks, dispose() { for (const stop of cleanup.reverse()) stop?.() }, get disposed() { return disposed } }
@@ -544,7 +546,7 @@ test('商汤 Plan RPC 走独立白名单，快照只投影公开字段', async (
 
 test('公开写方法与敏感读方法均服从主机授权；内部调度方法不开放给 Web', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'router-rpc-policy-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
   const f = fixture({ snapshotFile: join(dir, 'settings.json'), requestRejection: () => 403 })
   try {
     const gated = new Set([...Object.values(KIND_METHODS).flatMap(group => group.write),
@@ -1305,4 +1307,174 @@ test('常规采集已经在途时，页头刷新仍开启真正的新采集', as
     assert.deepEqual(flags, [false, true])
     assert.deepEqual(snapshots.peek('fixture').value, { fresh: true })
   } finally { finish(); snapshots.dispose() }
+})
+
+// ---- 有效媒体 provider 名单（P2-0）：语义 = 已注册（mounted），贯通直接 RPC / 快照 / 写后补丁 ----
+
+const MEDIA_RESOURCE = 'automation/automation.status'
+const NO_MEDIA = { image: [], audio: [], video: [] }
+const mediaEntry = (id, modalities) => ({ id, title: id, modalities, resolveContexts: async () => [], isEnabled: () => true })
+const imageEntry = id => ({ id, title: id, image: { models: ['m'], sizes: ['1K'], ratios: ['1:1'], request: () => ({}) }, resolveKey: async () => 'k' })
+async function tempHost(t, options) {
+  const dir = await mkdtemp(join(tmpdir(), 'router-media-providers-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  return fixture({ snapshotFile: join(dir, 'settings.json'), ...options, testDeps: { automationFile: join(dir, 'automation.json'), ...options?.testDeps } })
+}
+const waitFor = async check => {
+  for (let i = 0; i < 300; i++) {
+    if (await check()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail('等待条件超时')
+}
+
+test('有效媒体名单（共用模式）：RPC 回包、写后回包与快照一致；按注册表实际条目入选，pack 渠道与未声明能力位的渠道不进名单', async t => {
+  const host = await tempHost(t)
+  const release = [
+    registerMediaEntry(mediaEntry('agnes', { audio: false, video: true })),
+    registerMediaEntry(mediaEntry('unisound', { audio: true, video: false })),
+    // pack 渠道：共用模式下由原插件管理，注册了条目也不进名单。
+    registerMediaEntry(mediaEntry('trae', { audio: true, video: true })),
+    // 注册了但规格未声明媒体能力位（能力位未探针前保持关闭）→ 不进名单。
+    registerMediaEntry(mediaEntry('qianfan', { audio: true, video: false })),
+    registerImageProvider(imageEntry('bailian')),
+  ]
+  const expected = { image: ['bailian'], audio: ['unisound'], video: ['agnes'] }
+  try {
+    assert.deepEqual(listMediaProviders().map(entry => entry.id).sort(), ['agnes', 'qianfan', 'trae', 'unisound'])
+    assert.deepEqual(listImageProviders().map(provider => provider.id), ['bailian'])
+    assert.deepEqual((await host.call('automation.status', {})).result.value.mediaProviders, expected)
+    assert.deepEqual((await host.call('automation.setConfig', { autoCheckin: true })).result.value.mediaProviders, expected)
+    assert.deepEqual((await host.call('settings.snapshot', {})).result.value.entries[MEDIA_RESOURCE].value.mediaProviders, expected)
+  } finally {
+    for (const dispose of release.reverse()) dispose()
+    host.dispose()
+  }
+  assert.deepEqual(listMediaProviders(), [])
+  assert.deepEqual(listImageProviders(), [])
+})
+
+test('名单 restore 与写后补丁都注入当前 live 值：旧快照不得把未挂载显示成已挂载，也不得把已挂载显示成未挂载', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-media-restore-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const snapshotFile = join(dir, 'settings.json')
+  // 磁盘上的旧快照带着一份早于本次装配的名单。
+  await writeFile(snapshotFile, JSON.stringify({ version: 1, entries: {
+    [MEDIA_RESOURCE]: { at: Date.now(), value: { config: { autoCheckin: true }, mediaProviders: { image: ['bailian'], audio: [], video: ['agnes'] } } },
+  } }))
+  const automationFile = join(dir, 'automation.json')
+  const host = fixture({ snapshotFile, testDeps: { automationFile } })
+  try {
+    // 当前注册表为空：旧快照里的 bailian / agnes 不能被当成已挂载。
+    const restored = (await host.call('settings.snapshot', {})).result.value.entries[MEDIA_RESOURCE].value
+    assert.deepEqual(restored.mediaProviders, NO_MEDIA)
+    assert.equal(restored.config.autoCheckin, true)
+
+    // 注册后写一次配置：写后补丁立即带上 live 名单，不等下一轮定时采集。
+    const releaseVideo = registerMediaEntry(mediaEntry('agnes', { video: true }))
+    try {
+      const written = await host.call('automation.setConfig', { autoCheckin: false })
+      assert.deepEqual(written.result.value.mediaProviders, { image: [], audio: [], video: ['agnes'] })
+      assert.deepEqual((await host.call('settings.snapshot', {})).result.value.entries[MEDIA_RESOURCE].value.mediaProviders, { image: [], audio: [], video: ['agnes'] })
+    } finally { releaseVideo() }
+    // 注销后（账号移除 / 换 Key 重建）：同样不得沿用上一份名单。
+    await host.call('automation.setConfig', { autoCheckin: true })
+    assert.deepEqual((await host.call('settings.snapshot', {})).result.value.entries[MEDIA_RESOURCE].value.mediaProviders, NO_MEDIA)
+  } finally { host.dispose() }
+})
+
+test('额度推送不消费有效媒体名单：媒体 provider 注册前后推送内容一致，payload 不含 mediaProviders', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-media-ingest-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const snapshotFile = join(dir, 'settings.json'), at = Date.now()
+  await writeFile(snapshotFile, JSON.stringify({ version: 1, entries: {
+    'qwenwork/managed.snapshot': { at, value: { provider: 'qwenwork', accounts: [{ id: 'a', signedIn: true, balance: 42, unit: '积分' }] } },
+  } }))
+  const ingested = []
+  const host = fixture({ snapshotFile, testDeps: { automationFile: join(dir, 'automation.json') }, subUsage: {
+    // 第一次回执不确认送达：下一轮仍会重推同一份内容，便于比较名单变化前后的 payload。
+    async ingest(payload) { ingested.push(JSON.parse(JSON.stringify(payload))); return { ok: ingested.length > 1 } },
+    async revokeIngest() { return { ok: true } },
+  } })
+  // 推送时间戳每次不同，比较时剔除。
+  const content = ({ receivedAt: _receivedAt, ...payload }) => payload
+  try {
+    await host.call('settings.snapshot', {})
+    await host.call('automation.setConfig', { quotaIngest: true })
+    await waitFor(() => ingested.length >= 1)
+    const before = content(ingested.at(-1))
+    assert.ok(before.quotas?.length, '确有额度条目被推送')
+    assert.ok(!JSON.stringify(before).includes('mediaProviders'), '额度推送 payload 不带媒体名单')
+    const release = [
+      registerMediaEntry(mediaEntry('agnes', { video: true })),
+      registerImageProvider(imageEntry('bailian')),
+    ]
+    try {
+      const pushed = ingested.length
+      await host.call('automation.setConfig', { autoCheckin: false })
+      await waitFor(() => ingested.length > pushed)
+      assert.deepEqual(content(ingested.at(-1)), before, '名单变化不改变额度推送内容')
+    } finally { for (const dispose of release) dispose() }
+  } finally { host.dispose() }
+})
+
+test('独立后端挂载收到宿主侧媒体注入：注册表入口与 image_generate 同源；规格未声明能力位时闸门恒为 false', async t => {
+  let options
+  const host = await tempHost(t, { backend: 'standalone', testDeps: {
+    loadBackend: async () => ({
+      startRaccoonLoopbackLogin() {},
+      mountBackend(_host, _onRpc, injected) { options = injected; return { listAccountsByProvider: () => [] } },
+    }),
+  } })
+  try {
+    await waitFor(() => options?.media)
+    assert.equal(typeof options.media.registerImageProvider, 'function')
+    assert.equal(typeof options.media.isMediaEnabled, 'function')
+    assert.equal(Object.hasOwn(options.media, 'fetchImpl'), false, 'fetchImpl 仅供测试注入，缺省不传（渠道发送器用全局 fetch）')
+    await host.call('automation.setConfig', { imageGeneration: true })
+    for (const modality of ['image', 'audio', 'video']) {
+      assert.equal(options.media.isMediaEnabled(modality), false, `${modality}：能力位未声明 → 闸门关闭`)
+    }
+    // 注入的入口写进的是宿主模块实例的注册表：image_generate 与有效名单读的是同一张表。
+    // 装配期注册表里可能已有渠道骨架登记的条目（如 WorkBuddy 图像，能力位未声明 → 不可用）：
+    // 只比较本次注入新增的条目，并确认那些既有条目同样不进名单。
+    const preexisting = new Set(listImageProviders().map(provider => provider.id))
+    const added = () => listImageProviders().map(provider => provider.id).filter(id => !preexisting.has(id))
+    let contextReads = 0
+    const dispose = options.media.registerImageProvider({ id: 'trae', title: 'TRAE',
+      image: { models: ['m'], sizes: ['2K'], ratios: ['1:1'], execute: async () => ({ bytes: Buffer.alloc(0) }) },
+      resolveContext: async () => { contextReads += 1; return { id: 'acct-1' } }, isEnabled: () => options.media.isMediaEnabled('image') })
+    try {
+      assert.deepEqual(added(), ['trae'])
+      assert.deepEqual(await listUsableImageProviders(), [], '闸门关闭 → 条目不可用（含装配期既有的骨架条目）')
+      assert.equal(contextReads, 0, '闸门关闭时不解析账号上下文（不读凭据）')
+      assert.deepEqual((await host.call('automation.status', {})).result.value.mediaProviders, NO_MEDIA, '规格未声明能力位 → 不进名单')
+    } finally { dispose() }
+    assert.deepEqual(added(), [], '注销函数只撤销本次注入的条目，不动装配期既有条目')
+    assert.deepEqual(listImageProviders().map(provider => provider.id).sort(), [...preexisting].sort())
+  } finally { host.dispose() }
+})
+
+test('独立后端媒体闸门随规格能力位与全局开关：能力位打开后名单与闸门一致（能力来源经测试注入）', async t => {
+  let options
+  const host = await tempHost(t, { backend: 'standalone', testDeps: {
+    mediaCapabilityOf: id => (id === 'trae' ? { image: true } : undefined),
+    loadBackend: async () => ({
+      startRaccoonLoopbackLogin() {},
+      mountBackend(_host, _onRpc, injected) { options = injected; return { listAccountsByProvider: () => [] } },
+    }),
+  } })
+  try {
+    await waitFor(() => options?.media)
+    assert.equal(options.media.isMediaEnabled('image'), false, '能力位已声明但全局图像开关关闭')
+    assert.equal(options.media.isMediaEnabled('video'), false, '未声明的模态恒为 false')
+    await host.call('automation.setConfig', { imageGeneration: true })
+    assert.equal(options.media.isMediaEnabled('image'), true)
+    const dispose = options.media.registerImageProvider({ id: 'trae', title: 'TRAE',
+      image: { models: ['m'], sizes: ['2K'], ratios: ['1:1'], execute: async () => ({ bytes: Buffer.alloc(0) }) },
+      resolveContext: async () => ({ id: 'acct-1' }), isEnabled: () => options.media.isMediaEnabled('image') })
+    try {
+      assert.deepEqual((await listUsableImageProviders()).map(provider => provider.id), ['trae'], '闸门打开 → 条目可用')
+    } finally { dispose() }
+  } finally { host.dispose() }
 })

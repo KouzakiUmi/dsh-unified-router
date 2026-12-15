@@ -623,7 +623,29 @@ export function automationFrom(value) {
     quotaProviders: (Array.isArray(value.quotaProviders) ? value.quotaProviders : []).filter(id => typeof id === 'string' && providerById(id)),
     unifiedModelProviders: (Array.isArray(value.unifiedModelProviders) ? value.unifiedModelProviders : []).filter(id => typeof id === 'string' && providerById(id)),
     maxModeProviders: (Array.isArray(value.maxModeProviders) ? value.maxModeProviders : []).filter(id => typeof id === 'string' && providerById(id)),
+    // 有效媒体 provider 名单（宿主 = 已注册 ∩ 规格能力位，按模态）。只做存在性收编：
+    // 不认识的 id 丢弃；来源缺席（旧宿主 / 旧快照）按空 —— 媒体是付费面，宁可隐藏开关。
+    mediaProviders: mediaProvidersFrom(value.mediaProviders),
   }
+}
+
+/** 名单 → 客户端状态：三个模态各收编一次，输出固定含三个数组（不写 undefined 键）。 */
+function mediaProvidersFrom(source) {
+  const of = modality => (Array.isArray(source?.[modality]) ? source[modality] : [])
+    .filter(id => typeof id === 'string' && providerById(id))
+  return { image: of('image'), audio: of('audio'), video: of('video') }
+}
+
+/**
+ * 某渠道某模态的媒体 provider 是否在宿主的**有效名单**里（即已注册 / 已挂载）。
+ *
+ * 静态 `caps.media` 只说明「本插件已实现该模态」，不等于后端此刻真的挂载了它（共用模式、
+ * 懒加载未完成、账号移除后注销都会让 provider 不在名单里）。账号绑定媒体渠道据此决定媒体
+ * 许可行是否出现；名单缺席一律按「未挂载」（fail-closed）。
+ */
+export function mediaProviderMounted(state, id, modality) {
+  const listed = state?.automation?.mediaProviders?.[modality]
+  return Array.isArray(listed) && listed.includes(id)
 }
 export function automationEffective(state, providerId, field) {
   const cfg = state.automation?.config

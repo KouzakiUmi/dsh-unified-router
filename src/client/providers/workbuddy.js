@@ -35,8 +35,12 @@ export const workbuddy = {
     quotaAccount: { summaryMode: 'amount', poolMode: 'sumAmounts' },
     // 有独立的模型设置文件（`workbuddy-models.json`）→ 消费「默认输出上限」设置。
     defaultMaxOutput: true,
-    // 媒体能力（caps.media）留到 P2：需要固定账号、禁重放的媒体发送器与
-    // 原始 /v3/config 目录分流落地后，才在这里声明 { image, video }。
+    // 媒体许可行的显示闸门：本渠道的媒体 provider 按账号动态注册 / 释放（账号移除即注销）。
+    // 声明后，语音 / 视频许可行还要求 automation.status 的有效媒体名单（mediaProviders）
+    // 确认对应模态已挂载才出现；名单缺席按未挂载（fail-closed，不留按了不生效的开关）。
+    mediaMountedGate: true,
+    // 媒体能力位（caps.media，如 { image: true, video: true }）**探针通过后才声明**：
+    // 未完成真实探针前保持关闭，宿主的有效名单同样以规格能力位为准。
   },
   /** 账号列表挂在 state.workbuddy（单数）上，不是 `state.managed[id]` 映射。 */
   accountsOf: state => state.workbuddy?.accounts ?? [],

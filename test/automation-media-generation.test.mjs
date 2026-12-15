@@ -4,6 +4,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAutomationSettings, publicAutomationConfig } from '../lib/automation-settings.js'
+import { publicAutomationStatus, liveMediaProviders } from '../lib/settings-providers.js'
+import { mediaProvidersOf } from '../lib/channel-specs.js'
 
 //  fixture 渠道媒体能力声明（生产读 channel-specs.capabilities.media；测试注入）。
 const mediaCaps = { 'fixture-audio': { audio: true }, 'fixture-video': { video: true }, 'fixture-av': { audio: true, video: true }, 'fixture-none': {} }
@@ -111,4 +113,37 @@ test('公开投影透出新字段与渠道覆盖，readError 时强制关闭', a
   const failed = publicAutomationConfig({ readError: true, audioTools: true, videoGeneration: true })
   assert.equal(failed.audioTools, false)
   assert.equal(failed.videoGeneration, false)
+})
+
+// ---- 有效媒体 provider 名单（P2-0）：语义 = 已注册（mounted），按模态，共用模式下 pack 为空 ----
+
+const EMPTY_PROVIDERS = { image: [], audio: [], video: [] }
+
+test('公开投影 mediaProviders：规格能力位 ∩ 来源数组（规格表顺序），逐 id 校验，缺席按空', () => {
+  for (const source of [undefined, null, 'agnes', { image: 'agnes' }, { image: [], audio: 7, video: { a: 1 } }]) {
+    assert.deepEqual(publicAutomationStatus({ config: {}, mediaProviders: source }).mediaProviders, EMPTY_PROVIDERS, `来源 ${JSON.stringify(source) ?? String(source)}`)
+  }
+  const projected = publicAutomationStatus({ config: {}, mediaProviders: {
+    // sensenova：图像注册表里的 legacy 商汤条目 id 与规格渠道 id（sensenova-token-plan）不同且规格未声明
+    // media.image → 不进名单；legacy 图像工具本就不受名单 gating，无功能影响。
+    image: ['bailian', 'agnes', 'sensenova', 'not-a-channel', 42],
+    audio: ['bailian', 'stepfun', 'unisound', 'agnes'],
+    video: ['bailian', 'agnes', 'unisound', 'trae', 'workbuddy'],
+  } }).mediaProviders
+  assert.deepEqual(projected, { image: ['agnes', 'bailian'], audio: ['unisound', 'bailian', 'stepfun'], video: ['agnes', 'bailian'] })
+  assert.deepEqual(mediaProvidersOf({ image: ['agnes', 'agnes', 'bailian'] }, 'image'), ['agnes', 'bailian'], '重复 id 去重')
+  assert.deepEqual(mediaProvidersOf({}, 'image', () => ({ image: true })), [], '来源为空时注入能力来源也不会凭空产生渠道')
+})
+
+test('live 名单：已注册 ∩ 规格能力位；共用模式 pack 为空、其它渠道照常入选；独立模式 pack 才可能入选', () => {
+  const caps = { trae: { image: true }, agnes: { image: true, video: true }, bailian: { audio: true } }
+  const registries = { backend: 'shared', image: ['trae', 'agnes', 'fixture-none'], audio: ['bailian', 'trae'], video: ['trae', 'agnes'] }
+  assert.deepEqual(liveMediaProviders(registries), { image: ['agnes'], audio: ['bailian'], video: ['agnes'] }, '默认读规格表：pack 渠道未声明媒体能力位')
+  assert.deepEqual(liveMediaProviders(registries, id => caps[id]), { image: ['agnes'], audio: ['bailian'], video: ['agnes'] },
+    '共用模式：pack 渠道即使声明了能力位也不进名单')
+  assert.deepEqual(liveMediaProviders({ ...registries, backend: 'standalone' }, id => caps[id]),
+    { image: ['trae', 'agnes'], audio: ['bailian'], video: ['agnes'] }, '独立模式：pack 渠道按注册表实际条目入选')
+  assert.deepEqual(liveMediaProviders({ backend: 'standalone' }), EMPTY_PROVIDERS, '注册表为空 → 名单为空')
+  assert.deepEqual(liveMediaProviders(undefined), EMPTY_PROVIDERS)
+  assert.deepEqual(liveMediaProviders({ backend: 'standalone', image: 'agnes', audio: null, video: 7 }), EMPTY_PROVIDERS, '非数组按空')
 })

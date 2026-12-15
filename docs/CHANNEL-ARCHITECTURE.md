@@ -242,11 +242,37 @@ Cookie）、鉴权头（XSRF 只给云知声）、成功码（`code:'200'` vs `e
 | `quotaWindow` | 额度窗口渲染：`creditUnit` / `noFraction` / `resetKind`（`reset`·`cycleEnd`·`none`） | WorkBuddy / CodeArts |
 | `quotaAccount` | 账号额度行渲染：按模型权益选择窗口、汇总积分等 | CodeArts / 千问办公等自管渠道 |
 | `defaultMaxOutput` | 接受「默认输出上限」设置；只开放上下文的渠道不接此项 | 有此能力的自管 / API Key 渠道、WorkBuddy |
+| `mediaMountedGate` | 媒体许可行（语音能力 / 视频生成）除 `caps.media` 外还要求宿主的有效名单（`automation.status` 的 `mediaProviders`）确认对应模态已挂载；名单缺席按未挂载。用于媒体 provider 按账号动态注册、或在共用模式下不会挂载的渠道 | TRAE / WorkBuddy（能力位 `media` 探针通过后才声明） |
 
 账号列表的位置也不用共享层猜结构：渠道各自提供 `accountsOf(state)`（`managed.js` 读
 `state.managed[id]`，`workbuddy.js` 读 `state.workbuddy`）。
 
 规格能力 `loginUrlEphemeral` 表示登录地址只能经 `managed.snapshot(localOnly: true)` 即时读取，普通快照与浏览器缓存必须留空。
+
+### 有效媒体 provider 名单（`mediaProviders`）
+
+静态 `caps.media` 只说明「本插件已实现该模态」，不等于后端此刻真的挂载了它。`automation.status`
+因此带一份按模态的有效名单 `mediaProviders = { image: [], audio: [], video: [] }`：
+
+- **语义 = 已注册（mounted）**，不是「此刻有凭据」。注册是装配事实，采集名单不做任何凭据 I/O；
+  凭据可用性由工具执行时现算。
+- 名单是**动态**的（懒加载管理器、账号增删、开关切换都会改变注册表），每次采集都重新读注册表，
+  不缓存。媒体 provider 注册 / 释放后调用宿主的 `mediaProvidersChanged()` 让 `automation.status`
+  快照失效。
+- 入选条件：注册表里有条目 **且** 规格声明了该模态的 `capabilities.media`。**共用模式下 pack
+  渠道恒为空**（其媒体由原插件管理）；WorkBuddy / API Key / 自管渠道由本插件自装配，两种模式都
+  按注册表实际条目入选。
+- 图像名单来自 `image-registry`，音频 / 视频来自 `media-registry`。legacy 图像工具**不**受名单
+  gating（仍走全局 `imageGeneration` × 渠道 `toolsEnabled`）；名单只用于设置页显隐。
+- 公开投影按「规格能力位 ∩ 来源数组」过滤（逐 id 校验字符串，规格表顺序）；来源缺席按空。
+- 客户端 `automationFrom` 只做存在性收编；声明了 `caps.mediaMountedGate` 的渠道，媒体许可行按
+  `caps.media.<模态> && 名单包含本渠道` 显隐，名单缺席一律隐藏（媒体是付费面，fail-closed）。
+- 额度推送不消费这份名单。
+
+名单位于既有 `automation.status` 的返回值里，不新增 RPC，也不改 `KIND_METHODS` /
+`INVALIDATE_RULES`。回归 `test/automation-media-generation.test.mjs`（投影与 live 计算）、
+`test/host.test.mjs`（RPC / 快照 restore / 写后补丁 / 额度推送隔离 / 独立后端注入）、
+`test/web-client.test.mjs`（客户端收编与许可行显隐）。
 
 ### 守护用例（`test/client-channel-agnostic.test.mjs`）
 

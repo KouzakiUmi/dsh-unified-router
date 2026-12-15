@@ -602,11 +602,15 @@ function automationRowsFor(provider, state) {
   if (supportsRewards) add('auto-claim-rewards', `自动领取${provider.caps?.rewardName ?? '奖励'}`, 'autoClaimRewards', [run('claimRewards', '立即领取'), query('claimRewards')])
   if (supportsTasks) add('auto-complete-tasks', '自动完成任务', 'autoCompleteTasks', [run('completeTasks', '立即执行'), query('completeTasks')])
   // 媒体许可行（能力驱动）：只有声明 caps.media 对应模态的渠道才显示。
-  // P1 只有 API Key / 自管渠道声明；pack 媒体留到 P2 有效名单贯通后开放。
+  // 账号绑定媒体渠道（`caps.mediaMountedGate`）还要求宿主的有效名单确认该模态的 provider
+  // **已挂载**（`automation.mediaProviders`，共用模式下 pack 渠道恒空）：静态能力位只说明
+  // 「已实现」，共用模式或注销后开关按了也不生效，不能留这样的死开关。名单缺席按未挂载。
   // 媒体诊断（下载主机是否缺失）来自宿主快照，按渠道 id 读，不按渠道名分支。
   const mediaDiag = state.apikeys?.[id]?.media
-  if (provider.caps?.media?.audio === true) rows.push(mediaAutomationRow(provider, config, { id: 'audio-tools', name: '语音能力', field: 'audioTools' }, mediaDiag))
-  if (provider.caps?.media?.video === true) rows.push(mediaAutomationRow(provider, config, { id: 'video-generation', name: '视频生成', field: 'videoGeneration' }, mediaDiag))
+  const mediaRowShown = modality => provider.caps?.media?.[modality] === true
+    && (provider.caps?.mediaMountedGate !== true || mediaProviderMounted(state, id, modality))
+  if (mediaRowShown('audio')) rows.push(mediaAutomationRow(provider, config, { id: 'audio-tools', name: '语音能力', field: 'audioTools' }, mediaDiag))
+  if (mediaRowShown('video')) rows.push(mediaAutomationRow(provider, config, { id: 'video-generation', name: '视频生成', field: 'videoGeneration' }, mediaDiag))
   return rows
 }
 
