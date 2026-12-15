@@ -701,7 +701,7 @@ test('注册表集成：三个渠道的 entry 可登记并按模态与操作筛�
   await usableOf(t, [await bailian(), await agnes(), await stepfun(), speech])
   assert.deepEqual(listMediaProviders('video').map(entry => entry.id), ['bailian', 'agnes'])
   assert.deepEqual(listMediaProviders('audio').map(entry => entry.id).sort(), ['bailian', 'stepfun', 'unisound'])
-  assert.deepEqual(await usable('video'), [['bailian', 'happyhorse-1.1-t2v', 'wan3.0-video', 'happywan'], ['agnes', 'agnes-video-2.5']])
+  assert.deepEqual(await usable('video'), [['agnes', 'agnes-video-2.5'], ['bailian', 'happyhorse-1.1-t2v', 'wan3.0-video', 'happywan']])
   assert.deepEqual(await usable('audio', 'tts'), [['bailian', 'qwen-audio-3.0-tts-plus'], ['stepfun', 'stepaudio-2.5-tts']])
   assert.deepEqual(await usable('audio', 'asr'), [['bailian', 'qwen-audio-3.0-asr-flash'], ['stepfun', 'stepaudio-2.5-asr']])
   // 模态关闭（全局硬闸 / 渠道未许可）或取不到鉴权上下文：都不进入付费候选。
@@ -984,9 +984,9 @@ test('云知声 TTS：只给 mediaBindingsDir 时经 media-bindings.js 创建真
   const record = await createMediaBindings({ dir: stateDir }).read(value.media_id)
   assert.equal(record.sessionId, 'sess-4')
   assert.equal(record.mediaType, 'audio/mpeg')
-  assert.match(record.tokenHash, /^[0-9a-f]{64}$/)
   const token = new URL(meta.mediaUrl, 'https://local').searchParams.get('token')
-  assert.equal(record.tokenHash, (await import('node:crypto')).createHash('sha256').update(token).digest('hex'))
+  const tokenHash = (await import('node:crypto')).createHash('sha256').update(token).digest('hex')
+  assert.ok(record.tokenHashes.includes(tokenHash))
   const stored = await readFile(join(stateDir, 'media-bindings', `${value.media_id}.json`), 'utf8')
   assert.equal(stored.includes(token), false, 'token 原文不落盘')
   assert.equal(stored.includes(UNISOUND_KEY), false, 'Key 不落盘')
@@ -1274,24 +1274,19 @@ test('串联：Step TTS 二进制、百炼 TTS 经 URL 无凭据下载、Step AS
   assert.equal(fetchImpl.calls.length, callsBefore, '选模型失败不发请求')
 })
 
-test('串联：Agnes 默认空白名单 → 结果下载被精确白名单拒绝并记为 interrupted(download)；追加可信主机后完成', async t => {
+test('串联：Agnes 默认空白名单在提交前拒绝；追加可信主机后完成', async t => {
   const handlers = [
     { match: 'https://api.agnes-ai.cn/v1/videos', respond: () => jsonResponse({ id: 'task_1', task_id: 'task_1', video_id: 'video_9', status: 'queued' }) },
     { match: /agnesapi\?video_id=video_9/, respond: () => jsonResponse({ status: 'completed', url: 'https://cdn.agnes.example/v.mp4' }) },
     { match: 'https://cdn.agnes.example/v.mp4', respond: () => new Response(MP4, { headers: { 'content-type': 'video/mp4' } }) },
   ]
   const blocked = await chain(t, { entries: [await agnes()], handlers })
-  let value = await blocked.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '雨后的城市', model: 'agnes/agnes-video-2.5' }, mockExec({ rootCallId: 'root-a', callId: 'call-a' }))
-  lossless(value)
-  assert.equal(value.state, 'interrupted', '上游已生成（已计费），但下载被拒：不记 failed')
-  assert.equal((await blocked.taskStore.findById(value.taskId)).phase, 'download')
-  assert.equal(blocked.fetchImpl.calls.filter(call => call.url === 'https://cdn.agnes.example/v.mp4').length, 0, '不在白名单的主机根本不发请求')
-  authedAs(KEY)(blocked.fetchImpl.calls.find(call => call.url === 'https://api.agnes-ai.cn/v1/videos'))
-  assert.deepEqual(JSON.parse(blocked.fetchImpl.calls[0].init.body), { model: 'agnes-video-2.5', prompt: '雨后的城市', mode: 'text', seconds: '5', size: '720P', aspect_ratio: '16:9' })
+  await assert.rejects(() => blocked.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '雨后的城市', model: 'agnes/agnes-video-2.5' }, mockExec({ rootCallId: 'root-a', callId: 'call-a' })), /受信任的下载主机/)
+  assert.equal(blocked.fetchImpl.calls.length, 0, '未配置下载主机时不创建计费任务')
 
   // 用户经环境变量追加可信主机后：同一流程走通，下载不带凭据。
   const allowed = await chain(t, { entries: [await agnes()], handlers, env: { UNIFIED_ROUTER_MEDIA_TRUSTED_DOWNLOAD_HOSTS: 'cdn.agnes.example' } })
-  value = await allowed.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '雨后的城市', model: 'agnes/agnes-video-2.5' }, mockExec({ rootCallId: 'root-b', callId: 'call-b' }))
+  const value = await allowed.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '雨后的城市', model: 'agnes/agnes-video-2.5' }, mockExec({ rootCallId: 'root-b', callId: 'call-b' }))
   lossless(value)
   assert.equal(value.state, 'done')
   assert.equal(value.video.mediaType, 'video/mp4')
