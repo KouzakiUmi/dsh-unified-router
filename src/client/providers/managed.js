@@ -130,6 +130,8 @@ export function managedChannel({
       authMethods,
       // 有独立的模型设置文件（`managed-models.json`）→ 消费「默认输出上限」设置。
       defaultMaxOutput: hasModels && !contextOnly,
+      // 媒体能力从渠道规格透传（与 API Key 渠道同形）：共享层只读 caps.media。
+      ...(mediaCapsOf(id) ? { media: mediaCapsOf(id) } : {}),
       ...extraCaps,
     },
     /** 该渠道的账号列表在 state 的哪个位置，由渠道自己说（共享层不猜结构）。 */

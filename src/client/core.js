@@ -553,6 +553,9 @@ export function automationFrom(value) {
       if (typeof entry.autoCompleteTasks === 'boolean') clean.autoCompleteTasks = entry.autoCompleteTasks
       if (typeof entry.cotLoopGuard === 'boolean') clean.cotLoopGuard = entry.cotLoopGuard
       if (typeof entry.avoidRestrictedRoutes === 'boolean') clean.avoidRestrictedRoutes = entry.avoidRestrictedRoutes
+      // 付费媒体分渠道许可：缺省未授权（不是跟随全局），只有显式布尔才收编。
+      if (typeof entry.audioTools === 'boolean') clean.audioTools = entry.audioTools
+      if (typeof entry.videoGeneration === 'boolean') clean.videoGeneration = entry.videoGeneration
       // 分渠道默认输出上限：只在上游缺输出规格时生效。
       if (Number.isSafeInteger(entry.defaultMaxOutput) && entry.defaultMaxOutput > 0) clean.defaultMaxOutput = entry.defaultMaxOutput
       if (Object.keys(clean).length) providers[id] = clean
@@ -589,6 +592,10 @@ export function automationFrom(value) {
       traeMaxMode: cfg.traeMaxMode !== false,
       quotaIngest: cfg.quotaIngest === true,
       imageGeneration: cfg.imageGeneration === true,
+      // 付费媒体全局硬闸：默认关；读取失败 / 字段错型一律按关（fail-closed，
+      // 与 lowBalanceRotation 同口径，宿主投影之外的第二道防线）。
+      audioTools: cfg.readError !== true && cfg.audioTools === true,
+      videoGeneration: cfg.readError !== true && cfg.videoGeneration === true,
       routingMode: ['manual', 'free', 'expiring', 'sticky'].includes(cfg.routingMode) ? cfg.routingMode
         : cfg.preferExpiringQuota === true ? 'expiring' : 'manual',
       providers,
@@ -699,6 +706,18 @@ export function taskActionState(entry) {
  */
 export function providerCaps(id) {
   return registeredById(id)?.caps ?? null
+}
+
+/**
+ * 渠道规格里的媒体能力声明（`capabilities.media`，纯数据）透传给 `provider.caps.media`。
+ *
+ * 只收对象形态；规格未声明时返回 null（调用方不写该键）。共享层一律按
+ * `caps.media?.audio === true` 读取，不认识渠道名。静态声明只说明本插件已实现
+ * 该模态；pack 渠道还要等 P2 的有效 provider 名单贯通后才显示媒体开关。
+ */
+export function mediaCapsOf(id) {
+  const media = channelSpec(id)?.capabilities?.media
+  return media && typeof media === 'object' && !Array.isArray(media) ? media : null
 }
 
 export function claimMessage(value, provider) {

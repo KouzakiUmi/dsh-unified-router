@@ -242,4 +242,5 @@ export function apply(ctx) {
   registerContextPill(ctx)
   registerQuotaPill(ctx)
   registerImageToolViews(ctx)
+  registerMediaToolViews(ctx)
 }

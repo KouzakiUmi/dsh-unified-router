@@ -130,6 +130,9 @@ export function apiKeyChannel({
       consoleProxyLogin,
       // 有独立的模型设置文件（`<id>-models.json`）→ 消费「默认输出上限」设置。
       defaultMaxOutput: true,
+      // 媒体能力从渠道规格透传（纯数据）：共享层只读 caps.media 的布尔位。
+      // 规格未声明时不写该键；保存 Key / 启用提供方都不会自动授权付费媒体。
+      ...(mediaCapsOf(id) ? { media: mediaCapsOf(id) } : {}),
     },
     panelIds: ['models', 'advanced'],
     rpcMethods: APIKEY_METHODS,

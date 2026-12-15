@@ -82,6 +82,7 @@ const clientModules = [
   'store/quota.js',           // 输入栏额度快照订阅与投影
   'quota-pill.js',            // 当前渠道的额度药丸
   'image-tool-view.js',      // 会话图片卡片（tool.call.toolview）
+  'media-tool-view.js',      // 会话语音/视频卡片（tool.call.toolview，新媒体键）
   'settings.js',             // Settings 根组件与 settings.section 注册
 ]
 const stripExports = source => source.replace(/^export /gm, '')

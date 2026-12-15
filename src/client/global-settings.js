@@ -18,6 +18,9 @@ function GlobalSettingsPanel(state, ui, notice) {
   const { config, quotaProviders } = state.automation ?? {}
   const scope = 'automation'
   const save = patch => ['setAutomationConfig', patch, { globalNotice: true }]
+  // 媒体全局硬闸按能力显隐：没有任何 provider 声明对应模态时不渲染死开关。
+  const hasAudioMedia = PROVIDERS.some(p => p.caps?.media?.audio === true)
+  const hasVideoMedia = PROVIDERS.some(p => p.caps?.media?.video === true)
   const rows = config ? [{
     id: 'quota-ingest', name: '向 subusage 推送额度',
     meta: '仅推送渠道可用额度摘要，不含账号名和账单明细。关闭后撤回摘要。',
@@ -28,7 +31,18 @@ function GlobalSettingsPanel(state, ui, notice) {
     id: 'image-generation', name: '图像生成',
     meta: '统一一个生图工具，按已启用渠道的模型清单出图',
     enabled: config.imageGeneration, toggle: save({ imageGeneration: !config.imageGeneration }),
-  }] : []
+  },
+  // 语音 / 视频是付费模态：全局硬闸 + 渠道显式许可双闸，渠道开启不能绕过全局关闭。
+  ...(hasAudioMedia ? [{
+    id: 'audio-tools', name: '语音能力',
+    meta: '语音合成 / 转写工具；开启后仍需在对应渠道单独授权',
+    enabled: config.audioTools, toggle: save({ audioTools: !config.audioTools }),
+  }] : []),
+  ...(hasVideoMedia ? [{
+    id: 'video-generation', name: '视频生成',
+    meta: '异步任务，可能消耗较多额度；停止等待不等于取消上游计费',
+    enabled: config.videoGeneration, toggle: save({ videoGeneration: !config.videoGeneration }),
+  }] : [])] : []
   if (config && quotaProviders?.length) rows.push({
     id: 'routing-mode', name: '智能选号模式', value: config.routingMode,
     meta: { manual: '按账号列表顺序', free: '先用每日与赠送额度',

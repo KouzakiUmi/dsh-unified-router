@@ -35,6 +35,8 @@ export const workbuddy = {
     quotaAccount: { summaryMode: 'amount', poolMode: 'sumAmounts' },
     // 有独立的模型设置文件（`workbuddy-models.json`）→ 消费「默认输出上限」设置。
     defaultMaxOutput: true,
+    // 媒体能力（caps.media）留到 P2：需要固定账号、禁重放的媒体发送器与
+    // 原始 /v3/config 目录分流落地后，才在这里声明 { image, video }。
   },
   /** 账号列表挂在 state.workbuddy（单数）上，不是 `state.managed[id]` 映射。 */
   accountsOf: state => state.workbuddy?.accounts ?? [],

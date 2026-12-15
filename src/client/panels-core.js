@@ -520,6 +520,32 @@ function channelAutomationRow(provider, config, { id, name, field, actions }) {
   }
 }
 
+// 付费媒体（语音 / 视频）的渠道许可是三档，不是「跟随全局」：
+// 缺省**未授权** —— 保存 Key、启用聊天提供方、加载目录都不会自动授权；
+// 「允许」仍受全局硬闸控制（全局关闭时渠道允许也不新建任务）；
+// 「禁止」显式拒绝。关闭只阻止新建，已提交任务的查询与下载继续可用。
+const MEDIA_AUTOMATION_MODES = [
+  { value: null, label: '未授权' },
+  { value: true, label: '允许' },
+  { value: false, label: '禁止' },
+]
+
+function mediaAutomationRow(provider, config, { id, name, field }) {
+  const override = config?.providers?.[provider.id]?.[field]
+  const value = config ? (typeof override === 'boolean' ? override : null) : undefined
+  const globalOn = config?.[field] === true
+  const meta = !config ? '正在读取设置…'
+    : value === true ? (globalOn ? '已允许；全局硬闸开启，可新建任务' : '已允许，但全局硬闸未开启，暂不生效')
+      : value === false ? '已禁止新建任务；已提交任务的查询与下载不受影响'
+        : '未授权：默认不新建任务；「允许」仍受全局硬闸控制'
+  return {
+    id, name, value, scope: 'automation', disabled: !config, meta,
+    options: MEDIA_AUTOMATION_MODES.map(option => ({
+      ...option, call: ['setAutomationConfig', { provider: provider.id, [field]: option.value }],
+    })),
+  }
+}
+
 function automationRowsFor(provider, state) {
   const id = provider.id
   // `autoCheckin` 是显式覆盖位：签到（automation 任务）与「一键领取每日额度」
@@ -570,6 +596,10 @@ function automationRowsFor(provider, state) {
   if (supportsCheckin) add('auto-checkin', '自动每日签到', 'autoCheckin', [query('checkin')])
   if (supportsRewards) add('auto-claim-rewards', `自动领取${provider.caps?.rewardName ?? '奖励'}`, 'autoClaimRewards', [run('claimRewards', '立即领取'), query('claimRewards')])
   if (supportsTasks) add('auto-complete-tasks', '自动完成任务', 'autoCompleteTasks', [run('completeTasks', '立即执行'), query('completeTasks')])
+  // 媒体许可行（能力驱动）：只有声明 caps.media 对应模态的渠道才显示。
+  // P1 只有 API Key / 自管渠道声明；pack 媒体留到 P2 有效名单贯通后开放。
+  if (provider.caps?.media?.audio === true) rows.push(mediaAutomationRow(provider, config, { id: 'audio-tools', name: '语音能力', field: 'audioTools' }))
+  if (provider.caps?.media?.video === true) rows.push(mediaAutomationRow(provider, config, { id: 'video-generation', name: '视频生成', field: 'videoGeneration' }))
   return rows
 }
 

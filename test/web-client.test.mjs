@@ -191,18 +191,38 @@ test('登录奖励：本次发放、历史记录、只读核实和批量结果�
 function fixtureImageToolView() {
   const { module, react } = loadClient()
   const registrations = new Map()
+  const registered = []
   module.apply({ slots: {
     inject(slot, run) { if (slot === 'tool.call.toolview') for (const dispose of run()) assert.equal(typeof dispose, 'function') },
-    register(spec, component) { registrations.set(spec.key, { spec, component }); return () => registrations.delete(spec.key) },
+    register(spec, component) { registered.push(spec.key); registrations.set(spec.key, { spec, component }); return () => registrations.delete(spec.key) },
   } })
-  return { react, registrations }
+  return { react, registrations, registered }
 }
 
-test('四个图片工具共用 keyed 会话视图并读取持久化的图片块', () => {
-  const { registrations } = fixtureImageToolView()
+// 旧图片键（含历史三渠道名）与新媒体键分别断言：两组各自共用一个组件，
+// 总集无重复、每个键只注册一次（入口唯一）。
+const IMAGE_TOOL_KEYS = ['image_generate', 'agnes_image_generate', 'sensenova_image_generate', 'bailian_image_generate', 'image_read']
+const MEDIA_TOOL_KEYS = ['audio_generate', 'audio_transcribe', 'video_generate', 'video_task_status']
+
+test('图片与媒体工具分别共用 keyed 会话视图；旧图片键不回归', () => {
+  const { registrations, registered } = fixtureImageToolView()
   // 统一生图工具 image_generate 必须在键表里（宿主只注册它 + image_read）；旧三渠道名留给历史会话。
-  assert.deepEqual([...registrations.keys()], ['image_generate', 'agnes_image_generate', 'sensenova_image_generate', 'bailian_image_generate', 'image_read'])
-  assert.equal(new Set([...registrations.values()].map(item => item.component)).size, 1)
+  assert.deepEqual(IMAGE_TOOL_KEYS.filter(key => registrations.has(key)), IMAGE_TOOL_KEYS, '旧图片键集合原样保留')
+  assert.deepEqual(MEDIA_TOOL_KEYS.filter(key => registrations.has(key)), MEDIA_TOOL_KEYS, '新媒体键单独登记')
+  assert.deepEqual([...registrations.keys()], [...IMAGE_TOOL_KEYS, ...MEDIA_TOOL_KEYS], '总集 = 旧图片键 + 新媒体键')
+  assert.equal(registered.length, registrations.size, '每个键只注册一次，没有重复入口')
+  const imageComponents = new Set(IMAGE_TOOL_KEYS.map(key => registrations.get(key).component))
+  const mediaComponents = new Set(MEDIA_TOOL_KEYS.map(key => registrations.get(key).component))
+  assert.equal(imageComponents.size, 1, '图片键共用 ImageToolView')
+  assert.equal(mediaComponents.size, 1, '媒体键共用 MediaToolView')
+  assert.notEqual([...imageComponents][0], [...mediaComponents][0], '图片与媒体是不同组件')
+  assert.equal([...mediaComponents][0].name, 'MediaToolView')
+  // 注入的标题与模态按工具名分派。
+  assert.deepEqual(registrations.get('audio_generate').spec.inject().mediaToolKind, 'audio')
+  assert.deepEqual(registrations.get('audio_transcribe').spec.inject().mediaToolKind, 'transcribe')
+  assert.deepEqual(registrations.get('video_generate').spec.inject().mediaToolKind, 'video')
+  assert.deepEqual(registrations.get('video_task_status').spec.inject().mediaToolKind, 'video-status')
+  assert.equal(registrations.get('video_generate').spec.inject().mediaToolTitle, '生成视频')
   const { component: Tool, spec } = registrations.get('image_read')
   const props = spec.inject()
   const loadImage = async () => 'blob:test'
@@ -307,6 +327,369 @@ test('结果卡片提供下载/复制/再生成动作与详情；再生成经会
   assert.equal(prompts[0].mode, 'queue')
   assert.match(prompts[0].content[0].text, /一只橘猫/)
   react.dispose()
+})
+
+// ===== 媒体会话卡（语音 / 视频）=====
+
+const MEDIA_FILE_URL = '/api/unified-router/media/file?sessionId=s1&mediaId=m-1&token=tok-1'
+
+function fixtureMediaTool(key, extraGlobals = {}) {
+  const { module, react } = loadClient(reactHarness(), extraGlobals)
+  const registrations = new Map()
+  module.apply({ slots: {
+    inject(slot, run) { if (slot === 'tool.call.toolview') for (const dispose of run()) assert.equal(typeof dispose, 'function') },
+    register(spec, component) { registrations.set(spec.key, { spec, component }); return () => registrations.delete(spec.key) },
+  } })
+  const { component, spec } = registrations.get(key)
+  return { react, component, props: spec.inject() }
+}
+
+function mediaTextOf(tree) {
+  return treeNodes(tree).flatMap(n => (n.children || []).filter(child => typeof child === 'string')).join('')
+}
+
+test('MediaToolView 三态不持有顶层 Hook，交互封装在具名子组件', () => {
+  const { react, component, props } = fixtureMediaTool('video_generate')
+  const block = { kind: 'tool-result', meta: { state: 'pending', taskId: 'task-1' }, content: [{ type: 'text', text: '任务已提交' }] }
+  for (const phase of ['preparing', 'start', 'result']) {
+    react.begin()
+    const tree = component({ ...props, phase, block, toolName: 'video_generate', sessionId: 's1' })
+    react.flush()
+    assert.equal(react.hooks.length, 0, `${phase} 态本体不得占用 Hook 槽`)
+    assert.equal(tree.props['aria-label'], '生成视频')
+    assert.equal(tree.props.className, 'eac-media-result')
+  }
+  const nodes = treeNodes(component({ ...props, phase: 'result', block, toolName: 'video_generate', sessionId: 's1' }))
+  assert.ok(nodes.some(n => n.type?.name === 'MediaToolCopyButton'), '复制按钮是具名子组件元素')
+  assert.ok(!nodes.some(n => n.type?.name === 'MediaToolRetryButton'), 'pending 不给重试')
+  assert.ok(!nodes.some(n => n.type?.name === 'ImageToolSessionButton'), '不复用图片卡的会话取消/续跑按钮')
+  assert.equal(nodes.find(n => n.props.className === 'eac-media-status').props['data-tone'], 'busy')
+  react.dispose()
+})
+
+test('音频卡不自动播放；媒体 URL 只认同源能力路由，拒绝上游与畸形地址', () => {
+  const { component, props } = fixtureMediaTool('audio_generate')
+  const attachment = { attachmentId: 'a-1', name: 'voice.mp3', bytes: 2048 }
+  const meta = { state: 'done', mediaId: 'm-1', mediaType: 'audio/mpeg', attachment, mediaUrl: MEDIA_FILE_URL, provider: 'unisound', model: 'u2-tts' }
+  const block = { kind: 'tool-result', meta, content: [{ type: 'text', text: '语音已生成' }] }
+  const nodes = treeNodes(component({ ...props, phase: 'result', block, toolName: 'audio_generate' }))
+  const audio = nodes.find(n => n.type === 'audio')
+  assert.ok(audio, 'done 且有同源 URL 时渲染音频播放器')
+  assert.equal(audio.props.controls, true)
+  assert.equal(audio.props.preload, 'metadata')
+  assert.equal(audio.props.src, MEDIA_FILE_URL)
+  assert.equal(audio.props.autoPlay, undefined, '不得自动播放')
+  assert.equal(audio.props.autoplay, undefined)
+  const download = nodes.find(n => n.type === 'a')
+  assert.equal(download.props.href, MEDIA_FILE_URL)
+  assert.equal(download.props.download, 'voice.mp3')
+  assert.match(nodes.find(n => n.props.className === 'eac-media-spec').children[0], /unisound\/u2-tts · audio\/mpeg · 2\.0 KB/)
+  for (const bad of [
+    'https://upstream.example.com/signed.mp3?token=x',
+    '//evil.example.com/media.mp3',
+    'javascript:alert(1)',
+    'data:audio/mpeg;base64,AAAA',
+    '/api/unified-router/media/file?sessionId=s1&mediaId=m-1',
+    '/api/unified-router/media/file?sessionId=s1&mediaId=m-1&token=t ok',
+    '/api/file?attachmentId=a-1',
+    `${MEDIA_FILE_URL}#frag`,
+  ]) {
+    const evil = treeNodes(component({ ...props, phase: 'result', block: { ...block, meta: { ...meta, mediaUrl: bad } }, toolName: 'audio_generate' }))
+    assert.equal(evil.find(n => n.type === 'audio' || n.type === 'video'), undefined, `拒绝播放：${bad}`)
+    assert.equal(evil.find(n => n.type === 'a'), undefined, `拒绝下载：${bad}`)
+  }
+})
+
+test('视频完成卡：playsInline 不自动播放、规格行、下载与详情', () => {
+  const { component, props } = fixtureMediaTool('video_generate')
+  const meta = { state: 'done', taskId: 'task-9', mediaId: 'task-9', provider: 'bailian', model: 'wan3.0-video',
+    mediaType: 'video/mp4', mediaUrl: MEDIA_FILE_URL, attachment: { attachmentId: 'v-1', name: 'clip.mp4', bytes: 5_242_880 },
+    width: 1280, height: 720, durationSeconds: 5, usage: { credits: 12 } }
+  const block = { kind: 'tool-result', meta, content: [{ type: 'text', text: '视频已生成' }], call: { argsRaw: JSON.stringify({ prompt: '一只橘猫在奔跑' }) } }
+  const nodes = treeNodes(component({ ...props, phase: 'result', block, toolName: 'video_generate' }))
+  const video = nodes.find(n => n.type === 'video')
+  assert.equal(video.props.controls, true)
+  assert.equal(video.props.playsInline, true)
+  assert.equal(video.props.preload, 'metadata')
+  assert.equal(video.props.autoPlay, undefined, '不得自动播放')
+  assert.equal(video.props.src, MEDIA_FILE_URL)
+  const spec = nodes.find(n => n.props.className === 'eac-media-spec').children[0]
+  assert.match(spec, /bailian\/wan3\.0-video/)
+  assert.match(spec, /1280×720/)
+  assert.match(spec, /时长 5 秒/)
+  assert.match(spec, /消耗 12 积分/)
+  assert.equal(nodes.find(n => n.type === 'a').props.download, 'clip.mp4')
+  assert.ok(nodes.some(n => n.type?.name === 'MediaToolCopyButton' && n.props.label === '复制提示词'))
+  const details = nodes.find(n => n.type === 'details')
+  assert.match(treeNodes(details).find(n => n.props.className === 'eac-media-prompt').children[0], /一只橘猫在奔跑/)
+  assert.ok(treeNodes(details).some(n => n.props.className === 'eac-media-handle' && n.children[0] === 'task-9'))
+  assert.equal(nodes.find(n => n.props.className === 'eac-media-status').props['data-tone'], 'success')
+})
+
+test('pending/interrupted 只复制任务号与查询指引；不发送创建提示、不取消会话', async () => {
+  const copied = []
+  const { react, component, props } = fixtureMediaTool('video_generate', { navigator: { clipboard: { writeText: async value => { copied.push(value) } } } })
+  const sessionCalls = []
+  const sessions = { binding: id => ({ session: {
+    prompt: async (...args) => { sessionCalls.push(['prompt', id, ...args]); return { ok: true } },
+    cancel: async () => { sessionCalls.push(['cancel', id]); return { ok: true } },
+  } }) }
+  for (const state of ['pending', 'interrupted']) {
+    const meta = { state, taskId: 'task-7', ...(state === 'interrupted' ? { phase: 'poll' } : {}) }
+    const block = { kind: 'tool-result', meta, content: [{ type: 'text', text: '任务进行中' }] }
+    const tree = component({ ...props, sessions, phase: 'result', block, toolName: 'video_generate', sessionId: 's1' })
+    const nodes = treeNodes(tree)
+    assert.ok(!nodes.some(n => n.type?.name === 'MediaToolRetryButton'), `${state} 不给重试`)
+    assert.ok(!nodes.some(n => n.type === 'button' && /取消|停止/.test(String(n.children[0]))), `${state} 不提供单工具取消`)
+    const copyId = nodes.find(n => n.type?.name === 'MediaToolCopyButton' && n.props.label === '复制任务号')
+    const copyQuery = nodes.find(n => n.type?.name === 'MediaToolCopyButton' && n.props.label === '复制查询指引')
+    assert.ok(copyId && copyQuery, `${state} 给两个复制入口`)
+    assert.equal(copyId.props.value, 'task-7')
+    assert.match(copyQuery.props.value, /video_task_status/)
+    assert.match(copyQuery.props.value, /task-7/)
+    assert.doesNotMatch(copyQuery.props.value, /再生成|重新生成|创建/)
+    if (state === 'interrupted') assert.match(mediaTextOf(tree), /轮询中断/)
+    for (const button of [copyId, copyQuery]) {
+      react.begin(); const tree = button.type(button.props); react.flush()
+      treeNodes(tree).find(n => n.type === 'button').props.onClick()
+      await tick()
+    }
+  }
+  const query = '请用 video_task_status 查询视频任务 task-7 的状态与结果。'
+  assert.deepEqual(copied, ['task-7', query, 'task-7', query])
+  assert.deepEqual(sessionCalls, [], '不触碰 session.prompt / session.cancel')
+  react.dispose()
+})
+
+test('submission-unknown 不显示重试，给出计费警告与查询入口', () => {
+  const { component, props } = fixtureMediaTool('video_generate')
+  const sessions = { binding: () => ({ session: { prompt: async () => ({ ok: true }), cancel: async () => ({ ok: true }) } }) }
+  const meta = { state: 'submission-unknown', taskId: 'task-8', retryable: true }
+  const block = { kind: 'tool-result', meta, content: [{ type: 'text', text: '提交结果未知' }], call: { argsRaw: JSON.stringify({ prompt: '一只橘猫' }) } }
+  const nodes = treeNodes(component({ ...props, sessions, phase: 'result', block, toolName: 'video_generate', sessionId: 's1' }))
+  assert.ok(!nodes.some(n => n.type?.name === 'MediaToolRetryButton'), '即使 retryable 也不给重试')
+  const warning = nodes.find(n => n.props.className === 'eac-media-warning')
+  assert.match(warning.children[0], /不要重复创建/)
+  assert.match(warning.children[0], /再次计费/)
+  assert.equal(warning.props.role, 'alert')
+  assert.ok(nodes.some(n => n.type?.name === 'MediaToolCopyButton' && n.props.label === '复制任务号'))
+  assert.ok(nodes.some(n => n.type?.name === 'MediaToolCopyButton' && n.props.label === '复制查询指引'))
+  assert.equal(nodes.find(n => n.props.className === 'eac-media-status').props['data-tone'], 'warn')
+  assert.equal(nodes.find(n => n.props.className === 'eac-media-status').children[0], '提交结果未知')
+})
+
+test('failed 只有明确未提交才给重试；重试经会话 prompt queued 跟随', async () => {
+  const { react, component, props } = fixtureMediaTool('video_generate')
+  const prompts = []
+  const sessions = { binding: id => ({ session: { prompt: async (content, mode) => { prompts.push({ id, content, mode }); return { ok: true } } } }) }
+  const block = { kind: 'tool-result', isError: true, meta: { state: 'failed', retryable: true }, content: [{ type: 'text', text: '本地校验失败，未提交' }], call: { argsRaw: JSON.stringify({ prompt: '一只橘猫' }) } }
+  const render = meta => treeNodes(component({ ...props, sessions, phase: 'result', block: { ...block, meta }, toolName: 'video_generate', sessionId: 's1' }))
+  const retry = render({ state: 'failed', retryable: true }).find(n => n.type?.name === 'MediaToolRetryButton')
+  assert.ok(retry, '明确未提交（retryable）才给重试')
+  assert.equal(retry.props.label, '重试')
+  react.begin(); const tree = retry.type(retry.props); react.flush()
+  treeNodes(tree).find(n => n.type === 'button').props.onClick()
+  await tick()
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].id, 's1')
+  assert.equal(prompts[0].mode, 'queue')
+  assert.match(prompts[0].content[0].text, /一只橘猫/)
+  assert.ok(!render({ state: 'failed' }).some(n => n.type?.name === 'MediaToolRetryButton'), '未声明 retryable 不给重试')
+  assert.ok(!render({ state: 'failed', retryable: false }).some(n => n.type?.name === 'MediaToolRetryButton'))
+  // sessions 缺席时重试按钮隐藏（复制入口不受影响）。
+  const noSessions = treeNodes(component({ ...props, phase: 'result', block, toolName: 'video_generate', sessionId: 's1' }))
+  const hidden = noSessions.find(n => n.type?.name === 'MediaToolRetryButton')
+  assert.ok(hidden)
+  react.begin(); assert.equal(hidden.type(hidden.props), null); react.flush()
+  react.dispose()
+})
+
+test('历史无 meta / 嵌套调用：媒体卡降级为文本或解析结果 JSON，不崩不播放', () => {
+  const { component, props } = fixtureMediaTool('video_generate')
+  const plain = { kind: 'tool-result', content: [{ type: 'text', text: '视频已生成（历史记录）' }] }
+  const nodes = treeNodes(component({ ...props, phase: 'result', block: plain, toolName: 'video_generate' }))
+  assert.equal(nodes.find(n => n.type === 'video' || n.type === 'audio'), undefined, '无同源 URL 不播放')
+  assert.ok(nodes.some(n => (n.children || []).includes('视频已生成（历史记录）')))
+  // 嵌套调用不持久化 meta：回退解析结果文本里的 canonical JSON。
+  const nested = { kind: 'tool-result', content: [{ type: 'text', text: JSON.stringify({ state: 'pending', taskId: 'task-nested' }) }] }
+  const nestedNodes = treeNodes(component({ ...props, phase: 'result', block: nested, toolName: 'video_generate' }))
+  assert.equal(nestedNodes.find(n => n.props.className === 'eac-media-status').children[0], '等待上游完成')
+  assert.ok(nestedNodes.some(n => n.type?.name === 'MediaToolCopyButton' && n.props.value === 'task-nested'))
+  const broken = { kind: 'tool-result', meta: { state: 'nonsense', mediaUrl: 42, attachment: { attachmentId: '', bytes: -1 } }, content: [] }
+  assert.doesNotThrow(() => component({ ...props, phase: 'result', block: broken, toolName: 'video_generate' }))
+})
+
+test('语音转写卡显示转写文本并可复制，没有播放器', async () => {
+  const copied = []
+  const { react, component, props } = fixtureMediaTool('audio_transcribe', { navigator: { clipboard: { writeText: async value => { copied.push(value) } } } })
+  const block = { kind: 'tool-result', meta: { state: 'done', text: '你好，世界。', provider: 'unisound', model: 'u2-asr' }, content: [{ type: 'text', text: '转写完成' }] }
+  const nodes = treeNodes(component({ ...props, phase: 'result', block, toolName: 'audio_transcribe' }))
+  assert.equal(nodes.find(n => n.props.className === 'eac-media-status').props['data-tone'], 'success')
+  assert.ok(nodes.some(n => n.props.className === 'eac-media-prompt' && n.children[0] === '你好，世界。'))
+  const copy = nodes.find(n => n.type?.name === 'MediaToolCopyButton' && n.props.label === '复制转写文本')
+  assert.equal(copy.props.value, '你好，世界。')
+  react.begin(); const tree = copy.type(copy.props); react.flush()
+  treeNodes(tree).find(n => n.type === 'button').props.onClick()
+  await tick()
+  assert.deepEqual(copied, ['你好，世界。'])
+  assert.equal(nodes.find(n => n.type === 'audio' || n.type === 'video'), undefined)
+  react.dispose()
+})
+
+test('video_task_status 列表逐条渲染状态与复制入口', () => {
+  const { component, props } = fixtureMediaTool('video_task_status')
+  const meta = { tasks: [
+    { state: 'done', taskId: 't-done', mediaType: 'video/mp4', mediaUrl: MEDIA_FILE_URL, attachment: { attachmentId: 'v', name: 'a.mp4', bytes: 1024 } },
+    { state: 'pending', taskId: 't-pending' },
+    { state: 'submission-unknown', taskId: 't-unknown' },
+  ] }
+  const block = { kind: 'tool-result', meta, content: [{ type: 'text', text: '最近任务' }] }
+  const nodes = treeNodes(component({ ...props, phase: 'result', block, toolName: 'video_task_status' }))
+  const rows = nodes.filter(n => n.props.className === 'eac-media-task')
+  assert.equal(rows.length, 3)
+  assert.ok(treeNodes(rows[0]).some(n => n.type === 'video'), 'done 任务可播放')
+  assert.ok(treeNodes(rows[1]).some(n => n.type?.name === 'MediaToolCopyButton' && n.props.label === '复制任务号'))
+  assert.ok(!treeNodes(rows[2]).some(n => n.type?.name === 'MediaToolRetryButton'), 'submission-unknown 无重试')
+})
+
+// ===== 媒体自动化开关（全局硬闸 + 渠道显式许可）=====
+
+function fixtureMediaSettings({ caps = {}, config = {} } = {}) {
+  const { module, react, providerById } = loadClient()
+  // fixture caps：真实规格由主仓 channel-specs 声明，集成后补真实断言。
+  for (const [id, media] of Object.entries(caps)) providerById(id).caps.media = media
+  const host = hostFixture()
+  const writes = []
+  let current = { ...config }
+  host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: 'media-ui', entries: {
+    'automation/automation.status': { value: { config: current }, at: 100 },
+  } } }))
+  host.overrides.set('automation.setConfig', async payload => {
+    writes.push(JSON.parse(JSON.stringify(payload)))
+    if (payload.provider) {
+      const { provider, ...patch } = payload
+      current = { ...current, providers: { ...current.providers, [provider]: { ...current.providers?.[provider], ...patch } } }
+    } else current = { ...current, ...payload }
+    return { ok: true, value: { config: current } }
+  })
+  let Settings
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } },
+    connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  return { react, render, writes }
+}
+
+test('automationFrom 收编 audioTools/videoGeneration：默认关、显式开、分渠道许可、readError fail-closed', async () => {
+  const { module } = loadClient()
+  const host = hostFixture()
+  let config = {}
+  host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: 'media-1', entries: {
+    'automation/automation.status': { value: { config }, at: 100 },
+  } } }))
+  const store = module.createRouterStore(host.call, 'agnes')
+  try {
+    await store.readHostSnapshots()
+    let automation = store.getSnapshot().automation
+    assert.equal(automation.config.audioTools, false, '缺省按关')
+    assert.equal(automation.config.videoGeneration, false)
+    config = { audioTools: true, videoGeneration: true, providers: { agnes: { audioTools: true, videoGeneration: false }, unisound: { audioTools: 'yes' } } }
+    await store.readHostSnapshots()
+    automation = store.getSnapshot().automation
+    assert.equal(automation.config.audioTools, true)
+    assert.equal(automation.config.videoGeneration, true)
+    // store 在 vm 沙箱中创建对象（跨 realm 原型），用形状断言而非 deepStrictEqual。
+    assert.deepEqual(JSON.parse(JSON.stringify(automation.config.providers.agnes)), { audioTools: true, videoGeneration: false })
+    assert.equal(automation.config.providers.unisound, undefined, '错型布尔不收编')
+    config = { readError: true, audioTools: true, videoGeneration: true }
+    await store.readHostSnapshots()
+    automation = store.getSnapshot().automation
+    assert.equal(automation.config.readError, true)
+    assert.equal(automation.config.audioTools, false, 'readError 时付费媒体硬闸按关')
+    assert.equal(automation.config.videoGeneration, false)
+  } finally { store.dispose() }
+})
+
+test('全局设置媒体行按能力显隐：语音/视频硬闸写入全局值', async () => {
+  const globalPanel = tree => tree.children.find(n => n.props['data-section'] === 'global-settings')
+  const switchLabels = tree => treeNodes(globalPanel(tree)).filter(n => n.props.role === 'switch').map(n => n.props['aria-label'])
+  // 没有任何媒体能力声明时不渲染死开关。
+  const plain = fixtureMediaSettings({ config: {} })
+  plain.render(); await tick()
+  assert.ok(!switchLabels(plain.render()).includes('语音能力'))
+  assert.ok(!switchLabels(plain.render()).includes('视频生成'))
+  plain.react.dispose()
+
+  const { render, writes, react } = fixtureMediaSettings({ caps: { unisound: { audio: true }, agnes: { video: true } }, config: {} })
+  render(); await tick()
+  const labels = switchLabels(render())
+  assert.ok(labels.includes('语音能力'), '有音频能力声明才显示语音硬闸')
+  assert.ok(labels.includes('视频生成'), '有视频能力声明才显示视频硬闸')
+  const globalSwitch = label => treeNodes(globalPanel(render())).find(n => n.props.role === 'switch' && n.props['aria-label'] === label)
+  assert.equal(globalSwitch('语音能力').props['aria-checked'], false)
+  assert.equal(globalSwitch('视频生成').props['aria-checked'], false)
+  globalSwitch('语音能力').props.onClick()
+  await tick()
+  assert.deepEqual(writes.at(-1), { audioTools: true })
+  assert.equal(globalSwitch('语音能力').props['aria-checked'], true)
+  globalSwitch('视频生成').props.onClick()
+  await tick()
+  assert.deepEqual(writes.at(-1), { videoGeneration: true })
+  assert.equal(globalSwitch('视频生成').props['aria-checked'], true)
+  react.dispose()
+})
+
+test('渠道媒体行三档未授权/允许/禁止；允许仍受全局硬闸控制', async () => {
+  const { render, writes, react } = fixtureMediaSettings({ caps: { agnes: { video: true } }, config: { videoGeneration: false } })
+  render(); await tick()
+  treeNodes(render()).find(n => n.props['aria-label'] === '切换到 Agnes').props.onClick()
+  await tick()
+  treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+  const row = () => treeNodes(render()).find(n => n.props.className === 'eac-row-item' && treeNodes(n).some(c => c.props.className === 'eac-row-name' && c.children[0] === '视频生成'))
+  assert.ok(row(), '声明视频能力的渠道显示媒体许可行')
+  const tiers = () => treeNodes(row()).filter(n => n.props.className === 'eac-tier')
+  assert.deepEqual(tiers().map(n => n.children[0]), ['未授权', '允许', '禁止'])
+  assert.equal(tiers().find(n => n.props['aria-pressed'])?.children[0], '未授权', '缺省未授权')
+  assert.match(mediaTextOf(row()), /全局硬闸/)
+  tiers().find(n => n.children[0] === '允许').props.onClick()
+  await tick()
+  assert.deepEqual(writes.at(-1), { provider: 'agnes', videoGeneration: true })
+  assert.match(mediaTextOf(row()), /全局硬闸未开启，暂不生效/)
+  tiers().find(n => n.children[0] === '禁止').props.onClick()
+  await tick()
+  assert.deepEqual(writes.at(-1), { provider: 'agnes', videoGeneration: false })
+  assert.match(mediaTextOf(row()), /已禁止新建任务/)
+  tiers().find(n => n.children[0] === '未授权').props.onClick()
+  await tick()
+  assert.deepEqual(writes.at(-1), { provider: 'agnes', videoGeneration: null })
+  react.dispose()
+
+  // 全局硬闸开启 + 渠道允许：如实说明可新建任务。
+  const on = fixtureMediaSettings({ caps: { agnes: { video: true } }, config: { videoGeneration: true, providers: { agnes: { videoGeneration: true } } } })
+  on.render(); await tick()
+  treeNodes(on.render()).find(n => n.props['aria-label'] === '切换到 Agnes').props.onClick()
+  await tick()
+  treeNodes(on.render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+  const onRow = treeNodes(on.render()).find(n => n.props.className === 'eac-row-item' && treeNodes(n).some(c => c.props.className === 'eac-row-name' && c.children[0] === '视频生成'))
+  assert.match(mediaTextOf(onRow), /全局硬闸开启，可新建任务/)
+  assert.equal(treeNodes(onRow).filter(n => n.props.className === 'eac-tier').find(n => n.props['aria-pressed'])?.children[0], '允许')
+  on.react.dispose()
+})
+
+test('媒体卡样式覆盖变量作用域、亮暗、窄屏、forced-colors 与 reduced-motion', () => {
+  // 变量作用域：媒体卡根类与图片卡一样进入 :where() 令牌列表（特异度 0，主题可覆盖）。
+  assert.match(source, /:where\(\.eac-settings,\.eac-context-pill,\.eac-quota-pill,\.eac-quota-popover,\.eac-image-result,\.eac-media-result\)\{/)
+  assert.match(source, /@media\(prefers-color-scheme:dark\)\{\s*:where\([^)]*\.eac-media-result\)/)
+  assert.match(source, /\[data-theme=dark\][^{]*\.eac-media-result/)
+  assert.match(source, /\[data-theme=light\][^{]*\.eac-media-result/)
+  assert.match(source, /@media\(prefers-reduced-motion:reduce\)\{[^}]*\.eac-media-result/)
+  // 窄屏（会话流里没有 eac 容器，用视口查询）与 forced-colors。
+  assert.match(source, /@media \(max-width:640px\)\{[\s\S]*?\.eac-media-result\{max-width:100%\}/)
+  assert.match(source, /@media\(forced-colors:active\)\{[\s\S]*?\.eac-media-status\{border-color:CanvasText/)
+  // 颜色与间距只走令牌。
+  assert.match(source, /\.eac-media-result\{[^}]*color:var\(--eac-text\)/)
+  assert.match(source, /\.eac-media-warning\{[^}]*var\(--eac-warn\)/)
+  assert.match(source, /\.eac-media-video\{[^}]*border:1px solid var\(--eac-border\)/)
 })
 
 test('样式模板字面量内部不得出现反引号（会让 CSS 提前闭合、后面的片段被当 JS 执行）', () => {

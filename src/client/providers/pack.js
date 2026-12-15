@@ -1,5 +1,8 @@
 // Channel-pack settings use the same view contract as managed accounts.
 // Optional actions, forms, quota details and model groups are plain data.
+// 媒体能力（caps.media）随 ...provider 原样透传，但 P1 不声明任何 pack 媒体位：
+// 静态声明无法证明共用后端已挂载媒体 provider。P2 开放时必须在**原始 provider**
+// 声明中加 media，并由 automation.status 的按模态有效名单驱动开关显隐。
 export function packSettings(provider) {
   const { id, caps = {}, family } = provider
   const sides = family ?? [{ id }]

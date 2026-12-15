@@ -11,5 +11,7 @@ export const trae = {
     modelNotice: '缓存命中率：上游未上报（按 0 计）',
     // 官方「上下文扩展」（Max 模式）开关，渠道分区显示。
     maxMode: true,
+    // 媒体能力（caps.media）留到 P2：TRAE 是 pack 渠道，须待 automation.status
+    // 的按模态有效 provider 名单贯通后，才在这份**原始声明**里加 media。
   },
 }
