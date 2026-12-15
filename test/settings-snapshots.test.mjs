@@ -139,7 +139,8 @@ test('凭据边界：读取结果与落盘快照都不含 Key 原文；换 Key �
 })
 
 test('重启恢复：落盘快照在重启后无需采集即可读回，媒体字段与采集时刻原样保留；重采集后诊断位反映新进程的真实注册状态', async t => {
-  const first = await collectingHost(t)
+  // 关闭后台自动采集，避免断言与重启之间又写入一轮新快照，导致时间戳比较出现竞态。
+  const first = await mediaHost(t, { autoCollect: false, fetch: unisoundUpstream })
   await configureUnisound(first)
   await first.call('settings.refresh', { provider: 'all', wait: true })
   const before = entryOf(await first.call('settings.snapshot', {}), snapshotOf('unisound'))
@@ -147,7 +148,7 @@ test('重启恢复：落盘快照在重启后无需采集即可读回，媒体�
   await first.dispose()
 
   // 重启：同一状态目录、同一份持久凭据，尚未做任何采集。
-  const restarted = await mediaHost(t, { dir: first.dir, credentials: first.host.credentials, fetch: unisoundUpstream })
+  const restarted = await mediaHost(t, { dir: first.dir, credentials: first.host.credentials, fetch: unisoundUpstream, autoCollect: false })
   const restored = await restarted.call('settings.snapshot', {})
   const automation = entryOf(restored, AUTOMATION).value
   assert.equal(automation.config.audioTools, true)
