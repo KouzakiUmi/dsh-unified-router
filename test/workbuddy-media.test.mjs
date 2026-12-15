@@ -709,8 +709,15 @@ test('视频回执的错误只带白名单错误码：上游文案不进错误�
     () => protocol.parseVideoSubmission({ code: 14407, msg: `unsupported duration ${SECRET}` }),
     () => protocol.parseVideoTask({ code: 14405, msg: SECRET }),
   ]) {
-    assert.throws(parse, error => !error.message.includes('SECRET') && !error.message.includes('abcdefghijklmnopqrst') && /^[\u4e00-\u9fff（） 、；。A-Za-z0-9]+$/.test(error.message))
+    assert.throws(parse, error => !error.message.includes('SECRET') && !error.message.includes('abcdefghijklmnopqrst')
+      && /^[\u4e00-\u9fff（）、；，。 A-Za-z0-9]+$/.test(error.message))
   }
+  // 提交回执无法认定：提示任务可能已创建并扣费、先查询再决定，不立即重新提交；轮询只是查询，不产生新的扣费。
+  assert.throws(() => protocol.parseVideoSubmission({ code: 14407, msg: 'unsupported duration' }),
+    error => /可能已创建并扣费，请先查询任务状态，不要立即重新提交。$/.test(error.message))
+  assert.throws(() => protocol.parseVideoSubmission({ code: 0, data: {} }),
+    error => error.code === 'empty-result' && /可能已创建并扣费，请先查询任务状态，不要立即重新提交。$/.test(error.message))
+  assert.throws(() => protocol.parseVideoTask({ code: 14405, msg: 'task not found' }), error => !/扣费/.test(error.message))
   assert.deepEqual(protocol.parseVideoTask({ code: 0, data: { status: 'failed', error: { code: 7, message: SECRET } } }),
     { status: 'failed', error: { code: '7', message: '上游报告视频任务失败。' } })
 })
@@ -819,7 +826,7 @@ test('图像：401 不重发不续期；出站后断网按「结果不明」报�
     assert.equal(calls.filter(call => call.refresh).length, 0, '401 不续期')
   })
   await withFetch(withConfig(() => { throw new TypeError('fetch failed') }), async calls => {
-    await assert.rejects(tool.execute({ prompt: '一只猫' }, mockExec()), error => error.code === 'outcome-unknown' && /不会自动重试/.test(error.message))
+    await assert.rejects(tool.execute({ prompt: '一只猫' }, mockExec()), error => error.code === 'outcome-unknown' && /可能已扣费；请勿立即重试/.test(error.message))
     assert.equal(posts(calls, '/v2/images/generations').length, 1)
   })
   const before = creds.operations.length
@@ -856,7 +863,7 @@ test('图像大正文失联：不探账单、不把账单的 401 当成创建请
   const remote = upstream({ edit: () => { throw new TypeError('fetch failed') } })
   await withFetch(call => BILLING_401(call) ?? remote.resolve(call), async calls => {
     await assert.rejects(tool.execute({ prompt: '加一颗星', model: 'workbuddy/hunyuan-image-alpha-edit', references: [ref.attachmentId] }, mockExec({ session })),
-      error => error.code === 'outcome-unknown' && /不会自动重试/.test(error.message))
+      error => error.code === 'outcome-unknown' && /可能已扣费；请勿立即重试/.test(error.message))
     const post = posts(calls, '/v2/images/edits')
     assert.equal(post.length, 1, '创建请求只出站一次')
     assert.ok(post[0].init.body.length > 2 * 1024 * 1024, '请求体超过前端门限（2 MiB）')
@@ -873,7 +880,7 @@ test('图像错误脱敏：响应流错误、坏体、非图片内容、上游�
   const created = [
     ['2xx 响应流报错', streamError(), 'response-unreadable', /可能已生成并扣费/],
     ['2xx 非 JSON 正文', new Response(`<html>${SECRET}</html>`, { status: 200 }), 'empty-result', /JSON/],
-    ['返回的不是图片', new Response(JSON.stringify({ code: 0, data: { data: [{ b64_json: Buffer.from(`<html>${SECRET}</html>`).toString('base64') }] } }), { status: 200 }), 'invalid-image', /可能已扣费/],
+    ['返回的不是图片', new Response(JSON.stringify({ code: 0, data: { data: [{ b64_json: Buffer.from(`<html>${SECRET}</html>`).toString('base64') }] } }), { status: 200 }), 'invalid-image', /可能已生成并扣费/],
     ['上游错误文案', new Response(JSON.stringify({ code: 14402, msg: `size not supported ${SECRET}` }), { status: 200 }), 'upstream-rejected', /14402/],
     ['下载流报错', 'download:stream', 'download-failed', /已生成（已扣 5\.71 积分）/],
     ['下载内容不是图片', 'download:html', 'download-failed', /已生成（已扣 5\.71 积分）/],
@@ -892,6 +899,54 @@ test('图像错误脱敏：响应流错误、坏体、非图片内容、上游�
   const remote = upstream({ image: () => { throw new TypeError(`fetch failed: ${COS_URL}${SECRET}`) } })
   await withFetch(remote.resolve, async () => {
     await assert.rejects(tool.execute({ prompt: '一只猫' }, mockExec()), error => settled(error, 'outcome-unknown', /结果不明/))
+  })
+})
+
+test('图像失败文案：上游答复之后的失败统一提示可能已扣费、不要立即重试；未出站与 4xx 拒绝不加', async t => {
+  const { tool, attachments } = await imageHarness(t)
+  const ref = await attachments.saveImage({ data: PNG, mediaType: 'image/png', name: 'ref.png' })
+  const session = { id: 'session-1', deriveMessages: () => [{ role: 'user', content: [{ type: 'image', attachment: ref }] }] }
+  // 超限：响应流不断给出 8 MiB 的数据块，超过 64 MiB 的响应上限。
+  const oversized = () => new Response(new ReadableStream({ pull(controller) { controller.enqueue(new Uint8Array(8 * 1024 * 1024)) } }), { status: 200 })
+  const caution = /。图片可能已生成并扣费，请勿立即重试。$/
+  const afterAnswer = [
+    ['空体', () => new Response(null, { status: 200 }), 'empty-result'],
+    ['坏 JSON', () => new Response('<html></html>', { status: 200 }), 'empty-result'],
+    ['超限', oversized, 'response-too-large'],
+    ['业务错误码', () => new Response(JSON.stringify({ code: 14402, msg: 'size not supported' }), { status: 200 }), 'upstream-rejected'],
+    ['空结果', () => new Response(JSON.stringify({ code: 0, data: { data: [] } }), { status: 200 }), 'empty-result'],
+    ['响应流报错', () => new Response(new ReadableStream({ start(controller) { controller.error(new Error('reset')) } }), { status: 200 }), 'response-unreadable'],
+    ['产物地址无效', () => new Response(JSON.stringify({ code: 0, data: { data: [{ url: 'http://example.invalid/x.png' }] } }), { status: 200 }), 'invalid-url'],
+  ]
+  for (const [label, answer, code] of afterAnswer) {
+    const remote = upstream({ image: answer })
+    await withFetch(remote.resolve, async () => {
+      await assert.rejects(tool.execute({ prompt: '一只猫' }, mockExec()), error => error.code === code && caution.test(error.message), label)
+    })
+  }
+  const remote = upstream({ image: () => { throw new TypeError('fetch failed') } })
+  let status = 500
+  await withFetch(call => {
+    if (call.path === '/v2/images/generations' && status) return new Response(null, { status })
+    return remote.resolve(call)
+  }, async () => {
+    // 出站后结果不明（断网 / 5xx）：可能已扣费，不要立即重试。
+    for (const [label, code] of [['断网', 'outcome-unknown'], ['5xx', 'upstream']]) {
+      status = code === 'upstream' ? 503 : 0
+      await assert.rejects(tool.execute({ prompt: '一只猫' }, mockExec()), error => error.code === code
+        && /可能已扣费；请勿立即重试。$/.test(error.message), label)
+    }
+    // 上游明确的 4xx 拒绝（未受理、未扣费）与本地未出站的错误：不提示可能已扣费。
+    for (const [label, code, reply] of [['404', 'no-route', 404], ['429', 'rate-limit', 429], ['401', 'auth', 401]]) {
+      status = reply
+      await assert.rejects(tool.execute({ prompt: '一只猫' }, mockExec()), error => error.code === code
+        && !/可能已扣费|请勿立即重试/.test(error.message), label)
+    }
+    status = 0
+    await assert.rejects(tool.execute({ prompt: '加一颗星', model: 'workbuddy/hunyuan-image-alpha-edit' }, mockExec({ session })),
+      error => error.code === 'mode-mismatch' && !/扣费|重试/.test(error.message), '改图模型缺少参考图：请求没有发出')
+    await assert.rejects(tool.execute({ prompt: '加一颗星', model: 'workbuddy/hunyuan-image-alpha', references: [ref.attachmentId] }, mockExec({ session })),
+      error => error.code === 'mode-mismatch' && !/扣费|重试/.test(error.message), '文生模型去改图：请求没有发出')
   })
 })
 
