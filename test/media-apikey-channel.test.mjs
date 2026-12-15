@@ -241,3 +241,53 @@ test('旧 Key 迟到响应不覆盖新 Key 目录', async t => {
   const final = await manager.readMediaCatalog()
   assert.deepEqual(final.models, [], '迟到 A 响应不被写入，目录为 B 的空表')
 })
+
+test('setToolsEnabled 无条件触发 onMediaChanged（不依赖签名命中）', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-tools-notify-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const credentials = credentialsFixture()
+  const spec = makeSpec()
+  spec.tools = { module: './tools.js', register: 'registerTools' }
+  let notified = 0
+  const services = { credentials, logger: { warn() {}, error() {}, info() {} }, llm: {}, tools: { register: () => () => {} } }
+  const ctx = { ...services, get(name) { return this[name] } }
+  const manager = createApiKeyManager(ctx, spec, {
+    stateFile: join(dir, 'state.json'), catalogFile: join(dir, 'catalog.json'), mediaCatalogFile: join(dir, 'media-catalog.json'), modelSettingsFile: join(dir, 'models.json'),
+    fetch: async () => new Response(JSON.stringify(RAW), { status: 200 }),
+    modelSettings: { list: async rows => rows.map(r => ({ ...r, enabled: true })), snapshot: async () => ({}), change: async () => [] },
+    loadToolsModule: async () => ({ registerTools: async () => () => {} }),
+    loadToolsRuntime: async () => ({ defineTool: x => x }),
+    loadMediaModule: async () => ({ registerMediaProvider: async () => ({ id: spec.id, title: spec.title, modalities: { video: true }, resolveContexts: async () => [], isEnabled: () => true, video: { models: [] } }) }),
+    registerMediaProvider: () => () => {}, isMediaEnabled: () => true,
+    onMediaChanged: () => { notified++ },
+  })
+  t.after(() => manager.dispose())
+  credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk')
+  await manager.collectSnapshot()
+  const baseline = notified
+  assert.ok(baseline >= 1)
+  await manager.call('apikey.setToolsEnabled', { provider: 'fixture-key', enabled: true })
+  assert.ok(notified > baseline, '启用工具无条件通知')
+  const after = notified
+  await manager.call('apikey.setToolsEnabled', { provider: 'fixture-key', enabled: false })
+  assert.ok(notified > after, '关闭工具无条件通知')
+})
+
+test('失败轮 refreshMedia 消费快照不双拉', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-fail-once-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const credentials = credentialsFixture()
+  const spec = makeSpec()
+  let fetches = 0
+  const manager = createApiKeyManager(ctxOf(credentials), spec, {
+    stateFile: join(dir, 'state.json'), catalogFile: join(dir, 'catalog.json'), mediaCatalogFile: join(dir, 'media-catalog.json'), modelSettingsFile: join(dir, 'models.json'),
+    fetch: async () => { fetches++; throw new Error('upstream down') },
+    modelSettings: { list: async rows => rows.map(r => ({ ...r, enabled: true })), snapshot: async () => ({}), change: async () => [] },
+    loadMediaModule: async () => ({ registerMediaProvider: async () => ({ id: spec.id, title: spec.title, modalities: { video: true }, resolveContexts: async () => [], isEnabled: () => true, video: { models: [] } }) }),
+    registerMediaProvider: () => () => {}, isMediaEnabled: () => true,
+  })
+  t.after(() => manager.dispose())
+  credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk')
+  await manager.collectSnapshot()
+  assert.equal(fetches, 1, '首次 fetch 抛错，refreshMedia 消费快照不再拉')
+})
