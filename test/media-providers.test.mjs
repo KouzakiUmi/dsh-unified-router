@@ -1343,6 +1343,74 @@ test('云知声宿主语音的凭据竞态：解析、音色查询、上传或�
   assert.equal(wf.requests.slice(before).some(r => r.headers?.authorization === `Bearer ${OLD}`), false, '换 Key 后没有任何请求再带旧 Key')
 })
 
+test('云知声宿主语音：最后一次凭据解析期间关闸时零出站；真正发出请求前另有一道同步复核', async t => {
+  const state = { toolsEnabled: true }
+  let resolves = 0
+  let checks = 0
+  let armed = null // { kind: 'resolve' | 'fetch-window', at }: 第 at 次凭据解析 / 授权检查返回后关闸
+  const outputDir = await tempDir(t)
+  const wf = unisoundFetch()
+  const fetchLog = []
+  const entry = await createUnisoundSpeechProvider({
+    resolveContexts: async () => {
+      const context = { id: 'key-scope', key: UNISOUND_KEY }
+      resolves += 1
+      if (armed?.kind === 'resolve' && resolves === armed.at) state.toolsEnabled = false
+      return [context]
+    },
+    isEnabled: () => true,
+    isToolsEnabled: () => {
+      const open = state.toolsEnabled
+      checks += 1
+      // 这次检查仍然回答「开」，但之后闸已关闭：用来命中「检查通过之后、真正 fetch 之前」的窗口。
+      if (armed?.kind === 'fetch-window' && checks === armed.at) state.toolsEnabled = false
+      return open
+    },
+    fetchImpl: async (url, init) => {
+      // 不变量：真正出站时闸必须是开的。
+      assert.equal(state.toolsEnabled, true, '闸关闭时不得发出请求')
+      fetchLog.push({ resolves, checks })
+      return wf.impl(url, init)
+    },
+    outputDir,
+  })
+  const tts = mockSpeechService()
+  const asr = mockSpeechService()
+  const controller = createMediaSpeechController({ listEntries: () => [entry], logger: { warn() {} } })
+  t.after(() => controller.dispose())
+  await controller.attachTts(tts)
+  await controller.attachAsr(asr)
+  const signal = () => new AbortController().signal
+  const speak = async () => { for await (const chunk of tts.providers.get('unified-router:unisound').synthesize({ text: '你好', voice: 'sys-1' }, signal())) void chunk }
+  const hear = () => asr.providers.get('unified-router:unisound').transcribe({ audio: WAV, language: 'auto' }, signal())
+  // 先做一次不关闸的调用，量出「首个请求发出前」最后一次凭据解析、以及 fetch 之前那次授权检查的位置。
+  const measure = async action => {
+    const mark = { resolves, checks }
+    fetchLog.length = 0
+    await action()
+    assert.ok(fetchLog.length >= 1, '对照调用应有出站请求')
+    return { lastResolve: fetchLog[0].resolves - mark.resolves, beforeFetch: fetchLog[0].checks - mark.checks - 1 }
+  }
+  const run = async (label, action, kind, at) => {
+    const start = wf.requests.length
+    armed = { kind, at }
+    await assert.rejects(action, /未启用/, label)
+    assert.equal(wf.requests.length, start, `${label}：零出站`)
+    assert.deepEqual(await readdir(outputDir), [], `${label}：不留下产物`)
+    armed = null
+    state.toolsEnabled = true
+  }
+  for (const [label, action] of [['朗读', speak], ['转写', hear]]) {
+    const positions = await measure(action)
+    assert.ok(positions.lastResolve >= 1 && positions.beforeFetch >= 1, `${label}：首个请求前确有解析与检查`)
+    await run(`${label}：最后一次凭据解析期间关闸`, action, 'resolve', resolves + positions.lastResolve)
+    await run(`${label}：检查通过之后、真正发出请求之前关闸`, action, 'fetch-window', checks + positions.beforeFetch)
+  }
+  // 关闸只影响那一次调用：之后的调用照常完成。
+  await speak()
+  assert.equal(postsTo(wf, /\/v1\/audio\/speech\/tasks$/).length, 2, '只有对照调用与最后的调用各创建一次任务，被拒的调用不创建')
+})
+
 test('宿主朗读：复用现有合成流程以 pcm 输出，流式读出后清理临时文件，只合成一次', async t => {
   const pcm = Buffer.alloc(200_000, 7)
   const { entry, wf, outputDir } = await speechEntry(t, { fetchOptions: { tts: pcm } })
