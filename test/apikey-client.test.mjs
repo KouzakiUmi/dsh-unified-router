@@ -273,7 +273,7 @@ test('旧宿主快照无 media：不写键、不报错（共用模式兼容）',
   } finally { store.dispose() }
 })
 
-test('Agnes 媒体诊断展示可用模型；下载主机缺失时视频许可行禁用并给配置指引（不死开关）', async () => {
+test('Agnes 媒体诊断展示可用模型；下载主机缺失时只禁「允许」，保留撤权与配置指引', async () => {
   const { module, react } = loadClient(); const host = hostFixture(); let Settings
   host.state.agnes = snapshotOf('agnes', {
     media: { audio: false, video: true, models: [{ id: 'agnes-video-2.5', name: 'Agnes Video 2.5', modality: 'video' }],
@@ -304,7 +304,47 @@ test('Agnes 媒体诊断展示可用模型；下载主机缺失时视频许可�
   assert.ok(videoGroup, '视频生成许可行存在')
   const tiers = treeNodes(videoGroup).filter(n => n.type === 'button')
   assert.ok(tiers.length >= 3, '三档许可')
-  assert.ok(tiers.every(b => b.props.disabled === true), '下载主机缺失时整行禁用，不留可点的死开关')
+  const tierByLabel = label => tiers.find(b => b.children[0] === label)
+  assert.equal(tierByLabel('允许').props.disabled, true, '下载主机缺失时只禁「允许」')
+  assert.notEqual(tierByLabel('未授权').props.disabled, true, '「未授权」仍可点（撤权路径）')
+  assert.notEqual(tierByLabel('禁止').props.disabled, true, '「禁止」仍可点（撤权路径）')
+  react.dispose()
+})
+
+test('下载主机缺失但既有「允许」：仍可点「禁止」撤权（Astra P2）', async () => {
+  const { module, react } = loadClient(); const host = hostFixture(); let Settings
+  host.state.agnes = snapshotOf('agnes', {
+    media: { audio: false, video: true, models: [{ id: 'agnes-video-2.5', name: 'Agnes Video 2.5', modality: 'video' }],
+      catalogSource: 'remote', catalogError: false, downloadHostsMissing: true },
+  })
+  // 既有许可为 true（允许），但下载主机缺失：必须仍能撤权。
+  const config = { audioTools: false, videoGeneration: true, providers: { agnes: { videoGeneration: true } } }
+  host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: 'c1', entries: {
+    ...Object.fromEntries(Object.keys(host.state).map(id => [id + '/apikey.snapshot', { at: 5, stale: false, value: host.state[id] }])),
+    'automation/automation.status': { at: 5, stale: false, value: { config } },
+  } } }))
+  const setConfigCalls = []
+  host.overrides.set('automation.setConfig', async payload => {
+    setConfigCalls.push(payload)
+    if (payload.provider === 'agnes' && payload.videoGeneration === false) config.providers.agnes.videoGeneration = false
+    return { ok: true, value: { config } }
+  })
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  render(); await tick()
+  treeNodes(render()).find(n => n.props['aria-label'] === '切换到 Agnes').props.onClick(); await tick(); render()
+  treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+  const screen = render()
+  const videoGroup = treeNodes(screen).find(n => n.props.role === 'group' && n.props['aria-label'] === '视频生成')
+  const tiers = treeNodes(videoGroup).filter(n => n.type === 'button')
+  const allow = tiers.find(b => b.children[0] === '允许')
+  const deny = tiers.find(b => b.children[0] === '禁止')
+  assert.equal(allow.props.disabled, true, '「允许」禁用')
+  assert.equal(allow.props['aria-pressed'], true, '既有允许态如实呈现')
+  assert.notEqual(deny.props.disabled, true, '「禁止」可点')
+  deny.props.onClick(); await tick()
+  assert.ok(setConfigCalls.some(p => p.provider === 'agnes' && p.videoGeneration === false), '撤权写入 videoGeneration:false')
   react.dispose()
 })
 
