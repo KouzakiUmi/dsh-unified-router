@@ -710,14 +710,7 @@ test('四渠道离线串联：语音合成 / 转写 / 视频各走各的 Key，�
   assert.equal(callsTo(h, `${STEP}/audio/speech`).length, 2, '默认不缓存：每次合成都是一次新的请求')
 })
 
-/**
- * 契约锚点（待源码修正后启用）：客户端卡片按 meta.phase 渲染中断阶段与行动指引，所以宿主对单任务
- * 中断态的展示元数据必须带阶段。目前 lib/media-tools.js 的 videoOutput() 只在结果文本里写阶段、
- * 不透出 phase，真实链路上卡片的这些分支不触发；修正后删除下面的 skip 即成为回归用例。
- */
-const PHASE_CONTRACT_SKIP = '源码缺陷：videoOutput() 不透出 phase / errorCode，客户端卡片的阶段提示在真实链路上不触发'
-
-test('视频单任务中断态透出阶段：卡片显示「凭据已变化」的行动指引', { skip: PHASE_CONTRACT_SKIP }, async t => {
+test('视频单任务中断态透出阶段：卡片显示「凭据已变化」的行动指引', async t => {
   const upstream = switchablePoll()
   const h = await mediaHost(t, { fetch: upstream.respond, env: { [TRUSTED_HOSTS_ENV]: 'cdn.agnes.example' } })
   const { view, react } = loadClientToolViews()
