@@ -203,3 +203,66 @@ test('SSE 拆帧与 WAV 头单元', () => {
   assert.equal(wav.subarray(8, 12).toString(), 'WAVE')
   assert.equal(wav.length, 48)
 })
+
+test('video_generate：签名 URL 过期（403）只重查原任务取新 URL，不重新生成', async t => {
+  let polls = 0
+  const handlers = [
+    { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse({ status: 'succeeded', url: polls++ === 0 ? 'https://cdn.fixture.example/expired.mp4' : 'https://cdn.fixture.example/fresh.mp4' }) },
+    { match: /expired\.mp4/, respond: () => new Response('gone', { status: 403 }) },
+    { match: /fresh\.mp4/, respond: () => new Response(mp4Bytes(), { status: 200 }) },
+  ]
+  const { tools, fetchImpl } = await harness(t, { handlers })
+  const value = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  assert.equal(value.state, 'done')
+  assert.equal(fetchImpl.calls.filter(c => /\/video$/.test(c.url)).length, 1, '创建 POST 不重发')
+  assert.ok(polls >= 2, '过期后重查原任务')
+})
+
+test('video_generate：上游已成功但无下载地址 → interrupted(download)，不记 failed', async t => {
+  const handlers = [
+    { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse({ status: 'succeeded', error: { code: 'MissingVideoUrl' } }) },
+  ]
+  const { tools, taskStore } = await harness(t, { handlers })
+  const value = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  assert.equal(value.state, 'interrupted')
+  const task = await taskStore.findById(value.taskId)
+  assert.equal(task.phase, 'download')
+  assert.equal(task.errorCode, 'MissingVideoUrl')
+})
+
+test('video_generate：取消只停本地等待 → interrupted，任务仍可恢复', async t => {
+  const provider = fixtureProvider()
+  provider.video.foregroundMs = 5000
+  provider.video.pollIntervalMs = 5
+  const handlers = [
+    { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse({ status: 'running' }) },
+  ]
+  const { tools, taskStore } = await harness(t, { provider, handlers })
+  const controller = new AbortController()
+  const exec = mockExec({ signal: controller.signal })
+  const pending = tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, exec)
+  setTimeout(() => controller.abort(), 30)
+  const value = await pending
+  assert.equal(value.state, 'interrupted')
+  assert.ok(await taskStore.findById(value.taskId), '任务保留可恢复')
+})
+
+test('audio_generate：格式范围由模型行决定，越界本地拒绝（P1 不含 pcm）', async t => {
+  const provider = fixtureProvider()
+  provider.audio.tts.models = [{ id: 'tts-1', formats: ['mp3', 'wav', 'opus'], maxCharacters: 1000 }]
+  const { tools, fetchImpl } = await harness(t, { provider, handlers: [{ match: /\/tts$/, respond: () => jsonResponse({ audio: 'x' }) }] })
+  await assert.rejects(tools.registered.get(AUDIO_GENERATE_TOOL).execute({ text: 'hi', format: 'pcm' }, mockExec()), /不支持 pcm/)
+  assert.equal(fetchImpl.calls.length, 0, '越界不创建计费请求')
+})
+
+test('audio_generate：args.model 透传冻结行本身（身份校验可用）', async t => {
+  const provider = fixtureProvider()
+  let seenModel
+  provider.audio.tts.request = (args, context) => { seenModel = args.model; return { url: 'https://api.fixture.example/tts', init: { method: 'POST', body: '{}' } } }
+  const { tools } = await harness(t, { provider, handlers: [{ match: /\/tts$/, respond: () => jsonResponse({ audio: 'x' }) }] })
+  await tools.registered.get(AUDIO_GENERATE_TOOL).execute({ text: 'hi' }, mockExec())
+  assert.ok(provider.audio.tts.models.includes(seenModel), '必须是 entry 里那一行对象本身')
+})
