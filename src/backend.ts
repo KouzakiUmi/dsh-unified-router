@@ -14,7 +14,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ImageRequestTarget } from '../vendor/channel-pack/src/image-budget.js'
 import { mergeUnifiedRaccoonCatalogs } from './backend/providers/raccoon.js'
 import { PACK_MOUNTS } from './backend/providers/pack-registry.js'
-import type { ProviderContext } from './backend/providers/context.js'
+import type { PackMedia, ProviderContext } from './backend/providers/context.js'
 import { join } from 'node:path'
 
 /**
@@ -98,6 +98,11 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   raccoonRelayLogin?: import('../vendor/channel-pack/src/raccoon-auth.js').RaccoonRelayLoginFactory
   onLoginScope?: (scope: LoginScope) => void
   onLoginSettled?: (provider: string, accountId: string, success: boolean) => void
+  /**
+   * 账号池渠道的媒体注册接口（宿主注入，可选）。注入后只有声明了账号绑定媒体能力的渠道会使用它；
+   * 缺席时所有挂载的行为与返回形状都与从前完全一致。
+   */
+  media?: PackMedia
 } = {}) {
   const pool = new AccountPool(ctx, options.quotaAccountOrder, (provider, accountId, model) => {
     if (provider === 'trae' || provider === 'qodercn') options.noteQuotaAccount?.(provider, accountId, model)
@@ -221,6 +226,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
     lowBalanceAccount: options.lowBalanceAccount, hasSufficientBalance: options.hasSufficientBalance,
     readImage: makeReadImage(ctx), readImageRequest: makeReadImageRequest(ctx),
     catalogFile: provider => options.catalogDir && join(options.catalogDir, `${provider}-catalog.json`),
+    ...(options.media ? { media: options.media } : {}),
   }
   // 账号池渠道按**注册表**装配（`src/backend/providers/pack-registry.ts`）：
   // 挂载、vendor 形参名、适配器与维护钩子都由那一条登记声明，这里不再手写渠道名。
@@ -231,6 +237,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
       isRaccoonUnifiedModels: options.isRaccoonUnifiedModels,
       isTraeMaxMode: options.isTraeMaxMode,
       raccoonRelayLogin: options.raccoonRelayLogin,
+      media: options.media,
     }),
   }))
   const providers = mounted.map(item => item.result)
@@ -266,6 +273,8 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
     // maintain 不能再覆盖新实例的状态文档。
     disposed = true
     clearInterval(timer)
+    // 先摘掉账号绑定的媒体注册，再封住旧池：关闭期间不再接受新的图片生成请求。
+    for (const provider of providers) provider.dispose?.()
     // 先让未完成授权撤销本代空占位，再封住旧池的写队列。
     await loginScope?.dispose()
     await pool.close()

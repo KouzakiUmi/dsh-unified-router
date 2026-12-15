@@ -10,7 +10,7 @@
 // `MOUNTS` 里登记实现。两边不一致会在**加载期**直接抛错，而不是等用户点按钮才发现。
 import { VENDOR_SLOTS } from '../../../lib/pack-slots.js'
 import { CHANNEL_SPECS } from '../../../lib/channel-specs.js'
-import type { ProviderContext } from './context.js'
+import type { PackMedia, ProviderContext } from './context.js'
 import type { PackSlot } from '../pack-bridge.js'
 import { mountQoderCN } from './qodercn.js'
 import { mountRaccoon } from './raccoon.js'
@@ -23,6 +23,8 @@ export interface PackMount {
   maintain: () => unknown
   /** 同族第二个模型 provider 的 auth（Raccoon 订阅面）。 */
   subscriptionAuth?: unknown
+  /** 挂载时登记的附属资源的释放函数（如账号绑定的媒体注册）；后端关闭时在封池之前调用。 */
+  dispose?: () => void
 }
 
 /** 挂载所需的运行时选项（来自 `mountBackend` 的调用方）。 */
@@ -32,6 +34,8 @@ export interface PackMountOptions {
   isTraeMaxMode?: () => boolean
   /** 手机转接登录工厂（宿主注入，仅 Raccoon 使用）。 */
   raccoonRelayLogin?: import('../../../vendor/channel-pack/src/raccoon-auth.js').RaccoonRelayLoginFactory
+  /** 宿主注入的媒体注册接口（可选，仅声明了账号绑定媒体能力的渠道使用）。 */
+  media?: PackMedia
 }
 
 export interface PackMountEntry {
@@ -49,7 +53,7 @@ export interface PackMountEntry {
  */
 const MOUNTS: Record<string, PackMountEntry['mount']> = {
   qodercn: (context, options) => mountQoderCN(context, options.qoderCatalogFile),
-  trae: (context, options) => mountTrae(context, options.isTraeMaxMode),
+  trae: (context, options) => mountTrae(context, options.isTraeMaxMode, options.media),
   raccoon: (context, options) => mountRaccoon(context, options.isRaccoonUnifiedModels, options.raccoonRelayLogin),
 }
 
