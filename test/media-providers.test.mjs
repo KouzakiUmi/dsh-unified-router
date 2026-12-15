@@ -60,11 +60,13 @@ async function tempDir(t) {
 }
 
 // 云知声假上游：覆盖语音合成与语音转写两条链路，记录每一次请求（含请求体）供断言。
-function unisoundFetch({ tts = Buffer.from([1, 2, 3]), voices, asrText = '你好 世界', asrDuration = 12, download } = {}) {
+function unisoundFetch({ tts = Buffer.from([1, 2, 3]), voices, asrText = '你好 世界', asrDuration = 12, download, onRequest } = {}) {
   const requests = []
   const impl = async (url, init = {}) => {
     const u = String(url)
     requests.push({ url: u, method: init.method ?? 'GET', headers: init.headers, body: init.body })
+    // 每个请求发出后的回调：用来模拟「请求在途时闸被关闭」。
+    onRequest?.(u, init)
     const json = value => Response.json(value)
     if (u.endsWith('/v1/audio/voices/query')) {
       return voices ? voices() : json({ base_resp: { status_code: 0 }, system_voice: [{ voice_id: 'sys-1', name: '系统音色' }], voice_cloning: [{ voice_id: 'clone-1' }] })
@@ -1161,6 +1163,87 @@ test('云知声 speech provider：闸关闭时不发音色请求；查询失败�
   assert.equal(voiceCalls(slow.second.wf), 2, '并发重试合并为一次请求')
   assert.deepEqual([...slow.second.entry.speech.tts.voices], ['sys-1', 'clone-1'])
   assert.deepEqual(Object.isFrozen(slow.second.entry.speech.tts.voices), true)
+})
+
+test('云知声宿主语音的出站闸竞态：鉴权解析、音色查询、上传或轮询期间关闸，都不再创建计费任务或继续出站', async t => {
+  let armed = null // 'contexts' | 'voices' | 'upload' | 'poll'：在哪一步把旧工具开关关掉
+  const state = { toolsEnabled: true }
+  const outputDir = await tempDir(t)
+  const wf = unisoundFetch({
+    onRequest: url => {
+      if (armed === 'voices' && url.endsWith('/v1/audio/voices/query')) state.toolsEnabled = false
+      if (armed === 'upload' && url.endsWith('/v1/files/upload')) state.toolsEnabled = false
+      if (armed === 'poll' && url.includes('/v1/audio/speech/tasks?')) state.toolsEnabled = false
+    },
+  })
+  const entry = await createUnisoundSpeechProvider({
+    resolveContexts: async () => {
+      if (armed === 'contexts') state.toolsEnabled = false
+      return [{ id: 'key-scope', key: UNISOUND_KEY }]
+    },
+    isEnabled: () => true,
+    isToolsEnabled: () => state.toolsEnabled,
+    fetchImpl: wf.impl,
+    outputDir,
+  })
+  const tts = mockSpeechService()
+  const asr = mockSpeechService()
+  const controller = createMediaSpeechController({ listEntries: () => [entry], logger: { warn() {} } })
+  t.after(() => controller.dispose())
+  await controller.attachTts(tts)
+  await controller.attachAsr(asr)
+  const ttsProvider = tts.providers.get('unified-router:unisound')
+  const asrProvider = asr.providers.get('unified-router:unisound')
+  const signal = () => new AbortController().signal
+  const speak = async () => { for await (const chunk of ttsProvider.synthesize({ text: '你好', voice: 'sys-1' }, signal())) void chunk }
+  const speechPosts = () => postsTo(wf, /\/v1\/audio\/speech\/tasks$/).length
+  const asrPosts = () => postsTo(wf, /\/v1\/audio\/asr\/tasks$/).length
+  const downloads = () => wf.requests.filter(r => r.url.includes('/v1/files/retrieve_content')).length
+  assert.equal(speechPosts() + asrPosts(), 0, '注册阶段不创建任何任务')
+
+  // 鉴权解析期间关闸：client 都不创建，零出站。
+  armed = 'contexts'
+  let before = wf.requests.length
+  await assert.rejects(speak, /未启用/)
+  await assert.rejects(() => asrProvider.transcribe({ audio: WAV, language: 'auto' }, signal()), /未启用/)
+  assert.equal(wf.requests.length, before, '关闸后一个请求都不发')
+  state.toolsEnabled = true
+
+  // 音色查询期间关闸：查询之后不再创建合成任务，预留的产物回滚。
+  armed = 'voices'
+  before = wf.requests.length
+  await assert.rejects(speak, /未启用/)
+  assert.equal(wf.requests.length, before + 1, '只发出了音色查询')
+  assert.equal(speechPosts(), 0, '不创建计费任务')
+  assert.equal(downloads(), 0)
+  assert.deepEqual(await readdir(outputDir), [], '预留的输出已回滚')
+  state.toolsEnabled = true
+
+  // 上传期间关闸：上传之后不再创建转写任务，临时 WAV 清理。
+  armed = 'upload'
+  before = wf.requests.length
+  await assert.rejects(() => asrProvider.transcribe({ audio: WAV, language: 'auto' }, signal()), /未启用/)
+  assert.equal(wf.requests.length, before + 1, '只发出了上传')
+  assert.equal(asrPosts(), 0, '不创建计费任务')
+  assert.deepEqual(await readdir(outputDir), [], '临时 WAV 已清理')
+  state.toolsEnabled = true
+
+  // 任务已创建后关闸（轮询期间）：不再继续出站，预留的产物回滚。
+  armed = 'poll'
+  await assert.rejects(speak, /未启用/)
+  assert.equal(speechPosts(), 1, '关闸前已创建的任务只有这一个')
+  assert.equal(downloads(), 0, '关闸后不再下载')
+  assert.deepEqual(await readdir(outputDir), [], '预留的输出已回滚')
+  state.toolsEnabled = true
+
+  // 对照：不关闸时同一流程完整走通。
+  armed = null
+  const chunks = []
+  for await (const chunk of ttsProvider.synthesize({ text: '你好', voice: 'sys-1' }, signal())) chunks.push(Buffer.from(chunk))
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from([1, 2, 3]))
+  assert.equal(speechPosts(), 2)
+  assert.equal((await asrProvider.transcribe({ audio: WAV, language: 'auto' }, signal())).text, '你好 世界')
+  assert.equal(asrPosts(), 1)
 })
 
 test('宿主朗读：复用现有合成流程以 pcm 输出，流式读出后清理临时文件，只合成一次', async t => {
