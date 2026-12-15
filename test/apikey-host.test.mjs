@@ -291,6 +291,36 @@ test('已投影形状幂等：内部与投影字段名可互相恢复', () => {
   }
 })
 
+test('媒体诊断投影：只放行安全字段，下载主机缺失为布尔，脏字段不外泄', () => {
+  const projected = publicResult('apikey.snapshot', {
+    provider: 'agnes', hasKey: true, enabled: true, registered: true, catalogSource: 'remote',
+    catalogError: false, updatedAt: 1, models: [], balance: null,
+    media: {
+      audio: false, video: true,
+      models: [{ id: 'agnes-video-2.5', name: 'Agnes Video 2.5', modality: 'video', key: 'NEVER_DISPLAY' }, { id: '', name: '无 id' }, null],
+      catalogSource: 'fallback', catalogError: false, downloadHostsMissing: true,
+      allowedHosts: ['secret.example'], signedUrl: 'https://secret.example/x?token=NEVER_DISPLAY', upstreamError: 'raw upstream',
+    },
+  })
+  assert.deepEqual(projected.media, {
+    audio: false, video: true,
+    models: [{ id: 'agnes-video-2.5', name: 'Agnes Video 2.5', modality: 'video' }],
+    catalogSource: 'fallback', catalogError: false, downloadHostsMissing: true,
+  })
+  assert.doesNotMatch(JSON.stringify(projected), /NEVER_DISPLAY|secret\.example|allowedHosts|signedUrl|upstreamError/)
+})
+
+test('媒体诊断缺席不写键（旧宿主/共用模式兼容）；投影幂等', () => {
+  const without = publicResult('apikey.snapshot', { provider: 'agnes', hasKey: true, models: [], balance: null })
+  assert.equal(Object.hasOwn(without, 'media'), false, '来源无 media 不写键')
+  const source = { provider: 'agnes', hasKey: true, models: [], balance: null,
+    media: { audio: true, video: false, models: [{ id: 'tts', modality: 'audio' }], catalogSource: 'remote', catalogError: false } }
+  const once = publicResult('apikey.snapshot', source)
+  const twice = publicResult('apikey.snapshot', once)
+  assert.deepEqual(twice.media, once.media, '二次投影幂等')
+  assert.equal(Object.hasOwn(once.media, 'downloadHostsMissing'), false, '未缺失不写该键')
+})
+
 test('设置快照采集 apikey.snapshot 并经 settings.snapshot/settings.refresh 读取', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'apikey-host-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))

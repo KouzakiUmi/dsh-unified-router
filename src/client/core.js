@@ -347,6 +347,23 @@ export function apikeyBalanceFrom(value) {
   return { ...(available !== null ? { available } : {}), used: number(value.used), limit: number(value.limit), unlimited: value.unlimited === true,
     unit: value.unit, updatedAt: number(value.updatedAt) }
 }
+// 媒体诊断收编：只认安全字段（模态、模型 id/name/modality、目录来源/错误、下载主机缺失布尔）。
+// 与宿主 publicMediaDiagnostic 同形；Key/token/签名 URL/主机清单/上游原文一律不进状态。
+export function apikeyMediaFrom(value) {
+  const m = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  return {
+    audio: m.audio === true,
+    video: m.video === true,
+    models: (Array.isArray(m.models) ? m.models : []).filter(row => typeof row?.id === 'string' && row.id && row.id.length <= 256).slice(0, 64)
+      .map(row => ({
+        id: row.id, name: text(row.name, 160) || row.id,
+        ...(row.modality === 'audio' || row.modality === 'video' ? { modality: row.modality } : {}),
+      })),
+    catalogSource: ['remote', 'cached', 'fallback'].includes(m.catalogSource) ? m.catalogSource : 'fallback',
+    catalogError: m.catalogError === true,
+    ...(m.downloadHostsMissing === true ? { downloadHostsMissing: true } : {}),
+  }
+}
 export function apikeySnapshotFrom(value) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
   const rows = Array.isArray(source.models) ? source.models : []
@@ -365,6 +382,8 @@ export function apikeySnapshotFrom(value) {
     balance: apikeyBalanceFrom(source.balance),
     quota: projectApiKeyQuota(source.quota),
     rateLimit: projectApiKeyRateLimit(source.rateLimit),
+    // 媒体诊断（可选）：宿主声明了 media 才收编；缺席不写键（旧宿主/共用模式兼容，不报错）。
+    ...(source.media && typeof source.media === 'object' && !Array.isArray(source.media) ? { media: apikeyMediaFrom(source.media) } : {}),
     toolsSupported: source.toolsSupported === true,
     toolsEnabled: source.toolsEnabled === true,
     toolsRegistered: source.toolsRegistered === true,

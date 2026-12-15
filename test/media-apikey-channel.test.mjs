@@ -291,3 +291,63 @@ test('失败轮 refreshMedia 消费快照不双拉', async t => {
   await manager.collectSnapshot()
   assert.equal(fetches, 1, '首次 fetch 抛错，refreshMedia 消费快照不再拉')
 })
+
+test('快照媒体诊断：模态/模型/目录来源；视频下载主机缺失为布尔，不透出主机与 Key', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-diag-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const credentials = credentialsFixture()
+  const spec = makeSpec()
+  const entryOf = hosts => ({ id: spec.id, title: spec.title, modalities: { video: true, audio: true },
+    resolveContexts: async () => [{ id: 'scope', key: 'sk' }], isEnabled: () => true,
+    video: { models: [{ id: 'video-1' }], download: { allowedHosts: hosts } }, audio: { tts: { models: [{ id: 'tts-1' }] } } })
+  const makeManager = (hosts, env) => createApiKeyManager(ctxOf(credentials), spec, {
+    stateFile: join(dir, 'state.json'), catalogFile: join(dir, 'catalog.json'), mediaCatalogFile: join(dir, 'media-catalog.json'), modelSettingsFile: join(dir, 'models.json'),
+    fetch: async () => new Response(JSON.stringify(RAW), { status: 200 }),
+    modelSettings: { list: async rows => rows.map(r => ({ ...r, enabled: true })), snapshot: async () => ({}), change: async () => [] },
+    loadMediaModule: async () => ({ registerMediaProvider: async () => entryOf(hosts) }),
+    registerMediaProvider: () => () => {}, isMediaEnabled: () => true, env,
+  })
+  // 无 Key：诊断仍在（兜底目录行给出模态与模型），但下载白名单无法核对 → 不写 downloadHostsMissing。
+  const noKeyManager = makeManager([], {})
+  t.after(() => noKeyManager.dispose())
+  const noKey = await noKeyManager.collectSnapshot()
+  assert.equal(noKey.media.video, true)
+  assert.equal(noKey.media.catalogSource, 'fallback')
+  assert.ok(noKey.media.models.some(m => m.id === 'video-fallback' && m.modality === 'video'))
+  assert.equal(Object.hasOwn(noKey.media, 'downloadHostsMissing'), false, '无 entry 不谎报缺失')
+  // 有 Key + 空白名单 + 空 env → 缺失；目录来源 remote，媒体模型带 modality。
+  credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk')
+  const missingManager = makeManager([], {})
+  t.after(() => missingManager.dispose())
+  const missing = await missingManager.collectSnapshot()
+  assert.equal(missing.media.downloadHostsMissing, true)
+  assert.equal(missing.media.catalogSource, 'remote')
+  assert.ok(missing.media.models.some(m => m.id === 'video-1' && m.modality === 'video'))
+  assert.doesNotMatch(JSON.stringify(missing.media), /\bsk\b|allowedHosts|NEVER_DISPLAY/)
+  // env 追加可信主机 → 不再缺失（与执行器同一 resolveAllowedHosts 口径）。
+  const envManager = makeManager([], { UNIFIED_ROUTER_MEDIA_TRUSTED_DOWNLOAD_HOSTS: 'cdn.example' })
+  t.after(() => envManager.dispose())
+  const withEnv = await envManager.collectSnapshot()
+  assert.equal(Object.hasOwn(withEnv.media, 'downloadHostsMissing'), false, 'env 配置后不缺失')
+  // 规格白名单非空 → 不缺失。
+  const hostsManager = makeManager(['cdn.example'], {})
+  t.after(() => hostsManager.dispose())
+  const withHosts = await hostsManager.collectSnapshot()
+  assert.equal(Object.hasOwn(withHosts.media, 'downloadHostsMissing'), false)
+})
+
+test('无 media 规格的渠道快照不写 media 键（旧渠道兼容）', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-nokey-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const credentials = credentialsFixture()
+  const spec = makeSpec()
+  delete spec.media
+  const manager = createApiKeyManager(ctxOf(credentials), spec, {
+    stateFile: join(dir, 'state.json'), catalogFile: join(dir, 'catalog.json'), modelSettingsFile: join(dir, 'models.json'),
+    fetch: async () => new Response(JSON.stringify(RAW), { status: 200 }),
+    modelSettings: { list: async rows => rows.map(r => ({ ...r, enabled: true })), snapshot: async () => ({}), change: async () => [] },
+  })
+  t.after(() => manager.dispose())
+  const snapshot = await manager.collectSnapshot()
+  assert.equal(Object.hasOwn(snapshot, 'media'), false)
+})

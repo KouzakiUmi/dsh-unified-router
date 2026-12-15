@@ -257,7 +257,7 @@ function mediaWaitingBody({ state, meta, taskId, resultText }) {
   const warning = state === 'submission-unknown' || state === 'submitting'
     ? '创建请求可能已出站但未收到回执：请先用任务号查询，不要重复创建；重复创建可能再次计费。'
     : state === 'interrupted'
-      ? `本地等待已中断${phase ? `（${phase}）` : ''}；远端任务可能仍在进行，可用任务号查询。`
+      ? `等待已中断${phase ? `（${phase}）` : ''}，任务可能仍在远端进行。复制下方查询指引，随时查看进度与结果。`
       : '任务仍在远端进行；停止等待不等于取消上游计费。'
   return h('div', { className: 'eac-media-waiting' },
     h('p', { className: 'eac-media-warning', role: state === 'submission-unknown' ? 'alert' : 'status' }, warning),

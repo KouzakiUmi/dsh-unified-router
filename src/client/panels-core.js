@@ -530,16 +530,21 @@ const MEDIA_AUTOMATION_MODES = [
   { value: false, label: '禁止' },
 ]
 
-function mediaAutomationRow(provider, config, { id, name, field }) {
+function mediaAutomationRow(provider, config, { id, name, field }, media) {
   const override = config?.providers?.[provider.id]?.[field]
   const value = config ? (typeof override === 'boolean' ? override : null) : undefined
   const globalOn = config?.[field] === true
+  // 视频下载可信主机缺失时，创建会被白名单直接拒绝：「允许」是一个按了也不生效的死开关。
+  // 整行禁用并写出可见原因 + 配置指引（设计 §1.3：禁用必须写出原因），不留可点的假开关。
+  const hostsMissing = field === 'videoGeneration' && media?.downloadHostsMissing === true
   const meta = !config ? '正在读取设置…'
-    : value === true ? (globalOn ? '已允许；全局硬闸开启，可新建任务' : '已允许，但全局硬闸未开启，暂不生效')
-      : value === false ? '已禁止新建任务；已提交任务的查询与下载不受影响'
-        : '未授权：默认不新建任务；「允许」仍受全局硬闸控制'
+    : hostsMissing ? '设置环境变量 UNIFIED_ROUTER_MEDIA_TRUSTED_DOWNLOAD_HOSTS 为受信任的结果主机（逗号分隔）并重启后，才能生成视频。'
+      : value === true ? (globalOn ? '已允许；全局硬闸开启，可新建任务' : '已允许，但全局硬闸未开启，暂不生效')
+        : value === false ? '已禁止新建任务；已提交任务的查询与下载不受影响'
+          : '未授权：默认不新建任务；「允许」仍受全局硬闸控制'
   return {
-    id, name, value, scope: 'automation', disabled: !config, meta,
+    id, name, value, scope: 'automation', disabled: !config || hostsMissing, meta,
+    ...(hostsMissing ? { tags: [['下载主机未配置', 'warn']] } : {}),
     options: MEDIA_AUTOMATION_MODES.map(option => ({
       ...option, call: ['setAutomationConfig', { provider: provider.id, [field]: option.value }],
     })),
@@ -598,8 +603,10 @@ function automationRowsFor(provider, state) {
   if (supportsTasks) add('auto-complete-tasks', '自动完成任务', 'autoCompleteTasks', [run('completeTasks', '立即执行'), query('completeTasks')])
   // 媒体许可行（能力驱动）：只有声明 caps.media 对应模态的渠道才显示。
   // P1 只有 API Key / 自管渠道声明；pack 媒体留到 P2 有效名单贯通后开放。
-  if (provider.caps?.media?.audio === true) rows.push(mediaAutomationRow(provider, config, { id: 'audio-tools', name: '语音能力', field: 'audioTools' }))
-  if (provider.caps?.media?.video === true) rows.push(mediaAutomationRow(provider, config, { id: 'video-generation', name: '视频生成', field: 'videoGeneration' }))
+  // 媒体诊断（下载主机是否缺失）来自宿主快照，按渠道 id 读，不按渠道名分支。
+  const mediaDiag = state.apikeys?.[id]?.media
+  if (provider.caps?.media?.audio === true) rows.push(mediaAutomationRow(provider, config, { id: 'audio-tools', name: '语音能力', field: 'audioTools' }, mediaDiag))
+  if (provider.caps?.media?.video === true) rows.push(mediaAutomationRow(provider, config, { id: 'video-generation', name: '视频生成', field: 'videoGeneration' }, mediaDiag))
   return rows
 }
 

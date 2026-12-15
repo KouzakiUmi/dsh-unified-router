@@ -247,6 +247,91 @@ test('设置页：卡片状态、模型分区与渠道分区按快照呈现', as
   assert.equal(providerSwitch.props.disabled, true, '没有 Key 时提供方开关不可用')
 })
 
+test('媒体诊断收编：只留安全字段；Key/主机清单/签名 URL 不进状态', async () => {
+  const { module } = loadClient(); const host = hostFixture()
+  host.state.agnes = { ...snapshotOf('agnes'),
+    media: { audio: false, video: true, models: [{ id: 'agnes-video-2.5', name: 'Agnes Video 2.5', modality: 'video', key: 'NEVER_DISPLAY' }],
+      catalogSource: 'fallback', catalogError: false, downloadHostsMissing: true,
+      allowedHosts: ['secret.example'], signedUrl: 'https://secret.example/?token=NEVER_DISPLAY' } }
+  const store = module.createRouterStore(host.call, 'agnes')
+  try {
+    await store.load('agnes')
+    const media = JSON.parse(JSON.stringify(store.getSnapshot().apikeys.agnes.media))
+    assert.deepEqual(media, { audio: false, video: true, models: [{ id: 'agnes-video-2.5', name: 'Agnes Video 2.5', modality: 'video' }],
+      catalogSource: 'fallback', catalogError: false, downloadHostsMissing: true })
+    assert.doesNotMatch(JSON.stringify(store.getSnapshot()), /NEVER_DISPLAY|secret\.example|allowedHosts|signedUrl/)
+  } finally { store.dispose() }
+})
+
+test('旧宿主快照无 media：不写键、不报错（共用模式兼容）', async () => {
+  const { module } = loadClient(); const host = hostFixture()
+  host.state.agnes = snapshotOf('agnes')
+  const store = module.createRouterStore(host.call, 'agnes')
+  try {
+    await store.load('agnes')
+    assert.equal(Object.hasOwn(store.getSnapshot().apikeys.agnes, 'media'), false)
+  } finally { store.dispose() }
+})
+
+test('Agnes 媒体诊断展示可用模型；下载主机缺失时视频许可行禁用并给配置指引（不死开关）', async () => {
+  const { module, react } = loadClient(); const host = hostFixture(); let Settings
+  host.state.agnes = snapshotOf('agnes', {
+    media: { audio: false, video: true, models: [{ id: 'agnes-video-2.5', name: 'Agnes Video 2.5', modality: 'video' }],
+      catalogSource: 'fallback', catalogError: false, downloadHostsMissing: true },
+  })
+  // 自动化配置经 settings.snapshot 的 automation/automation.status 条目收编；
+  // 配置在场才能区分「读取中」与「下载主机缺失导致的禁用」。
+  host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: 'c1', entries: {
+    ...Object.fromEntries(Object.keys(host.state).map(id => [id + '/apikey.snapshot', { at: 5, stale: false, value: host.state[id] }])),
+    'automation/automation.status': { at: 5, stale: false, value: { config: { audioTools: false, videoGeneration: false, providers: {} } } },
+  } } }))
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  render(); await tick()
+  treeNodes(render()).find(n => n.props['aria-label'] === '切换到 Agnes').props.onClick(); await tick(); render()
+  treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+  const screen = render()
+  const text = textOf(screen)
+  // 媒体模型行：已实现模型 + 目录来源。
+  assert.match(text, /媒体模型/)
+  assert.match(text, /Agnes Video 2\.5/)
+  assert.match(text, /内置清单/)
+  // 视频许可行：下载主机缺失 → 可见警告 + 环境变量配置指引。
+  assert.match(text, /下载主机未配置/)
+  assert.match(text, /UNIFIED_ROUTER_MEDIA_TRUSTED_DOWNLOAD_HOSTS/)
+  const videoGroup = treeNodes(screen).find(n => n.props.role === 'group' && n.props['aria-label'] === '视频生成')
+  assert.ok(videoGroup, '视频生成许可行存在')
+  const tiers = treeNodes(videoGroup).filter(n => n.type === 'button')
+  assert.ok(tiers.length >= 3, '三档许可')
+  assert.ok(tiers.every(b => b.props.disabled === true), '下载主机缺失时整行禁用，不留可点的死开关')
+  react.dispose()
+})
+
+test('下载主机已配置时视频许可行恢复可用（对照）', async () => {
+  const { module, react } = loadClient(); const host = hostFixture(); let Settings
+  host.state.agnes = snapshotOf('agnes', {
+    media: { audio: false, video: true, models: [{ id: 'agnes-video-2.5', name: 'Agnes Video 2.5', modality: 'video' }],
+      catalogSource: 'remote', catalogError: false },
+  })
+  host.overrides.set('settings.snapshot', async () => ({ ok: true, value: { cursor: 'c1', entries: {
+    ...Object.fromEntries(Object.keys(host.state).map(id => [id + '/apikey.snapshot', { at: 5, stale: false, value: host.state[id] }])),
+    'automation/automation.status': { at: 5, stale: false, value: { config: { audioTools: false, videoGeneration: false, providers: {} } } },
+  } } }))
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  render(); await tick()
+  treeNodes(render()).find(n => n.props['aria-label'] === '切换到 Agnes').props.onClick(); await tick(); render()
+  treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+  const screen = render()
+  assert.doesNotMatch(textOf(screen), /下载主机未配置/)
+  const videoGroup = treeNodes(screen).find(n => n.props.role === 'group' && n.props['aria-label'] === '视频生成')
+  const tiers = treeNodes(videoGroup).filter(n => n.type === 'button')
+  assert.ok(tiers.every(b => b.props.disabled !== true), '主机就绪时许可行可用')
+  react.dispose()
+})
+
 test('云知声渠道：能力工具开关与控制台会话行按快照呈现，开关走对应 RPC', async () => {
   const { module, react } = loadClient(); const host = hostFixture(); let Settings
   host.state.unisound = snapshotOf('unisound', {

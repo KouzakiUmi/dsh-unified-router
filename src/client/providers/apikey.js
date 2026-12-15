@@ -74,6 +74,31 @@ function apiQuotaRows(quota, consoleUrl, capabilities, balance, hasConsoleSessio
   ]
 }
 
+// 媒体诊断展示行（数据驱动，读宿主快照的 media 投影，不认识渠道名）：
+// 列出已实现的媒体模型与目录来源；视频下载主机缺失的警告与配置指引在媒体许可行
+// （panels-core 的 mediaAutomationRow）就地呈现，这里不重复，只补「可用模型」事实。
+function apiKeyMediaRows(current) {
+  const media = current?.media
+  if (!media) return []
+  const names = { audio: [], video: [] }
+  for (const model of media.models ?? []) {
+    if (model.modality === 'audio' || model.modality === 'video') names[model.modality].push(model.name || model.id)
+  }
+  const parts = []
+  if (media.audio) parts.push(`语音：${names.audio.length ? names.audio.join('、') : '暂无可用模型'}`)
+  if (media.video) parts.push(`视频：${names.video.length ? names.video.join('、') : '暂无可用模型'}`)
+  if (!parts.length) return []
+  return [{
+    id: 'media-models', name: '媒体模型',
+    meta: parts.join(' · '),
+    tags: [
+      media.catalogError && ['目录读取失败', 'warn'],
+      media.catalogSource === 'fallback' && ['内置清单', 'info'],
+      media.catalogSource === 'cached' && ['缓存目录', 'info'],
+    ],
+  }]
+}
+
 function ApiKeyCooldown({ limit }) {
   const secondsLeft = () => Math.max(0, Math.ceil((limit.until - Date.now()) / 1000))
   const [seconds, setSeconds] = React.useState(secondsLeft)
@@ -224,6 +249,8 @@ export function apiKeyChannel({
             current?.toolsEnabled && toolsNeedGlobalImage && state.automation?.config?.imageGeneration !== true
               && ['全局图像生成未开启', 'warn']],
         }] : []),
+        // 媒体诊断（可选）：已实现的媒体模型与目录来源。字段缺席时不渲染（旧宿主兼容）。
+        ...apiKeyMediaRows(current),
         // 控制台会话：额度读取的凭据。桌面端支持浏览器自动收割；手机或无头环境可直接打开控制台并粘贴 Cookie / cURL / AK:SK。
         ...(current && 'hasConsoleSession' in current ? [{
           id: 'console', name: '控制台会话',
