@@ -189,3 +189,55 @@ test('换 Key / 目录变化重建 entry：Key A happywan → Key B 空表后 re
   assert.ok(released.length >= 1, '换 Key 注销旧 entry')
   assert.deepEqual(registered.at(-1).video.models.map(m => m.id), [], '重建后不保留 happywan')
 })
+
+test('collectSnapshot 只拉一次上游（data:[] / 仅 happywan 均不双拉）', async t => {
+  for (const media of [[], [{ id: 'happywan', modality: 'video', name: 'happywan' }]]) {
+    const dir = await mkdtemp(join(tmpdir(), 'media-once-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const credentials = credentialsFixture()
+    const spec = makeSpec()
+    spec.media.parseCatalog = json => json.media ?? []
+    let fetches = 0
+    const fetchImpl = async () => { fetches++; return new Response(JSON.stringify({ data: [{ id: 'chat-1', kind: 'chat', name: 'Chat' }], media }), { status: 200 }) }
+    const manager = createApiKeyManager(ctxOf(credentials), spec, {
+      stateFile: join(dir, 'state.json'), catalogFile: join(dir, 'catalog.json'), mediaCatalogFile: join(dir, 'media-catalog.json'), modelSettingsFile: join(dir, 'models.json'),
+      fetch: fetchImpl, modelSettings: { list: async rows => rows.map(r => ({ ...r, enabled: true })), snapshot: async () => ({}), change: async () => [] },
+      loadMediaModule: async () => ({ registerMediaProvider: async params => { await params.readMediaCatalog(); return { id: spec.id, title: spec.title, modalities: { video: true }, resolveContexts: params.resolveContexts, isEnabled: params.isEnabled, video: { models: [] } } } }),
+      registerMediaProvider: () => () => {}, isMediaEnabled: () => true,
+    })
+    t.after(() => manager.dispose())
+    credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk')
+    await manager.collectSnapshot()
+    assert.equal(fetches, 1, `media=${JSON.stringify(media)} 只拉一次`)
+  }
+})
+
+test('旧 Key 迟到响应不覆盖新 Key 目录', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-late-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const credentials = credentialsFixture()
+  const spec = makeSpec()
+  spec.media.parseCatalog = json => json.media ?? []
+  let releaseA
+  const fetchImpl = async (url, init) => {
+    const key = init.headers.authorization.replace('Bearer ', '')
+    if (key === 'sk-A') { await new Promise(r => { releaseA = r }); return new Response(JSON.stringify({ data: [{ id: 'chat-A', kind: 'chat', name: 'A' }], media: [{ id: 'happywan', modality: 'video', name: 'happywan' }] }), { status: 200 }) }
+    return new Response(JSON.stringify({ data: [{ id: 'chat-B', kind: 'chat', name: 'B' }], media: [] }), { status: 200 })
+  }
+  const manager = createApiKeyManager(ctxOf(credentials), spec, {
+    stateFile: join(dir, 'state.json'), catalogFile: join(dir, 'catalog.json'), mediaCatalogFile: join(dir, 'media-catalog.json'), modelSettingsFile: join(dir, 'models.json'),
+    fetch: fetchImpl, modelSettings: { list: async rows => rows.map(r => ({ ...r, enabled: true })), snapshot: async () => ({}), change: async () => [] },
+    loadMediaModule: async () => ({ registerMediaProvider: async () => ({ id: spec.id, title: spec.title, modalities: { video: true }, resolveContexts: async () => [], isEnabled: () => true, video: { models: [] } }) }),
+    registerMediaProvider: () => () => {}, isMediaEnabled: () => true,
+  })
+  t.after(() => manager.dispose())
+  credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk-A')
+  const pA = manager.readMediaCatalog() // 启动 A 的远端拉取（挂起）
+  await new Promise(r => setTimeout(r, 10))
+  manager.invalidate() // 模拟换 Key / 刷新使代次失效
+  releaseA?.() // 释放迟到的 A 响应
+  await pA.catch(() => {}) // 迟到 A 响应被代次校验丢弃
+  credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk-B')
+  const final = await manager.readMediaCatalog()
+  assert.deepEqual(final.models, [], '迟到 A 响应不被写入，目录为 B 的空表')
+})

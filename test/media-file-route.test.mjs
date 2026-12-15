@@ -146,15 +146,63 @@ test('冷历史：在线会话缺席时用只读历史事件核实附件；核�
   const bindings = createMediaBindings({ dir })
   const { mediaId, token } = await bindings.create({ sessionId: 's1', modality: 'video', mediaType: 'video/mp4', attachment: ref })
   const sessions = { get: () => undefined } // 仅在线会话，冷会话缺席
-  let page = { records: [{ data: { content: [{ type: 'file', attachment: ref }] } }] }
+  // 真实 wire：records[].event.data.message.content（tool/result）。
+  let page = { cursor: 10, hasMore: false, records: [{ type: 'event', event: { seq: 10, data: { message: { content: [{ type: 'file', attachment: ref }] } } } }] }
   const history = { events: async () => page }
   let route
   const connection = { requestRejection: () => undefined, fetch: { register(r) { route = r; return () => {} } } }
   registerMediaFileRoute({ connection, bindings, attachments, sessions, history })
   const get = () => route.fetch(new Request(`http://dsh.internal${MEDIA_FILE_PATH}?sessionId=s1&mediaId=${mediaId}&token=${token}`, { method: 'GET' }))
   assert.equal((await get()).status, 200, '冷历史核实附件可见放行')
-  page = { records: [] }
+  page = { cursor: 10, hasMore: false, records: [] }
   assert.equal((await get()).status, 403, '冷历史核实不到拒绝')
+})
+
+test('冷历史分页：固定 throughSeq，hasMore 用首条 seq 向前直到找到附件', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-route-page-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const attachments = mockAttachments()
+  const ref = await attachments.saveFileStream({ data: (async function* () { yield Buffer.from('paged') })(), name: 'a.mp4' })
+  const bindings = createMediaBindings({ dir })
+  const { mediaId, token } = await bindings.create({ sessionId: 's1', modality: 'video', mediaType: 'video/mp4', attachment: ref })
+  const sessions = { get: () => undefined }
+  const requests = []
+  const history = {
+    events: async req => {
+      requests.push(req)
+      if (req.beforeSeq === undefined) {
+        // 最新一页不含附件，hasMore=true，cursor=30，首条 seq=30。
+        return { cursor: 30, hasMore: true, records: [{ type: 'event', event: { seq: 30, data: { message: { content: [{ type: 'text', text: 'hi' }] } } } }] }
+      }
+      // 向前一页（beforeSeq=30）含附件。
+      return { cursor: 30, hasMore: false, records: [{ type: 'event', event: { seq: 5, data: { message: { content: [{ type: 'file', attachment: ref }] } } } }] }
+    },
+  }
+  let route
+  const connection = { requestRejection: () => undefined, fetch: { register(r) { route = r; return () => {} } } }
+  registerMediaFileRoute({ connection, bindings, attachments, sessions, history })
+  const res = await route.fetch(new Request(`http://dsh.internal${MEDIA_FILE_PATH}?sessionId=s1&mediaId=${mediaId}&token=${token}`, { method: 'GET' }))
+  assert.equal(res.status, 200, '分页向前找到附件放行')
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].throughSeq, 30, '固定 throughSeq=首次 cursor')
+  assert.equal(requests[1].beforeSeq, 30, 'beforeSeq=首条 record.event.seq')
+})
+
+test('冷历史分页超最大页数 fail-closed', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-route-maxpage-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const attachments = mockAttachments()
+  const ref = await attachments.saveFileStream({ data: (async function* () { yield Buffer.from('x') })(), name: 'a.mp4' })
+  const bindings = createMediaBindings({ dir })
+  const { mediaId, token } = await bindings.create({ sessionId: 's1', modality: 'video', mediaType: 'video/mp4', attachment: ref })
+  const sessions = { get: () => undefined }
+  let seq = 1000
+  const history = { events: async () => ({ cursor: 1000, hasMore: true, records: [{ type: 'event', event: { seq: seq--, data: { message: { content: [{ type: 'text', text: 'no' }] } } } }] }) }
+  let route
+  const connection = { requestRejection: () => undefined, fetch: { register(r) { route = r; return () => {} } } }
+  registerMediaFileRoute({ connection, bindings, attachments, sessions, history })
+  const res = await route.fetch(new Request(`http://dsh.internal${MEDIA_FILE_PATH}?sessionId=s1&mediaId=${mediaId}&token=${token}`, { method: 'GET' }))
+  assert.equal(res.status, 403, '超最大页数仍核实不到拒绝')
 })
 
 test('缺验证能力 fail-closed：无 sessions / history 一律 403', async t => {

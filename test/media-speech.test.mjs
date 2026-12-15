@@ -133,3 +133,45 @@ test('dispose 等待异步注销收尾', async () => {
   assert.equal(withdrawn, true, 'dispose 等待异步注销完成')
   assert.deepEqual(controller.registeredTtsIds(), [])
 })
+
+test('同 id 新 entry 替换：manager 重建后旧 provider 注销、音色更新', async () => {
+  const entry1 = fixtureProvider()
+  const entry2 = fixtureProvider() // 同 id 不同对象（模拟 manager 重建）
+  entry2.speech.tts.voices = ['v2-new']
+  let current = entry1
+  const tts = mockService()
+  const controller = createMediaSpeechController({ listEntries: () => [current], logger: { warn() {} } })
+  await controller.attachTts(tts)
+  const oldProvider = tts.providers.get('unified-router:fixture')
+  assert.deepEqual(oldProvider.info.voices, ['v1'])
+  current = entry2
+  await controller.refresh()
+  assert.ok(tts.withdrawn.includes('unified-router:fixture'), '旧 entry 的 provider 被注销')
+  const newProvider = tts.providers.get('unified-router:fixture')
+  assert.notEqual(newProvider, oldProvider, '重新注册新 provider')
+  assert.deepEqual(newProvider.info.voices, ['v2-new'], '音色更新')
+})
+
+test('同 id 新 service 替换：旧服务注销、新服务注册', async () => {
+  const entry = fixtureProvider()
+  const tts1 = mockService()
+  const tts2 = mockService()
+  const controller = createMediaSpeechController({ listEntries: () => [entry], logger: { warn() {} } })
+  await controller.attachTts(tts1)
+  assert.equal(tts1.providers.size, 1)
+  await controller.attachTts(tts2)
+  assert.equal(tts1.providers.size, 0, '旧服务注销')
+  assert.equal(tts2.providers.size, 1, '新服务注册')
+  assert.deepEqual(tts1.withdrawn, ['unified-router:fixture'])
+})
+
+test('相同 entry / service 刷新不重复注册', async () => {
+  const entry = fixtureProvider()
+  const tts = mockService()
+  const controller = createMediaSpeechController({ listEntries: () => [entry], logger: { warn() {} } })
+  await controller.attachTts(tts)
+  const provider = tts.providers.get('unified-router:fixture')
+  await controller.refresh()
+  assert.equal(tts.providers.get('unified-router:fixture'), provider, '相同 entry/service 跳过')
+  assert.deepEqual(tts.withdrawn, [], '不注销')
+})

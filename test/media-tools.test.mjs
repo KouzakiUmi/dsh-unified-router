@@ -331,13 +331,14 @@ test('P0：同 rootCallId 的 promptHash 不一致本地拒绝', async t => {
   assert.equal(fetchImpl.calls.filter(c => /\/video$/.test(c.url)).length, 1)
 })
 
-test('提交前复核闸门：选择后关闭渠道许可 → interrupted，不 POST', async t => {
+test('提交前复核闸门：选择后关闭渠道许可 → failed 释放配额，不 POST', async t => {
   let calls = 0
   const provider = fixtureProvider({ isEnabled: () => { calls += 1; return calls <= 1 } })
-  const { tools, fetchImpl } = await harness(t, { provider })
+  const { tools, fetchImpl, taskStore } = await harness(t, { provider })
   const value = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
-  assert.equal(value.state, 'interrupted')
+  assert.equal(value.state, 'failed', '闸门关闭置 failed 释放活跃配额')
   assert.equal(fetchImpl.calls.filter(c => /\/video$/.test(c.url)).length, 0, '闸门关闭不创建计费 POST')
+  assert.equal((await taskStore.findById(value.taskId)).state, 'failed', '不遗留 submitting')
 })
 
 test('video_task_status 每次只轮询一次；render 列出安全 taskId/state', async t => {
@@ -463,4 +464,43 @@ test('恢复 scope 不匹配不改 task，恢复原 Key 后不空 id 轮询', as
   const restored = await tools.registered.get(VIDEO_TASK_STATUS_TOOL).execute({ task_id: created.taskId }, mockExec())
   assert.equal(restored.state, 'running', '恢复原 Key 继续查询')
   assert.ok(!fetchImpl.calls.some(c => /\/video\/undefined/.test(c.url)))
+})
+
+test('POST 前确定性参数错误（seed:-3）→ 0 POST、task failed、不占活跃槽', async t => {
+  const provider = fixtureProvider()
+  provider.video.submit = args => { if (args.seed < 0) { const e = new Error('seed invalid'); e.upstreamCode = 'InvalidParameter.Seed'; throw e } return { url: 'https://api.fixture.example/video', init: { method: 'POST', body: '{}' } } }
+  const { tools, fetchImpl, taskStore } = await harness(t, { provider })
+  const value = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫', seed: -3 }, mockExec())
+  assert.equal(value.state, 'failed')
+  assert.equal(fetchImpl.calls.filter(c => /\/video$/.test(c.url)).length, 0, '确定性错误不 POST')
+  const task = await taskStore.findById(value.taskId)
+  assert.equal(task.state, 'failed', '不遗留 submitting 占活跃槽')
+  assert.equal(task.errorCode, 'InvalidParameter.Seed')
+})
+
+test('POST 前撤权 / 换 Key → task failed，不遗留 submitting', async t => {
+  let calls = 0
+  const revoked = fixtureProvider({ isEnabled: () => { calls += 1; return calls <= 1 } })
+  const h1 = await harness(t, { provider: revoked })
+  const v1 = await h1.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  assert.equal(v1.state, 'failed')
+  assert.equal((await h1.taskStore.findById(v1.taskId)).state, 'failed')
+  assert.equal(h1.fetchImpl.calls.filter(c => /\/video$/.test(c.url)).length, 0)
+  const keyChanged = fixtureProvider()
+  // 选渠道（call 1）返回 scope-a；提交前复核（call 2）已换 Key 返回 scope-b。须在注册冻结前覆盖。
+  let rcalls = 0
+  keyChanged.resolveContexts = async () => { rcalls += 1; return [{ id: rcalls <= 1 ? 'scope-a' : 'scope-b', key: 'sk' }] }
+  const h2 = await harness(t, { provider: keyChanged })
+  const v2 = await h2.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  assert.equal(v2.state, 'failed')
+  assert.equal((await h2.taskStore.findById(v2.taskId)).state, 'failed', '换 Key 不遗留 submitting')
+})
+
+test('audio_generate 关闸发生在 resolveContexts 期间 → 不发请求', async t => {
+  let calls = 0
+  const provider = fixtureProvider({ isEnabled: () => { calls += 1; return calls <= 2 } })
+  provider.resolveContexts = async () => { await new Promise(r => setTimeout(r, 10)); return [{ id: 'scope-a', key: 'sk' }] }
+  const { tools, fetchImpl } = await harness(t, { provider, handlers: [{ match: /\/tts$/, respond: () => jsonResponse({ audio: 'x' }) }] })
+  await assert.rejects(tools.registered.get(AUDIO_GENERATE_TOOL).execute({ text: 'hi' }, mockExec()), /语音能力未启用/)
+  assert.equal(fetchImpl.calls.length, 0, 'resolveContexts 期间关闸不发请求')
 })
