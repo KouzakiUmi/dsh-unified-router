@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -1244,6 +1245,102 @@ test('云知声宿主语音的出站闸竞态：鉴权解析、音色查询、�
   assert.equal(speechPosts(), 2)
   assert.equal((await asrProvider.transcribe({ audio: WAV, language: 'auto' }, signal())).text, '你好 世界')
   assert.equal(asrPosts(), 1)
+})
+
+test('云知声宿主语音的凭据竞态：解析、音色查询、上传或轮询期间换 Key 都不创建任务；之后的调用改用新 Key', async t => {
+  const OLD = 'sk-unisound-OLD-0001'
+  const NEXT = 'sk-unisound-NEXT-0002'
+  // 与管理器的 keyScope 同口径：作用域 id 由 Key 派生，换 Key 即换作用域。
+  const scopeOf = key => createHash('sha256').update(key).digest('hex').slice(0, 12)
+  const creds = { key: OLD, scope: null }
+  let armed = null // 'contexts' | 'voices' | 'upload' | 'poll'：在哪一步换 Key
+  const outputDir = await tempDir(t)
+  const wf = unisoundFetch({
+    onRequest: url => {
+      if (armed === 'voices' && url.endsWith('/v1/audio/voices/query')) creds.key = NEXT
+      if (armed === 'upload' && url.endsWith('/v1/files/upload')) creds.key = NEXT
+      if (armed === 'poll' && url.includes('/v1/audio/speech/tasks?')) creds.key = NEXT
+    },
+  })
+  const entry = await createUnisoundSpeechProvider({
+    resolveContexts: async () => {
+      const context = { id: creds.scope ?? scopeOf(creds.key), key: creds.key }
+      // 鉴权解析期间换 Key：返回的仍是旧 Key 的上下文，但返回时凭据已经变了。
+      if (armed === 'contexts') creds.key = NEXT
+      return [context]
+    },
+    isEnabled: () => true,
+    isToolsEnabled: () => true,
+    fetchImpl: wf.impl,
+    outputDir,
+  })
+  const tts = mockSpeechService()
+  const asr = mockSpeechService()
+  const controller = createMediaSpeechController({ listEntries: () => [entry], logger: { warn() {} } })
+  t.after(() => controller.dispose())
+  await controller.attachTts(tts)
+  await controller.attachAsr(asr)
+  const ttsProvider = tts.providers.get('unified-router:unisound')
+  const asrProvider = asr.providers.get('unified-router:unisound')
+  const signal = () => new AbortController().signal
+  const speak = async () => { for await (const chunk of ttsProvider.synthesize({ text: '你好', voice: 'sys-1' }, signal())) void chunk }
+  const speechPosts = () => postsTo(wf, /\/v1\/audio\/speech\/tasks$/)
+  const asrPosts = () => postsTo(wf, /\/v1\/audio\/asr\/tasks$/)
+  const downloads = () => wf.requests.filter(r => r.url.includes('/v1/files/retrieve_content')).length
+
+  // 鉴权解析期间换 Key：拿旧上下文去创建 client 时即被拒绝，零出站。
+  armed = 'contexts'
+  let before = wf.requests.length
+  await assert.rejects(speak, /凭据已变化/)
+  creds.key = OLD // 上一步已把 Key 换掉：还原后单独验证转写路径
+  await assert.rejects(() => asrProvider.transcribe({ audio: WAV, language: 'auto' }, signal()), /凭据已变化/)
+  assert.equal(wf.requests.length, before, '作用域不符时一个请求都不发')
+  creds.key = OLD
+
+  // 音色查询期间换 Key：查询之后不再创建合成任务，预留的产物回滚。
+  armed = 'voices'
+  before = wf.requests.length
+  await assert.rejects(speak, /凭据已变化/)
+  assert.equal(wf.requests.length, before + 1, '只发出了音色查询')
+  assert.equal(wf.requests.at(-1).headers.authorization, `Bearer ${OLD}`, '换 Key 之前发出的请求仍带旧 Key')
+  assert.equal(speechPosts().length, 0, '不创建计费任务')
+  assert.deepEqual(await readdir(outputDir), [])
+  creds.key = OLD
+
+  // 上传期间换 Key：上传之后不再创建转写任务，临时 WAV 清理。
+  armed = 'upload'
+  before = wf.requests.length
+  await assert.rejects(() => asrProvider.transcribe({ audio: WAV, language: 'auto' }, signal()), /凭据已变化/)
+  assert.equal(wf.requests.length, before + 1, '只发出了上传')
+  assert.equal(asrPosts().length, 0, '不创建计费任务')
+  assert.deepEqual(await readdir(outputDir), [], '临时 WAV 已清理')
+  creds.key = OLD
+
+  // 任务已创建后换 Key（轮询期间）：不再用旧 Key 继续出站，预留的产物回滚。
+  armed = 'poll'
+  await assert.rejects(speak, /凭据已变化/)
+  assert.equal(speechPosts().length, 1, '换 Key 前已创建的任务只有这一个')
+  assert.equal(downloads(), 0, '换 Key 后不再下载')
+  assert.deepEqual(await readdir(outputDir), [], '预留的输出已回滚')
+
+  // 作用域不一致（拿到的上下文不是当前这一份）：即使 Key 相同也拒绝。
+  armed = null
+  before = wf.requests.length
+  await assert.rejects(async () => {
+    for await (const chunk of entry.speech.tts.synthesize({ text: '你好', voice: 'sys-1' }, { id: 'stale-scope', key: NEXT }, signal())) void chunk
+  }, /凭据已变化/)
+  await assert.rejects(() => entry.speech.asr.transcribe({ audio: WAV, language: 'auto' }, { id: 'stale-scope', key: NEXT }, signal()), /凭据已变化/)
+  assert.equal(wf.requests.length, before)
+
+  // 换 Key 之后的下一次调用：按新凭据完整走通，请求带新 Key。
+  const chunks = []
+  for await (const chunk of ttsProvider.synthesize({ text: '你好', voice: 'sys-1' }, signal())) chunks.push(Buffer.from(chunk))
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from([1, 2, 3]))
+  assert.equal(speechPosts().length, 2)
+  assert.equal(speechPosts().at(-1).headers.authorization, `Bearer ${NEXT}`)
+  assert.equal((await asrProvider.transcribe({ audio: WAV, language: 'auto' }, signal())).text, '你好 世界')
+  assert.equal(asrPosts().at(-1).headers.authorization, `Bearer ${NEXT}`)
+  assert.equal(wf.requests.slice(before).some(r => r.headers?.authorization === `Bearer ${OLD}`), false, '换 Key 后没有任何请求再带旧 Key')
 })
 
 test('宿主朗读：复用现有合成流程以 pcm 输出，流式读出后清理临时文件，只合成一次', async t => {
