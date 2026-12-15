@@ -1006,7 +1006,7 @@ function mockSpeechService() {
   }
 }
 
-async function speechEntry(t, { fetchOptions = {}, dir, ...overrides } = {}) {
+async function speechEntry(t, { fetchOptions = {}, dir, now, ...overrides } = {}) {
   const state = { toolsEnabled: true, mediaEnabled: true, ...overrides }
   const wf = unisoundFetch(fetchOptions)
   const outputDir = dir ?? await tempDir(t)
@@ -1016,6 +1016,7 @@ async function speechEntry(t, { fetchOptions = {}, dir, ...overrides } = {}) {
     ...(state.toolsEnabled === undefined ? {} : { isToolsEnabled: () => state.toolsEnabled }),
     fetchImpl: wf.impl,
     outputDir,
+    ...(now ? { now } : {}),
   })
   return { entry, wf, state, outputDir }
 }
@@ -1089,6 +1090,77 @@ test('云知声 speech provider：经运行时语音控制器注册为宿主 TTS
   await degradedController.attachAsr(degradedAsr)
   assert.deepEqual(degradedController.registeredTtsIds(), [])
   assert.deepEqual(degradedController.registeredAsrIds(), ['unified-router:unisound'])
+})
+
+test('云知声 speech provider：闸关闭时不发音色请求；查询失败后恢复授权可重新查询并注册', async t => {
+  const voiceCalls = wf => wf.requests.filter(r => r.url.endsWith('/v1/audio/voices/query')).length
+  const voicesOk = () => jsonResponse({ base_resp: { status_code: 0 }, system_voice: [{ voice_id: 'sys-1' }], voice_cloning: [{ voice_id: 'clone-1' }] })
+  // 语音能力未许可 / 旧工具关闭：注册与后续的鉴权解析都不触碰上游。
+  for (const gate of [{ mediaEnabled: false }, { toolsEnabled: false }]) {
+    const { entry, wf } = await speechEntry(t, gate)
+    assert.equal(entry.isEnabled('audio'), false)
+    assert.deepEqual([...entry.speech.tts.voices], [])
+    assert.equal(wf.requests.length, 0, '闸关闭时不发任何请求')
+    await entry.resolveContexts()
+    assert.equal(wf.requests.length, 0, '闸关闭时鉴权解析也不发请求')
+  }
+
+  // 首次查询失败：空表不会被永久缓存。
+  let mode = 'fail'
+  const clock = { t: 1_000_000 }
+  const { entry, wf, state } = await speechEntry(t, {
+    now: () => clock.t,
+    fetchOptions: { voices: () => (mode === 'fail' ? new Response('upstream down', { status: 500 }) : voicesOk()) },
+  })
+  assert.equal(voiceCalls(wf), 1, '授权有效时注册查询一次')
+  assert.deepEqual([...entry.speech.tts.voices], [])
+  const tts = mockSpeechService()
+  const controller = createMediaSpeechController({ listEntries: () => [entry], logger: { warn() {} } })
+  t.after(() => controller.dispose())
+  await controller.attachTts(tts)
+  assert.deepEqual(controller.registeredTtsIds(), [], '没有音色表时不注册朗读')
+  // 退避期内即使上游已恢复也不重复请求。
+  mode = 'ok'
+  await controller.refresh()
+  assert.equal(voiceCalls(wf), 1, '失败后的退避期内不重试')
+  assert.deepEqual(controller.registeredTtsIds(), [])
+  // 退避期过后：宿主 roster 刷新 → 鉴权解析 → 重新查询 → 注册成功。
+  clock.t += 15_000
+  await controller.refresh()
+  assert.equal(voiceCalls(wf), 2)
+  assert.deepEqual(controller.registeredTtsIds(), ['unified-router:unisound'])
+  assert.deepEqual([...tts.providers.get('unified-router:unisound').info.voices], ['sys-1', 'clone-1'])
+  // 已有音色表：后续刷新不再请求；闸关闭后鉴权解析也不请求，缓存的音色表保留。
+  await controller.refresh()
+  assert.equal(voiceCalls(wf), 2, '查询成功后沿用缓存')
+  state.toolsEnabled = false
+  await entry.resolveContexts()
+  assert.equal(voiceCalls(wf), 2, '旧工具关闭后不再发请求')
+  assert.deepEqual([...entry.speech.tts.voices], ['sys-1', 'clone-1'])
+  state.toolsEnabled = true
+
+  // 上游回空表同样视为未就绪：退避后重试；并发的鉴权解析只发一次请求。
+  let emptyMode = 'empty'
+  const slow = { second: null }
+  slow.second = await speechEntry(t, {
+    now: () => clock.t,
+    fetchOptions: {
+      voices: async () => {
+        if (emptyMode === 'empty') return jsonResponse({ base_resp: { status_code: 0 }, system_voice: [], voice_cloning: [] })
+        await new Promise(resolve => setTimeout(resolve, 20))
+        return voicesOk()
+      },
+    },
+  })
+  assert.equal(voiceCalls(slow.second.wf), 1)
+  assert.deepEqual([...slow.second.entry.speech.tts.voices], [])
+  clock.t += 15_000
+  emptyMode = 'ok'
+  const contexts = await Promise.all([slow.second.entry.resolveContexts(), slow.second.entry.resolveContexts(), slow.second.entry.resolveContexts()])
+  assert.ok(contexts.every(list => list.length === 1 && list[0].key === UNISOUND_KEY), '鉴权解析照常返回上下文')
+  assert.equal(voiceCalls(slow.second.wf), 2, '并发重试合并为一次请求')
+  assert.deepEqual([...slow.second.entry.speech.tts.voices], ['sys-1', 'clone-1'])
+  assert.deepEqual(Object.isFrozen(slow.second.entry.speech.tts.voices), true)
 })
 
 test('宿主朗读：复用现有合成流程以 pcm 输出，流式读出后清理临时文件，只合成一次', async t => {
