@@ -59,3 +59,20 @@ test('批准目录本地文件：越界拒绝', async t => {
   assert.equal(input.form, 'data-uri')
   await assert.rejects(resolveMediaInput({ filePath: file, allowedInputDirs: [], attachments: mockAttachments(), kind: 'file' }), /不在用户批准的目录内/)
 })
+
+test('魔数区分 M4A（音频）与 MP4（视频），PNG 不误判 WAV', () => {
+  const m4a = Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from('ftypM4A '), Buffer.alloc(8)])
+  assert.equal(sniffMediaType(m4a), 'audio/mp4')
+  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from('ftypisom'), Buffer.alloc(8)])
+  assert.equal(sniffMediaType(mp4), 'video/mp4')
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(8)])
+  assert.equal(sniffMediaType(png), 'image/png')
+})
+
+test('视频 duration/resolution/ratio 在创建任务前按模型声明本地校验', () => {
+  const model = { id: 'v', modes: ['text-to-video'], durations: [5, 10], resolutions: ['720p', '1080p'], ratios: ['16:9', '9:16'] }
+  assert.equal(videoInputPlan({ prompt: '猫', duration: 5, resolution: '720p', ratio: '16:9' }, model).mode, 'text-to-video')
+  assert.throws(() => videoInputPlan({ prompt: '猫', duration: 7 }, model), /不支持时长 7/)
+  assert.throws(() => videoInputPlan({ prompt: '猫', resolution: '4k' }, model), /不支持分辨率/)
+  assert.throws(() => videoInputPlan({ prompt: '猫', ratio: '1:1' }, model), /不支持宽高比/)
+})

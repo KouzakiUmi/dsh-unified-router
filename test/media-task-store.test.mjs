@@ -94,3 +94,26 @@ test('重启恢复与跨作用域查找', async t => {
   assert.equal((await store.listAllSession('session-1')).length, 1)
   assert.equal((await store.listAllSession('other')).length, 0)
 })
+
+test('状态表补 submitting→interrupted、downloading→running（URL 过期重查）', async t => {
+  const dir = await temp(t)
+  const store = createMediaTaskStore({ dir })
+  const id = uuid()
+  await store.create({ ...base, id, state: 'submitting' })
+  const interrupted = await store.update('fixture', 'scope-a', id, { state: 'interrupted', phase: 'auth-changed' }, { expectedRevision: 0 })
+  assert.equal(interrupted.state, 'interrupted')
+  const id2 = uuid()
+  await store.create({ ...base, id: id2, state: 'downloading' })
+  const running = await store.update('fixture', 'scope-a', id2, { state: 'running' }, { expectedRevision: 0 })
+  assert.equal(running.state, 'running', '下载 URL 过期回 running 重查')
+})
+
+test('容量预留按 credentialScope 串行：并发新建不超额', async t => {
+  const dir = await temp(t)
+  const store = createMediaTaskStore({ dir, maxPerScope: 3 })
+  const results = await Promise.all(Array.from({ length: 6 }, () => store.create({ ...base, id: uuid(), state: 'pending' }).catch(e => ({ error: e.message }))))
+  const created = results.filter(r => r.created).length
+  const rejected = results.filter(r => r.error).length
+  assert.equal(created, 3, '最多 3 条活跃')
+  assert.equal(rejected, 3, '超额拒绝')
+})

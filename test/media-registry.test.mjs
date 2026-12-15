@@ -55,3 +55,12 @@ test('predicate 过滤模式兼容；mediaModelsOf 分 tts/asr/video', async () 
   assert.equal(mediaModelsOf(entry, 'audio', 'asr')[0].id, 'asr-1')
   assert.equal(mediaModelsOf(entry, 'video')[0].id, 'vid-1')
 })
+
+test('候选按规格表顺序而非异步注册顺序（agnes 在 bailian 前）', async () => {
+  // 故意反序注册：bailian 先于 agnes；可用列表仍按 CHANNEL_SPECS 顺序（agnes 在前）。
+  registerMediaProvider(fixtureProvider({ id: 'bailian' }))
+  registerMediaProvider(fixtureProvider({ id: 'agnes' }))
+  const usable = await listUsableMediaProviders('video')
+  assert.deepEqual(usable.map(u => u.entry.id), ['agnes', 'bailian'])
+  assert.equal(pickMediaProvider(usable, undefined).entry.id, 'agnes', '默认候选取规格序首个')
+})

@@ -40,17 +40,18 @@ async function setup(t, { spec = makeSpec(), fetchImpl, registered = [], isMedia
   const dir = await mkdtemp(join(tmpdir(), 'media-apikey-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
   const credentials = credentialsFixture()
+  const registerParams = []
   const manager = createApiKeyManager(ctxOf(credentials), spec, {
     stateFile: join(dir, 'state.json'), catalogFile: join(dir, 'catalog.json'), mediaCatalogFile: join(dir, 'media-catalog.json'),
     modelSettingsFile: join(dir, 'models.json'),
     fetch: fetchImpl ?? (async () => new Response(JSON.stringify(RAW), { status: 200, headers: { 'content-type': 'application/json' } })),
     modelSettings: { list: async rows => rows.map(r => ({ ...r, enabled: true })), snapshot: async () => ({}), change: async () => [] },
-    loadMediaModule: async () => ({ registerMediaProvider: ({ resolveContexts, isEnabled }) => ({ id: spec.id, title: spec.title, modalities: { video: true, audio: true }, resolveContexts, isEnabled, video: { models: [{ id: 'video-1' }] }, audio: { tts: { models: [{ id: 'tts-1' }] } } }) }),
+    loadMediaModule: async () => ({ registerMediaProvider: params => { registerParams.push(params); const { resolveContexts, isEnabled } = params; return { id: spec.id, title: spec.title, modalities: { video: true, audio: true }, resolveContexts, isEnabled, video: { models: [{ id: 'video-1' }] }, audio: { tts: { models: [{ id: 'tts-1' }] } } } } }),
     registerMediaProvider: entry => { registered.push(entry); return () => { const i = registered.indexOf(entry); if (i >= 0) registered.splice(i, 1) } },
     isMediaEnabled,
   })
   t.after(() => manager.dispose())
-  return { manager, credentials, registered, dir }
+  return { manager, credentials, registered, registerParams, dir }
 }
 
 test('resolveMediaContext 用 keyScope 身份；换 Key 不串号；无 Key 返回 null', async t => {
@@ -105,4 +106,39 @@ test('实例级媒体注册：注入 resolveContexts / isEnabled；无 Key 不�
   const contexts = await entry.resolveContexts()
   assert.equal(contexts[0].key, 'sk')
   assert.match(contexts[0].id, /^[0-9a-f]{12}$/)
+})
+
+test('媒体注册注入 readMediaCatalog / outputDir / attachments / fetchImpl', async t => {
+  const { manager, credentials, registerParams } = await setup(t)
+  credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk')
+  await manager.collectSnapshot()
+  assert.equal(registerParams.length, 1)
+  const params = registerParams[0]
+  assert.equal(typeof params.readMediaCatalog, 'function')
+  assert.equal(typeof params.resolveContexts, 'function')
+  assert.equal(typeof params.isEnabled, 'function')
+  assert.ok(params.outputDir, '提供 outputDir')
+  assert.equal(typeof params.fetchImpl, 'function')
+  const catalog = await params.readMediaCatalog()
+  assert.deepEqual(catalog.models.map(m => m.id), ['video-1', 'tts-1'])
+})
+
+test('空目录 / 部分解析失败不用 fallback 覆盖成功媒体缓存', async t => {
+  let parseImpl = json => (json?.data ?? []).filter(r => r.kind === 'media').map(r => ({ id: r.id, modality: r.modality, name: r.name }))
+  const spec = makeSpec()
+  spec.media.parseCatalog = json => parseImpl(json)
+  const { manager, credentials } = await setup(t, { spec })
+  credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk')
+  const first = await manager.readMediaCatalog()
+  assert.equal(first.source, 'remote')
+  assert.deepEqual(first.models.map(m => m.id), ['video-1', 'tts-1'])
+  // 媒体解析改为抛错（部分失败）；聊天解析仍正常。
+  parseImpl = () => { throw new Error('media parse boom') }
+  manager.invalidate()
+  const second = await manager.readMediaCatalog()
+  assert.equal(second.source, 'cached', '回落成功缓存而非 fallback')
+  assert.deepEqual(second.models.map(m => m.id), ['video-1', 'tts-1'])
+  assert.equal(second.error, true)
+  const snapshot = await manager.collectSnapshot()
+  assert.deepEqual(snapshot.models.map(m => m.id), ['chat-1'], '聊天目录不受影响')
 })

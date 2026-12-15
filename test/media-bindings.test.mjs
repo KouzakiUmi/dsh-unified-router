@@ -19,7 +19,8 @@ test('音频直接创建 done 绑定，记录只存 token hash', async t => {
   assert.match(mediaId, /^[0-9a-f-]{36}$/)
   assert.match(token, /^[0-9a-f]{64}$/)
   assert.equal(record.state, 'done')
-  assert.equal(record.tokenHash.length, 64)
+  assert.equal(record.tokenHashes.length, 1)
+  assert.equal(record.tokenHashes[0].length, 64)
   const raw = await readFile(join(dir, 'media-bindings', mediaId + '.json'), 'utf8')
   assert.ok(!raw.includes(token), 'token 原文不落盘')
 })
@@ -32,7 +33,7 @@ test('视频完成绑定 mediaId = taskId；重复创建返回原记录不覆盖
   assert.equal(first.mediaId, taskId)
   const second = await bindings.create({ sessionId: 's1', modality: 'video', mediaType: 'video/mp4', attachment, mediaId: taskId })
   assert.equal(second.token, null)
-  assert.equal(second.record.tokenHash, first.record.tokenHash)
+  assert.deepEqual(second.record.tokenHashes, first.record.tokenHashes)
 })
 
 test('verify：session / token / done 校验，常量时间比对', async t => {
@@ -52,4 +53,19 @@ test('任务清理后绑定仍在（历史可播放）', async t => {
   // 模拟任务目录被清理：绑定目录独立，不受影响。
   await rm(join(dir, 'media-tasks'), { recursive: true, force: true })
   assert.ok(await bindings.verify({ mediaId, sessionId: 's1', token }))
+})
+
+test('受控补发：新 token 有效、旧 token 保持有效、跨会话拒绝', async t => {
+  const dir = await temp(t)
+  const bindings = createMediaBindings({ dir })
+  const { mediaId, token: oldToken } = await bindings.create({ sessionId: 's1', modality: 'video', mediaType: 'video/mp4', attachment })
+  const reissued = await bindings.reissue({ mediaId, sessionId: 's1' })
+  assert.match(reissued.token, /^[0-9a-f]{64}$/)
+  assert.notEqual(reissued.token, oldToken)
+  assert.equal(reissued.record.tokenHashes.length, 2)
+  assert.ok(await bindings.verify({ mediaId, sessionId: 's1', token: oldToken }), '旧 token 仍有效')
+  assert.ok(await bindings.verify({ mediaId, sessionId: 's1', token: reissued.token }), '新 token 有效')
+  assert.equal(await bindings.reissue({ mediaId, sessionId: 'other' }), null, '跨会话拒绝补发')
+  const raw = await readFile(join(dir, 'media-bindings', mediaId + '.json'), 'utf8')
+  assert.ok(!raw.includes(reissued.token) && !raw.includes(oldToken), 'token 原文不落盘')
 })

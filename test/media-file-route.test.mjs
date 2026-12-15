@@ -101,3 +101,36 @@ test('parseRange 单元：后缀 / 开放 / 闭 / 不可满足', () => {
   assert.deepEqual(parseRange('bytes=100-', 100), { error: 416 })
   assert.deepEqual(parseRange('bytes=-0', 100), { error: 416 })
 })
+
+test('sessions 存在性 + 附件可见性：已删会话 404，附件不在会话 403', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-route-sess-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const attachments = mockAttachments()
+  const bytes = Buffer.from('visible-media')
+  const ref = await attachments.saveFileStream({ data: (async function* () { yield bytes })(), name: 'a.mp4' })
+  const bindings = createMediaBindings({ dir })
+  const { mediaId, token } = await bindings.create({ sessionId: 's1', modality: 'video', mediaType: 'video/mp4', attachment: ref })
+  const visibleSession = { id: 's1', deriveMessages: () => [{ role: 'tool', content: [{ type: 'file', attachment: ref }] }] }
+  const emptySession = { id: 's1', deriveMessages: () => [] }
+  let currentSession = visibleSession
+  const sessions = { get: id => (id === 's1' ? currentSession : undefined) }
+  let route
+  const connection = { requestRejection: () => undefined, fetch: { register(r) { route = r; return () => {} } } }
+  registerMediaFileRoute({ connection, bindings, attachments, sessions })
+  const get = () => route.fetch(new Request(`http://dsh.internal${MEDIA_FILE_PATH}?sessionId=s1&mediaId=${mediaId}&token=${token}`, { method: 'GET' }))
+  assert.equal((await get()).status, 200, '附件在会话可见消息中放行')
+  currentSession = emptySession
+  assert.equal((await get()).status, 403, '附件不在会话可见消息拒绝')
+  currentSession = undefined
+  assert.equal((await get()).status, 404, '已删会话拒绝')
+})
+
+test('requestBody buffered 已声明', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-route-buffered-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  let registered
+  const connection = { fetch: { register(r) { registered = r; return () => {} } } }
+  registerMediaFileRoute({ connection, bindings: createMediaBindings({ dir }), attachments: mockAttachments() })
+  assert.equal(registered.requestBody, 'buffered')
+  assert.deepEqual(registered.methods, ['GET'])
+})
