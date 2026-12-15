@@ -1,8 +1,8 @@
 # 非文本模型服务接入设计
 
-> 设计日期：2026-12-15  
-> 基线：`dsh-unified-router` 0.9.70，DSH `0.3.0-rc.2`  
-> 目标：在不破坏现有渠道规格、RPC、快照、wire、客户端能力位与工具契约的前提下，接入语音、视频等非文本模型服务。  
+> 设计日期：2026-12-15
+> 基线：`dsh-unified-router` 0.9.70，DSH `0.3.0-rc.2`
+> 目标：在不破坏现有渠道规格、RPC、快照、wire、客户端能力位与工具契约的前提下，接入语音、视频等非文本模型服务。
 > P1 范围已按本设计实现；WorkBuddy / TRAE / 天翼 / MiniMax / Google 仍为后续阶段。未调用付费生成接口。
 
 > 2026-12-15 已按 Astra 审查修订 P0 / P1 项；审查报告见 [DESIGN-REVIEW](NON-TEXT-MODEL-INTEGRATION-DESIGN-REVIEW.md)。
