@@ -69,3 +69,13 @@ test('受控补发：新 token 有效、旧 token 保持有效、跨会话拒绝
   const raw = await readFile(join(dir, 'media-bindings', mediaId + '.json'), 'utf8')
   assert.ok(!raw.includes(reissued.token) && !raw.includes(oldToken), 'token 原文不落盘')
 })
+
+test('补发不截断：多次补发后原始 token 仍有效（旧历史卡不失效）', async t => {
+  const dir = await temp(t)
+  const bindings = createMediaBindings({ dir })
+  const { mediaId, token: original } = await bindings.create({ sessionId: 's1', modality: 'video', mediaType: 'video/mp4', attachment })
+  for (let i = 0; i < 20; i++) await bindings.reissue({ mediaId, sessionId: 's1' })
+  const record = await bindings.read(mediaId)
+  assert.equal(record.tokenHashes.length, 21, '保留全部原始 hash，不截尾')
+  assert.ok(await bindings.verify({ mediaId, sessionId: 's1', token: original }), '原始 token 多次补发后仍有效')
+})

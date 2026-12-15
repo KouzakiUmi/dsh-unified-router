@@ -67,3 +67,19 @@ test('重启恢复列出 submitting；0600/0700 权限', async t => {
   const path = store.location(base.provider, base.sessionId, base.rootCallId).path
   assert.equal((await stat(path)).mode & 0o777, 0o600)
 })
+
+test('顶层 call 预留（不含 provider）：排他创建、重入返回胜者、固定首渠道', async t => {
+  const dir = await temp(t)
+  const store = createMediaIntentStore({ dir })
+  assert.equal(await store.readCall('session-1', 'root-1'), null)
+  const first = await store.reserveCall({ sessionId: 'session-1', rootCallId: 'root-1', provider: 'fixture', model: 'vid-1', credentialScope: 'scope-a', promptHash: 'a'.repeat(64) })
+  assert.equal(first.created, true)
+  assert.equal(first.record.provider, 'fixture')
+  // 并发竞争只有一个创建者；重入读到胜者固定的渠道。
+  const raced = await Promise.all(Array.from({ length: 4 }, () => store.reserveCall({ sessionId: 'session-1', rootCallId: 'root-1', provider: 'fixture2', model: 'vid-1', credentialScope: 'scope-b', promptHash: 'a'.repeat(64) })))
+  assert.equal(raced.filter(r => r.created).length, 0, '已存在不再创建')
+  assert.ok(raced.every(r => r.record.provider === 'fixture'), '重入固定首渠道')
+  const read = await store.readCall('session-1', 'root-1')
+  assert.equal(read.provider, 'fixture')
+  assert.equal(read.credentialScope, 'scope-a')
+})

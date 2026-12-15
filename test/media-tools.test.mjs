@@ -399,3 +399,68 @@ test('ASR 按模型 formats 白名单校验，越界本地拒绝', async t => {
   await assert.rejects(tools.registered.get(AUDIO_TRANSCRIBE_TOOL).execute({ attachment_id: ref.attachmentId }, mockExec({ session })), /不支持 mp3/)
   assert.equal(fetchImpl.calls.length, 0)
 })
+
+test('P0：首渠道 unknown 后关闭，重入固定原渠道不重选第二渠道 POST', async t => {
+  let enabled1 = true
+  const provider1 = fixtureProvider({ isEnabled: () => enabled1 })
+  const provider2 = fixtureProvider({ id: 'fixture2' })
+  const handlers = [{ match: /api\.fixture\.example\/video$/, respond: () => { throw new Error('connection reset') } }, ...videoHandlers.slice(1)]
+  const dir = await mkdtemp(join(tmpdir(), 'media-call-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const attachments = mockAttachments(); const tools = mockTools()
+  const intentStore = createMediaIntentStore({ dir }); const taskStore = createMediaTaskStore({ dir }); const bindings = createMediaBindings({ dir })
+  const fetchImpl = mockFetch(handlers)
+  registerMediaProvider(provider1); registerMediaProvider(provider2)
+  const dispose = registerMediaTools({ tools, defineTool: defineToolStub, attachments, fetchImpl, intentStore, taskStore, bindings,
+    lookupEntry: async id => listMediaProviders().find(e => e.id === id), logger: { warn() {} }, env: {} })
+  t.after(() => { dispose(); __resetMediaProviders() })
+  const exec = mockExec()
+  const first = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫', model: 'fixture/vid-1' }, exec)
+  assert.equal(first.state, 'submission-unknown')
+  enabled1 = false // 关闭首渠道
+  const second = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, exec) // 不指定模型重入
+  assert.equal(second.state, 'interrupted', '固定原渠道，关闭只返回中断')
+  assert.equal(second.provider, 'fixture', '不重选第二渠道')
+  assert.equal(fetchImpl.calls.filter(c => /\/video$/.test(c.url)).length, 1, '绝不产生第二 POST')
+})
+
+test('ASR 读完输入后关闭许可 → 不发请求', async t => {
+  let calls = 0
+  const provider = fixtureProvider({ isEnabled: () => { calls += 1; return calls <= 1 } })
+  const { tools, attachments, fetchImpl } = await harness(t, { provider, handlers: [{ match: /\/asr$/, respond: () => jsonResponse({ text: 'x' }) }] })
+  const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVE'), Buffer.alloc(8)])
+  const ref = await attachments.saveFileStream({ data: (async function* () { yield wav })(), name: 'a.wav' })
+  const session = { id: 'session-1', deriveMessages: () => [{ role: 'user', content: [{ type: 'file', attachment: { ...ref, mediaType: 'audio/wav' } }] }] }
+  await assert.rejects(tools.registered.get(AUDIO_TRANSCRIBE_TOOL).execute({ attachment_id: ref.attachmentId }, mockExec({ session })), /语音能力未启用/)
+  assert.equal(fetchImpl.calls.length, 0, '读完输入后闸门关闭不发请求')
+})
+
+test('ASR data URI 默认 64MiB 上限，超限读入前拒绝', async t => {
+  const { tools, fetchImpl } = await harness(t, { handlers: [{ match: /\/asr$/, respond: () => jsonResponse({ text: 'x' }) }] })
+  const bigRef = { attachmentId: 'sha256:' + 'd'.repeat(64), bytes: 64 * 1024 * 1024 + 1, mediaType: 'audio/wav', name: 'big.wav' }
+  const session = { id: 'session-1', deriveMessages: () => [{ role: 'user', content: [{ type: 'file', attachment: bigRef }] }] }
+  await assert.rejects(tools.registered.get(AUDIO_TRANSCRIBE_TOOL).execute({ attachment_id: bigRef.attachmentId }, mockExec({ session })), /字节上限/)
+  assert.equal(fetchImpl.calls.length, 0)
+})
+
+test('恢复 scope 不匹配不改 task，恢复原 Key 后不空 id 轮询', async t => {
+  let scope = 'scope-a'
+  const provider = fixtureProvider({ resolveContexts: async () => [{ id: scope, key: 'sk' }] })
+  provider.video.foregroundMs = 40
+  provider.video.pollIntervalMs = 5
+  const handlers = [
+    { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse({ status: 'running' }) },
+  ]
+  const { tools, taskStore, fetchImpl } = await harness(t, { provider, handlers })
+  const created = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  scope = 'scope-b'
+  const mismatch = await tools.registered.get(VIDEO_TASK_STATUS_TOOL).execute({ task_id: created.taskId }, mockExec())
+  assert.equal(mismatch.state, 'interrupted')
+  assert.equal((await taskStore.findById(created.taskId)).state, 'running', 'scope 不匹配不把 task 改成 interrupted')
+  assert.ok(!fetchImpl.calls.some(c => /\/video\/undefined/.test(c.url)), '绝不空 id 轮询')
+  scope = 'scope-a'
+  const restored = await tools.registered.get(VIDEO_TASK_STATUS_TOOL).execute({ task_id: created.taskId }, mockExec())
+  assert.equal(restored.state, 'running', '恢复原 Key 继续查询')
+  assert.ok(!fetchImpl.calls.some(c => /\/video\/undefined/.test(c.url)))
+})

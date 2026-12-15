@@ -142,3 +142,50 @@ test('空目录 / 部分解析失败不用 fallback 覆盖成功媒体缓存', a
   const snapshot = await manager.collectSnapshot()
   assert.deepEqual(snapshot.models.map(m => m.id), ['chat-1'], '聊天目录不受影响')
 })
+
+test('远端空表可写入并读回缓存（空表替换旧 fallback）', async t => {
+  let parseImpl = json => (json?.data ?? []).filter(r => r.kind === 'media').map(r => ({ id: r.id, modality: r.modality, name: r.name }))
+  const spec = makeSpec()
+  spec.media.parseCatalog = json => parseImpl(json)
+  const { manager, credentials } = await setup(t, { spec })
+  credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk')
+  parseImpl = () => [] // 远端成功但媒体空表
+  const first = await manager.readMediaCatalog()
+  assert.equal(first.source, 'remote')
+  assert.deepEqual(first.models, [])
+  parseImpl = () => { throw new Error('boom') }
+  manager.invalidate()
+  const second = await manager.readMediaCatalog()
+  assert.equal(second.source, 'cached', '空缓存有效，回落空表而非 fallback')
+  assert.deepEqual(second.models, [], '空表替换旧 fallback')
+})
+
+test('换 Key / 目录变化重建 entry：Key A happywan → Key B 空表后 registered 不保留 happywan', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-rebuild-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const credentials = credentialsFixture()
+  const registered = []; const released = []
+  const spec = makeSpec()
+  spec.media.parseCatalog = json => json.media ?? []
+  const fetchImpl = async (url, init) => {
+    const key = init.headers.authorization.replace('Bearer ', '')
+    const media = key === 'sk-A' ? [{ id: 'happywan', modality: 'video', name: 'happywan' }] : []
+    return new Response(JSON.stringify({ data: [{ id: 'chat-1', kind: 'chat', name: 'Chat' }], media }), { status: 200 })
+  }
+  const manager = createApiKeyManager(ctxOf(credentials), spec, {
+    stateFile: join(dir, 'state.json'), catalogFile: join(dir, 'catalog.json'), mediaCatalogFile: join(dir, 'media-catalog.json'), modelSettingsFile: join(dir, 'models.json'),
+    fetch: fetchImpl, modelSettings: { list: async rows => rows.map(r => ({ ...r, enabled: true })), snapshot: async () => ({}), change: async () => [] },
+    loadMediaModule: async () => ({ registerMediaProvider: async params => { const catalog = await params.readMediaCatalog(); return { id: spec.id, title: spec.title, modalities: { video: true }, resolveContexts: params.resolveContexts, isEnabled: params.isEnabled, video: { models: catalog.models.map(m => ({ id: m.id })) } } } }),
+    registerMediaProvider: entry => { registered.push(entry); return () => { released.push(entry) } },
+    isMediaEnabled: () => true,
+  })
+  t.after(() => manager.dispose())
+  credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk-A')
+  await manager.collectSnapshot()
+  assert.deepEqual(registered.at(-1).video.models.map(m => m.id), ['happywan'])
+  credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk-B')
+  await manager.call('apikey.setKey', { provider: 'fixture-key', apiKey: 'sk-B' })
+  await manager.collectSnapshot()
+  assert.ok(released.length >= 1, '换 Key 注销旧 entry')
+  assert.deepEqual(registered.at(-1).video.models.map(m => m.id), [], '重建后不保留 happywan')
+})

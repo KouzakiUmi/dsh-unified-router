@@ -110,3 +110,26 @@ test('attachTts(null) / attachAsr(null) 注销旧 roster（服务撤走不留悬
   assert.equal(asr.providers.size, 0, 'ASR 服务撤走注销旧 provider')
   assert.deepEqual(controller.registeredAsrIds(), [])
 })
+
+test('关闭许可后已注册 provider 执行时立即拒绝（不只靠 roster）', async () => {
+  let enabled = true
+  const entry = fixtureProvider({ isEnabled: () => enabled })
+  const ttsProvider = buildTtsProvider(entry, 'x')
+  const asrProvider = buildAsrProvider(entry, 'x')
+  enabled = false // roster 仍注册，但许可已关
+  const signal = new AbortController().signal
+  await assert.rejects(async () => { for await (const _ of ttsProvider.synthesize({ text: 'hi', voice: 'v1' }, signal)) {} }, /语音能力未启用/)
+  await assert.rejects(asrProvider.transcribe({ audio: Buffer.from('wav'), language: 'auto' }, signal), /语音能力未启用/)
+})
+
+test('dispose 等待异步注销收尾', async () => {
+  const entry = fixtureProvider()
+  let withdrawn = false
+  const tts = { register(provider) { return async () => { await new Promise(r => setTimeout(r, 20)); withdrawn = true } } }
+  const controller = createMediaSpeechController({ listEntries: () => [entry], logger: { warn() {} } })
+  await controller.attachTts(tts)
+  assert.deepEqual(controller.registeredTtsIds(), ['unified-router:fixture'])
+  await controller.dispose()
+  assert.equal(withdrawn, true, 'dispose 等待异步注销完成')
+  assert.deepEqual(controller.registeredTtsIds(), [])
+})

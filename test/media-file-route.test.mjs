@@ -19,12 +19,14 @@ async function setup(t, { rejection, bytes = Buffer.from('0123456789abcdef'), ho
   const ref = await attachments.saveFileStream({ data: (async function* () { yield bytes })(), name: 'a.mp4' })
   const bindings = createMediaBindings({ dir })
   const { mediaId, token } = await bindings.create({ sessionId: 's1', modality: 'video', mediaType: 'video/mp4', attachment: ref })
+  // 在线会话含该附件的可见消息（fail-closed 路由要求可核实可见性）。
+  const sessions = { get: id => (id === 's1' ? { id: 's1', deriveMessages: () => [{ role: 'tool', content: [{ type: 'file', attachment: ref }] }] } : undefined) }
   let route
   const connection = {
     requestRejection: () => rejection,
     fetch: { register(r) { route = r; return () => {} } },
   }
-  registerMediaFileRoute({ connection, bindings, attachments })
+  registerMediaFileRoute({ connection, bindings, attachments, sessions })
   const url = (extra = {}) => `http://dsh.internal${MEDIA_FILE_PATH}?sessionId=${extra.sessionId ?? 's1'}&mediaId=${extra.mediaId ?? mediaId}&token=${extra.token ?? token}`
   const get = (extra, headers = {}) => route.fetch(new Request(url(extra), { method: 'GET', headers }))
   return { get, mediaId, token, bytes, dir }
@@ -133,4 +135,38 @@ test('requestBody buffered 已声明', async t => {
   registerMediaFileRoute({ connection, bindings: createMediaBindings({ dir }), attachments: mockAttachments() })
   assert.equal(registered.requestBody, 'buffered')
   assert.deepEqual(registered.methods, ['GET'])
+})
+
+test('冷历史：在线会话缺席时用只读历史事件核实附件；核实不到拒绝', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-route-cold-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const attachments = mockAttachments()
+  const bytes = Buffer.from('cold-media')
+  const ref = await attachments.saveFileStream({ data: (async function* () { yield bytes })(), name: 'a.mp4' })
+  const bindings = createMediaBindings({ dir })
+  const { mediaId, token } = await bindings.create({ sessionId: 's1', modality: 'video', mediaType: 'video/mp4', attachment: ref })
+  const sessions = { get: () => undefined } // 仅在线会话，冷会话缺席
+  let page = { records: [{ data: { content: [{ type: 'file', attachment: ref }] } }] }
+  const history = { events: async () => page }
+  let route
+  const connection = { requestRejection: () => undefined, fetch: { register(r) { route = r; return () => {} } } }
+  registerMediaFileRoute({ connection, bindings, attachments, sessions, history })
+  const get = () => route.fetch(new Request(`http://dsh.internal${MEDIA_FILE_PATH}?sessionId=s1&mediaId=${mediaId}&token=${token}`, { method: 'GET' }))
+  assert.equal((await get()).status, 200, '冷历史核实附件可见放行')
+  page = { records: [] }
+  assert.equal((await get()).status, 403, '冷历史核实不到拒绝')
+})
+
+test('缺验证能力 fail-closed：无 sessions / history 一律 403', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-route-nocap-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const attachments = mockAttachments()
+  const ref = await attachments.saveFileStream({ data: (async function* () { yield Buffer.from('x') })(), name: 'a.mp4' })
+  const bindings = createMediaBindings({ dir })
+  const { mediaId, token } = await bindings.create({ sessionId: 's1', modality: 'video', mediaType: 'video/mp4', attachment: ref })
+  let route
+  const connection = { requestRejection: () => undefined, fetch: { register(r) { route = r; return () => {} } } }
+  registerMediaFileRoute({ connection, bindings, attachments }) // 无 sessions / history
+  const res = await route.fetch(new Request(`http://dsh.internal${MEDIA_FILE_PATH}?sessionId=s1&mediaId=${mediaId}&token=${token}`, { method: 'GET' }))
+  assert.equal(res.status, 403, '缺核实能力不放行')
 })
