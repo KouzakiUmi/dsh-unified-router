@@ -504,3 +504,307 @@ test('audio_generate 关闸发生在 resolveContexts 期间 → 不发请求', a
   await assert.rejects(tools.registered.get(AUDIO_GENERATE_TOOL).execute({ text: 'hi' }, mockExec()), /语音能力未启用/)
   assert.equal(fetchImpl.calls.length, 0, 'resolveContexts 期间关闸不发请求')
 })
+
+// ---- 账号绑定发送器（context.fetch）：订阅渠道的音频 / 视频经固定账号出站，执行器不注入凭据 ----
+
+/** 记录发送器收到的请求，再转给按 URL 路由的替身。 */
+function accountSender(handlers) {
+  const routed = mockFetch(handlers)
+  const sent = []
+  const fetch = async (url, init) => { sent.push({ url, init }); return routed(url, init) }
+  return { fetch, sent, routed }
+}
+const sentMethods = sent => sent.map(call => `${call.init.method} ${new URL(call.url).pathname}`)
+
+test('context.fetch：视频提交与轮询都经账号发送器；执行器不注入凭据并强制非凭据默认；结果下载不带账号身份', async t => {
+  const sender = accountSender(videoHandlers)
+  const provider = fixtureProvider({ resolveContexts: async () => [{ id: 'acct-1', fetch: sender.fetch }] })
+  const { tools, fetchImpl, taskStore } = await harness(t, { provider })
+  const value = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  assert.equal(value.state, 'done')
+  assert.deepEqual(sentMethods(sender.sent), ['POST /video', 'GET /video/remote-1'], '提交与每次轮询都走账号发送器')
+  for (const { init } of sender.sent) {
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.credentials, 'omit')
+    assert.ok(init.signal instanceof AbortSignal, '调用方 signal 透传给发送器')
+    assert.equal(init.headers.authorization, undefined, '账号身份由发送器内部绑定，执行器不拼 Bearer')
+    assert.equal(init.headers.cookie, undefined)
+  }
+  // 幂等键仍由执行器按 idempotency 声明放置（与鉴权方式无关）。
+  assert.match(sender.sent[0].init.headers['x-idempotency-key'], /^[0-9a-f-]{36}$/)
+  assert.equal(sender.sent[0].init.body, JSON.stringify({ prompt: '猫', model: 'vid-1' }), '请求体原样交给发送器')
+  // 结果下载必须无凭据：走执行器的下载 fetch，不经账号发送器。
+  assert.deepEqual(fetchImpl.calls.map(call => new URL(call.url).hostname), ['cdn.fixture.example'])
+  assert.equal(fetchImpl.calls[0].init.headers.authorization, undefined)
+  const stored = await taskStore.findById(value.taskId)
+  assert.equal(stored.credentialScope, 'acct-1', '任务记录按账号作用域落盘')
+  assert.ok(!JSON.stringify(stored).includes('fetch'), '发送器不落盘')
+})
+
+test('context.fetch：规格声明的 POST + body 轮询原样交给发送器（不被改写成 GET，也不追加幂等键）', async t => {
+  const sender = accountSender([videoHandlers[0],
+    { match: /api\.fixture\.example\/video\/poll/, respond: () => jsonResponse({ status: 'succeeded', url: 'https://cdn.fixture.example/out.mp4' }) },
+    videoHandlers[2]])
+  const provider = fixtureProvider({ resolveContexts: async () => [{ id: 'acct-1', fetch: sender.fetch }] })
+  provider.video.poll = (remoteTaskId, context) => ({ url: 'https://api.fixture.example/video/poll', init: { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-account': context.id }, body: JSON.stringify({ task_id: remoteTaskId }) } })
+  const { tools } = await harness(t, { provider })
+  const value = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  assert.equal(value.state, 'done')
+  const poll = sender.sent.find(call => call.url.endsWith('/video/poll'))
+  assert.ok(poll, '轮询经发送器')
+  assert.equal(poll.init.method, 'POST')
+  assert.equal(poll.init.body, JSON.stringify({ task_id: 'remote-1' }))
+  assert.equal(poll.init.headers['x-account'], 'acct-1', '规格可读取上下文构造自己的头')
+  assert.equal(poll.init.headers['x-idempotency-key'], undefined, '幂等键只放在创建请求上')
+})
+
+test('context.fetch：video_task_status 恢复仍用账号发送器；账号移除后 interrupted(auth-changed) 且不再出站', async t => {
+  const sender = accountSender([
+    { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse({ status: 'running' }) },
+  ])
+  let accounts = [{ id: 'acct-1', fetch: sender.fetch }]
+  const provider = fixtureProvider({ resolveContexts: async () => accounts })
+  provider.video.foregroundMs = 40
+  provider.video.pollIntervalMs = 5
+  const { tools } = await harness(t, { provider })
+  const created = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  assert.ok(['pending', 'running'].includes(created.state), '任务在途')
+  assert.deepEqual(sentMethods(sender.sent).slice(0, 2), ['POST /video', 'GET /video/remote-1'], '创建请求与前台轮询都经发送器')
+  assert.ok(sentMethods(sender.sent).every((method, index) => index === 0 ? method === 'POST /video' : method === 'GET /video/remote-1'))
+  const before = sender.sent.length
+  const status = tools.registered.get(VIDEO_TASK_STATUS_TOOL)
+  assert.equal((await status.execute({ task_id: created.taskId }, mockExec())).state, 'running')
+  assert.equal(sender.sent.length, before + 1, '恢复查询同样经账号发送器')
+  accounts = [] // 账号被删除 / 停用
+  const value = await status.execute({ task_id: created.taskId }, mockExec())
+  assert.equal(value.state, 'interrupted')
+  assert.equal(value.phase, 'auth-changed')
+  assert.equal(sender.sent.length, before + 1, '凭据作用域不可用时绝不用别的身份出站')
+  assert.equal(status.output.presentationMeta({}, value).phase, 'auth-changed')
+})
+
+test('context.fetch：创建请求出站后 401 → failed（明确拒绝）不重发；网络错误 → submission-unknown 不重发', async t => {
+  for (const [respond, expected] of [
+    [() => new Response('unauthorized', { status: 401 }), 'failed'],
+    [() => { throw new Error('connection reset') }, 'submission-unknown'],
+  ]) {
+    const sender = accountSender([{ match: /api\.fixture\.example\/video$/, respond }])
+    const provider = fixtureProvider({ resolveContexts: async () => [{ id: 'acct-1', fetch: sender.fetch }] })
+    const { tools } = await harness(t, { provider })
+    const exec = mockExec()
+    const first = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, exec)
+    assert.equal(first.state, expected)
+    const second = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, exec)
+    assert.equal(second.state, expected)
+    assert.equal(sender.sent.length, 1, '创建请求出站后结果不明或被拒，都不自动重发')
+  }
+})
+
+test('context.fetch：音频合成经账号发送器，执行器不拼 Bearer；语音闸门关闭时发送器零出站', async t => {
+  const sender = accountSender([{ match: /\/tts$/, respond: () => jsonResponse({ audio: 'ID3fake' }) }])
+  let enabled = true
+  const provider = fixtureProvider({ resolveContexts: async () => [{ id: 'acct-1', fetch: sender.fetch }], isEnabled: () => enabled })
+  const { tools, fetchImpl } = await harness(t, { provider })
+  const value = await tools.registered.get(AUDIO_GENERATE_TOOL).execute({ text: '你好' }, mockExec())
+  assert.equal(value.operation, 'generate')
+  assert.deepEqual(sentMethods(sender.sent), ['POST /tts'])
+  assert.equal(sender.sent[0].init.headers.authorization, undefined)
+  assert.equal(sender.sent[0].init.redirect, 'error')
+  assert.equal(sender.sent[0].init.credentials, 'omit')
+  assert.equal(fetchImpl.calls.length, 0)
+  enabled = false
+  await assert.rejects(tools.registered.get(AUDIO_GENERATE_TOOL).execute({ text: '你好' }, mockExec()), /没有可用的语音渠道/)
+  assert.equal(sender.sent.length, 1, '闸门关闭后发送器不再出站')
+})
+
+test('context.key 分支不变：仍由执行器加 Bearer，非凭据默认保留', async t => {
+  const { tools, fetchImpl } = await harness(t)
+  await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  const post = fetchImpl.calls.find(c => /\/video$/.test(c.url))
+  assert.equal(post.init.headers.authorization, 'Bearer sk-test')
+  assert.equal(post.init.redirect, 'error')
+  assert.equal(post.init.credentials, 'omit')
+})
+
+// ---- 中断阶段与错误码透出（界面据此给出结构化的中断提示） ----
+
+test('video_generate 输出与 presentationMeta 透出 phase（仅 interrupted）与 errorCode；输出 schema 已登记', async t => {
+  const handlers = [
+    { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse({ status: 'succeeded', error: { code: 'MissingVideoUrl' } }) },
+  ]
+  const { tools } = await harness(t, { handlers })
+  const generate = tools.registered.get(VIDEO_GENERATE_TOOL)
+  const value = await generate.execute({ prompt: '猫' }, mockExec())
+  assert.equal(value.state, 'interrupted')
+  assert.equal(value.phase, 'download')
+  assert.equal(value.errorCode, 'MissingVideoUrl')
+  lossless(value)
+  const meta = generate.output.presentationMeta({}, value)
+  assert.equal(meta.phase, 'download')
+  assert.equal(meta.errorCode, 'MissingVideoUrl')
+  // additionalProperties:false 下不登记可选字段会让整条结果作废。
+  const { properties } = generate.output.schema
+  assert.deepEqual(properties.phase.enum, ['poll', 'download', 'auth-changed'])
+  assert.equal(properties.phase.required, undefined)
+  assert.equal(properties.errorCode.type, 'string')
+  assert.equal(properties.errorCode.required, undefined)
+  const listed = await tools.registered.get(VIDEO_TASK_STATUS_TOOL).execute({}, mockExec())
+  assert.equal(listed.tasks[0].phase, 'download')
+  assert.equal(listed.tasks[0].errorCode, 'MissingVideoUrl')
+  // 终态任务经 video_task_status 查询同样带阶段与错误码。
+  const single = await tools.registered.get(VIDEO_TASK_STATUS_TOOL).execute({ task_id: value.taskId }, mockExec())
+  assert.equal(single.phase, 'download')
+  assert.equal(single.errorCode, 'MissingVideoUrl')
+})
+
+test('恢复后不透出残留的中断阶段；终态拒绝仍带 errorCode 且不带 phase', async t => {
+  const provider = fixtureProvider()
+  provider.video.foregroundMs = 40
+  provider.video.pollIntervalMs = 5
+  let rejectCreates = false
+  const { tools, taskStore } = await harness(t, { provider, handlers: [
+    { match: /api\.fixture\.example\/video$/, respond: () => (rejectCreates ? new Response('bad', { status: 400 }) : jsonResponse({ task_id: 'remote-1', status: 'pending' })) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse({ status: 'running' }) },
+  ] })
+  const status = tools.registered.get(VIDEO_TASK_STATUS_TOOL)
+  const created = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  const task = await taskStore.findById(created.taskId)
+  // 曾被中断的记录：phase 残留在任务文件里，随后恢复为 running。
+  await taskStore.update(task.provider, task.credentialScope, task.id, { state: 'interrupted', phase: 'poll' }, { expectedRevision: task.revision })
+  const resumed = await status.execute({ task_id: created.taskId }, mockExec())
+  assert.equal(resumed.state, 'running')
+  assert.equal(Object.hasOwn(resumed, 'phase'), false, '恢复成 running 后不透出旧的中断阶段')
+  assert.equal(Object.hasOwn(status.output.presentationMeta({}, resumed), 'phase'), false)
+
+  // 终态拒绝：failed 不是中断，不带 phase，但保留确定性的错误码。
+  rejectCreates = true
+  const failed = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '狗' }, mockExec({ rootCallId: 'root-2' }))
+  assert.equal(failed.state, 'failed')
+  assert.equal(failed.errorCode, 'rejected')
+  assert.equal(Object.hasOwn(failed, 'phase'), false)
+  assert.equal(failed.taskId !== created.taskId, true)
+})
+
+test('输出投影自带防线：词表外的阶段与超长错误码不透出（记录被绕过存储写入时也不让整条结果作废）', async t => {
+  const provider = fixtureProvider()
+  provider.video.foregroundMs = 40
+  provider.video.pollIntervalMs = 5
+  const { tools, taskStore } = await harness(t, { provider, handlers: [
+    { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
+    // 429 = 退避：查询原样返回当前记录，不做状态推进。
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => new Response('slow down', { status: 429 }) },
+  ] })
+  const status = tools.registered.get(VIDEO_TASK_STATUS_TOOL)
+  const created = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  const realFindById = taskStore.findById.bind(taskStore)
+  taskStore.findById = async id => ({ ...await realFindById(id), state: 'interrupted', phase: 'not-a-phase', errorCode: 'x'.repeat(200) })
+  const odd = await status.execute({ task_id: created.taskId }, mockExec())
+  assert.equal(odd.state, 'interrupted', '退避时原样返回当前记录')
+  assert.equal(Object.hasOwn(odd, 'phase'), false, '词表外的阶段不透出')
+  assert.equal(Object.hasOwn(odd, 'errorCode'), false, '超长错误码不透出')
+  const meta = status.output.presentationMeta({}, odd)
+  assert.equal(Object.hasOwn(meta, 'phase'), false)
+  assert.equal(Object.hasOwn(meta, 'errorCode'), false)
+  lossless(odd)
+})
+
+test('取消 → interrupted(poll) 不带错误码；轮询网络错误 → interrupted(poll, poll-network)', async t => {
+  const provider = fixtureProvider()
+  provider.video.foregroundMs = 5000
+  provider.video.pollIntervalMs = 5
+  const { tools } = await harness(t, { provider, handlers: [
+    { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse({ status: 'running' }) },
+  ] })
+  const controller = new AbortController()
+  const pending = tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec({ signal: controller.signal }))
+  setTimeout(() => controller.abort(), 30)
+  const cancelled = await pending
+  assert.equal(cancelled.state, 'interrupted')
+  assert.equal(cancelled.phase, 'poll')
+  assert.equal(Object.hasOwn(cancelled, 'errorCode'), false)
+  assert.match(cancelled.message, /video_task_status/)
+
+  const broken = fixtureProvider()
+  broken.video.foregroundMs = 5000
+  broken.video.pollIntervalMs = 5
+  const h2 = await harness(t, { provider: broken, handlers: [
+    { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => { throw new Error('socket hang up') } },
+  ] })
+  const value = await h2.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  assert.equal(value.state, 'interrupted')
+  assert.equal(value.phase, 'poll')
+  assert.equal(value.errorCode, 'poll-network')
+})
+
+test('usage 在首次回执时落盘：之后的查询不再带 usage 也不丢失', async t => {
+  let polls = 0
+  const provider = fixtureProvider()
+  provider.video.foregroundMs = 40
+  provider.video.pollIntervalMs = 5
+  const { tools, taskStore } = await harness(t, { provider, handlers: [
+    { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse(polls++ === 0 ? { status: 'running', usage: { credits: 12 } } : { status: 'running' }) },
+  ] })
+  const created = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  assert.deepEqual(created.usage, { credits: 12 })
+  const later = await tools.registered.get(VIDEO_TASK_STATUS_TOOL).execute({ task_id: created.taskId }, mockExec())
+  assert.deepEqual(later.usage, { credits: 12 }, '重复查询不带 usage 时保留已落盘的回执')
+  assert.deepEqual((await taskStore.findById(created.taskId)).usage, { credits: 12 })
+})
+
+test('下载中断后重查：completed 回执不再带 usage 时，已落盘的 usage 不被 downloading 补丁抹掉', async t => {
+  const provider = fixtureProvider()
+  provider.video.foregroundMs = 5000
+  provider.video.pollIntervalMs = 1
+  const downloads = []
+  const handlers = [
+    { match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) },
+    // 只有第一次查到 completed 时带 usage（上游的实测行为）。
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse(downloads.length === 0
+      ? { status: 'succeeded', url: 'https://cdn.fixture.example/out.mp4', usage: { credits: 12, durationSeconds: 5 } }
+      : { status: 'succeeded', url: 'https://cdn.fixture.example/out.mp4' }) },
+    { match: /cdn\.fixture\.example/, respond: () => {
+      // 前台阶段的每次下载都过期（重查达上限 → 下载中断）；恢复后的下载才成功。
+      downloads.push(1)
+      return downloads.length <= 4 ? new Response('gone', { status: 410 }) : new Response(mp4Bytes(), { status: 200 })
+    } },
+  ]
+  const { tools, taskStore } = await harness(t, { provider, handlers })
+  const created = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+  assert.equal(created.state, 'interrupted', '首次下载持续失败 → 下载中断')
+  assert.equal(created.phase, 'download')
+  assert.deepEqual(created.usage, { credits: 12, durationSeconds: 5 }, '首次 completed 的回执已落盘')
+  const redownloaded = downloads.length
+  const resumed = await tools.registered.get(VIDEO_TASK_STATUS_TOOL).execute({ task_id: created.taskId }, mockExec())
+  assert.ok(downloads.length > redownloaded, '经 video_task_status 恢复下载')
+  assert.equal(resumed.state, 'done')
+  assert.deepEqual(resumed.usage, { credits: 12, durationSeconds: 5 }, '不带 usage 的重复回执不抹掉已落盘的回执')
+  assert.deepEqual((await taskStore.findById(created.taskId)).usage, { credits: 12, durationSeconds: 5 })
+  assert.deepEqual(resumed.video.durationSeconds, 5)
+})
+
+test('发送器在出站前拒绝（notSent）→ failed（未提交，可重试），不记成结果不明', async t => {
+  for (const [thrown, expectedCode] of [
+    [() => { const error = new Error('账号已停用'); error.notSent = true; error.code = 'auth-changed'; throw error }, 'auth-changed'],
+    [() => { const error = new Error('账号已删除'); error.notSent = true; throw error }, 'auth-changed'],
+  ]) {
+    const sender = accountSender([{ match: /api\.fixture\.example\/video$/, respond: () => jsonResponse({ task_id: 'remote-1', status: 'pending' }) }])
+    // 出站前拒绝：发送器根本不把请求转给网络替身。
+    const rejectBeforeSend = async () => thrown()
+    const provider = fixtureProvider({ resolveContexts: async () => [{ id: 'acct-1', fetch: rejectBeforeSend }] })
+    const { tools, taskStore, intentStore } = await harness(t, { provider })
+    const value = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+    assert.equal(value.state, 'failed', '未出站 = 未提交，不得记成 submission-unknown')
+    assert.equal(value.errorCode, expectedCode)
+    assert.equal(Object.hasOwn(value, 'phase'), false)
+    assert.ok(!JSON.stringify(value).includes('结果不明'), '不得提示「可能已扣费、不要重发」')
+    assert.equal((await taskStore.findById(value.taskId)).state, 'failed', '不遗留 submitting 占活跃槽')
+    assert.equal((await intentStore.read('fixture', 'session-1', 'root-1')).state, 'failed')
+    assert.equal(sender.sent.length, 0)
+  }
+})

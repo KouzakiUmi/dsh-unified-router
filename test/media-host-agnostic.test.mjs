@@ -1,7 +1,9 @@
 // 宿主媒体共享执行器**不得按渠道名分支**（设计 §6.2 / 审查 P1-7）。
 // client-channel-agnostic 只证明客户端共享层干净；本用例补宿主侧断言：
-// media-registry / media-input / media-*-store / media-bindings / media-download /
-// media-tools / media-file-route / media-speech 都不认识任何渠道 id。
+// image-registry / media-registry / media-input / media-*-store / media-bindings /
+// media-download / media-tools / media-file-route / media-speech 都不认识任何渠道 id。
+// 图像注册表的账号绑定执行钩子（execute / resolveContext）与媒体发送器（context.fetch）
+// 都由各渠道模块实现，共享层只读声明数据、不按渠道分派。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
@@ -12,6 +14,7 @@ import { CHANNEL_SPECS } from '../lib/channel-specs.js'
 const LIB_ROOT = fileURLToPath(new URL('../lib/', import.meta.url))
 const CHANNEL_IDS = CHANNEL_SPECS.map(spec => spec.id)
 const MEDIA_FILES = [
+  'image-registry.js',
   'media-registry.js', 'media-input.js', 'media-intent-store.js', 'media-task-store.js',
   'media-bindings.js', 'media-download.js', 'media-tools.js', 'media-file-route.js', 'media-speech.js',
 ]
