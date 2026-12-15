@@ -347,7 +347,7 @@ createApiKeyManager(ctx, spec, deps = {}) -> { call(method, payload, signal), co
 - API Key 媒体上下文使用 `keyScope` 身份，换 Key 后不串号恢复旧任务。
 - 音频 / 视频使用 `saveFileStream` 保存；播放绑定独立于临时任务，清理任务不删历史媒体。
 - 文件路由要求 Host 鉴权、session 绑定、`mediaId` 与 capability token；签名下载 URL 不落盘、不带凭据。
-- Agnes 视频下载 host 暂无文档证据，默认白名单为空；真实 host 需探针后补入规格。
+- Agnes 视频下载 host 暂无文档证据，默认白名单为空。2026-12-16 使用现有账号做一次最低档探针：Key 与模型目录有效，但视频创建返回 `403 insufficient_user_quota`，账户剩余额度 `￥0.000000`，未创建任务；真实 host 仍未确认，需有视频额度后补探针。
 
 实现与契约见 [非文本模型接入设计](NON-TEXT-MODEL-INTEGRATION-DESIGN.md) 与 [Astra 审查报告](NON-TEXT-MODEL-INTEGRATION-DESIGN-REVIEW.md)。
 

@@ -492,6 +492,8 @@ Provider 通过 `inputTypes` 声明接受哪种形态：
 - 百炼、天翼：按官方文档确认后再开放 data URI；未确认前只开放文生视频。
 - MiniMax：按具体模型文档确认。
 
+2026-12-16 Agnes 免费账号探针：模型目录读取成功，视频创建返回 `403 insufficient_user_quota`，剩余额度 `￥0.000000`，未产生任务号；真实下载 host 仍未确认。
+
 **输入形态不匹配时在本地拒绝，不创建计费任务。**
 
 P1 只支持文生视频与已确认 data URI 能力的图生视频；`reference_videos` / `reference_audios` 本地拒绝。所有输入互斥、总字节、数量与模型模式在提交前校验。
