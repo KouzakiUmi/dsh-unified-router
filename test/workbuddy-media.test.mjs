@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
 import { apply } from '../lib/web-host.js'
 import { channelSpec } from '../lib/channel-specs.js'
 import {
@@ -177,15 +178,16 @@ const posts = (calls, path) => calls.filter(call => call.method === 'POST' && ca
 // 视频工具执行器（共享层）：目录各用例独立，环境里的可信 host 由用例显式给出。
 async function videoHarness(t, dir) {
   const tools = mockTools()
+  const attachments = mockAttachments()
   const intentStore = createMediaIntentStore({ dir })
   const taskStore = createMediaTaskStore({ dir })
   const bindings = createMediaBindings({ dir })
   // 产物下载经执行器的 fetchImpl（无凭据），这里同样落到打桩的 globalThis.fetch。
-  const dispose = registerMediaTools({ tools, defineTool: defineToolStub, attachments: mockAttachments(), fetchImpl: (...args) => globalThis.fetch(...args),
+  const dispose = registerMediaTools({ tools, defineTool: defineToolStub, attachments, fetchImpl: (...args) => globalThis.fetch(...args),
     intentStore, taskStore, bindings, lookupEntry: async id => listMediaProviders().find(entry => entry.id === id) ?? null,
     logger: { warn() {} }, env: { UNIFIED_ROUTER_MEDIA_TRUSTED_DOWNLOAD_HOSTS: VIDEO_HOST } })
   t.after(dispose)
-  return { tools, intentStore, taskStore, bindings }
+  return { tools, attachments, intentStore, taskStore, bindings }
 }
 
 /* =============================== vendor loader =============================== */
@@ -292,6 +294,49 @@ test('vendor loader：开启「仅免费模型」时媒体模型在本地被拒�
   })
 })
 
+const BILLING_401 = call => (call.path.startsWith('/billing/') ? new Response(null, { status: 401 }) : undefined)
+const OVER_EDGE = 'x'.repeat(3 * 1024 * 1024) // 超过 vendor 前端门限（EDGE_READS = 2 MiB）
+
+test('vendor loader：大正文失联 —— 禁重放不探账单、不把账单的 401 当成这次请求的 401；缺省（聊天）仍会探账单', async () => {
+  const plugin = await WorkBuddyAuthPlugin({ client: {} })
+  const answers = call => {
+    if (call.path === '/v2/videos/generations' || call.path === '/v2/chat/busy') throw new TypeError('fetch failed')
+    return BILLING_401(call)
+  }
+  const { fetch } = await plugin.auth.loader(async () => LOADER_AUTH, { replayOn401: false })
+  await withFetch(answers, async calls => {
+    await assert.rejects(fetch(VIDEO_SUBMIT_URL, { ...VIDEO_SUBMIT_INIT,
+      body: JSON.stringify({ prompt: OVER_EDGE, model: 'kling-video-v3', seconds: 5, watermark: true }) }), error => error instanceof TypeError && error.status === undefined)
+    assert.equal(posts(calls, '/v2/videos/generations').length, 1, '不重发')
+    assert.equal(calls.filter(call => call.path.startsWith('/billing/')).length, 0, '不去账单接口探问')
+    assert.equal(calls.length, 1)
+  })
+  // 缺省行为的既有语义不变：聊天的大正文失联后会问一次账单，并以账单的 401 作答。
+  const { fetch: chat } = await plugin.auth.loader(async () => LOADER_AUTH)
+  await withFetch(answers, async calls => {
+    const response = await chat('https://copilot.tencent.com/v2/chat/busy', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ models: [OVER_EDGE] }) })
+    assert.equal(response.status, 401)
+    assert.equal(calls.filter(call => call.path.startsWith('/billing/')).length, 1)
+    assert.equal(posts(calls, '/v2/chat/busy').length, 1)
+  })
+})
+
+test('vendor loader：replayOn401:false 原样返回上游答复 —— 不读错误正文、不做聊天答复的后处理', async () => {
+  const plugin = await WorkBuddyAuthPlugin({ client: {} })
+  const { fetch } = await plugin.auth.loader(async () => LOADER_AUTH, { replayOn401: false })
+  // 一旦有人去读这份错误正文，读取就会失败：fetch 仍能带着 400 返回，说明正文没有被读。
+  const unread = () => new Response(new ReadableStream({ start(controller) { controller.error(new Error('the body must not be read')) } }),
+    { status: 400, headers: { 'content-type': 'application/json' } })
+  await withFetch(call => (call.path === '/v2/videos/generations' ? unread() : undefined), async calls => {
+    const response = await fetch(VIDEO_SUBMIT_URL, VIDEO_SUBMIT_INIT)
+    assert.equal(response.status, 400)
+    assert.equal(response.headers.get('X-Magpie-Sign-In'), null, '不做聊天答复的包装')
+    await response.body.cancel().catch(() => {})
+    assert.equal(calls.length, 1)
+  })
+})
+
 /* =============================== 管理器窄接口 =============================== */
 
 test('listMediaAccounts：已启用且凭据可解析的账号按索引顺序，不读损坏凭据之外的内容、不发请求', async t => {
@@ -378,6 +423,25 @@ test('fetchForMediaAccount：到期续期只发生在出站之前，回写只落
   })
 })
 
+test('fetchForMediaAccount：大正文失联时网络错误原样交出 —— 不探账单、不换号、不重发', async t => {
+  const { manager } = await mediaManager(t, { accounts: [
+    { entry: SEED.a, auth: authJson('fixture-a', 'fixture-a-refresh') },
+    { entry: SEED.b, auth: authJson('fixture-b', 'fixture-b-refresh', { uid: 'u-2' }) },
+  ] })
+  await withFetch(call => {
+    if (call.path === '/v2/videos/generations') throw new TypeError('fetch failed')
+    return BILLING_401(call)
+  }, async calls => {
+    const send = await manager.fetchForMediaAccount(SEED.a.id)
+    await assert.rejects(send(VIDEO_SUBMIT_URL, { ...VIDEO_SUBMIT_INIT,
+      body: JSON.stringify({ prompt: OVER_EDGE, model: 'kling-video-v3', seconds: 5, watermark: true }) }),
+    error => error instanceof TypeError && error.notSent !== true && error.status === undefined)
+    assert.equal(posts(calls, '/v2/videos/generations').length, 1, '不重发')
+    assert.equal(calls.filter(call => call.path.startsWith('/billing/')).length, 0, '不探账单：这次请求可能已被受理，不能被账单的 401 改写成「被拒」')
+    assert.equal(calls.filter(call => call.uid === 'u-2').length, 0, '不换号')
+  })
+})
+
 test('媒体目录分流：按账号另读一次 /v3/config，带标签与 videoGeneration；聊天目录不受影响', async t => {
   const { manager } = await mediaManager(t)
   await withFetch(upstream().resolve, async calls => {
@@ -418,6 +482,32 @@ test('媒体目录：读取失败只回落该账号自己的旧缓存，没有�
     assert.equal(await manager.fetchMediaCatalog(SEED.a.id, { force: true }), first)
     await invoke(manager, 'logout')
     await assert.rejects(manager.fetchMediaCatalog(SEED.a.id), error => error.notSent === true)
+  })
+})
+
+test('媒体目录：退出 / 重登后在途的旧读取迟到，既不写回缓存也不交给调用方', async t => {
+  const { manager, creds } = await mediaManager(t)
+  let release = null, stall = false
+  await withFetch(call => {
+    if (call.path !== '/v3/config') return undefined
+    if (!stall || call.uid !== 'u-1') return configEnv(call.uid)
+    // 这一次读取挂在半路，答复迟到的将是「旧登录态」的目录。
+    return new Promise(resolve => { release = () => resolve(JSON.stringify({ code: 0, data: { models: [{ id: 'stale-image', name: 'Stale', tags: ['text-to-image'] }] } })) })
+  }, async () => {
+    await manager.fetchMediaCatalog(SEED.a.id)
+    stall = true
+    const pending = manager.fetchMediaCatalog(SEED.a.id, { force: true })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(typeof release, 'function')
+    await invoke(manager, 'logout')
+    // 同一账号重新登录：索引与凭据写回（新登录态）。
+    seed(creds, [{ entry: SEED.a, auth: authJson('fixture-new', 'fixture-new-refresh') }])
+    release()
+    await assert.rejects(pending, /账号已变化/)
+    stall = false
+    const fresh = await manager.fetchMediaCatalog(SEED.a.id)
+    assert.equal(fresh.models.some(row => row.id === 'stale-image'), false, '迟到的旧目录没有写回')
+    assert.equal(fresh.models.some(row => row.id === 'hunyuan-image-alpha'), true, '重新读到的是新登录态的目录')
   })
 })
 
@@ -507,8 +597,9 @@ test('图像请求与响应：hunyuan 只加 n、gemini 不加、其它加 b64_j
 })
 
 test('图像响应：HTTP 200 但 code 非 0 按失败处理；空结果与非法 url 报错', () => {
-  assert.throws(() => protocol.parseImageResponse({ code: 14402, msg: 'The requested output image size is not supported.' }),
-    error => error.code === 'upstream-rejected' && /14402/.test(error.message) && /not supported/.test(error.message))
+  // 失败文案只带白名单错误码，不复制上游正文。
+  assert.throws(() => protocol.parseImageResponse({ code: 14402, msg: 'The requested output image size is not supported. SECRET' }),
+    error => error.code === 'upstream-rejected' && /14402/.test(error.message) && !/not supported/.test(error.message) && !/SECRET/.test(error.message))
   assert.throws(() => protocol.parseImageResponse({ code: '0', data: { data: [] } }), error => error.code === 'empty-result')
   // 上游文案里的凭据形态不外泄。
   assert.throws(() => protocol.parseImageResponse({ code: 1, msg: 'token=abcdefghijklmnopqrst refresh', data: {} }), error => !/abcdefghijklmnopqrst/.test(error.message))
@@ -606,16 +697,28 @@ test('视频回执解析：任务号、completed 取地址与 credit、failed �
   assert.deepEqual(protocol.parseVideoTask({ code: 0, data: { status: 'completed', credit: 3.5, videos: [] } }), { status: 'running', usage: { credits: 3.5 } })
   assert.deepEqual(protocol.parseVideoTask({ code: 0, data: { status: 'running' } }), { status: 'running' })
   assert.deepEqual(protocol.parseVideoTask({ code: 0, data: { status: 'queued' } }), { status: 'unknown' })
-  assert.deepEqual(protocol.parseVideoTask({ code: 0, data: { status: 'failed', error: { code: 500, message: 'internal' } } }), { status: 'failed', error: { code: '500', message: 'internal' } })
+  assert.deepEqual(protocol.parseVideoTask({ code: 0, data: { status: 'failed', error: { code: 500, message: 'internal' } } }), { status: 'failed', error: { code: '500', message: '上游报告视频任务失败。' } })
   assert.throws(() => protocol.parseVideoTask({ code: 14405, msg: 'task not found' }), /视频任务查询失败/)
   // 非 HTTPS 或带用户信息的产物地址不采用。
   assert.deepEqual(protocol.parseVideoTask({ code: 0, data: { status: 'completed', videos: [{ url: 'http://cdn.workbuddy.example/a.mp4' }] } }), { status: 'running' })
 })
 
+test('视频回执的错误只带白名单错误码：上游文案不进错误、任务记录或输出', () => {
+  const SECRET = 'SECRET token=abcdefghijklmnopqrst'
+  for (const parse of [
+    () => protocol.parseVideoSubmission({ code: 14407, msg: `unsupported duration ${SECRET}` }),
+    () => protocol.parseVideoTask({ code: 14405, msg: SECRET }),
+  ]) {
+    assert.throws(parse, error => !error.message.includes('SECRET') && !error.message.includes('abcdefghijklmnopqrst') && /^[\u4e00-\u9fff（） 、；。A-Za-z0-9]+$/.test(error.message))
+  }
+  assert.deepEqual(protocol.parseVideoTask({ code: 0, data: { status: 'failed', error: { code: 7, message: SECRET } } }),
+    { status: 'failed', error: { code: '7', message: '上游报告视频任务失败。' } })
+})
+
 /* =============================== 图像：经共享执行器 =============================== */
 
-async function imageHarness(t, enabled = () => true) {
-  const state = await mediaManager(t, { enabled })
+async function imageHarness(t, enabled = () => true, accounts = [{ entry: SEED.a, auth: authJson('fixture-a', 'fixture-a-refresh') }]) {
+  const state = await mediaManager(t, { enabled, accounts })
   const attachments = mockAttachments()
   const tools = mockTools()
   const dispose = registerUnifiedImageTool({ tools, defineTool: defineToolStub, attachments, isEnabled: () => true })
@@ -671,8 +774,9 @@ test('图像下载白名单：产物主机不在精确白名单内时拒绝下�
   for (const host of ['ai-corpus-backup-1258344699.cos.ap-singapore.myqcloud.com', 'ai-corpus-backup-1258344699.cos.ap-beijing.myqcloud.com.evil.example', 'evil.example']) {
     const remote = upstream({ image: () => JSON.stringify({ code: 0, data: { data: [{ url: `https://${host}/x.png?q-signature=abc` }], usage: { credit: 5.71 } } }) })
     await withFetch(remote.resolve, async calls => {
-      await assert.rejects(tool.execute({ prompt: '一只猫' }, mockExec()), error => error.code === 'download-failed'
-        && /已生成（已扣 5\.71 积分）/ .test(error.message) && /不会自动重新生成/.test(error.message) && !/q-signature/.test(error.message))
+      await assert.rejects(tool.execute({ prompt: '一只猫' }, mockExec()), error => error.code === 'download-refused'
+        && /已生成（已扣 5\.71 积分）/ .test(error.message) && /受信任的主机白名单/.test(error.message) && /不会自动重新生成/.test(error.message)
+        && !/q-signature/.test(error.message))
       assert.equal(remote.state.imagePosts, 1, '每次调用只提交一次')
       assert.equal(calls.filter(call => call.path.startsWith('/x.png')).length, 0, `${host}：没有向未受信任的主机发起下载`)
     })
@@ -727,6 +831,70 @@ test('图像：401 不重发不续期；出站后断网按「结果不明」报�
   })
 })
 
+test('图像：按索引顺序取第一个确有图像模型的账号', async t => {
+  const { tool } = await imageHarness(t, () => true, [
+    { entry: SEED.a, auth: authJson('fixture-a', 'fixture-a-refresh') },
+    { entry: SEED.b, auth: authJson('fixture-b', 'fixture-b-refresh', { uid: 'u-2' }) },
+  ])
+  // 第一个账号的目录里只有视频模型。
+  const configOf = uid => (uid === 'u-1'
+    ? JSON.stringify({ code: 0, data: { models: [{ id: 'kling-video-v3', name: 'Kling', tags: ['text-to-video'] }], agents: [] } })
+    : configEnv(uid))
+  const remote = upstream()
+  await withFetch(call => (call.path === '/v3/config' ? configOf(call.uid) : remote.resolve(call)), async calls => {
+    const value = await tool.execute({ prompt: '一只猫' }, mockExec())
+    assert.equal(value.provider, 'workbuddy')
+    assert.equal(posts(calls, '/v2/images/generations')[0].uid, 'u-2', '由第二个账号发出')
+    assert.equal(calls.filter(call => call.uid === 'u-1' && call.method === 'POST').length, 0)
+  })
+})
+
+test('图像大正文失联：不探账单、不把账单的 401 当成创建请求的 401，按结果不明报告且不重发', async t => {
+  const { tool, attachments } = await imageHarness(t)
+  const ref = await attachments.saveImage({ data: Buffer.concat([PNG, randomBytes(3 * 1024 * 1024)]), mediaType: 'image/png', name: 'big.png' })
+  const session = { id: 'session-1', deriveMessages: () => [{ role: 'user', content: [{ type: 'image', attachment: ref }] }] }
+  const remote = upstream({ edit: () => { throw new TypeError('fetch failed') } })
+  await withFetch(call => BILLING_401(call) ?? remote.resolve(call), async calls => {
+    await assert.rejects(tool.execute({ prompt: '加一颗星', model: 'workbuddy/hunyuan-image-alpha-edit', references: [ref.attachmentId] }, mockExec({ session })),
+      error => error.code === 'outcome-unknown' && /不会自动重试/.test(error.message))
+    const post = posts(calls, '/v2/images/edits')
+    assert.equal(post.length, 1, '创建请求只出站一次')
+    assert.ok(post[0].init.body.length > 2 * 1024 * 1024, '请求体超过前端门限（2 MiB）')
+    assert.equal(calls.filter(call => call.path.startsWith('/billing/')).length, 0, '没有去账单接口探问')
+  })
+})
+
+test('图像错误脱敏：响应流错误、坏体、非图片内容、上游文案、下载失败与网络错误都只给固定文案', async t => {
+  const { tool } = await imageHarness(t)
+  const SECRET = 'SECRET-q-signature=abc123'
+  const streamError = () => new Response(new ReadableStream({ start(controller) { controller.error(new Error(`terminated: ${COS_URL}${SECRET}`)) } }), { status: 200 })
+  const settled = (error, code, pattern) => error.code === code && pattern.test(error.message)
+    && !error.message.includes(SECRET) && !/q-signature|aigc-processed|copilot\.tencent/.test(error.message)
+  const created = [
+    ['2xx 响应流报错', streamError(), 'response-unreadable', /可能已生成并扣费/],
+    ['2xx 非 JSON 正文', new Response(`<html>${SECRET}</html>`, { status: 200 }), 'empty-result', /JSON/],
+    ['返回的不是图片', new Response(JSON.stringify({ code: 0, data: { data: [{ b64_json: Buffer.from(`<html>${SECRET}</html>`).toString('base64') }] } }), { status: 200 }), 'invalid-image', /可能已扣费/],
+    ['上游错误文案', new Response(JSON.stringify({ code: 14402, msg: `size not supported ${SECRET}` }), { status: 200 }), 'upstream-rejected', /14402/],
+    ['下载流报错', 'download:stream', 'download-failed', /已生成（已扣 5\.71 积分）/],
+    ['下载内容不是图片', 'download:html', 'download-failed', /已生成（已扣 5\.71 积分）/],
+  ]
+  for (const [label, answer, code, pattern] of created) {
+    const overrides = typeof answer === 'string'
+      ? { download: answer === 'download:stream' ? streamError : () => new Response(`<html>${SECRET}</html>`) }
+      : { image: () => answer }
+    const remote = upstream(overrides)
+    await withFetch(remote.resolve, async calls => {
+      await assert.rejects(tool.execute({ prompt: '一只猫' }, mockExec()), error => settled(error, code, pattern), label)
+      assert.equal(remote.state.imagePosts, 1, `${label}：没有重新生成`)
+    })
+  }
+  // 出站后断网：错误对象里的请求地址不外传。
+  const remote = upstream({ image: () => { throw new TypeError(`fetch failed: ${COS_URL}${SECRET}`) } })
+  await withFetch(remote.resolve, async () => {
+    await assert.rejects(tool.execute({ prompt: '一只猫' }, mockExec()), error => settled(error, 'outcome-unknown', /结果不明/))
+  })
+})
+
 /* =============================== 视频：经共享执行器 =============================== */
 
 test('视频：提交 → 轮询 → 下载全程只用绑定账号的发送器；usage.credit 随结果返回', async t => {
@@ -776,6 +944,27 @@ test('视频 unknown 不重提：创建请求结果不明后，重入与查询�
     assert.equal(remote.state.polls, 0, '没有任务号就不轮询')
     assert.equal((await taskStore.findById(first.taskId)).state, 'submission-unknown')
     assert.equal(calls.filter(call => call.refresh).length, 0)
+  })
+})
+
+test('视频大正文失联：保持结果不明，不重发、不换号、不探账单', async t => {
+  const { dir } = await mediaManager(t, { accounts: [
+    { entry: SEED.a, auth: authJson('fixture-a', 'fixture-a-refresh') },
+    { entry: SEED.b, auth: authJson('fixture-b', 'fixture-b-refresh', { uid: 'u-2' }) },
+  ] })
+  const { tools, attachments } = await videoHarness(t, dir)
+  const ref = await attachments.saveImage({ data: Buffer.concat([PNG, randomBytes(3 * 1024 * 1024)]), mediaType: 'image/png', name: 'big.png' })
+  const session = { id: 'session-1', deriveMessages: () => [{ role: 'user', content: [{ type: 'image', attachment: ref }] }] }
+  const remote = upstream({ submit: () => { throw new TypeError('fetch failed') } })
+  await withFetch(call => BILLING_401(call) ?? remote.resolve(call), async calls => {
+    const value = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '一只猫', image: ref.attachmentId }, mockExec({ session }))
+    assert.equal(value.state, 'submission-unknown', '失联不等于被拒：账单接口的 401 不能把这次提交改写成 failed')
+    const submit = posts(calls, '/v2/videos/generations')
+    assert.equal(submit.length, 1, '创建请求只出站一次')
+    assert.ok(submit[0].init.body.length > 2 * 1024 * 1024, '请求体超过前端门限（2 MiB）')
+    assert.equal(submit[0].uid, 'u-1', '仍由原账号发出')
+    assert.equal(calls.filter(call => call.path.startsWith('/billing/')).length, 0, '没有去账单接口探问')
+    assert.equal(calls.filter(call => call.uid === 'u-2').length, 0, '不换号')
   })
 })
 
