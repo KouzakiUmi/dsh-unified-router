@@ -104,6 +104,7 @@ test('百炼视频：三个模型的提交请求体（异步头、缺省档位�
   }
   assert.throws(() => video.submit({ model: { id: 'wan3.0-video' }, prompt: '描述' }), /模型无效/, '模型行必须是规格登记的那一份')
   assert.equal(video.idempotency, null, 'DashScope 异步接口官方未提供幂等键')
+  assert.ok(Number.isSafeInteger(video.pollIntervalMs) && video.pollIntervalMs >= 1000, '轮询间隔由规格声明且不少于 1 秒')
   for (const request of [defaults, wan, happywan]) assert.doesNotMatch(JSON.stringify(request), /SECRET/)
 })
 
@@ -209,6 +210,7 @@ test('Agnes 视频：创建请求体、以 video_id 作任务号、状态解析'
     assert.throws(() => video.submit({ model: AGNES_VIDEO_MODELS[0], prompt: '描述', ...bad }), undefined, JSON.stringify(bad))
   }
   assert.equal(video.idempotency, null)
+  assert.equal(video.pollIntervalMs, 2000, '官方建议每隔 1–2 秒查询一次')
 
   const created = { id: 'task_1', task_id: 'task_1', video_id: 'video_9', object: 'video', model: 'agnes-video-2.5', status: 'queued', progress: 0, created_at: 1786900000, seconds: '5', size: '720P' }
   // 查询用的是 video_id；id / task_id 只是任务标识。
