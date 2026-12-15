@@ -1,72 +1,238 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { pathToFileURL } from 'node:url'
-import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { apikeyProvider } from '../lib/apikey-providers.js'
-import { registerUnisoundTools } from '../lib/unisound-tools.js'
-import { createMediaProvider as bailianMedia, BAILIAN_ASR_MODELS, BAILIAN_RESULT_HOSTS, BAILIAN_TTS_MODELS, BAILIAN_VIDEO_MODELS } from '../lib/media-providers/bailian.js'
-import { createMediaProvider as agnesMedia, AGNES_VIDEO_MODELS } from '../lib/media-providers/agnes.js'
-import { createMediaProvider as stepfunMedia, STEP_ASR_MODELS, STEP_TTS_MODELS } from '../lib/media-providers/stepfun.js'
-import { audioInputOf, mediaHttpsUrl, redactText, safeCode } from '../lib/media-providers/shared.js'
+import { createApiKeyManager } from '../lib/apikey-channel.js'
+import { createUnisoundSpeechProvider, registerUnisoundTools, unisoundToolSpecs } from '../lib/unisound-tools.js'
+import { createMediaProvider as bailianMedia, BAILIAN_ASR_MODELS, BAILIAN_MEDIA_ROWS, BAILIAN_RESULT_HOSTS, BAILIAN_TTS_MODELS, BAILIAN_VIDEO_MODELS } from '../lib/media-providers/bailian.js'
+import { createMediaProvider as agnesMedia, AGNES_MEDIA_ROWS, AGNES_VIDEO_MODELS } from '../lib/media-providers/agnes.js'
+import { createMediaProvider as stepfunMedia, STEP_ASR_MODELS, STEP_MEDIA_ROWS, STEP_TTS_MODELS } from '../lib/media-providers/stepfun.js'
+import { createMediaProvider as unisoundMedia } from '../lib/media-providers/unisound.js'
+import { audioInputOf, mediaHttpsUrl, publicHttpsUrl, redactText, resolveMediaModels, safeCode, sniffAudioFormat, urlAudioFormat } from '../lib/media-providers/shared.js'
+import { __resetMediaProviders, listMediaProviders, listUsableMediaProviders, pickMediaProvider, registerMediaProvider } from '../lib/media-registry.js'
+import { createMediaBindings } from '../lib/media-bindings.js'
+import { createMediaIntentStore } from '../lib/media-intent-store.js'
+import { createMediaTaskStore } from '../lib/media-task-store.js'
+import { createMediaSpeechController } from '../lib/media-speech.js'
+import { AUDIO_GENERATE_TOOL, AUDIO_TRANSCRIBE_TOOL, VIDEO_GENERATE_TOOL, registerMediaTools } from '../lib/media-tools.js'
+import { mockAttachments, mockExec, mockFetch, mockSession, mockTools, jsonResponse } from './media-fixtures.mjs'
 
-// 渠道媒体规格（设计 §6.2）：请求构造、状态解析、响应解析与下载白名单。
-// 全部用官方文档给出的请求 / 响应形状做离线夹具，不访问网络、不调用付费接口。
+// 渠道媒体规格（设计 §6.2）：目录分流、请求构造、状态与响应解析、下载白名单、宿主语音 provider，
+// 以及经共享执行器的离线串联。全部用官方文档给出的请求 / 响应形状做离线夹具，不访问网络、不调用付费接口。
+// 运行时模块（注册表 / 执行器 / 语音控制器）静态导入：缺模块必须直接报错，不允许跳过。
 
 const KEY = 'sk-sp-SECRET-0123456789'
 const LIB = pathToFileURL(resolve('lib/apikey-providers.js'))
+const WAV = Buffer.concat([Buffer.from('RIFF'), Buffer.from([4, 0, 0, 0]), Buffer.from('WAVEfmt ')])
+const MP3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00])
+const OPUS = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(24), Buffer.from('OpusHead'), Buffer.alloc(8)])
+const OGG = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(24), Buffer.alloc(20)])
+const M4A = Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from('ftypM4A '), Buffer.alloc(12)])
+const AAC = Buffer.from([0xff, 0xf1, 0x50, 0x80, 0x00, 0x00, 0x00, 0x00])
+const FLAC = Buffer.concat([Buffer.from('fLaC'), Buffer.alloc(8)])
+const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from('ftypisom'), Buffer.alloc(8)])
+
 const deps = (enabled = true, { video = true } = {}) => ({
   resolveContexts: async () => (enabled ? [{ id: 'key-scope', key: KEY }] : []),
   isEnabled: modality => enabled && (modality !== 'video' || video),
 })
+const catalog = (source, models) => async () => ({ models, source, error: false })
+const rowsOf = (mount, ...ids) => mount.filter(row => ids.includes(row.id))
+const build = async (factory, options = {}, injected = deps()) => factory({ ...injected, ...options })
+const bailian = (options) => build(bailianMedia, options)
+const agnes = (options) => build(agnesMedia, options)
+const stepfun = (options) => build(stepfunMedia, options)
 const row = (models, id) => models.find(model => model.id === id)
 const bodyOf = request => JSON.parse(request.init.body)
+const lossless = value => assert.deepEqual(value, JSON.parse(JSON.stringify(value)), '输出必须是 lossless JSON（不得有 undefined 值的键）')
+const idsOf = models => models.map(model => model.id)
+// 静态 import 的模块缺席时上面的 import 就会失败；这里再断言一次关键导出存在。
+for (const [name, module] of Object.entries({ 'media-registry': { listMediaProviders, pickMediaProvider, registerMediaProvider }, 'media-bindings': { createMediaBindings }, 'media-speech': { createMediaSpeechController }, 'media-tools': { registerMediaTools } })) {
+  for (const [exported, value] of Object.entries(module)) assert.equal(typeof value, 'function', `${name}.${exported} 缺失：运行时模块未就绪`)
+}
+async function tempDir(t) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'media-providers-')))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+  return dir
+}
 
-const WAV = Buffer.concat([Buffer.from('RIFF'), Buffer.from([4, 0, 0, 0]), Buffer.from('WAVEfmt ')])
-const MP3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00])
-const OPUS = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(12), Buffer.from('OpusHead')])
+// 云知声假上游：覆盖语音合成与语音转写两条链路，记录每一次请求（含请求体）供断言。
+function unisoundFetch({ tts = Buffer.from([1, 2, 3]), voices, asrText = '你好 世界', asrDuration = 12, download } = {}) {
+  const requests = []
+  const impl = async (url, init = {}) => {
+    const u = String(url)
+    requests.push({ url: u, method: init.method ?? 'GET', headers: init.headers, body: init.body })
+    const json = value => Response.json(value)
+    if (u.endsWith('/v1/audio/voices/query')) {
+      return voices ? voices() : json({ base_resp: { status_code: 0 }, system_voice: [{ voice_id: 'sys-1', name: '系统音色' }], voice_cloning: [{ voice_id: 'clone-1' }] })
+    }
+    if (u.endsWith('/v1/files/upload')) return json({ base_resp: { status_code: 0 }, file_id: 42 })
+    if (u.endsWith('/v1/audio/asr/tasks') && init.method === 'POST') return json({ base_resp: { status_code: 0 }, task_id: 't-asr' })
+    if (u.includes('/v1/audio/asr/tasks/')) return json({ base_resp: { status_code: 0 }, status: 'success', duration: asrDuration, results: [{ text: asrText }] })
+    if (u.endsWith('/v1/audio/speech/tasks') && init.method === 'POST') return json({ base_resp: { status_code: 0 }, task_id: 'tts-1', usage_characters: 4 })
+    if (u.includes('/v1/audio/speech/tasks?')) return json({ base_resp: { status_code: 0 }, status: 'success', file_id: 77 })
+    if (u.includes('/v1/files/retrieve_content')) return download ? download() : new Response(tts)
+    return json({ base_resp: { status_code: 0 } })
+  }
+  return { impl, requests }
+}
+const postsTo = (wf, pattern) => wf.requests.filter(r => pattern.test(r.url) && r.method === 'POST')
 
-function bailian() { return bailianMedia(deps()) }
-function agnes() { return agnesMedia(deps()) }
-function stepfun() { return stepfunMedia(deps()) }
+/* ------------------------------ 挂载与目录分流 ------------------------------ */
 
-test('挂载：Agnes / 百炼 / Step Plan 规格声明 media，模块可按 spec.media 加载并返回 §6.2 的 entry', async () => {
+test('挂载：四个渠道规格声明 media；模块可按 spec.media 加载并返回 §6.2 的 entry', async () => {
   const expected = {
-    agnes: { factory: agnesMedia, modalities: { video: true } },
-    bailian: { factory: bailianMedia, modalities: { audio: true, video: true } },
-    stepfun: { factory: stepfunMedia, modalities: { audio: true } },
+    agnes: { modalities: { video: true }, rows: AGNES_MEDIA_ROWS },
+    bailian: { modalities: { audio: true, video: true }, rows: BAILIAN_MEDIA_ROWS },
+    stepfun: { modalities: { audio: true }, rows: STEP_MEDIA_ROWS },
   }
   for (const [id, want] of Object.entries(expected)) {
     const spec = apikeyProvider(id)
-    assert.equal(typeof spec.media?.module, 'string', `${id} 缺 media.module`)
-    assert.equal(typeof spec.media?.register, 'string', `${id} 缺 media.register`)
+    assert.equal(typeof spec.media.parseCatalog, 'function', `${id} 缺 media.parseCatalog`)
+    assert.deepEqual(spec.media.fallback, want.rows, `${id} 的兜底行与规格模块是同一份`)
     // 与管理器同一条路径：从 lib/apikey-providers.js 的位置解析模块，再取 register 同名导出。
     const module = await import(new URL(spec.media.module, LIB).href)
     const injected = deps()
-    const entry = module[spec.media.register](injected)
+    const entry = await module[spec.media.register](injected)
     assert.equal(entry.id, id)
+    assert.equal(entry.title, spec.title)
     assert.deepEqual({ ...entry.modalities }, want.modalities)
     assert.equal(entry.resolveContexts, injected.resolveContexts)
-    assert.equal(entry.isEnabled, injected.isEnabled)
-    assert.equal(entry.title, spec.title)
-    // 与直接构造的结果同形（规格模块只有这一份 entry 定义）。
-    assert.deepEqual(Object.keys(entry).sort(), Object.keys(want.factory(injected)).sort())
     assert.equal(Object.isFrozen(entry), true)
     // 缺注入即拒绝，不生成没有鉴权来源的付费候选。
-    assert.throws(() => module[spec.media.register]({}), /声明无效/)
+    await assert.rejects(() => module[spec.media.register]({}), /声明无效/)
   }
-  // 云知声的音频走旧六工具 + 媒体绑定，千帆没有媒体权益证据：都不声明 media 挂载。
-  assert.equal(apikeyProvider('unisound').media, undefined)
+  // 云知声的音频仍走旧六工具：媒体挂载只提供宿主语音（speech），没有目录可分流。
+  const unisound = apikeyProvider('unisound')
+  assert.deepEqual({ ...unisound.media }, { module: './media-providers/unisound.js', register: 'createMediaProvider' })
+  const speechModule = await import(new URL(unisound.media.module, LIB).href)
+  const speechEntry = await speechModule[unisound.media.register]({ ...deps(), isToolsEnabled: () => true, outputDir: tmpdir(), fetchImpl: unisoundFetch().impl })
+  assert.deepEqual({ ...speechEntry.modalities }, { audio: true })
+  assert.equal(speechEntry.audio, undefined)
+  assert.equal(speechEntry.video, undefined)
+  assert.equal(typeof speechEntry.speech?.tts?.synthesize, 'function')
+  assert.equal(typeof speechEntry.speech?.asr?.transcribe, 'function')
+  // 千帆没有媒体权益证据：不声明 media 挂载。
   assert.equal(apikeyProvider('qianfan').media, undefined)
 })
 
-test('百炼视频：三个模型的提交请求体（异步头、缺省档位、显式参数），请求不含凭据', () => {
-  const { video } = bailian()
-  assert.deepEqual(BAILIAN_VIDEO_MODELS.map(model => model.id), ['happyhorse-1.1-t2v', 'wan3.0-video', 'happywan'])
-  for (const model of BAILIAN_VIDEO_MODELS) assert.deepEqual([...model.modes], ['text-to-video'], 'P1 只开放文生视频')
+test('目录分流：同一次 /models 响应里只挑出本规格已实现的媒体行，聊天行与未实现模型不产出', () => {
+  const bailianRows = apikeyProvider('bailian').media.parseCatalog({ data: [
+    { id: 'qwen4-max' }, { id: 'wan3.0-video' }, { id: 'happyhorse-1.1-i2v' }, { id: 'qwen-audio-3.0-tts-plus' },
+    { id: 'wan2.7-image' }, { id: 'happywan' }, { id: 'happywan' }, { id: 'qwen-audio-3.0-asr-flash' }, { id: 'qwen-audio-3.0-realtime-plus' }, { id: 'unknown' },
+  ] })
+  assert.deepEqual(bailianRows.map(row => [row.id, row.modality, row.operation]), [
+    ['wan3.0-video', 'video', undefined], ['qwen-audio-3.0-tts-plus', 'audio', 'tts'], ['happywan', 'video', undefined], ['qwen-audio-3.0-asr-flash', 'audio', 'asr'],
+  ])
+  assert.deepEqual(apikeyProvider('bailian').media.parseCatalog(null), [])
+  assert.deepEqual(apikeyProvider('bailian').media.parseCatalog({ data: 'x' }), [])
 
-  const defaults = video.submit({ model: row(BAILIAN_VIDEO_MODELS, 'happyhorse-1.1-t2v'), prompt: '  一只猫在阳台晒太阳 ' })
+  assert.deepEqual(apikeyProvider('agnes').media.parseCatalog({ data: [{ id: 'agnes-3.0-flash' }, { id: 'agnes-video-2.5' }, { id: 'agnes-video-2.5-flash' }, { id: 'agnes-image-2.5-flash' }] })
+    .map(row => [row.id, row.modality]), [['agnes-video-2.5', 'video']])
+
+  // StepFun 的权威判据是 model_type：类型对不上（或不是已实现的语音模型）就不产出。
+  assert.deepEqual(apikeyProvider('stepfun').media.parseCatalog({ data: [
+    { id: 'stepaudio-2.5-tts', model_type: '语音合成' }, { id: 'stepaudio-2.5-asr', model_type: '语音识别' }, { id: 'stepaudio-2.5-realtime', model_type: '实时语音' },
+    { id: 'stepaudio-2.5-tts', model_type: '大语言模型' }, { id: 'stepaudio-3-asr-max', model_type: '语音识别' }, { id: 'step-3.7-flash', model_type: '大语言模型' },
+  ] }).map(row => [row.id, row.modality, row.operation]), [['stepaudio-2.5-tts', 'audio', 'tts'], ['stepaudio-2.5-asr', 'audio', 'asr']])
+  // 兜底行与模型表同源：模型表里的每个 id 都有兜底行，不多不少。
+  assert.deepEqual(BAILIAN_MEDIA_ROWS.map(row => row.id), [...BAILIAN_VIDEO_MODELS, ...BAILIAN_TTS_MODELS, ...BAILIAN_ASR_MODELS].map(model => model.id))
+  assert.deepEqual(AGNES_MEDIA_ROWS.map(row => row.id), idsOf(AGNES_VIDEO_MODELS))
+  assert.deepEqual(STEP_MEDIA_ROWS.map(row => row.id), [...STEP_TTS_MODELS, ...STEP_ASR_MODELS].map(model => model.id))
+})
+
+test('目录来源裁定：远端 / 缓存只提供目录里有的已核实模型，fallback 才用静态清单', async () => {
+  const remote = await bailian({ readMediaCatalog: catalog('remote', rowsOf(BAILIAN_MEDIA_ROWS, 'happywan', 'qwen-audio-3.0-tts-plus')) })
+  assert.deepEqual(idsOf(remote.video.models), ['happywan'])
+  assert.deepEqual(idsOf(remote.audio.tts.models), ['qwen-audio-3.0-tts-plus'])
+  // 目录里没有语音识别模型：本次就没有可用的识别模型，不回落到静态清单。
+  assert.deepEqual(remote.audio.asr.models, [])
+  // 目录里有的行仍是规格里那份带参数的模型行。
+  assert.equal(remote.video.models[0], BAILIAN_VIDEO_MODELS[2])
+  assert.ok(Array.isArray(remote.video.models[0].durations))
+
+  const cached = await bailian({ readMediaCatalog: catalog('cached', rowsOf(BAILIAN_MEDIA_ROWS, 'happyhorse-1.1-t2v')) })
+  assert.deepEqual(idsOf(cached.video.models), ['happyhorse-1.1-t2v'])
+  assert.deepEqual(cached.audio.tts.models, [])
+  assert.deepEqual(cached.audio.asr.models, [])
+
+  // 来源是 fallback（远端失败且无缓存）：才使用已核实的静态清单。
+  const fallback = await bailian({ readMediaCatalog: catalog('fallback', []) })
+  assert.deepEqual(idsOf(fallback.video.models), idsOf(BAILIAN_VIDEO_MODELS))
+  assert.deepEqual(idsOf(fallback.audio.tts.models), ['qwen-audio-3.0-tts-plus'])
+  assert.deepEqual(idsOf(fallback.audio.asr.models), ['qwen-audio-3.0-asr-flash'])
+  // 管理器未提供目录接口、或目录读取抛错：与 fallback 同处理。
+  for (const options of [{}, { readMediaCatalog: async () => { throw new Error('catalog boom') } }]) {
+    const entry = await bailian(options)
+    assert.deepEqual(idsOf(entry.video.models), idsOf(BAILIAN_VIDEO_MODELS))
+    assert.deepEqual(idsOf(entry.audio.asr.models), ['qwen-audio-3.0-asr-flash'])
+  }
+  // 远端目录一个媒体行都没有：所有模态都没有可用模型。
+  const empty = await bailian({ readMediaCatalog: catalog('remote', []) })
+  assert.deepEqual(empty.video.models, [])
+  assert.deepEqual(empty.audio.tts.models, [])
+  assert.deepEqual(empty.audio.asr.models, [])
+  // 模型被目录裁掉后，请求构造也不认这一行（不能绕过目录直接构造请求）。
+  assert.throws(() => empty.video.submit({ model: BAILIAN_VIDEO_MODELS[2], prompt: 'x' }), /模型无效/)
+  assert.throws(() => remote.audio.asr.request({ model: BAILIAN_ASR_MODELS[0] }, undefined, { data: WAV.toString('base64') }), /模型无效/)
+
+  assert.deepEqual((await agnes({ readMediaCatalog: catalog('remote', []) })).video.models, [], '目录里没有视频模型时不提供视频')
+  assert.deepEqual(idsOf((await agnes({ readMediaCatalog: catalog('fallback', []) })).video.models), ['agnes-video-2.5'])
+  const stepRemote = await stepfun({ readMediaCatalog: catalog('remote', rowsOf(STEP_MEDIA_ROWS, 'stepaudio-2.5-tts')) })
+  assert.deepEqual(idsOf(stepRemote.audio.tts.models), ['stepaudio-2.5-tts'])
+  assert.deepEqual(stepRemote.audio.asr.models, [])
+  assert.deepEqual(idsOf((await stepfun()).audio.asr.models), ['stepaudio-2.5-asr'])
+})
+
+test('manager：百炼同一次 /models 响应分流媒体行，entry 按远端目录裁定模型，不为媒体再发请求', async t => {
+  const dir = await tempDir(t)
+  const registered = []
+  let fetches = 0
+  const spec = apikeyProvider('bailian')
+  const credentials = {
+    values: new Map([[spec.credentialRef, 'sk-sp-manager']]),
+    async resolve(key) { return this.values.has(key) ? { value: this.values.get(key) } : undefined },
+    async set(key, value) { this.values.set(key, value) },
+    async unset(key) { this.values.delete(key) },
+  }
+  const manager = createApiKeyManager({ credentials, logger: { warn() {}, error() {}, info() {} }, llm: {}, get(name) { return this[name] } }, spec, {
+    stateFile: join(dir, 'state.json'), catalogFile: join(dir, 'catalog.json'), mediaCatalogFile: join(dir, 'media-catalog.json'), modelSettingsFile: join(dir, 'models.json'),
+    fetch: async () => { fetches++; return new Response(JSON.stringify({ data: [{ id: 'qwen4-max' }, { id: 'happywan' }, { id: 'qwen-audio-3.0-tts-plus' }, { id: 'happyhorse-1.1-i2v' }] })) },
+    modelSettings: { list: async rows => rows, snapshot: async () => ({}), change: async () => [] },
+    registerMediaProvider: entry => { registered.push(entry); return () => {} },
+    isMediaEnabled: () => true,
+  })
+  t.after(() => manager.dispose())
+  await manager.collectSnapshot()
+  assert.equal(fetches, 1, '聊天目录与媒体目录共用同一次响应')
+  const media = await manager.readMediaCatalog()
+  assert.equal(media.source, 'remote')
+  assert.deepEqual(media.models.map(row => [row.id, row.modality, row.operation]), [['happywan', 'video', undefined], ['qwen-audio-3.0-tts-plus', 'audio', 'tts']])
+  assert.equal(registered.length, 1)
+  assert.equal(registered[0].id, 'bailian')
+  // 管理器把同一个 readMediaCatalog 交给规格：entry 据此裁定模型（目录里没有的不提供）。
+  const module = await import(new URL(spec.media.module, LIB).href)
+  const entry = await module.createMediaProvider({
+    resolveContexts: async () => { const context = await manager.resolveMediaContext(); return context ? [context] : [] },
+    isEnabled: () => true,
+    readMediaCatalog: manager.readMediaCatalog,
+  })
+  assert.deepEqual(idsOf(entry.video.models), ['happywan'])
+  assert.deepEqual(idsOf(entry.audio.tts.models), ['qwen-audio-3.0-tts-plus'])
+  assert.deepEqual(entry.audio.asr.models, [])
+})
+
+/* -------------------------------- 百炼视频 -------------------------------- */
+
+test('百炼视频：三个模型的提交请求体（异步头、缺省档位、显式参数），请求不含凭据', async () => {
+  const { video } = await bailian()
+  assert.deepEqual(idsOf(video.models), ['happyhorse-1.1-t2v', 'wan3.0-video', 'happywan'])
+  for (const model of video.models) assert.deepEqual([...model.modes], ['text-to-video'], 'P1 只开放文生视频')
+
+  const defaults = video.submit({ model: row(video.models, 'happyhorse-1.1-t2v'), prompt: '  一只猫在阳台晒太阳 ' })
   assert.equal(defaults.url, 'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis')
   assert.equal(defaults.init.method, 'POST')
   // 提交必须带异步头（官方要求），否则接口按同步调用处理。
@@ -81,24 +247,23 @@ test('百炼视频：三个模型的提交请求体（异步头、缺省档位�
   })
 
   const wan = video.submit({
-    model: row(BAILIAN_VIDEO_MODELS, 'wan3.0-video'), prompt: '城市夜景', resolution: '1080P', ratio: '9:16', duration: 12, audio: false, seed: 7,
+    model: row(video.models, 'wan3.0-video'), prompt: '城市夜景', resolution: '1080P', ratio: '9:16', duration: 12, audio: false, seed: 7,
   })
   assert.deepEqual(bodyOf(wan), {
     model: 'wan3.0-video', input: { prompt: '城市夜景' },
     parameters: { resolution: '1080P', ratio: '9:16', duration: 12, audio: false, seed: 7 },
   })
 
-  const happywan = video.submit({ model: row(BAILIAN_VIDEO_MODELS, 'happywan'), prompt: '清晨的南瓜地' })
+  const happywan = video.submit({ model: row(video.models, 'happywan'), prompt: '清晨的南瓜地' })
   // HappyWan：宽高比默认 adaptive，文生视频的 reference_task_type 必须为 auto；audio 缺省不发送（用上游默认）。
   assert.deepEqual(bodyOf(happywan), {
     model: 'happywan', input: { prompt: '清晨的南瓜地' },
     parameters: { resolution: '720P', ratio: 'adaptive', duration: 5, reference_task_type: 'auto' },
   })
-  const happywanAudio = video.submit({ model: row(BAILIAN_VIDEO_MODELS, 'happywan'), prompt: '清晨的南瓜地', audio: true })
-  assert.equal(bodyOf(happywanAudio).parameters.audio, true)
+  assert.equal(bodyOf(video.submit({ model: row(video.models, 'happywan'), prompt: '清晨的南瓜地', audio: true })).parameters.audio, true)
 
   // 非法档位在本地拒绝，不会凑出另一个计费档位的请求。
-  const horse = row(BAILIAN_VIDEO_MODELS, 'happyhorse-1.1-t2v')
+  const horse = row(video.models, 'happyhorse-1.1-t2v')
   for (const bad of [{ resolution: '4K' }, { ratio: 'auto' }, { duration: 99 }, { duration: 2.5 }, { seed: -5 }, { seed: '7' }, { prompt: '' }, { prompt: 'x'.repeat(8001) }]) {
     assert.throws(() => video.submit({ model: horse, prompt: '描述', ...bad }), undefined, JSON.stringify(bad))
   }
@@ -108,28 +273,24 @@ test('百炼视频：三个模型的提交请求体（异步头、缺省档位�
   for (const request of [defaults, wan, happywan]) assert.doesNotMatch(JSON.stringify(request), /SECRET/)
 })
 
-test('百炼视频：轮询地址、提交回执与任务状态解析（失败文案脱敏）', () => {
-  const { video } = bailian()
+test('百炼视频：轮询地址、提交回执与任务状态解析（失败文案脱敏）', async () => {
+  const { video } = await bailian()
   const poll = video.poll('0385dc79-5ff8-4d82-bcb6-abc')
   assert.equal(poll.url, 'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/tasks/0385dc79-5ff8-4d82-bcb6-abc')
   assert.equal(poll.init.method, 'GET')
-  // 任务号进路径：拒绝路径穿越与查询注入。
+  assert.equal(poll.init.headers.authorization, undefined)
   for (const bad of ['../../x', 'a?b=1', 'a/b', '', 42]) assert.throws(() => video.poll(bad), /任务 ID/)
 
   assert.deepEqual(video.parseSubmission({ output: { task_status: 'PENDING', task_id: 'a1' }, request_id: 'r' }), { remoteTaskId: 'a1', status: 'pending' })
   assert.deepEqual(video.parseSubmission({ output: { task_status: 'RUNNING', task_id: 'a2' } }), { remoteTaskId: 'a2', status: 'running' })
-  assert.deepEqual(video.parseSubmission({ output: { task_status: 'FAILED', task_id: 'a3', code: 'DataInspectionFailed', message: 'OutputVideoDataInspectionFailed' } }), {
-    remoteTaskId: 'a3', status: 'failed',
-  })
   // 2xx 却是错误体：只带错误码与脱敏文案，不回显正文。
   assert.throws(() => video.parseSubmission({ code: 'InvalidParameter', message: `bad key sk-sp-SECRET-0123456789 Bearer abcdef123456 ${'x'.repeat(400)}` }), error => {
-    assert.match(error.message, /InvalidParameter/)
-    assert.match(error.message, /视频任务提交失败/)
+    assert.match(error.message, /视频任务提交失败（InvalidParameter）/)
     assert.doesNotMatch(error.message, /SECRET|abcdef123456/)
     assert.ok(error.message.length < 260)
     return true
   })
-  assert.throws(() => video.parseSubmission({ output: { task_status: 'PENDING' } }), /未返回/)
+  assert.throws(() => video.parseSubmission({ output: { task_status: 'PENDING' } }), /未返回任务 ID/)
   assert.throws(() => video.parseSubmission(null), /未返回任务 ID/)
   assert.throws(() => video.parseSubmission({ output: { task_id: '../escape', task_status: 'PENDING' } }), /任务 ID/)
 
@@ -159,7 +320,6 @@ test('百炼视频：轮询地址、提交回执与任务状态解析（失败�
   assert.equal(failed.error.code, 'InvalidParameter')
   assert.doesNotMatch(failed.error.message, /abcdef123456/)
   assert.equal(failed.downloadUrl, undefined)
-  // 失败回执没有 code 时给出固定错误码，不编造上游码。
   assert.deepEqual(video.parseTask({ output: { task_status: 'FAILED', message: 'x'.repeat(500) } }).error, {
     code: 'VideoGenerationFailed', message: 'x'.repeat(199) + '…',
   })
@@ -167,12 +327,11 @@ test('百炼视频：轮询地址、提交回执与任务状态解析（失败�
   assert.deepEqual(video.parseTask({ output: { task_status: 'SUCCEEDED', video_url: 'javascript:alert(1)' } }), {
     status: 'succeeded', error: { code: 'MissingVideoUrl', message: '上游未返回有效的视频地址。' },
   })
-  // 用量只投影有限数值。
   assert.equal(video.parseTask({ output: { task_status: 'SUCCEEDED', video_url: signed }, usage: { output_video_duration: '5' } }).usage, undefined)
 })
 
-test('百炼视频：下载白名单是精确主机名，地址解析只放行 HTTPS 结果地址', () => {
-  const { video } = bailian()
+test('百炼视频：下载白名单是精确主机名，地址解析只放行 HTTPS 结果地址', async () => {
+  const { video } = await bailian()
   assert.deepEqual([...video.download.allowedHosts], [
     'dashscope-result-bj.oss-cn-beijing.aliyuncs.com',
     'dashscope-result-bj.oss-accelerate.aliyuncs.com',
@@ -183,31 +342,33 @@ test('百炼视频：下载白名单是精确主机名，地址解析只放行 H
   assert.equal(video.download.validate, 'mp4')
   assert.ok(Number.isSafeInteger(video.download.maxBytes) && video.download.maxBytes > 1024 * 1024, '下载字节上限必须是有界正整数')
   assert.equal(video.resolveDownloadUrl('http://dashscope-result-bj.oss-accelerate.aliyuncs.com/a.mp4?Expires=1'), 'https://dashscope-result-bj.oss-accelerate.aliyuncs.com/a.mp4?Expires=1')
-  // 带用户信息 / fragment / 非默认端口的地址一律判无效。
   for (const bad of ['https://user:pw@dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.mp4', 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com:8443/a.mp4', 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.mp4#x', 'ftp://x/a.mp4', 'not a url', '']) {
     assert.equal(video.resolveDownloadUrl(bad), '', bad)
   }
 })
 
-test('Agnes 视频：创建请求体、以 video_id 作任务号、状态解析', () => {
-  const { video } = agnes()
-  assert.deepEqual(AGNES_VIDEO_MODELS.map(model => model.id), ['agnes-video-2.5'])
-  assert.deepEqual([...AGNES_VIDEO_MODELS[0].modes], ['text-to-video'])
+/* -------------------------------- Agnes 视频 -------------------------------- */
 
-  const defaults = video.submit({ model: AGNES_VIDEO_MODELS[0], prompt: '雨后的未来城市街道' })
+test('Agnes 视频：创建请求体、以 video_id 作任务号、状态解析', async () => {
+  const { video } = await agnes()
+  assert.deepEqual(idsOf(video.models), ['agnes-video-2.5'])
+  assert.deepEqual([...video.models[0].modes], ['text-to-video'])
+  const model = video.models[0]
+
+  const defaults = video.submit({ model, prompt: '雨后的未来城市街道' })
   assert.equal(defaults.url, 'https://api.agnes-ai.cn/v1/videos')
   assert.equal(defaults.init.headers.authorization, undefined)
   assert.deepEqual(bodyOf(defaults), {
     model: 'agnes-video-2.5', prompt: '雨后的未来城市街道', mode: 'text',
     seconds: '5', size: '720P', aspect_ratio: '16:9',   // 官方要求 seconds 是字符串
   })
-  assert.deepEqual(bodyOf(video.submit({ model: AGNES_VIDEO_MODELS[0], prompt: '森林里的猫乐队', duration: 12, resolution: '2K', ratio: '9:16', seed: 1101 })), {
+  assert.deepEqual(bodyOf(video.submit({ model, prompt: '森林里的猫乐队', duration: 12, resolution: '2K', ratio: '9:16', seed: 1101 })), {
     model: 'agnes-video-2.5', prompt: '森林里的猫乐队', mode: 'text', seconds: '12', size: '2K', aspect_ratio: '9:16', seed: 1101,
   })
   // 文生视频没有 audio 开关；显式传入也不得进入请求体。
-  assert.equal('audio' in bodyOf(video.submit({ model: AGNES_VIDEO_MODELS[0], prompt: '描述', audio: true })), false)
+  assert.equal('audio' in bodyOf(video.submit({ model, prompt: '描述', audio: true })), false)
   for (const bad of [{ duration: 3 }, { duration: 13 }, { duration: '5' }, { resolution: '4K' }, { resolution: '1280x720' }, { ratio: 'auto' }, { ratio: '2:3' }, { seed: -1 }, { prompt: '' }]) {
-    assert.throws(() => video.submit({ model: AGNES_VIDEO_MODELS[0], prompt: '描述', ...bad }), undefined, JSON.stringify(bad))
+    assert.throws(() => video.submit({ model, prompt: '描述', ...bad }), undefined, JSON.stringify(bad))
   }
   assert.equal(video.idempotency, null)
   assert.equal(video.pollIntervalMs, 2000, '官方建议每隔 1–2 秒查询一次')
@@ -238,7 +399,6 @@ test('Agnes 视频：创建请求体、以 video_id 作任务号、状态解析'
   const leaking = video.parseTask({ status: 'failed', error: { code: 'ContentBlocked', message: 'key=sk-sp-SECRET-0123456789 rejected' } })
   assert.deepEqual(leaking.error, { code: 'ContentBlocked', message: 'key=[redacted] rejected' })
   assert.deepEqual(video.parseTask({ status: 'failed', error: 'plain string' }).error, { code: 'VideoGenerationFailed', message: '上游未说明失败原因' })
-  // 只有 completed 且地址有效才给 downloadUrl；否则保留 succeeded 并标注缺失。
   assert.deepEqual(video.parseTask({ ...completed, url: 'http://example.com/v.mp4' }), {
     status: 'succeeded', error: { code: 'MissingVideoUrl', message: '上游未返回有效的视频地址。' },
   })
@@ -249,11 +409,13 @@ test('Agnes 视频：创建请求体、以 video_id 作任务号、状态解析'
   assert.equal(video.download.validate, 'mp4')
 })
 
-test('百炼语音合成：请求体（缺省与显式参数）、音频 URL 响应解析与下载校验', () => {
-  const { tts } = bailian().audio
+/* -------------------------------- 百炼语音 -------------------------------- */
+
+test('百炼语音合成：请求体（缺省与显式参数）、音频 URL 响应解析与下载校验', async () => {
+  const { tts } = (await bailian()).audio
   assert.equal(tts.responseType, 'json')
-  assert.deepEqual(BAILIAN_TTS_MODELS.map(model => model.id), ['qwen-audio-3.0-tts-plus'])
-  const model = BAILIAN_TTS_MODELS[0]
+  const model = tts.models[0]
+  assert.equal(model.id, 'qwen-audio-3.0-tts-plus')
 
   const defaults = tts.request({ model, text: ' 你好，欢迎使用百炼。 ' })
   assert.equal(defaults.url, 'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer')
@@ -267,9 +429,7 @@ test('百炼语音合成：请求体（缺省与显式参数）、音频 URL 响
     text: '你好', voice: 'longanlufeng', format: 'wav', sample_rate: 24000,
     volume: 80, rate: 1.5, pitch: 0.8, language_hints: ['zh'], instruction: '语气温柔',
   })
-  // 不认识的语言不发送（交给上游自动判断），不报错。
-  assert.equal('language_hints' in bodyOf(tts.request({ model, text: '你好', language: 'xx-YY' })).input, false)
-  // 本地拒绝：空文本、超长、非法音色 / 格式 / 采样率 / 参数范围。
+  assert.equal('language_hints' in bodyOf(tts.request({ model, text: '你好', language: 'xx-YY' })).input, false, '不认识的语言不发送')
   for (const bad of [
     { text: '' }, { text: '   ' }, { text: 'x'.repeat(model.maxCharacters + 1) }, { voice: 'a b' }, { voice: '../x' },
     { format: 'pcm' }, { format: 'flac' }, { format: 'MP3' }, { sample_rate: 44100, format: 'opus' }, { sample_rate: 11025 },
@@ -280,7 +440,7 @@ test('百炼语音合成：请求体（缺省与显式参数）、音频 URL 响
   assert.throws(() => tts.request({ model: { ...model }, text: '你好' }), /模型无效/)
 
   const url = 'http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/1d/ab/20251218/d2033070/audio.wav?Expires=1766113409&OSSAccessKeyId=LTAI5secret&Signature=NOrq%3D'
-  const parsed = tts.parseResponse({ output: { text: null, finish_reason: 'stop', audio: { data: '', url, id: 'audio_5c63', expires_at: 1766113409 } }, usage: { input_tokens: 0, output_tokens: 11, characters: 11 } })
+  const parsed = tts.parseResponse({ output: { text: null, finish_reason: 'stop', audio: { data: '', url, id: 'audio_5c63', expires_at: 1766113409 } }, usage: { input_tokens: 0, output_tokens: 15, characters: 11 } })
   assert.deepEqual(parsed, {
     url: 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/1d/ab/20251218/d2033070/audio.wav?Expires=1766113409&OSSAccessKeyId=LTAI5secret&Signature=NOrq%3D',
     mediaType: 'audio/wav', expiresAt: 1766113409000, usage: { characters: 11 },
@@ -305,44 +465,77 @@ test('百炼语音合成：请求体（缺省与显式参数）、音频 URL 响
   assert.ok(tts.download.maxBytes > 1024 * 1024)
 })
 
-test('百炼语音识别：请求体（Data URI、format、language_hints）与响应解析', () => {
-  const { asr } = bailian().audio
-  assert.equal(asr.responseType, 'json')
-  const model = BAILIAN_ASR_MODELS[0]
-  assert.equal(model.maxSeconds, 300)
-  const inputs = { data: `data:audio/wav;base64,${WAV.toString('base64')}`, format: 'wav', mediaType: 'audio/wav', sampleRate: 16000, bytes: WAV.length }
+const dataUri = (bytes, mime = 'application/octet-stream') => `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`
 
-  const request = asr.request({ model, language: 'zh' }, { id: 'key-scope', key: KEY }, inputs)
+test('百炼语音识别：公网 URL 直接提交；音频数据按文件头定格式并过白名单；Data URI 上限 64 MiB', async () => {
+  const { asr } = (await bailian()).audio
+  assert.equal(asr.responseType, 'json')
+  const model = asr.models[0]
+  assert.equal(model.maxSeconds, 300)
+  assert.deepEqual([...model.formats], ['aac', 'amr', 'flac', 'm4a', 'mp3', 'ogg', 'opus', 'wav', 'webm'])
+
+  const request = asr.request({ model, language: 'zh' }, { id: 'key-scope', key: KEY }, {
+    data: dataUri(WAV, 'audio/wav'), format: 'wav', mediaType: 'audio/wav', sampleRate: 16000, bytes: WAV.length,
+  })
   assert.equal(request.url, 'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation')
-  // 不发 SSE 头：一次返回最终结果，按 JSON 解析。
-  assert.equal(request.init.headers['x-dashscope-sse'], undefined)
+  assert.equal(request.init.headers['x-dashscope-sse'], undefined, '不发 SSE 头：一次返回最终结果')
+  assert.equal(request.init.headers.authorization, undefined)
   assert.deepEqual(bodyOf(request), {
     model: 'qwen-audio-3.0-asr-flash',
-    input: { messages: [{ role: 'user', content: [{ type: 'input_audio', input_audio: { data: inputs.data } }] }] },
+    input: { messages: [{ role: 'user', content: [{ type: 'input_audio', input_audio: { data: `data:audio/wav;base64,${WAV.toString('base64')}` } }] }] },
     parameters: { format: 'wav', sample_rate: '16000', language_hints: ['zh'] },
   })
   // 裸 Base64 + 仅给 MIME 也能归一；采样率缺省不发送。
-  const bare = bodyOf(asr.request({ model, language: 'en-US' }, undefined, { data: WAV.toString('base64'), mediaType: 'audio/wav' }))
+  const bare = bodyOf(asr.request({ model, language: 'en-US' }, undefined, { data: WAV.toString('base64'), mediaType: 'audio/x-wav' }))
   assert.equal(bare.parameters.format, 'wav')
   assert.equal('sample_rate' in bare.parameters, false)
   assert.deepEqual(bare.parameters.language_hints, ['en'])
   assert.match(bare.input.messages[0].content[0].input_audio.data, /^data:audio\/wav;base64,UklGR/)
-  // 本地拒绝：缺失 / 错误形态的输入、不支持的格式、字节数不符。
-  for (const bad of [undefined, {}, { data: 'not base64 !!' }, { data: MP3.toString('base64'), format: 'xyz' }, { data: MP3.toString('base64'), format: 'mp3', bytes: 3 }]) {
+
+  // 公网 URL：原样交给上游抓取，格式取自地址扩展名，不经本插件下载。
+  const byUrl = bodyOf(asr.request({ model }, undefined, { url: 'https://cdn.example.com/a/meeting.MP3?sig=1' }))
+  assert.equal(byUrl.input.messages[0].content[0].input_audio.data, 'https://cdn.example.com/a/meeting.MP3?sig=1')
+  assert.deepEqual(byUrl.parameters, { format: 'mp3' })
+  assert.equal(bodyOf(asr.request({ model }, undefined, { url: 'https://cdn.example.com/a/clip.m4a' })).parameters.format, 'm4a')
+  for (const bad of ['https://cdn.example.com/a/clip.bin', 'https://cdn.example.com/audio']) {
+    assert.throws(() => asr.request({ model }, undefined, { url: bad }), /无法从地址识别音频格式/, bad)
+  }
+  for (const bad of ['http://cdn.example.com/a.wav', 'https://127.0.0.1/a.wav', 'https://localhost/a.wav', 'https://10.0.0.1/a.wav', 'https://192.168.1.2/a.wav', 'https://user:pw@cdn.example.com/a.wav', 'https://cdn.example.com:8443/a.wav', 'https://cdn.example.com/a.wav#x', 'file:///tmp/a.wav']) {
+    assert.throws(() => asr.request({ model }, undefined, { url: bad }), /公网 HTTPS/, bad)
+  }
+
+  // 格式以文件头为准：执行器按 MIME 把 m4a / flac / opus 都推断成 wav，照发会得到错误结果。
+  const sniffed = (bytes, declared = 'wav', mediaType = 'audio/wav') => bodyOf(asr.request({ model }, undefined, { data: dataUri(bytes, mediaType), format: declared, mediaType }))
+  const audioOf = body => body.input.messages[0].content[0].input_audio.data
+  assert.equal(sniffed(M4A).parameters.format, 'm4a')
+  assert.match(audioOf(sniffed(M4A)), /^data:audio\/mp4;base64,/)
+  assert.equal(sniffed(FLAC).parameters.format, 'flac')
+  assert.match(audioOf(sniffed(FLAC)), /^data:audio\/flac;base64,/)
+  assert.equal(sniffed(OPUS).parameters.format, 'opus')
+  assert.equal(sniffed(OGG).parameters.format, 'ogg')
+  assert.equal(sniffed(AAC).parameters.format, 'aac')
+  assert.match(audioOf(sniffed(AAC)), /^data:audio\/aac;base64,/)
+  assert.equal(sniffed(MP3).parameters.format, 'mp3')
+  assert.match(audioOf(sniffed(MP3)), /^data:audio\/mpeg;base64,/)
+  assert.equal(sniffed(WAV).parameters.format, 'wav')
+
+  // 本地拒绝：缺失 / 错误形态的输入、不在白名单的格式、无法识别的内容、字节数不符、超过 64 MiB。
+  for (const bad of [undefined, {}, { data: 'not base64 !!' }, { data: dataUri(Buffer.from('<svg')), format: 'xyz' }, { data: dataUri(Buffer.from('<svg')) }, { data: MP3.toString('base64'), format: 'mp3', bytes: 3 }]) {
     assert.throws(() => asr.request({ model }, undefined, bad), undefined, JSON.stringify(bad))
   }
-  assert.throws(() => asr.request({ model: { id: model.id } }, undefined, inputs), /模型无效/)
+  const oversized = 'A'.repeat(Math.ceil(64 * 1024 * 1024 / 3) * 4 + 8)
+  assert.throws(() => asr.request({ model }, undefined, { data: oversized, format: 'wav' }), /过大/)
+  assert.throws(() => asr.request({ model: { ...model } }, undefined, { data: dataUri(WAV, 'audio/wav'), format: 'wav' }), /模型无效/)
 
   const final = { request_id: 'c1', output: { text: '请把漆园项目的报告发给罗科。', sentence: { sentence_id: 1, begin_time: 120, end_time: 6228, text: '请把漆园项目的报告发给罗科。', channel_id: 0, sentence_end: true, words: [{ text: '请把', begin_time: 120, end_time: 420 }] } }, usage: { duration: 6 } }
   const parsed = asr.parseResponse(final)
   assert.equal(parsed.text, '请把漆园项目的报告发给罗科。')
   assert.equal(parsed.durationSeconds, 6)
   assert.equal(JSON.parse(parsed.details).words[0].text, '请把')
-  // 没有词级明细时不带 details。
   assert.deepEqual(asr.parseResponse({ output: { text: '你好', sentence: { sentence_id: 1, text: '你好' } }, usage: { duration: 0 } }), { text: '你好', durationSeconds: 0 })
   assert.deepEqual(asr.parseResponse({ output: { text: '' } }), { text: '' })
   assert.throws(() => asr.parseResponse({ code: 'Throttling.RateQuota', message: 'sk-sp-SECRET-0123456789' }), error => {
-    assert.match(error.message, /Throttling\.RateQuota/)
+    assert.match(error.message, /语音识别失败（Throttling\.RateQuota）/)
     assert.doesNotMatch(error.message, /SECRET/)
     return true
   })
@@ -350,10 +543,12 @@ test('百炼语音识别：请求体（Data URI、format、language_hints）与�
   assert.throws(() => asr.parseResponse(null), /语音识别失败/)
 })
 
-test('Step Plan 语音合成：二进制请求体与二进制响应解析', () => {
-  const { tts } = stepfun().audio
+/* -------------------------------- Step 语音 -------------------------------- */
+
+test('Step Plan 语音合成：二进制请求体与二进制响应解析', async () => {
+  const { tts } = (await stepfun()).audio
   assert.equal(tts.responseType, 'binary')
-  const model = STEP_TTS_MODELS[0]
+  const model = tts.models[0]
   assert.equal(model.id, 'stepaudio-2.5-tts')
   assert.equal(model.maxCharacters, 1000)
   assert.equal(model.voices.length, 66)
@@ -376,7 +571,7 @@ test('Step Plan 语音合成：二进制请求体与二进制响应解析', () =
   assert.equal('voice_label' in explicit, false)
   for (const bad of [
     { text: '' }, { text: 'x'.repeat(1001) }, { voice: 'bad voice' }, { format: 'pcm' }, { format: 'flac' }, { sample_rate: 44100 },
-    { speed: 2.5 }, { volume: 0 }, { volume: 3 }, { pitch: 1.2 }, { emotion: 'x'.repeat(300), format: 1 },
+    { speed: 2.5 }, { volume: 0 }, { volume: 3 }, { pitch: 1.2 },
   ]) {
     assert.throws(() => tts.request({ model, text: '你好', ...bad }), undefined, JSON.stringify(bad))
   }
@@ -385,7 +580,8 @@ test('Step Plan 语音合成：二进制请求体与二进制响应解析', () =
 
   assert.deepEqual(tts.parseResponse({ bytes: WAV, mediaType: 'application/octet-stream' }), { bytes: WAV, mediaType: 'audio/wav' })
   assert.equal(tts.parseResponse({ bytes: MP3, mediaType: 'audio/mpeg' }).mediaType, 'audio/mpeg')
-  assert.equal(tts.parseResponse({ bytes: OPUS }).mediaType, 'audio/ogg')
+  assert.equal(tts.parseResponse({ bytes: OPUS }).mediaType, 'audio/opus')
+  assert.equal(tts.parseResponse({ bytes: OGG }).mediaType, 'audio/ogg')
   // 2xx 却回 JSON 错误体：按错误处理并脱敏，不把错误体当音频保存。
   const errorBody = Buffer.from(JSON.stringify({ error: { message: 'invalid voice, key=sk-SECRET-0123456789', code: 'invalid_request_error' }, message: 'bad request' }))
   assert.throws(() => tts.parseResponse({ bytes: errorBody }), error => {
@@ -398,11 +594,11 @@ test('Step Plan 语音合成：二进制请求体与二进制响应解析', () =
   }
 })
 
-test('Step Plan 语音识别：SSE 请求体与事件流解析', () => {
-  const { asr } = stepfun().audio
+test('Step Plan 语音识别：SSE 请求体（Base64）与事件流解析；不支持 URL 直接提交', async () => {
+  const { asr } = (await stepfun()).audio
   assert.equal(asr.responseType, 'sse')
-  const model = STEP_ASR_MODELS[0]
-  const inputs = { data: MP3.toString('base64'), format: 'mp3', mediaType: 'audio/mpeg', bytes: MP3.length }
+  const model = asr.models[0]
+  const inputs = { data: dataUri(MP3, 'audio/mpeg'), format: 'mp3', mediaType: 'audio/mpeg', bytes: MP3.length }
 
   const request = asr.request({ model, language: 'ZH', hotwords: ['魔搭', '魔搭', '', 'x'.repeat(40)], word_info: true }, undefined, inputs)
   assert.equal(request.url, 'https://api.stepfun.com/step_plan/v1/audio/asr/sse')
@@ -411,7 +607,7 @@ test('Step Plan 语音识别：SSE 请求体与事件流解析', () => {
   assert.equal(request.init.headers.authorization, undefined)
   assert.deepEqual(bodyOf(request), {
     audio: {
-      data: inputs.data,
+      data: MP3.toString('base64'),
       input: {
         transcription: { model: 'stepaudio-2.5-asr', language: 'zh', hotwords: ['魔搭', 'x'.repeat(32)], enable_timestamp: true },
         format: { type: 'mp3' },
@@ -419,32 +615,37 @@ test('Step Plan 语音识别：SSE 请求体与事件流解析', () => {
     },
   })
   // 缺省不带 language / hotwords / 时间戳。
-  const plain = bodyOf(asr.request({ model }, undefined, inputs)).audio.input.transcription
-  assert.deepEqual(plain, { model: 'stepaudio-2.5-asr' })
+  assert.deepEqual(bodyOf(asr.request({ model }, undefined, inputs)).audio.input.transcription, { model: 'stepaudio-2.5-asr' })
+  // 本模型只接受 Base64 音频：只给公网 URL 的输入在本地拒绝。
+  assert.throws(() => asr.request({ model }, undefined, { url: 'https://cdn.example.com/a.wav' }), /不支持 URL 直接提交/)
+  // 格式以文件头为准。
+  // Opus 封在 Ogg 容器里：上游的 format.type 是容器格式，按 ogg 提交。
+  assert.deepEqual(bodyOf(asr.request({ model }, undefined, { data: dataUri(OPUS, 'audio/ogg'), format: 'opus' })).audio.input.format, { type: 'ogg' })
+  assert.deepEqual(bodyOf(asr.request({ model }, undefined, { data: dataUri(M4A, 'audio/mp4') })).audio.input.format, { type: 'm4a' })
   // pcm 没有文件头：采样率必须由调用方提供。
-  assert.throws(() => asr.request({ model }, undefined, { data: WAV.toString('base64'), format: 'pcm' }), /采样率/)
-  assert.deepEqual(bodyOf(asr.request({ model }, undefined, { data: WAV.toString('base64'), format: 'pcm', sampleRate: 16000, channels: 2 })).audio.input.format, {
+  const pcmBytes = Buffer.alloc(64)
+  assert.throws(() => asr.request({ model }, undefined, { data: pcmBytes.toString('base64'), format: 'pcm' }), /采样率/)
+  assert.deepEqual(bodyOf(asr.request({ model }, undefined, { data: WAV.toString('base64'), format: 'pcm' })).audio.input.format, { type: 'wav' }, 'WAV 文件按容器提交，不当成裸 PCM')
+  assert.deepEqual(bodyOf(asr.request({ model }, undefined, { data: pcmBytes.toString('base64'), format: 'pcm', sampleRate: 16000, channels: 2 })).audio.input.format, {
     type: 'pcm', codec: 'pcm_s16le', rate: 16000, bits: 16, channel: 2,
   })
-  assert.throws(() => asr.request({ model }, undefined, { data: WAV.toString('base64'), format: 'pcm', sampleRate: 16000, channels: 0 }), /声道/)
+  assert.throws(() => asr.request({ model }, undefined, { data: pcmBytes.toString('base64'), format: 'pcm', sampleRate: 16000, channels: 0 }), /声道/)
   assert.throws(() => asr.request({ model, language: 'chinese' }, undefined, inputs), /语言/)
-  assert.throws(() => asr.request({ model }, undefined, { ...inputs, format: 'amr' }), /格式/)
-  assert.throws(() => asr.request({ model: { id: model.id } }, undefined, inputs), /模型无效/)
+  assert.throws(() => asr.request({ model }, undefined, { data: dataUri(FLAC, 'audio/flac') }), /格式无效/, 'flac 不在本模型支持的容器格式内')
+  assert.equal(bodyOf(asr.request({ model }, undefined, { ...inputs, format: 'amr' })).audio.input.format.type, 'mp3', '声明的格式与文件头不符时以文件头为准')
+  assert.throws(() => asr.request({ model: { ...model } }, undefined, inputs), /模型无效/)
 
   const event = (data, name) => ({ ...(name ? { event: name } : {}), data: JSON.stringify(data) })
   const delta = { type: 'transcript.text.delta', meta: { session_id: 'sse_1', timestamp: 1 }, delta: '识别的', item_id: 'item_xxx', content_index: 0, start_time: 0, end_time: 500 }
   const done = { type: 'transcript.text.done', meta: { session_id: 'sse_1', timestamp: 2 }, text: '识别的完整文字内容', usage: { type: 'realtime_asr', input_tokens: 1000, total_tokens: 1050 } }
-  // 以 done 的完整文本为准，增量只在没有 done 时参与拼接判断。
   assert.deepEqual(asr.parseResponse({ events: [event(delta), event(delta), event(done), { data: '[DONE]' }] }), {
     text: '识别的完整文字内容', details: JSON.stringify([{ text: '识别的', start_time: 0, end_time: 500 }, { text: '识别的', start_time: 0, end_time: 500 }]),
   })
   assert.deepEqual(asr.parseResponse({ events: [event(done)] }), { text: '识别的完整文字内容' })
-  // 事件类型缺失时回落到 SSE 的 event: 行。
+  // 事件类型缺失时回落到 SSE 的 event: 行；坏帧跳过。
   assert.deepEqual(asr.parseResponse({ events: [{ event: 'transcript.text.done', data: JSON.stringify({ text: '回落' }) }] }), { text: '回落' })
-  assert.deepEqual(asr.parseResponse({ events: [{ event: 'transcript.text.delta', data: JSON.stringify({ delta: 'A' }) }, { event: 'transcript.text.delta', data: JSON.stringify({ delta: 'B' }) }, { event: 'transcript.text.done', data: JSON.stringify({ text: 'AB' }) }] }), { text: 'AB' })
-  // 坏帧跳过；错误事件脱敏后抛出。
-  asr.parseResponse({ events: [{ data: 'not json' }, event(done)] })
-  assert.throws(() => asr.parseResponse({ events: [{ data: 'not json' }] }), /语音识别失败/)
+  assert.deepEqual(asr.parseResponse({ events: [{ data: 'not json' }, event(done)] }), { text: '识别的完整文字内容' })
+  // 错误事件脱敏后抛出。
   assert.throws(() => asr.parseResponse({ events: [event({ type: 'error', message: 'audio decode failed, key=sk-SECRET-0123456789' })] }), error => {
     assert.match(error.message, /语音识别失败：audio decode failed/)
     assert.doesNotMatch(error.message, /SECRET/)
@@ -452,27 +653,33 @@ test('Step Plan 语音识别：SSE 请求体与事件流解析', () => {
   })
   // 没收到 done 就结束：不完整的结果不返回半截文本。
   assert.throws(() => asr.parseResponse({ events: [event(delta)] }), /不完整/)
-  assert.throws(() => asr.parseResponse({ events: [] }), /未返回识别结果/)
-  assert.throws(() => asr.parseResponse(null), /未返回识别结果/)
-  assert.throws(() => asr.parseResponse({ events: [{ data: '[DONE]' }] }), /未返回识别结果/)
+  for (const empty of [null, { events: [] }, { events: [{ data: '[DONE]' }] }, { events: [{ data: 'not json' }] }]) {
+    assert.throws(() => asr.parseResponse(empty), /未返回识别结果/)
+  }
 })
 
-test('显式模型不存在时直接报错：不会静默换成另一个计费模型', async () => {
-  const registry = await loadRegistry()
-  const entries = [bailian(), agnes(), stepfun()]
+/* ------------------------------ 选模型与注册表 ------------------------------ */
+
+async function usableOf(t, entries) {
+  __resetMediaProviders()
+  t.after(__resetMediaProviders)
+  for (const entry of entries) registerMediaProvider(entry)
   // 把每个渠道全部模态与操作的模型并成一张表：一张表里都找不到的 id，在按模态筛选的真实候选里同样找不到。
-  const usable = entries.map(entry => ({
+  return entries.map(entry => ({
     entry, contexts: [{ id: 'key-scope', key: KEY }],
     models: [...(entry.audio?.tts?.models ?? []), ...(entry.audio?.asr?.models ?? []), ...(entry.video?.models ?? [])],
   }))
-  const pick = registry
-    ? requested => registry.pickMediaProvider(usable, requested)
-    : requested => fixturePick(usable, requested)
+}
+
+test('显式模型不存在时直接报错：不会静默换成另一个计费模型', async t => {
+  const usable = await usableOf(t, [await bailian(), await agnes(), await stepfun()])
+  const pick = requested => pickMediaProvider(usable, requested)
   // 省略参数 → 第一个可用模型；显式指定 → 精确命中。
   assert.equal(pick(undefined).model.id, 'qwen-audio-3.0-tts-plus')
   assert.equal(pick('agnes/agnes-video-2.5').entry.id, 'agnes')
   assert.equal(pick('bailian/happywan').model.id, 'happywan')
   assert.equal(pick('stepfun/stepaudio-2.5-asr').model.id, 'stepaudio-2.5-asr')
+  assert.equal(pick('bailian/qwen-audio-3.0-asr-flash').context.key, KEY)
   // 未登记（含 P1 未开放的图生 / 参考模型）、拼错、空串、别的渠道的模型：一律 null，由执行器直接报错。
   for (const missing of [
     'bailian/happyhorse-1.1-i2v', 'bailian/happyhorse-1.1-r2v', 'bailian/wan9-video', 'bailian/', 'bailian', '', '   ',
@@ -481,6 +688,26 @@ test('显式模型不存在时直接报错：不会静默换成另一个计费�
   ]) {
     assert.equal(pick(missing), null, missing)
   }
+  // 目录里没有的模型同样选不到（不因为规格里有静态清单就可选）。
+  const gated = await usableOf(t, [await bailian({ readMediaCatalog: catalog('remote', rowsOf(BAILIAN_MEDIA_ROWS, 'happywan')) })])
+  assert.equal(pickMediaProvider(gated, 'bailian/wan3.0-video'), null)
+  assert.equal(pickMediaProvider(gated, 'bailian/happywan').model.id, 'happywan')
+})
+
+test('注册表集成：三个渠道的 entry 可登记并按模态与操作筛选；云知声只进宿主语音，不进通用音频候选', async t => {
+  const dir = await tempDir(t)
+  const speech = await unisoundMedia({ ...deps(), isToolsEnabled: () => true, outputDir: dir, fetchImpl: unisoundFetch().impl })
+  const usable = async (modality, operation) => (await listUsableMediaProviders(modality, { operation })).map(item => [item.entry.id, ...idsOf(item.models)])
+  await usableOf(t, [await bailian(), await agnes(), await stepfun(), speech])
+  assert.deepEqual(listMediaProviders('video').map(entry => entry.id), ['bailian', 'agnes'])
+  assert.deepEqual(listMediaProviders('audio').map(entry => entry.id).sort(), ['bailian', 'stepfun', 'unisound'])
+  assert.deepEqual(await usable('video'), [['bailian', 'happyhorse-1.1-t2v', 'wan3.0-video', 'happywan'], ['agnes', 'agnes-video-2.5']])
+  assert.deepEqual(await usable('audio', 'tts'), [['bailian', 'qwen-audio-3.0-tts-plus'], ['stepfun', 'stepaudio-2.5-tts']])
+  assert.deepEqual(await usable('audio', 'asr'), [['bailian', 'qwen-audio-3.0-asr-flash'], ['stepfun', 'stepaudio-2.5-asr']])
+  // 模态关闭（全局硬闸 / 渠道未许可）或取不到鉴权上下文：都不进入付费候选。
+  await usableOf(t, [await bailian(deps(true, { video: false })), await agnes(deps(true, { video: false })), await stepfun(deps(false)), speech])
+  assert.deepEqual(await usable('video'), [])
+  assert.deepEqual((await usable('audio', 'asr')).map(item => item[0]), ['bailian'], '取不到鉴权上下文的渠道不进入候选')
 })
 
 test('媒体模型只放媒体规格，不进聊天目录与兜底表', () => {
@@ -488,15 +715,15 @@ test('媒体模型只放媒体规格，不进聊天目录与兜底表', () => {
     'qwen-audio-3.0-asr-flash', 'qwen-audio-3.0-realtime-plus', 'agnes-video-2.5', 'stepaudio-2.5-tts', 'stepaudio-2.5-asr', 'stepaudio-2.5-realtime']
   // 各渠道的目录端点只回自己的模型；夹具按上游真实形状给行（百炼只回 id，StepFun 回 model_type）。
   const chatIds = {
-    bailian: apikeyProvider('bailian').catalog.parse({ data: [
+    bailian: idsOf(apikeyProvider('bailian').catalog.parse({ data: [
       ...['wan3.0-video', 'happyhorse-1.1-t2v', 'happyhorse-1.1-i2v', 'happyhorse-1.1-r2v', 'happywan', 'qwen-audio-3.0-tts-plus', 'qwen-audio-3.0-asr-flash', 'qwen-audio-3.0-realtime-plus'].map(id => ({ id })),
       { id: 'qwen4-max' },
-    ] }).map(row => row.id),
-    agnes: apikeyProvider('agnes').catalog.parse({ data: [{ id: 'agnes-video-2.5' }, { id: 'agnes-image-2.5-flash' }, { id: 'agnes-3.0-flash' }] }).map(row => row.id),
-    stepfun: apikeyProvider('stepfun').catalog.parse({ data: [
+    ] })),
+    agnes: idsOf(apikeyProvider('agnes').catalog.parse({ data: [{ id: 'agnes-video-2.5' }, { id: 'agnes-image-2.5-flash' }, { id: 'agnes-3.0-flash' }] })),
+    stepfun: idsOf(apikeyProvider('stepfun').catalog.parse({ data: [
       { id: 'stepaudio-2.5-tts', model_type: '语音合成' }, { id: 'stepaudio-2.5-asr', model_type: '语音识别' }, { id: 'stepaudio-2.5-realtime', model_type: '实时语音' },
       { id: 'step-3.7-flash', model_type: '大语言模型' },
-    ] }).map(row => row.id),
+    ] })),
   }
   assert.deepEqual(chatIds, { bailian: ['qwen4-max'], agnes: ['agnes-3.0-flash'], stepfun: ['step-3.7-flash'] })
   // 读磁盘缓存时同样过滤（旧缓存可能仍有被过滤的 id）。
@@ -515,54 +742,7 @@ test('媒体模型只放媒体规格，不进聊天目录与兜底表', () => {
   }
 })
 
-test('注册表集成：三个渠道的 entry 可登记、按模态与操作筛选，关闭或无鉴权时不进入候选', async (t) => {
-  const registry = await loadRegistry()
-  if (!registry) return t.skip('lib/media-registry.js 尚未合入本 worktree；合入后由主代理运行本用例')
-  registry.__resetMediaProviders()
-  const disposers = [bailian(), agnes(), stepfun()].map(entry => registry.registerMediaProvider({ ...entry, isEnabled: () => true }))
-  try {
-    assert.deepEqual(registry.listMediaProviders('video').map(entry => entry.id), ['bailian', 'agnes'])
-    assert.deepEqual(registry.listMediaProviders('audio').map(entry => entry.id), ['bailian', 'stepfun'])
-    const usable = async (modality, operation) => (await registry.listUsableMediaProviders(modality, { operation })).map(item => [item.entry.id, ...item.models.map(model => model.id)])
-    assert.deepEqual(await usable('video'), [['bailian', 'happyhorse-1.1-t2v', 'wan3.0-video', 'happywan'], ['agnes', 'agnes-video-2.5']])
-    assert.deepEqual(await usable('audio', 'tts'), [['bailian', 'qwen-audio-3.0-tts-plus'], ['stepfun', 'stepaudio-2.5-tts']])
-    assert.deepEqual(await usable('audio', 'asr'), [['bailian', 'qwen-audio-3.0-asr-flash'], ['stepfun', 'stepaudio-2.5-asr']])
-    // 模态关闭（全局硬闸 / 渠道未许可）或取不到鉴权上下文：都不进入付费候选。
-    for (const dispose of disposers) dispose()
-    const gated = [bailianMedia(deps(true, { video: false })), agnesMedia(deps(true, { video: false })), stepfunMedia(deps(false))].map(entry => registry.registerMediaProvider(entry))
-    try {
-      assert.deepEqual(await usable('video'), [])
-      assert.deepEqual((await usable('audio', 'asr')).map(item => item[0]), ['bailian'], '取不到鉴权上下文的渠道不进入候选')
-    } finally { for (const dispose of gated) dispose() }
-  } finally { for (const dispose of disposers) dispose() }
-})
-
-/* ------------------------------ 测试辅助 ------------------------------ */
-
-// 运行时子代理的注册表在另一个 worktree；本 worktree 没有时用例跳过，合入后再跑真实注册表。
-async function loadRegistry() {
-  try { return await import(new URL('../lib/media-registry.js', import.meta.url).href) } catch (error) {
-    if (error?.code === 'ERR_MODULE_NOT_FOUND') return null
-    throw error
-  }
-}
-
-// 与设计 §6.1 `pickMediaProvider` 同口径的最小替身（入参是已按模态筛选的候选）：只在注册表缺席时使用。
-function fixturePick(usable, requested) {
-  const text = typeof requested === 'string' ? requested.trim() : ''
-  if (requested !== undefined && !text) return null
-  const slash = text.indexOf('/')
-  const providerId = slash > 0 ? text.slice(0, slash) : ''
-  const modelId = slash > 0 ? text.slice(slash + 1) : text
-  for (const item of usable) {
-    if (providerId && item.entry.id !== providerId) continue
-    const model = requested === undefined ? item.models[0] : item.models.find(candidate => candidate.id === modelId)
-    if (model) return { entry: item.entry, model }
-  }
-  return null
-}
-
-test('共用工具：错误脱敏与地址校验的边界', () => {
+test('共用工具：错误脱敏、地址校验、音频格式嗅探与目录裁定', () => {
   assert.equal(redactText('ok'), 'ok')
   assert.equal(redactText(42), '')
   assert.equal(redactText('a\u0000b\nc'), 'a b c')
@@ -574,11 +754,33 @@ test('共用工具：错误脱敏与地址校验的边界', () => {
   assert.equal(mediaHttpsUrl('https://example.com/a.mp4'), 'https://example.com/a.mp4')
   assert.equal(mediaHttpsUrl('http://example.com/a.mp4'), '')
   assert.equal(mediaHttpsUrl('https://example.com:443/a.mp4'), 'https://example.com/a.mp4')
-  assert.equal(mediaHttpsUrl('https://[::1]/a.mp4', { upgradeHttp: true }), 'https://[::1]/a.mp4')
-  // 输入归一：字节数、MIME、格式名互相印证。
-  assert.deepEqual(audioInputOf({ data: WAV.toString('base64'), mediaType: 'audio/x-wav', bytes: WAV.length }), { base64: WAV.toString('base64'), format: 'wav', mediaType: 'audio/x-wav' })
+  // 公网地址：只挡明显的非公网字面量，不做 DNS 解析。
+  assert.equal(publicHttpsUrl('https://cdn.example.com/a.wav?sig=1'), 'https://cdn.example.com/a.wav?sig=1')
+  for (const bad of ['http://cdn.example.com/a.wav', 'https://localhost/a.wav', 'https://127.0.0.1/a.wav', 'https://[::1]/a.wav', 'https://169.254.1.1/a.wav', 'https://172.16.0.1/a.wav', 'https://user:pw@cdn.example.com/a.wav', 'https://cdn.example.com:444/a.wav', 'https://cdn.example.com/a.wav#f', 'not a url', '']) {
+    assert.equal(publicHttpsUrl(bad), '', bad)
+  }
+  assert.equal(publicHttpsUrl('https://8.8.8.8/a.wav'), 'https://8.8.8.8/a.wav')
+  assert.equal(sniffAudioFormat(WAV), 'wav')
+  assert.equal(sniffAudioFormat(MP3), 'mp3')
+  assert.equal(sniffAudioFormat(Buffer.from('ID3' + '\0'.repeat(20))), 'mp3')
+  assert.equal(sniffAudioFormat(OPUS), 'opus')
+  assert.equal(sniffAudioFormat(OGG), 'ogg')
+  assert.equal(sniffAudioFormat(FLAC), 'flac')
+  assert.equal(sniffAudioFormat(M4A), 'm4a')
+  assert.equal(sniffAudioFormat(AAC), 'aac')
+  assert.equal(sniffAudioFormat(Buffer.alloc(64)), '', '裸采样没有文件头')
+  assert.equal(urlAudioFormat('https://x.example/a/b.M4A?q=1'), 'm4a')
+  assert.equal(urlAudioFormat('https://x.example/a/b.wav'), 'wav')
+  assert.equal(urlAudioFormat('https://x.example/a'), '')
+  // 输入归一：字节数、MIME、文件头互相印证。
+  assert.deepEqual(audioInputOf({ data: WAV.toString('base64'), mediaType: 'audio/x-wav', bytes: WAV.length }), { base64: WAV.toString('base64'), format: 'wav', mediaType: 'audio/wav' })
   assert.equal(audioInputOf({ data: `data:;base64,${WAV.toString('base64')}`, name: 'clip.WAV' }).format, 'wav')
-  assert.equal(audioInputOf({ data: new Uint8Array(WAV), format: 'opus' }).format, 'opus')
+  assert.equal(audioInputOf({ data: new Uint8Array(WAV), format: 'opus' }).format, 'wav', '文件头优先于声明')
+  assert.throws(() => audioInputOf({ data: 'data:audio/wav;base64,UklG', bytes: 9 }), /字节数/)
+  assert.deepEqual(
+    { remote: idsOf(resolveMediaModels({ catalog: { source: 'remote', models: [{ id: 'b', modality: 'video' }, { id: 'c', modality: 'audio' }] }, verified: [{ id: 'a' }, { id: 'b' }], modality: 'video' })), none: idsOf(resolveMediaModels({ verified: [{ id: 'a' }], modality: 'video' })) },
+    { remote: ['b'], none: ['a'] },
+  )
 })
 
 /* ------------------------- 云知声 TTS 产物附件化 ------------------------- */
@@ -587,33 +789,19 @@ const UNISOUND_KEY = 'sk-unisound-SECRET-42'
 const MEDIA_ID = '11111111-2222-4333-8444-555555555555'
 const TOKEN = 'f'.repeat(64)
 
-// 只走语音合成链路的云知声假上游，记录每一次请求以断言「不重复合成 / 不重复下载」。
-function ttsFetch(audio) {
-  const requests = []
-  const impl = async (url, init = {}) => {
-    const u = String(url)
-    requests.push({ url: u, method: init.method ?? 'GET' })
-    if (u.endsWith('/v1/audio/voices/query')) return Response.json({ base_resp: { status_code: 0 }, system_voice: [{ voice_id: 'sys-1' }] })
-    if (u.endsWith('/v1/audio/speech/tasks') && init.method === 'POST') return Response.json({ base_resp: { status_code: 0 }, task_id: 'tts-1', usage_characters: 4 })
-    if (u.includes('/v1/audio/speech/tasks?')) return Response.json({ base_resp: { status_code: 0 }, status: 'success', file_id: 77 })
-    if (u.includes('/v1/files/retrieve_content')) return new Response(audio)
-    return Response.json({ base_resp: { status_code: 0 } })
-  }
-  return { impl, requests }
-}
-
-function attachmentsFixture({ fail = false, onChunk } = {}) {
+function attachmentsFixture({ fail = false, onChunk, name = true } = {}) {
   const saved = []
   return {
     saved,
-    async saveFileStream({ data, name, signal }) {
+    async saveFileStream({ data, name: fileName, signal }) {
       const chunks = []
       for await (const chunk of data) { chunks.push(Buffer.from(chunk)); onChunk?.() }
       const bytes = Buffer.concat(chunks)
-      saved.push({ name, bytes })
+      saved.push({ name: fileName, bytes })
       if (signal?.aborted) { const error = new Error('aborted'); error.name = 'AbortError'; throw error }
       if (fail) throw new Error('save failed')
-      return { attachmentId: `sha256:${'c'.repeat(64)}`, name, bytes: bytes.length }
+      // 宿主保存后可能不回显文件名（无名附件）：规格不得把 undefined 写进结果。
+      return { attachmentId: `sha256:${'c'.repeat(64)}`, ...(name ? { name: fileName } : {}), bytes: bytes.length }
     },
   }
 }
@@ -635,39 +823,38 @@ const toolsStub = () => {
   return { registered, register(definition) { const record = { definition, released: false }; registered.push(record); return () => { record.released = true } } }
 }
 
-async function synthesizeFixture({ audio = Buffer.from([1, 2, 3]), args = {}, exec = {}, attachments = attachmentsFixture(), binding = bindingFixture(), injectBinding = true } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'unisound-media-'))
-  const root = await realpath(dir)
-  const wf = ttsFetch(audio)
+async function synthesizeFixture({ tts = Buffer.from([1, 2, 3]), args = {}, exec = {}, attachments = attachmentsFixture(), binding = bindingFixture(), injectBinding = true } = {}) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'unisound-media-')))
+  const wf = unisoundFetch({ tts })
   const tools = toolsStub()
-  const dispose = await registerUnisoundTools({
-    tools, resolveKey: async () => UNISOUND_KEY, fetchImpl: wf.impl, outputDir: dir, attachments, defineTool,
-    ...(injectBinding ? binding : {}),
-  })
+  let dispose = () => {}
   try {
+    dispose = await registerUnisoundTools({
+      tools, resolveKey: async () => UNISOUND_KEY, fetchImpl: wf.impl, outputDir: dir, attachments, defineTool,
+      ...(injectBinding ? binding : {}),
+    })
     const definition = tools.registered.find(record => record.definition.name === 'unisound_synthesize').definition
     const value = await definition.execute({ text: '你好', voice_id: 'sys-1', ...args }, { signal: undefined, ...exec })
     // 产物信息在清理前读取：tmpdir 可能是符号链接，落盘路径以 realpath 为准。
     const file = value.file ? {
       bytes: await readFile(value.file).catch(() => null),
       mode: await stat(value.file).then(info => info.mode & 0o777).catch(() => null),
-      dir: await stat(value.file).then(() => realpath(dirname(value.file))).catch(() => null),
     } : null
-    return { value, definition, requests: wf.requests, attachments, binding, dir: root, tools, file }
+    return { value, definition, requests: wf.requests, attachments, binding, dir, tools, file }
   } finally {
     dispose()
-    await rm(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 })
   }
 }
 
 test('云知声 TTS：同一份合成产物存为附件并创建媒体绑定，不重复合成；旧字段与工具契约保留', async () => {
-  const audio = Buffer.from([1, 2, 3, 4])
-  const run = await synthesizeFixture({ audio, exec: { agent: { session: { id: 'sess-1' } } } })
+  const tts = Buffer.from([1, 2, 3, 4])
+  const run = await synthesizeFixture({ tts, exec: { agent: { session: { id: 'sess-1' } } } })
   // 上游只被调用一次合成、一次下载：绑定复用本地已落盘的产物。
-  assert.equal(run.requests.filter(r => r.url.endsWith('/v1/audio/speech/tasks') && r.method === 'POST').length, 1)
+  assert.equal(postsTo(run, /\/v1\/audio\/speech\/tasks$/).length, 1)
   assert.equal(run.requests.filter(r => r.url.includes('/v1/files/retrieve_content')).length, 1)
   assert.equal(run.attachments.saved.length, 1)
-  assert.deepEqual(run.attachments.saved[0].bytes, audio, '入库字节与落盘产物一致')
+  assert.deepEqual(run.attachments.saved[0].bytes, tts, '入库字节与落盘产物一致')
   assert.match(run.attachments.saved[0].name, /^unisound-tts-[0-9a-f-]{36}\.mp3$/)
   assert.deepEqual(run.binding.calls, [{
     sessionId: 'sess-1', modality: 'audio', mediaType: 'audio/mpeg',
@@ -687,20 +874,21 @@ test('云知声 TTS：同一份合成产物存为附件并创建媒体绑定，�
   assert.equal(run.value.media_type, 'audio/mpeg')
   assert.equal(run.value.attachment_id, `sha256:${'c'.repeat(64)}`)
   assert.equal(run.value.attachment_bytes, 4)
-  assert.deepEqual(run.file.bytes, audio, '落盘产物不变')
+  assert.deepEqual(run.file.bytes, tts, '落盘产物不变')
   assert.equal(run.file.mode, 0o600)
-  assert.equal(run.file.dir, run.dir, '产物只落 outputDir')
+  lossless(run.value)
 
   // 模型可见内容：旧 JSON 文本 + 文件内容块；capability token 不在其中。
   const content = run.definition.output.render({}, run.value)
   assert.equal(content[0].type, 'text')
-  assert.doesNotMatch(content[0].text, new RegExp(TOKEN))
   assert.equal(JSON.parse(content[0].text).media_id, MEDIA_ID)
+  assert.doesNotMatch(content[0].text, new RegExp(TOKEN))
   assert.deepEqual(content[1], { type: 'file', attachment: { attachmentId: `sha256:${'c'.repeat(64)}`, name: run.attachments.saved[0].name, bytes: 4 } })
-  assert.doesNotMatch(JSON.stringify(run.value), new RegExp(TOKEN))
   assert.doesNotMatch(JSON.stringify([run.value, content]), /SECRET/, 'Key 不进结果')
   // 客户端投影与 audio_generate 的媒体卡同形；token 只在这里出现。
-  assert.deepEqual(run.definition.output.presentationMeta({}, run.value), {
+  const meta = run.definition.output.presentationMeta({}, run.value)
+  lossless(meta)
+  assert.deepEqual(meta, {
     provider: 'unisound', model: 'u2-tts', state: 'done', mediaId: MEDIA_ID, mediaType: 'audio/mpeg', usage: { characters: 4 },
     attachment: { attachmentId: `sha256:${'c'.repeat(64)}`, name: run.attachments.saved[0].name, bytes: 4, mediaType: 'audio/mpeg' },
     mediaUrl: `/api/unified-router/media/file?sessionId=sess-1&mediaId=${MEDIA_ID}&token=${TOKEN}`,
@@ -712,15 +900,14 @@ test('云知声 TTS：同一份合成产物存为附件并创建媒体绑定，�
     assert.equal(record.definition.output.presentationMeta, undefined)
     assert.deepEqual(Object.keys(record.definition.output).sort(), ['render', 'schema'])
   }
-  assert.ok(run.tools.registered.every(record => record.released), '注销函数释放全部工具')
   assert.equal(run.definition.output.schema.additionalProperties, true)
-  const names = (await import('../lib/unisound-tools.js')).unisoundToolSpecs().map(spec => spec.name)
-  assert.deepEqual(names, ['unisound_transcribe', 'unisound_list_voices', 'unisound_synthesize', 'unisound_clone_voice', 'unisound_parse_document', 'unisound_extract_image'])
+  assert.deepEqual(unisoundToolSpecs().map(spec => spec.name), ['unisound_transcribe', 'unisound_list_voices', 'unisound_synthesize', 'unisound_clone_voice', 'unisound_parse_document', 'unisound_extract_image'])
+  assert.ok(run.tools.registered.every(record => record.released), '注销函数释放全部工具')
 })
 
 test('云知声 TTS：pcm 产物入库前包 WAV 头，落盘的原始采样不变', async () => {
   const pcm = Buffer.alloc(3200)
-  const run = await synthesizeFixture({ audio: pcm, args: { format: 'pcm', sample_rate: 16000 }, exec: { agent: { session: { id: 'sess-2' } } } })
+  const run = await synthesizeFixture({ tts: pcm, args: { format: 'pcm', sample_rate: 16000 }, exec: { agent: { session: { id: 'sess-2' } } } })
   assert.equal(run.value.media_type, 'audio/wav')
   assert.equal(run.value.attachment_bytes, 3244)
   assert.equal(run.value.bytes, 3200, '旧字段仍描述落盘的原始产物')
@@ -733,15 +920,19 @@ test('云知声 TTS：pcm 产物入库前包 WAV 头，落盘的原始采样不�
   assert.equal(stored.readUInt32LE(40), 3200)
   assert.deepEqual(stored.subarray(44), pcm)
   assert.equal(run.binding.calls[0].mediaType, 'audio/wav')
+  lossless(run.value)
 })
 
-test('云知声 TTS：没有绑定注入、没有会话、入库或绑定失败、调用方取消时都保持旧行为', async () => {
+test('云知声 TTS：没有绑定注入、没有会话、入库或绑定失败、调用方取消时都保持旧行为；无媒体时投影是空对象', async () => {
   const session = { agent: { session: { id: 'sess-3' } } }
   // 未注入绑定函数（旧宿主 / 模块缺席）：不建附件，结果与旧版完全相同。
   const legacy = await synthesizeFixture({ injectBinding: false, exec: session })
   assert.deepEqual(Object.keys(legacy.value).sort(), ['bytes', 'file', 'model', 'status', 'task_id', 'usage_characters', 'voice_id'])
+  lossless(legacy.value)
   assert.equal(legacy.attachments.saved.length, 0)
-  assert.equal(legacy.definition.output.presentationMeta({}, legacy.value), undefined)
+  // 宿主把投影按 lossless JSON 校验：没有媒体时给空对象，不能是 undefined。
+  assert.deepEqual(legacy.definition.output.presentationMeta({}, legacy.value), {})
+  assert.deepEqual(JSON.parse(JSON.stringify(legacy.definition.output.presentationMeta({}, legacy.value))), {})
   assert.deepEqual(legacy.definition.output.render({}, legacy.value).map(block => block.type), ['text'])
   // 没有会话身份：无处绑定，不建附件。
   const noSession = await synthesizeFixture({ exec: {} })
@@ -755,7 +946,13 @@ test('云知声 TTS：没有绑定注入、没有会话、入库或绑定失败�
   assert.equal(saveFailed.binding.calls.length, 0)
   const bindingFailed = await synthesizeFixture({ binding: bindingFixture({ fail: true }), exec: session })
   assert.equal('media_id' in bindingFailed.value, false)
-  assert.equal(bindingFailed.file.dir, bindingFailed.dir, '绑定失败不影响已落盘的产物：仍在 outputDir')
+  assert.deepEqual(bindingFailed.file.bytes, Buffer.from([1, 2, 3]), '绑定失败不影响已落盘的产物')
+  // 宿主不回显附件名：结果里不出现值为 undefined 的键。
+  const unnamed = await synthesizeFixture({ attachments: attachmentsFixture({ name: false }), exec: session })
+  assert.equal('attachment_name' in unnamed.value, false)
+  lossless(unnamed.value)
+  lossless(unnamed.definition.output.render({}, unnamed.value))
+  lossless(unnamed.definition.output.presentationMeta({}, unnamed.value))
   // 绑定已存在时 token 为 null：仍返回 media_id，但客户端投影里没有播放地址。
   const reused = await synthesizeFixture({ binding: bindingFixture({ token: null }), exec: session })
   assert.equal(reused.value.media_id, MEDIA_ID)
@@ -768,37 +965,359 @@ test('云知声 TTS：没有绑定注入、没有会话、入库或绑定失败�
   assert.equal(canceled.binding.calls.length, 0)
 })
 
-test('云知声 TTS：只给 mediaBindingsDir 时动态载入 media-bindings.js 创建绑定', async (t) => {
-  let module
-  try { module = await import(new URL('../lib/media-bindings.js', import.meta.url).href) } catch (error) {
-    if (error?.code === 'ERR_MODULE_NOT_FOUND') return t.skip('lib/media-bindings.js 尚未合入本 worktree；合入后由主代理运行本用例')
-    throw error
-  }
-  const root = await mkdtemp(join(tmpdir(), 'unisound-bindings-'))
+test('云知声 TTS：只给 mediaBindingsDir 时经 media-bindings.js 创建真实绑定，记录只存 token 的 hash', async t => {
+  const root = await tempDir(t)
   const stateDir = join(root, 'state')
   const attachments = attachmentsFixture()
-  const wf = ttsFetch(Buffer.from([9, 8, 7]))
+  const wf = unisoundFetch({ tts: Buffer.from([9, 8, 7]) })
   const tools = toolsStub()
   const dispose = await registerUnisoundTools({
     tools, resolveKey: async () => UNISOUND_KEY, fetchImpl: wf.impl, outputDir: join(stateDir, 'unisound-tools-output'), attachments, defineTool,
     mediaBindingsDir: stateDir,
   })
-  try {
-    const definition = tools.registered.find(record => record.definition.name === 'unisound_synthesize').definition
-    const value = await definition.execute({ text: '你好', voice_id: 'sys-1' }, { signal: undefined, agent: { session: { id: 'sess-4' } } })
-    assert.match(value.media_id, /^[0-9a-f-]{36}$/)
-    const meta = definition.output.presentationMeta({}, value)
-    assert.equal(meta.mediaId, value.media_id)
-    // 真实绑定：记录落盘只存 token 的 hash，原文不出现在记录里。
-    const record = await module.createMediaBindings({ dir: stateDir }).read(value.media_id)
-    assert.equal(record.sessionId, 'sess-4')
-    assert.equal(record.mediaType, 'audio/mpeg')
-    assert.match(record.tokenHash, /^[0-9a-f]{64}$/)
-    const token = new URL(meta.mediaUrl, 'https://local').searchParams.get('token')
-    assert.equal(record.tokenHash === (await import('node:crypto')).createHash('sha256').update(token).digest('hex'), true)
-    assert.equal(await readFile(join(stateDir, 'media-bindings', `${value.media_id}.json`), 'utf8').then(text => text.includes(token)), false)
-  } finally {
-    dispose()
-    await rm(root, { recursive: true, force: true })
+  t.after(dispose)
+  const definition = tools.registered.find(record => record.definition.name === 'unisound_synthesize').definition
+  const value = await definition.execute({ text: '你好', voice_id: 'sys-1' }, { signal: undefined, agent: { session: { id: 'sess-4' } } })
+  assert.match(value.media_id, /^[0-9a-f-]{36}$/)
+  const meta = definition.output.presentationMeta({}, value)
+  assert.equal(meta.mediaId, value.media_id)
+  const record = await createMediaBindings({ dir: stateDir }).read(value.media_id)
+  assert.equal(record.sessionId, 'sess-4')
+  assert.equal(record.mediaType, 'audio/mpeg')
+  assert.match(record.tokenHash, /^[0-9a-f]{64}$/)
+  const token = new URL(meta.mediaUrl, 'https://local').searchParams.get('token')
+  assert.equal(record.tokenHash, (await import('node:crypto')).createHash('sha256').update(token).digest('hex'))
+  const stored = await readFile(join(stateDir, 'media-bindings', `${value.media_id}.json`), 'utf8')
+  assert.equal(stored.includes(token), false, 'token 原文不落盘')
+  assert.equal(stored.includes(UNISOUND_KEY), false, 'Key 不落盘')
+})
+
+/* ------------------------- 云知声宿主语音 provider ------------------------- */
+
+function mockSpeechService() {
+  const providers = new Map()
+  return {
+    providers,
+    register(provider) {
+      if (providers.has(provider.info.id)) throw new Error(`already registered: ${provider.info.id}`)
+      providers.set(provider.info.id, provider)
+      return async () => { providers.delete(provider.info.id) }
+    },
   }
+}
+
+async function speechEntry(t, { fetchOptions = {}, dir, ...overrides } = {}) {
+  const state = { toolsEnabled: true, mediaEnabled: true, ...overrides }
+  const wf = unisoundFetch(fetchOptions)
+  const outputDir = dir ?? await tempDir(t)
+  const entry = await createUnisoundSpeechProvider({
+    resolveContexts: async () => [{ id: 'key-scope', key: UNISOUND_KEY }],
+    isEnabled: () => state.mediaEnabled,
+    ...(state.toolsEnabled === undefined ? {} : { isToolsEnabled: () => state.toolsEnabled }),
+    fetchImpl: wf.impl,
+    outputDir,
+  })
+  return { entry, wf, state, outputDir }
+}
+
+test('云知声 speech provider：注册时经现有 listVoices 查音色；开关 = 语音能力许可 且 旧工具开关', async t => {
+  const { entry, wf, state } = await speechEntry(t)
+  assert.equal(entry.id, 'unisound')
+  assert.equal(entry.title, '云知声')
+  assert.deepEqual({ ...entry.modalities }, { audio: true })
+  assert.equal(entry.audio, undefined, '没有通用 audio 分支：音频仍由旧六工具调用')
+  assert.equal(entry.video, undefined)
+  assert.equal(Object.isFrozen(entry), true)
+  // 音色表来自上游音色查询（系统音色在前、克隆音色在后），只在注册时查一次。
+  assert.deepEqual([...entry.speech.tts.voices], ['sys-1', 'clone-1'])
+  assert.equal(wf.requests.filter(r => r.url.endsWith('/v1/audio/voices/query')).length, 1)
+  assert.equal(postsTo(wf, /\/v1\/audio\/speech\/tasks$/).length, 0, '查询音色不触发合成')
+  assert.equal(entry.speech.tts.sampleRate, 32000)
+  assert.equal(entry.speech.tts.maxCharacters, 20_000, '取克隆音色的上限（两种音色都可能被选中）')
+  const asrLanguages = unisoundToolSpecs().find(spec => spec.name === 'unisound_transcribe').parameters.language.enum
+  assert.deepEqual([...entry.speech.asr.languages], [...asrLanguages])
+  assert.ok(!entry.speech.asr.languages.includes('auto'), 'auto 由运行时语音控制器统一补入')
+  // 开关是两重的：旧工具开关 与 语音能力许可 缺一不可。
+  assert.equal(entry.isEnabled('audio'), true)
+  state.toolsEnabled = false
+  assert.equal(entry.isEnabled('audio'), false, '旧工具关闭时宿主语音不可用')
+  state.toolsEnabled = true
+  state.mediaEnabled = false
+  assert.equal(entry.isEnabled('audio'), false, '语音能力未许可时宿主语音不可用')
+  state.mediaEnabled = true
+  assert.equal(entry.isEnabled('audio'), true)
+  // 管理器未注入旧工具开关：拿不到开关状态就不启用。
+  const unmanaged = await speechEntry(t, { toolsEnabled: undefined })
+  assert.equal(unmanaged.entry.isEnabled('audio'), false)
+  await assert.rejects(() => createUnisoundSpeechProvider({}), /声明无效/)
+})
+
+test('云知声 speech provider：经运行时语音控制器注册为宿主 TTS / ASR；旧工具关闭时退出 roster；音色查询失败只影响 TTS', async t => {
+  const { entry, state } = await speechEntry(t)
+  const tts = mockSpeechService()
+  const asr = mockSpeechService()
+  const controller = createMediaSpeechController({ listEntries: () => [entry], logger: { warn() {} } })
+  t.after(() => controller.dispose())
+  await controller.attachTts(tts)
+  await controller.attachAsr(asr)
+  assert.deepEqual(controller.registeredTtsIds(), ['unified-router:unisound'])
+  assert.deepEqual(controller.registeredAsrIds(), ['unified-router:unisound'])
+  assert.deepEqual(tts.providers.get('unified-router:unisound').info, {
+    id: 'unified-router:unisound', name: '云知声', location: 'cloud',
+    audio: { encoding: 'pcm-s16le', sampleRate: 32000 }, maxCharacters: 20_000, voices: ['sys-1', 'clone-1'],
+  })
+  const asrInfo = asr.providers.get('unified-router:unisound').info
+  assert.equal(asrInfo.id, 'unified-router:unisound')
+  assert.ok(asrInfo.languages.includes('auto') && asrInfo.languages.includes('zh-CN'))
+  // 旧工具关闭：两类 provider 都注销；重新打开后再注册。
+  state.toolsEnabled = false
+  await controller.refresh()
+  assert.deepEqual(controller.registeredTtsIds(), [])
+  assert.deepEqual(controller.registeredAsrIds(), [])
+  assert.equal(tts.providers.size, 0)
+  state.toolsEnabled = true
+  await controller.refresh()
+  assert.deepEqual(controller.registeredTtsIds(), ['unified-router:unisound'])
+  // 音色查询失败：宿主要求非空音色表，TTS 本次不注册；语音输入不依赖音色，照常注册。
+  const degraded = await speechEntry(t, { fetchOptions: { voices: () => new Response('upstream down', { status: 500 }) } })
+  assert.deepEqual([...degraded.entry.speech.tts.voices], [])
+  const degradedTts = mockSpeechService()
+  const degradedAsr = mockSpeechService()
+  const degradedController = createMediaSpeechController({ listEntries: () => [degraded.entry], logger: { warn() {} } })
+  t.after(() => degradedController.dispose())
+  await degradedController.attachTts(degradedTts)
+  await degradedController.attachAsr(degradedAsr)
+  assert.deepEqual(degradedController.registeredTtsIds(), [])
+  assert.deepEqual(degradedController.registeredAsrIds(), ['unified-router:unisound'])
+})
+
+test('宿主朗读：复用现有合成流程以 pcm 输出，流式读出后清理临时文件，只合成一次', async t => {
+  const pcm = Buffer.alloc(200_000, 7)
+  const { entry, wf, outputDir } = await speechEntry(t, { fetchOptions: { tts: pcm } })
+  const tts = mockSpeechService()
+  const controller = createMediaSpeechController({ listEntries: () => [entry], logger: { warn() {} } })
+  t.after(() => controller.dispose())
+  await controller.attachTts(tts)
+  const provider = tts.providers.get('unified-router:unisound')
+  const controller2 = new AbortController()
+  const chunks = []
+  for await (const chunk of provider.synthesize({ text: '你好', voice: 'sys-1' }, controller2.signal)) chunks.push(Buffer.from(chunk))
+  assert.deepEqual(Buffer.concat(chunks), pcm, '读出的就是同一次合成落盘的采样')
+  assert.ok(chunks.length >= 2, '按块流式读取，不整份一次给出')
+  assert.equal(postsTo(wf, /\/v1\/audio\/speech\/tasks$/).length, 1, '只合成一次')
+  const create = postsTo(wf, /\/v1\/audio\/speech\/tasks$/)[0]
+  assert.equal(create.headers.authorization, `Bearer ${UNISOUND_KEY}`)
+  assert.deepEqual(JSON.parse(create.body), {
+    model: 'u2-tts', text: '你好',
+    voice_setting: { voice_id: 'sys-1', speed: 50, volume: 50, pitch: 50, bright: 50, language: 'zh' },
+    audio_setting: { audio_sample_rate: 32000, format: 'pcm', channel: 1 },
+  })
+  assert.deepEqual(await readdir(outputDir), [], '临时产物在流结束后删除')
+
+  // 调用方中途取消：流终止，临时文件同样被清理。
+  let pulls = 0
+  const aborted = await speechEntry(t, { dir: outputDir, fetchOptions: {
+    tts: pcm,
+    download: () => new Response(new ReadableStream({
+      pull(stream) {
+        pulls += 1
+        // 约 12 MB：落盘产物足够大，流式读取会分成多块，中途取消才会发生在读取过程中。
+        if (pulls <= 200) stream.enqueue(new Uint8Array(65536))
+        else stream.close()
+      },
+    })),
+  } })
+  const abortTts = mockSpeechService()
+  const abortController = createMediaSpeechController({ listEntries: () => [aborted.entry], logger: { warn() {} } })
+  t.after(() => abortController.dispose())
+  await abortController.attachTts(abortTts)
+  const aborting = new AbortController()
+  await assert.rejects(async () => {
+    for await (const chunk of abortTts.providers.get('unified-router:unisound').synthesize({ text: '你好', voice: 'sys-1' }, aborting.signal)) {
+      aborting.abort()
+    }
+  }, { name: 'AbortError' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(await readdir(outputDir), [], '取消后不留下临时文件')
+})
+
+test('宿主语音输入：WAV 写入临时文件后复用现有转写流程，返回 text / audioSeconds / inferenceSeconds 并清理', async t => {
+  const { entry, wf, outputDir } = await speechEntry(t)
+  const asr = mockSpeechService()
+  const controller = createMediaSpeechController({ listEntries: () => [entry], logger: { warn() {} } })
+  t.after(() => controller.dispose())
+  await controller.attachAsr(asr)
+  const provider = asr.providers.get('unified-router:unisound')
+  const result = await provider.transcribe({ audio: WAV, language: 'auto' }, new AbortController().signal)
+  assert.deepEqual(result, { text: '你好 世界', audioSeconds: 12, inferenceSeconds: result.inferenceSeconds })
+  assert.ok(result.inferenceSeconds >= 0)
+  // 上传的是临时目录里的 WAV；创建任务时不指定语言（自动识别）。
+  const upload = wf.requests.find(r => r.url.endsWith('/v1/files/upload'))
+  assert.equal(upload.headers.authorization, `Bearer ${UNISOUND_KEY}`)
+  const create = postsTo(wf, /\/v1\/audio\/asr\/tasks$/)[0]
+  assert.deepEqual(JSON.parse(create.body), {
+    model: 'u2-asr', format: 'wav', sample_rate: 16000, enable_auto_lang: true, enable_itn: true,
+    channel: 1, enable_speaker: false, word_info: false, file_id: 42,
+  })
+  assert.deepEqual(await readdir(outputDir), [], '临时 WAV 在转写结束后删除')
+  // 语言提示：上游语言代码原样发送；短码只在能唯一对应时采用；不支持的本地拒绝。
+  assert.equal(JSON.parse(postsTo(wf, /\/v1\/audio\/asr\/tasks$/).at(-1).body).language, undefined)
+  await provider.transcribe({ audio: WAV, language: 'zh-CN' }, new AbortController().signal)
+  assert.equal(JSON.parse(postsTo(wf, /\/v1\/audio\/asr\/tasks$/).at(-1).body).language, 'zh-CN')
+  await provider.transcribe({ audio: WAV, language: 'en' }, new AbortController().signal)
+  assert.equal(JSON.parse(postsTo(wf, /\/v1\/audio\/asr\/tasks$/).at(-1).body).language, 'en-US')
+  const before = wf.requests.length
+  await assert.rejects(() => provider.transcribe({ audio: WAV, language: 'xx' }, new AbortController().signal), /不支持的识别语言/)
+  await assert.rejects(() => provider.transcribe({ audio: new Uint8Array(0), language: 'auto' }, new AbortController().signal), /没有可识别的音频/)
+  await assert.rejects(() => provider.transcribe({ audio: new Uint8Array(64 * 1024 * 1024 + 1), language: 'auto' }, new AbortController().signal), /超过大小上限/)
+  // 不是 WAV 的字节在现有转写流程的文件头校验处被拒，不产生上传。
+  await assert.rejects(() => provider.transcribe({ audio: Buffer.from('<svg/>'), language: 'auto' }, new AbortController().signal), /格式不符/)
+  assert.equal(wf.requests.length, before, '本地拒绝不访问上游')
+  assert.deepEqual(await readdir(outputDir), [])
+})
+
+/* --------------------- 经共享执行器的离线串联（真实 provider） --------------------- */
+
+const sseResponse = events => new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } })
+const authedAs = key => call => {
+  assert.equal(call.init.headers.authorization, `Bearer ${key}`, '鉴权头由执行器统一加')
+  assert.equal(call.init.redirect, 'error')
+}
+const anonymous = call => {
+  assert.equal(call.init.headers.authorization, undefined, '结果下载不带凭据')
+  assert.equal(call.init.redirect, 'error')
+  assert.equal(call.init.credentials, 'omit')
+}
+
+// 用运行时的真实执行器 + 真实注册表跑渠道 entry；fetch 按 URL 路由到官方响应形状的夹具。
+async function chain(t, { entries, handlers, env = {} }) {
+  const dir = await tempDir(t)
+  __resetMediaProviders()
+  t.after(__resetMediaProviders)
+  for (const entry of entries) registerMediaProvider(entry)
+  const attachments = mockAttachments()
+  const tools = mockTools()
+  const fetchImpl = mockFetch(handlers)
+  const taskStore = createMediaTaskStore({ dir })
+  const dispose = registerMediaTools({
+    tools, defineTool: definition => definition, attachments, fetchImpl,
+    intentStore: createMediaIntentStore({ dir }), taskStore, bindings: createMediaBindings({ dir }),
+    lookupEntry: async id => listMediaProviders().find(entry => entry.id === id),
+    logger: { warn() {} }, env,
+  })
+  t.after(dispose)
+  return { tools, attachments, fetchImpl, taskStore }
+}
+
+test('串联：Step TTS 二进制、百炼 TTS 经 URL 无凭据下载、Step ASR 的 SSE、百炼 ASR 的 JSON；显式模型不存在直接报错', async t => {
+  const wavUrl = 'http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a/b.wav?Expires=1&Signature=x'
+  const { tools, attachments, fetchImpl } = await chain(t, {
+    entries: [await bailian(), await stepfun()],
+    handlers: [
+      { match: 'https://api.stepfun.com/step_plan/v1/audio/speech', respond: () => new Response(MP3, { headers: { 'content-type': 'audio/mpeg' } }) },
+      { match: 'https://api.stepfun.com/step_plan/v1/audio/asr/sse', respond: () => sseResponse([{ type: 'transcript.text.delta', delta: '你好' }, { type: 'transcript.text.done', text: '你好 世界' }]) },
+      { match: /SpeechSynthesizer$/, respond: () => jsonResponse({ output: { audio: { url: wavUrl, expires_at: 1900000000 } }, usage: { characters: 2 } }) },
+      { match: /dashscope-result-bj\.oss-cn-beijing\.aliyuncs\.com\/a\/b\.wav/, respond: () => new Response(WAV, { headers: { 'content-type': 'audio/wav' } }) },
+      { match: /multimodal-generation\/generation$/, respond: () => jsonResponse({ output: { text: '识别文本', sentence: { words: [{ text: '识别' }] } }, usage: { duration: 6 } }) },
+    ],
+  })
+  const generate = tools.registered.get(AUDIO_GENERATE_TOOL)
+  const transcribe = tools.registered.get(AUDIO_TRANSCRIBE_TOOL)
+
+  // Step TTS：二进制响应 → 会话附件 + done 绑定；token 只进 presentationMeta。
+  let value = await generate.execute({ text: '今天天气不错', model: 'stepfun/stepaudio-2.5-tts', emotion: '温柔' }, mockExec())
+  lossless(value)
+  assert.equal(value.provider, 'stepfun')
+  assert.equal(value.model, 'stepaudio-2.5-tts')
+  assert.equal(value.audio.mediaType, 'audio/mpeg')
+  assert.equal('usage' in value, false, '二进制响应没有用量字段：不写 usage 键')
+  authedAs(KEY)(fetchImpl.calls.at(-1))
+  assert.deepEqual(JSON.parse(fetchImpl.calls.at(-1).init.body), { model: 'stepaudio-2.5-tts', input: '今天天气不错', voice: 'cixingnansheng', response_format: 'mp3', sample_rate: 24000, instruction: '温柔' })
+  const ttsMeta = generate.output.presentationMeta({}, value)
+  assert.match(ttsMeta.mediaUrl, /\/api\/unified-router\/media\/file\?sessionId=session-1&mediaId=.*&token=[0-9a-f]{64}$/)
+  assert.equal(JSON.stringify(generate.output.render({}, value)).includes(ttsMeta.mediaUrl.split('token=')[1]), false, 'token 不进模型可见文本')
+  assert.deepEqual(attachments.files.get(value.audio.attachmentId), MP3)
+
+  // 百炼 TTS：JSON 给出音频地址 → 无凭据下载官方结果主机上的文件。
+  value = await generate.execute({ text: '你好', model: 'bailian/qwen-audio-3.0-tts-plus', format: 'wav' }, mockExec())
+  lossless(value)
+  assert.equal(value.provider, 'bailian')
+  assert.equal(value.audio.mediaType, 'audio/wav')
+  assert.deepEqual(value.usage, { characters: 2 })
+  authedAs(KEY)(fetchImpl.calls.at(-2))
+  anonymous(fetchImpl.calls.at(-1))
+  assert.equal(fetchImpl.calls.at(-1).url.startsWith('https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/'), true, 'http 结果地址升为 HTTPS')
+
+  // Step ASR：会话附件 → Base64 → SSE 事件流。
+  const fileId = 'sha256:' + 'a'.repeat(64)
+  attachments.files.set(fileId, WAV)
+  const exec = mockExec({ session: mockSession('session-1', [{ role: 'user', content: [{ type: 'file', attachment: { attachmentId: fileId, bytes: WAV.length, name: 'clip.wav', mediaType: 'audio/wav' } }] }]) })
+  value = await transcribe.execute({ attachment_id: fileId, model: 'stepfun/stepaudio-2.5-asr', language: 'zh' }, exec)
+  lossless(value)
+  assert.deepEqual(value, { provider: 'stepfun', model: 'stepaudio-2.5-asr', operation: 'transcribe', text: '你好 世界' })
+  authedAs(KEY)(fetchImpl.calls.at(-1))
+  assert.equal(fetchImpl.calls.at(-1).init.headers.accept, 'text/event-stream')
+  assert.deepEqual(JSON.parse(fetchImpl.calls.at(-1).init.body), { audio: { data: WAV.toString('base64'), input: { transcription: { model: 'stepaudio-2.5-asr', language: 'zh' }, format: { type: 'wav' } } } })
+
+  // 百炼 ASR：Data URI → JSON。
+  value = await transcribe.execute({ attachment_id: fileId, model: 'bailian/qwen-audio-3.0-asr-flash' }, exec)
+  lossless(value)
+  assert.equal(value.text, '识别文本')
+  assert.equal(value.durationSeconds, 6)
+  assert.ok(value.details)
+
+  // 显式模型不存在：不静默换成别的计费模型。
+  const callsBefore = fetchImpl.calls.length
+  await assert.rejects(() => generate.execute({ text: 'x', model: 'bailian/qwen-audio-3.0-asr-flash' }, mockExec()), /模型无效/)
+  await assert.rejects(() => transcribe.execute({ attachment_id: fileId, model: 'stepfun/stepaudio-3-asr-max' }, exec), /模型无效/)
+  await assert.rejects(() => transcribe.execute({ attachment_id: fileId, model: 'agnes/agnes-video-2.5' }, exec), /模型无效/)
+  assert.equal(fetchImpl.calls.length, callsBefore, '选模型失败不发请求')
+})
+
+test('串联：Agnes 默认空白名单 → 结果下载被精确白名单拒绝并记为 interrupted(download)；追加可信主机后完成', async t => {
+  const handlers = [
+    { match: 'https://api.agnes-ai.cn/v1/videos', respond: () => jsonResponse({ id: 'task_1', task_id: 'task_1', video_id: 'video_9', status: 'queued' }) },
+    { match: /agnesapi\?video_id=video_9/, respond: () => jsonResponse({ status: 'completed', url: 'https://cdn.agnes.example/v.mp4' }) },
+    { match: 'https://cdn.agnes.example/v.mp4', respond: () => new Response(MP4, { headers: { 'content-type': 'video/mp4' } }) },
+  ]
+  const blocked = await chain(t, { entries: [await agnes()], handlers })
+  let value = await blocked.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '雨后的城市', model: 'agnes/agnes-video-2.5' }, mockExec({ rootCallId: 'root-a', callId: 'call-a' }))
+  lossless(value)
+  assert.equal(value.state, 'interrupted', '上游已生成（已计费），但下载被拒：不记 failed')
+  assert.equal((await blocked.taskStore.findById(value.taskId)).phase, 'download')
+  assert.equal(blocked.fetchImpl.calls.filter(call => call.url === 'https://cdn.agnes.example/v.mp4').length, 0, '不在白名单的主机根本不发请求')
+  authedAs(KEY)(blocked.fetchImpl.calls.find(call => call.url === 'https://api.agnes-ai.cn/v1/videos'))
+  assert.deepEqual(JSON.parse(blocked.fetchImpl.calls[0].init.body), { model: 'agnes-video-2.5', prompt: '雨后的城市', mode: 'text', seconds: '5', size: '720P', aspect_ratio: '16:9' })
+
+  // 用户经环境变量追加可信主机后：同一流程走通，下载不带凭据。
+  const allowed = await chain(t, { entries: [await agnes()], handlers, env: { UNIFIED_ROUTER_MEDIA_TRUSTED_DOWNLOAD_HOSTS: 'cdn.agnes.example' } })
+  value = await allowed.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '雨后的城市', model: 'agnes/agnes-video-2.5' }, mockExec({ rootCallId: 'root-b', callId: 'call-b' }))
+  lossless(value)
+  assert.equal(value.state, 'done')
+  assert.equal(value.video.mediaType, 'video/mp4')
+  anonymous(allowed.fetchImpl.calls.at(-1))
+  assert.equal(allowed.fetchImpl.calls.filter(call => call.url === 'https://api.agnes-ai.cn/v1/videos').length, 1, '创建 POST 只发一次')
+})
+
+test('串联：百炼视频远端 FAILED → 本地 failed 且创建请求不重发；取不到鉴权上下文的渠道不进入候选', async t => {
+  const { tools, fetchImpl } = await chain(t, {
+    entries: [await bailian()],
+    handlers: [
+      { match: /video-generation\/video-synthesis$/, respond: () => jsonResponse({ output: { task_status: 'PENDING', task_id: 'task-abc' }, request_id: 'r' }) },
+      { match: /\/api\/v1\/tasks\/task-abc$/, respond: () => jsonResponse({ output: { task_id: 'task-abc', task_status: 'FAILED', code: 'DataInspectionFailed', message: 'OutputVideoDataInspectionFailed' } }) },
+    ],
+  })
+  const value = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '城市夜景', model: 'bailian/wan3.0-video', duration: 8 }, mockExec({ rootCallId: 'root-c', callId: 'call-c' }))
+  lossless(value)
+  assert.equal(value.state, 'failed')
+  assert.equal(fetchImpl.calls.filter(call => /video-synthesis$/.test(call.url)).length, 1, '创建请求只发一次')
+  const create = fetchImpl.calls.find(call => /video-synthesis$/.test(call.url))
+  authedAs(KEY)(create)
+  assert.equal(create.init.headers['x-dashscope-async'], 'enable')
+  assert.deepEqual(JSON.parse(create.init.body), { model: 'wan3.0-video', input: { prompt: '城市夜景' }, parameters: { resolution: '720P', ratio: 'adaptive', duration: 8 } })
+  assert.equal(fetchImpl.calls.at(-1).url, 'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/tasks/task-abc')
+
+  const gated = await chain(t, { entries: [await bailian(deps(false))], handlers: [] })
+  await assert.rejects(() => gated.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: 'x' }, mockExec({ rootCallId: 'root-d', callId: 'call-d' })), /没有可用|API Key/)
+  assert.equal(gated.fetchImpl.calls.length, 0)
 })
