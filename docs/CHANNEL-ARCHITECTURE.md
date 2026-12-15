@@ -264,14 +264,24 @@ Cookie）、鉴权头（XSRF 只给云知声）、成功码（`code:'200'` vs `e
   按注册表实际条目入选。
 - 图像名单来自 `image-registry`，音频 / 视频来自 `media-registry`。legacy 图像工具**不**受名单
   gating（仍走全局 `imageGeneration` × 渠道 `toolsEnabled`）；名单只用于设置页显隐。
+- 渠道以**别名**登记媒体 provider 时（规格的 `mediaRegistryIds`），名单计算先把注册表条目 id 归一
+  成规格渠道 id（`mediaChannelIdOf`）。legacy 商汤图像登记为 `sensenova` —— 这是统一生图工具
+  `provider/model` 与结果里的 provider，属公开契约，不改名 —— 名单里出现的是 `sensenova-token-plan`。
 - 公开投影按「规格能力位 ∩ 来源数组」过滤（逐 id 校验字符串，规格表顺序）；来源缺席按空。
 - 客户端 `automationFrom` 只做存在性收编；声明了 `caps.mediaMountedGate` 的渠道，媒体许可行按
   `caps.media.<模态> && 名单包含本渠道` 显隐，名单缺席一律隐藏（媒体是付费面，fail-closed）。
 - 额度推送不消费这份名单。
 
+**媒体闸门**（`lib/web-host.js` 的 `mediaEnabled`，WorkBuddy / API Key / 自管渠道与独立后端注入共用）
+= **规格能力位** × 全局硬闸 × 渠道显式许可。能力位必须在闸门里显式检查：设置的**读取**路径不
+校验能力位（只有写入校验），旧版本 / 迁移 / 手工编辑的 `automation.json` 可能预置「全局与分渠道
+许可都为 true」。未完成真实探针的渠道不声明 `capabilities.media`，此时闸门恒关 —— 不读账号凭据、
+不拉媒体目录、不进候选、不提交。
+
 名单位于既有 `automation.status` 的返回值里，不新增 RPC，也不改 `KIND_METHODS` /
 `INVALIDATE_RULES`。回归 `test/automation-media-generation.test.mjs`（投影与 live 计算）、
-`test/host.test.mjs`（RPC / 快照 restore / 写后补丁 / 额度推送隔离 / 独立后端注入）、
+`test/host.test.mjs`（RPC / 快照 restore / 写后补丁 / 额度推送隔离 / 独立后端注入与迟到不挂载 /
+legacy 图像别名归一）、`test/workbuddy-media.test.mjs`（预置旧配置时闸门仍恒关）、
 `test/web-client.test.mjs`（客户端收编与许可行显隐）。
 
 ### 守护用例（`test/client-channel-agnostic.test.mjs`）

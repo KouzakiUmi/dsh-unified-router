@@ -14,6 +14,7 @@ import { settingsCheckinAdapters, settingsResources } from '../lib/settings-prov
 import { HOST_INTERNAL_METHODS, KIND_METHODS } from '../lib/channel-specs.js'
 import { registerMediaProvider as registerMediaEntry, listMediaProviders } from '../lib/media-registry.js'
 import { registerImageProvider, listImageProviders, listUsableImageProviders } from '../lib/image-registry.js'
+import { registerSenseNovaTools, registerBailianTools, registerAgnesTools, pickImageProvider } from '../lib/image-tools.js'
 
 function fixture({ autoCollect = false, snapshotFile, balance, testDeps, requestRejection, subUsage, credentials = {}, logger, backend = 'shared' } = {}) {
   const routes = new Map(); const calls = []; const cleanup = []; let disposed = false
@@ -1477,4 +1478,43 @@ test('独立后端媒体闸门随规格能力位与全局开关：能力位打�
       assert.deepEqual((await listUsableImageProviders()).map(provider => provider.id), ['trae'], '闸门打开 → 条目可用')
     } finally { dispose() }
   } finally { host.dispose() }
+})
+
+test('legacy 图像三渠道经真实登记入口进入有效名单：商汤按别名归一成渠道 id，工具契约里的 provider 不变；RPC 回包与快照一致', async t => {
+  const host = await tempHost(t)
+  // 与 lib/sensenova.js / apikey-channel 相同的登记入口：条目 id 就是统一生图工具里的 provider。
+  const key = async () => 'k'
+  const release = [
+    registerSenseNovaTools({ resolveKey: key, isEnabled: () => true }),
+    registerBailianTools({ resolveKey: key, isEnabled: () => true }),
+    registerAgnesTools({ resolveKey: key, isEnabled: () => true }),
+  ]
+  const expected = { image: ['sensenova-token-plan', 'agnes', 'bailian'], audio: [], video: [] }
+  try {
+    assert.deepEqual(listImageProviders().map(provider => provider.id), ['sensenova', 'bailian', 'agnes'], '注册表条目 id 不变')
+    const usable = await listUsableImageProviders()
+    assert.equal(pickImageProvider(usable, 'sensenova/sensenova-u1.5-lite').spec.id, 'sensenova', '工具契约：provider/model 仍用条目 id')
+    assert.deepEqual((await host.call('automation.status', {})).result.value.mediaProviders, expected, '直接 RPC 回包按规格渠道 id 列出')
+    assert.deepEqual((await host.call('automation.setConfig', { autoCheckin: true })).result.value.mediaProviders, expected, '写后回包一致')
+    assert.deepEqual((await host.call('settings.snapshot', {})).result.value.entries[MEDIA_RESOURCE].value.mediaProviders, expected, '快照一致')
+  } finally {
+    for (const dispose of release.reverse()) dispose()
+    host.dispose()
+  }
+  assert.deepEqual(listImageProviders(), [])
+})
+
+test('卸载后迟到的独立后端不再挂载：工具模块加载期间插件已停服', async t => {
+  let mounted = 0
+  const imageTools = Promise.withResolvers()
+  const host = await tempHost(t, { backend: 'standalone', testDeps: {
+    loadBackend: async () => ({ startRaccoonLoopbackLogin() {}, mountBackend() { mounted += 1; return { listAccountsByProvider: () => [] } } }),
+    loadImageTools: () => imageTools.promise,
+  } })
+  // 让后端模块加载完成，停在等待工具模块的那一步。
+  await new Promise(resolve => setTimeout(resolve, 30))
+  host.dispose()
+  imageTools.resolve({ registerImageProvider: () => () => {} })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(mounted, 0, '停服之后才就绪的后端不得挂载')
 })

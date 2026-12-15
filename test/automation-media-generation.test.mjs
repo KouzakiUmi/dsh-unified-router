@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAutomationSettings, publicAutomationConfig } from '../lib/automation-settings.js'
 import { publicAutomationStatus, liveMediaProviders } from '../lib/settings-providers.js'
-import { mediaProvidersOf } from '../lib/channel-specs.js'
+import { mediaProvidersOf, mediaChannelIdOf } from '../lib/channel-specs.js'
 
 //  fixture 渠道媒体能力声明（生产读 channel-specs.capabilities.media；测试注入）。
 const mediaCaps = { 'fixture-audio': { audio: true }, 'fixture-video': { video: true }, 'fixture-av': { audio: true, video: true }, 'fixture-none': {} }
@@ -124,13 +124,13 @@ test('公开投影 mediaProviders：规格能力位 ∩ 来源数组（规格表
     assert.deepEqual(publicAutomationStatus({ config: {}, mediaProviders: source }).mediaProviders, EMPTY_PROVIDERS, `来源 ${JSON.stringify(source) ?? String(source)}`)
   }
   const projected = publicAutomationStatus({ config: {}, mediaProviders: {
-    // sensenova：图像注册表里的 legacy 商汤条目 id 与规格渠道 id（sensenova-token-plan）不同且规格未声明
-    // media.image → 不进名单；legacy 图像工具本就不受名单 gating，无功能影响。
-    image: ['bailian', 'agnes', 'sensenova', 'not-a-channel', 42],
+    // 公开来源里只认规格渠道 id：legacy 商汤图像在注册表里登记为 `sensenova`，由 live 计算归一成
+    // `sensenova-token-plan`（见下一条用例）；未归一的别名不直接入选。
+    image: ['bailian', 'agnes', 'sensenova', 'sensenova-token-plan', 'not-a-channel', 42],
     audio: ['bailian', 'stepfun', 'unisound', 'agnes'],
     video: ['bailian', 'agnes', 'unisound', 'trae', 'workbuddy'],
   } }).mediaProviders
-  assert.deepEqual(projected, { image: ['agnes', 'bailian'], audio: ['unisound', 'bailian', 'stepfun'], video: ['agnes', 'bailian'] })
+  assert.deepEqual(projected, { image: ['sensenova-token-plan', 'agnes', 'bailian'], audio: ['unisound', 'bailian', 'stepfun'], video: ['agnes', 'bailian'] })
   assert.deepEqual(mediaProvidersOf({ image: ['agnes', 'agnes', 'bailian'] }, 'image'), ['agnes', 'bailian'], '重复 id 去重')
   assert.deepEqual(mediaProvidersOf({}, 'image', () => ({ image: true })), [], '来源为空时注入能力来源也不会凭空产生渠道')
 })
@@ -146,4 +146,16 @@ test('live 名单：已注册 ∩ 规格能力位；共用模式 pack 为空、�
   assert.deepEqual(liveMediaProviders({ backend: 'standalone' }), EMPTY_PROVIDERS, '注册表为空 → 名单为空')
   assert.deepEqual(liveMediaProviders(undefined), EMPTY_PROVIDERS)
   assert.deepEqual(liveMediaProviders({ backend: 'standalone', image: 'agnes', audio: null, video: 7 }), EMPTY_PROVIDERS, '非数组按空')
+})
+
+test('legacy 图像渠道以别名登记：注册表条目 id 归一成规格渠道 id 后进入名单，条目 id 本身不变', () => {
+  // 统一生图工具的 `provider/model` 与结果里的 provider 用的是注册表条目 id（公开契约，不改名）。
+  assert.equal(mediaChannelIdOf('sensenova'), 'sensenova-token-plan')
+  assert.equal(mediaChannelIdOf('agnes'), 'agnes', '已是渠道 id 的原样返回')
+  assert.equal(mediaChannelIdOf('not-a-channel'), 'not-a-channel', '不认识的 id 原样返回（后续仍要过能力位过滤）')
+  for (const bad of [undefined, null, '', 7]) assert.equal(mediaChannelIdOf(bad), bad)
+  assert.deepEqual(liveMediaProviders({ backend: 'shared', image: ['agnes', 'sensenova', 'bailian'] }),
+    { image: ['sensenova-token-plan', 'agnes', 'bailian'], audio: [], video: [] }, '名单里是规格渠道 id，按规格表顺序')
+  // 声明了图像能力位的渠道只有这三个：别的渠道即使被登记进图像注册表也不进名单。
+  assert.deepEqual(liveMediaProviders({ backend: 'shared', image: ['trae', 'workbuddy', 'unisound'] }), EMPTY_PROVIDERS)
 })

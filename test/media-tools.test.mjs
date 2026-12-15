@@ -793,14 +793,21 @@ test('下载中断后重查：completed 回执不再带 usage 时，已落盘的
   const created = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
   assert.equal(created.state, 'interrupted', '首次下载持续失败 → 下载中断')
   assert.equal(created.phase, 'download')
+  assert.equal(created.errorCode, 'download-expired', '中断时透出错误码')
   assert.deepEqual(created.usage, { credits: 12, durationSeconds: 5 }, '首次 completed 的回执已落盘')
   const redownloaded = downloads.length
-  const resumed = await tools.registered.get(VIDEO_TASK_STATUS_TOOL).execute({ task_id: created.taskId }, mockExec())
+  const status = tools.registered.get(VIDEO_TASK_STATUS_TOOL)
+  const resumed = await status.execute({ task_id: created.taskId }, mockExec())
   assert.ok(downloads.length > redownloaded, '经 video_task_status 恢复下载')
   assert.equal(resumed.state, 'done')
   assert.deepEqual(resumed.usage, { credits: 12, durationSeconds: 5 }, '不带 usage 的重复回执不抹掉已落盘的回执')
   assert.deepEqual((await taskStore.findById(created.taskId)).usage, { credits: 12, durationSeconds: 5 })
   assert.deepEqual(resumed.video.durationSeconds, 5)
+  // 任务记录按合并语义更新：恢复成 done 后旧的 errorCode 仍留在文件里，但不得跟着成功结果出门。
+  assert.equal((await taskStore.findById(created.taskId)).errorCode, 'download-expired')
+  assert.equal(Object.hasOwn(resumed, 'errorCode'), false, 'done 不透出历史错误码')
+  assert.equal(Object.hasOwn(status.output.presentationMeta({}, resumed), 'errorCode'), false)
+  assert.equal(Object.hasOwn(resumed, 'phase'), false)
 })
 
 test('发送器在出站前拒绝（notSent）→ failed（未提交，可重试），不记成结果不明', async t => {
@@ -823,3 +830,21 @@ test('发送器在出站前拒绝（notSent）→ failed（未提交，可重试
     assert.equal(sender.sent.length, 0)
   }
 })
+
+test('鉴权方式二选一：上下文同时带 key 与账号发送器时只走发送器，不注入 Bearer', async t => {
+  const sender = accountSender(videoHandlers)
+  const provider = fixtureProvider({ resolveContexts: async () => [{ id: 'acct-1', key: 'sk-must-not-leak', fetch: sender.fetch }] })
+  const { tools } = await harness(t, { provider })
+ const value = await tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec())
+ assert.equal(value.state, 'done')
+ assert.ok(sender.sent.length >= 2, '提交与轮询都经发送器')
+ for (const { init } of sender.sent) {
+   assert.equal(init.headers.authorization, undefined, '发送器分支不拼 Bearer（Key 不得混进账号请求）')
+   assert.ok(!JSON.stringify(init).includes('sk-must-not-leak'), 'Key 不进入发送器收到的请求')
+ }
+ // 只有 key、没有发送器：仍由执行器加 Bearer（legacy 行为不变）。
+ const keyOnly = fixtureProvider()
+ const h2 = await harness(t, { provider: keyOnly })
+ await h2.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec({ rootCallId: 'root-9' }))
+ const post = h2.fetchImpl.calls.find(c => /\/video$/.test(c.url))
+ assert.equal(post.init.headers.authorization, 'Bearer sk-test')})

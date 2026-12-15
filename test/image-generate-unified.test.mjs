@@ -304,3 +304,64 @@ test('有 execute 无 request 的声明有效；request 与 execute 都缺被拒
   assert.throws(() => registerImageProvider({ id: 'fixture-bound', title: 'X', image: { models: ['m'], sizes: ['2K'], ratios: ['1:1'] } }), /声明无效/)
   assert.deepEqual(listImageProviders(), [])
 })
+
+test('执行钩子错误防线的第二道闸：含链接 / 签名 / 凭据 / 程序错误 / 上游原文的文案一律泛化，只保留形状安全的 code', async () => {
+  __resetImageProviders()
+  const leaky = [
+    ['签名 URL', '取回失败：https://bucket.cos.ap-beijing.myqcloud.com/a/x.png?q-signature=abc& q-ak=AKID',
+      /abc|AKID|myqcloud|q-signature|https/],
+    ['裸主机', '无法连接 cdn.example.com，请稍后重试', /cdn\.example\.com/],
+    ['无协议的 // 路径与 www', '资源地址 //img.example.net/a.png 或 www.example.org/x', /example/],
+    ['查询串里的签名键', '下载被拒（X-Amz-Signature=deadbeef）', /deadbeef|Signature/i],
+    ['查询串里的令牌键', '下载被拒 token=ZmFrZQ', /ZmFrZQ|token=/],
+    ['Bearer 凭据', '上游拒绝：Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig', /eyJhbGci|Bearer/i],
+    ['sk- 形态的 Key', '鉴权失败 sk-abcdefghijklmnopqrstuvwxyz0123', /sk-[a-z0-9]{8,}/],
+    ['程序错误原文', 'TypeError: Cannot read properties of undefined (reading \'data\')', /TypeError|Cannot read/],
+    ['运行时异常原文', 'fetch failed: connect ECONNREFUSED 10.0.0.8:443', /ECONNREFUSED|10\.0\.0\.8/],
+    ['上游响应原文', '{"code":40001,"msg":"insufficient balance"}', /40001|insufficient/],
+    ['控制字符', '图片已生成\u0000\u001b[31m 但取回失败', /\u0000|\u001b/],
+  ]
+  for (const [label, message, secret] of leaky) {
+    const h = hookHarness({ onExecute: () => { const error = new Error(message); error.code = 'IMAGE_UNAVAILABLE'; throw error } })
+    try {
+      await assert.rejects(h.run(), error => {
+        assert.equal(error.message, 'Fixture Bound 图片生成失败。', `${label}：整条文案泛化`)
+        assert.ok(!secret.test(error.message), `${label}：敏感内容不得外泄`)
+        assert.equal(error.code, 'IMAGE_UNAVAILABLE', `${label}：安全的 code 保留（区分「已生成已扣费」不依赖文案）`)
+        return true
+      })
+    } finally { h.dispose() }
+  }
+  // code 本身也要形状安全：夹带链接 / 空白 / 超长的 code 不保留。
+  for (const code of ['https://evil.example/x', 'IMAGE UNAVAILABLE', 'x'.repeat(65), '', 42]) {
+    const h = hookHarness({ onExecute: () => { const error = new Error('取回失败'); error.code = code; throw error } })
+    try {
+      await assert.rejects(h.run(), error => {
+        assert.equal(error.message, '取回失败')
+        assert.equal(error.code, undefined)
+        return true
+      })
+    } finally { h.dispose() }
+  }
+  // 非 Error 的抛出值：文案泛化；对象形态里形状安全的 code 仍保留。
+  const thrown = hookHarness({ onExecute: () => { throw { code: 'AUTH_CHANGED', message: 'upstream said: token=SECRET' } } })
+  try {
+    await assert.rejects(thrown.run(), error => {
+      assert.equal(error.message, 'Fixture Bound 图片生成失败。')
+      assert.equal(error.code, 'AUTH_CHANGED')
+      return true
+    })
+  } finally { thrown.dispose() }
+  // 正常的中文安全文案不受影响：档位、比例、模型 id、大写错误码词都不是链接或凭据。
+  for (const message of [
+    '图片已生成，但取回失败；请不要重复提交，稍后用原任务查询。',
+    '尺寸超出上限：2K 档最大 2048x2048，16:9 比例下为 2048x1152，请降低档位（1K）或换比例（1:1）。',
+    '模型 hunyuan-image-alpha-edit 不支持文生图，请改用 hunyuan-image-alpha。',
+    '账号已停用（AUTH_CHANGED），请重新启用后再试。',
+    '图片响应超过 40 MiB。',
+  ]) {
+    const h = hookHarness({ onExecute: () => { throw new Error(message) } })
+    try { await assert.rejects(h.run(), error => error.message === message) }
+    finally { h.dispose() }
+  }
+})

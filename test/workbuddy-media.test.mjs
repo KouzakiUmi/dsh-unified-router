@@ -6,7 +6,7 @@
 // 显式注入「闸门打开」的测试回调时才走通媒体链路，用来钉住打开之后必须成立的纪律。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -1044,7 +1044,7 @@ test('视频：产物主机未登记 → 创建计费任务之前本地拒绝；
 
 // WorkBuddy 由本插件自管，两种后端模式的装配一致：媒体条目都登记、都因闸门关闭而不可用，
 // 分渠道许可因未声明能力位而写不进去（不新增 RPC、不改快照形状）。
-async function hostFixture(t, backend) {
+async function hostFixture(t, backend, { automation, tools } = {}) {
   const dir = await tempDir(t, 'wb-media-host-')
   const routes = new Map(), cleanup = []
   const creds = credentialsFixture()
@@ -1063,8 +1063,13 @@ async function hostFixture(t, backend) {
     effect(fn) { const stop = fn(); if (typeof stop === 'function') cleanup.push(stop) },
     inject(deps, fn) { if (deps.every(key => ctx[key])) fn(ctx) },
   }
+  // 预置磁盘上的 automation.json（模拟旧版本 / 迁移 / 手工编辑留下的配置，不经写入校验）。
+  if (automation) await writeFile(join(dir, 'automation.json'), JSON.stringify(automation))
+  // 注入工具与附件服务替身后，宿主会像生产一样注册统一的图像 / 视频工具。
+  if (tools) { ctx.tools = tools; ctx.attachments = mockAttachments() }
   __resetMediaProviders(); __resetImageProviders()
-  apply(ctx, { backend }, { providerSwitchMigration: false, autoCollect: false, snapshotFile: join(dir, 'settings.json'), managedProviderIds: [] })
+  apply(ctx, { backend }, { providerSwitchMigration: false, autoCollect: false, snapshotFile: join(dir, 'settings.json'), managedProviderIds: [],
+    ...(tools ? { loadToolsRuntime: async () => ({ defineTool: defineToolStub }) } : {}) })
   t.after(() => { for (const stop of cleanup.reverse()) stop?.(); __resetMediaProviders(); __resetImageProviders() })
   const call = async (method, data) => {
     const reply = await routes.get('/api/unified-router').fetch(new Request('http://dsh.internal/api/unified-router', {
@@ -1097,5 +1102,34 @@ for (const backend of ['shared', 'standalone']) {
     assert.equal(granted.ok, false)
     assert.equal(granted.error?.code, 'unified-router/operation-failed')
     assert.equal(channelSpec('workbuddy').capabilities.media, undefined, '能力位保持关闭')
+  })
+}
+
+for (const backend of ['shared', 'standalone']) {
+  test(`宿主装配（${backend === 'shared' ? '共用' : '独立'}模式）：磁盘上预置旧 / 迁移配置（图像与视频的全局、分渠道许可均为 true）时，规格未声明能力位 → 闸门仍恒关`, async t => {
+    const tools = mockTools()
+    // 设置的读取路径不校验能力位（只有写入校验）：旧版本 / 迁移 / 手工编辑可能留下这样的配置。
+    const { creds } = await hostFixture(t, backend, {
+      automation: { version: 1, imageGeneration: true, videoGeneration: true, providers: { workbuddy: { videoGeneration: true } } },
+      tools,
+    })
+    // 等媒体登记与工具注册（动态 import）落定，再让启动期的常规读取（账号索引、聊天目录）停下。
+    const settled = () => mediaEntry() && imageEntry() && tools.registered.has(VIDEO_GENERATE_TOOL) && tools.registered.has('image_generate')
+    for (let i = 0; i < 300 && !settled(); i++) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.ok(settled(), 'WorkBuddy 媒体条目已登记，宿主已注册统一的图像 / 视频工具')
+    await new Promise(resolve => setTimeout(resolve, 50))
+    // 上游替身照常可答（媒体目录、创建、轮询一应俱全）：闸门若被旧配置打开，下面就会出现请求与候选。
+    const up = upstream()
+    await withFetch(up.resolve, async calls => {
+      const credentialReads = () => creds.operations.filter(op => op[0] === 'resolve' && op[1] === SEED.a.credentialRef).length
+      const before = credentialReads()
+      assert.deepEqual(await listUsableMediaProviders('video'), [], '无视频候选')
+      assert.deepEqual(await listUsableImageProviders(), [], '图像没有分渠道许可字段：全局图像开关开着也不可用')
+      await assert.rejects(tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec()), /没有可用的视频渠道/)
+      await assert.rejects(tools.registered.get('image_generate').execute({ prompt: '猫' }, mockExec()), /没有可用的图像渠道/)
+      assert.equal(credentialReads(), before, '媒体链路不读账号凭据')
+      assert.equal(calls.length, 0, '不发任何请求（含 /v3/config 媒体目录与创建请求）')
+      assert.equal(up.state.configGets + up.state.videoPosts, 0)
+    })
   })
 }
