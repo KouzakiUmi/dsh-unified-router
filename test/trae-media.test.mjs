@@ -53,22 +53,39 @@ const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(
 // 共享执行器交给钩子的参数：`{ model, size, ratio, prompt }`（参考图只以 data URI 放在 images 里）。
 const PARAMS = { model: TRAE_IMAGE_MODEL, size: '2K', ratio: '1:1', prompt: '一只在阳台晒太阳的猫' }
 const IMAGE_SIZE = '2048x2048'
-const { INVALID_ARGS, NO_ACCOUNT, DOWNLOAD_NOT_CONFIGURED, AUTH, RATE_LIMIT, UPSTREAM, SUBMISSION_UNKNOWN, IMAGE_UNAVAILABLE } = TRAE_IMAGE_FAILURE
+const { INVALID_ARGS, NO_ACCOUNT, ACCOUNT_UNAVAILABLE, DOWNLOAD_NOT_CONFIGURED, ACCOUNT_CHANGED, AUTH, REJECTED, RATE_LIMIT, UPSTREAM, SUBMISSION_UNKNOWN, IMAGE_UNAVAILABLE } = TRAE_IMAGE_FAILURE
 const withCode = code => error => error?.code === code
 // 下载白名单留空时的默认行为另有专门用例；其余用例都显式配置一个可信下载主机。
 const TRUSTED = { UNIFIED_ROUTER_MEDIA_TRUSTED_DOWNLOAD_HOSTS: 'cdn.fixture.invalid' }
 const traeProvider = (options = {}) => createTraeImageProvider({ env: TRUSTED, ...options })
 const json = (status, value) => ({ ok: status >= 200 && status < 300, status, body: typeof value === 'string' ? value : JSON.stringify(value) })
 const CREATED = json(200, { message: 'success', uri: URI })
+// 不可信输入的「金丝雀」：上游正文、内部异常原文、签名地址的各个部分、对象 key 里的账号标识。
+const CANARY = 'UPSTREAM-CANARY-7f3a'
+const CANARIES = [CANARY, 'tok-CANARY', 'SECRET-SIGNATURE-123', 'x-expires', 'cdn.fixture.invalid', '1000000001', 'gen_image']
+/**
+ * 断言失败文案**逐字等于**本模块的固定文案：`code` 取自固定分类，异常对象上只有 `code`，
+ * 文案里没有任何金丝雀（上游正文、签名地址、对象 key、异常原文）。
+ */
+function rejectsFixed(run, code, message, label) {
+  return assert.rejects(run, error => {
+    assert.equal(error?.code, code, `${label}: code`)
+    assert.equal(error?.message, message, `${label}: 文案`)
+    assert.deepEqual(Object.keys(error), ['code'], `${label}: 异常对象携带了额外字段`)
+    for (const canary of CANARIES) assert.equal(message.includes(canary), false, `${label}: 固定文案本身含金丝雀`)
+    return true
+  }, label)
+}
 const RESOLVED = json(200, { url_map: { [URI]: SIGNED } })
 
 /** 假的账号发送器：记录每次绑定与出站。只有 post，没有 get。 */
-function fakeSender({ accounts = ['acc-1'], replies = {} } = {}) {
+function fakeSender({ accounts = ['acc-1'], replies = {}, bindError } = {}) {
   const binds = []
   const calls = []
   const sender = {
     async bind(accountId) {
       binds.push(accountId ?? null)
+      if (bindError) throw bindError
       const id = accountId === undefined ? accounts[0] : accounts.includes(accountId) ? accountId : undefined
       if (id === undefined) return null
       return {
@@ -277,25 +294,36 @@ test('应答解析：扁平成功 / 业务错误码 / 空地址表', () => {
   // 上游不回传扣费数字时不编造；不是非负有限数的值不采信。
   assert.deepEqual(parseTraeImageCreated({ uri: URI, credit: '8.8' }), { uri: URI })
   assert.deepEqual(parseTraeImageCreated({ uri: URI, credit: -1 }), { uri: URI })
-  assert.throws(() => parseTraeImageCreated({ code: 3003, message: 'image size invalid' }), error =>
-    error.code === UPSTREAM && /3003/.test(error.message) && /image size invalid/.test(error.message))
-  // 上游文案是不可信输入：只带错误码与脱敏后的文案。
-  assert.throws(() => parseTraeImageCreated({ code: 1001, message: 'denied key=sk-SECRET-0123456789 Bearer abcdef123456' }), error => {
-    assert.equal(error.code, UPSTREAM)
-    assert.doesNotMatch(error.message, /SECRET|abcdef123456/)
-    return true
-  })
-  assert.throws(() => parseTraeImageCreated({ code: '<script>' }), error => error.code === UPSTREAM && !error.message.includes('<script>'))
-  for (const bad of [null, {}, { message: 'success' }, { code: 0 }, 'text']) {
-    assert.throws(() => parseTraeImageCreated(bad), withCode(SUBMISSION_UNKNOWN), JSON.stringify(bad))
+  const createdError = json => { try { parseTraeImageCreated(json); return null } catch (error) { return error } }
+  // 业务失败：固定文案加白名单后的错误码（只认 1 至 6 位数字）；上游文案不进入异常。
+  const failed = 'TRAE 图片生成失败（上游错误码 3003）。没有自动重试。'
+  assert.equal(createdError({ code: 3003, message: 'image size invalid' }).message, failed)
+  assert.equal(createdError({ code: ' 3003 ', message: CANARY }).message, failed)
+  assert.equal(createdError({ code: 3003, message: CANARY }).code, UPSTREAM)
+  for (const code of ['<script>', 'sk-SECRET-0123456789', 30031234567, -1, 1.5, true, {}, [], '', '3003;x', NaN, CANARY]) {
+    const error = createdError({ code, message: CANARY })
+    assert.equal(error.code, UPSTREAM, `code=${String(code)}`)
+    assert.equal(error.message, 'TRAE 图片生成失败（上游错误码未知）。没有自动重试。', `code=${String(code)}`)
+    assert.deepEqual(Object.keys(error), ['code'])
   }
+  const unconfirmed = 'TRAE 已受理图片请求，但没有返回图片地址，图片可能已经生成并扣费。请先在 TRAE 额度面板确认，不要立即重试。'
+  for (const bad of [null, {}, { message: CANARY }, { code: 0 }, { code: '0' }, 'text']) {
+    const error = createdError(bad)
+    assert.equal(error.code, SUBMISSION_UNKNOWN, JSON.stringify(bad))
+    assert.equal(error.message, unconfirmed, JSON.stringify(bad))
+  }
+
   assert.equal(signedTraeResourceUrl({ url_map: { [URI]: SIGNED } }, URI), SIGNED)
-  assert.throws(() => signedTraeResourceUrl({ url_map: {} }, URI), error => error.code === IMAGE_UNAVAILABLE && /下载地址/.test(error.message))
-  assert.throws(() => signedTraeResourceUrl({ code: 1001, message: 'denied token=SECRET-TOKEN-9876' }, URI), error =>
-    error.code === IMAGE_UNAVAILABLE && /1001/.test(error.message) && !error.message.includes('SECRET-TOKEN'))
-  for (const bad of [null, {}, { url_map: [] }, { url_map: { [URI]: 42 } }]) {
-    assert.throws(() => signedTraeResourceUrl(bad, URI), withCode(IMAGE_UNAVAILABLE), JSON.stringify(bad))
+  const missing = '图片已生成，TRAE 积分可能已扣除，但没能取回图片：上游没有给出这张图片的下载地址'
+  const notRetrieved = '。为避免重复扣费，没有自动重试。'
+  for (const bad of [null, {}, { url_map: [] }, { url_map: { [URI]: 42 } }, { url_map: { [URI]: `  ` } }, { message: CANARY }]) {
+    assert.throws(() => signedTraeResourceUrl(bad, URI), error =>
+      error.code === IMAGE_UNAVAILABLE && error.message === missing + notRetrieved, JSON.stringify(bad))
   }
+  assert.throws(() => signedTraeResourceUrl({ code: 1001, message: `denied token=SECRET-TOKEN-9876 ${CANARY}` }, URI), error =>
+    error.code === IMAGE_UNAVAILABLE && error.message === `${missing}（上游错误码 1001）${notRetrieved}`)
+  assert.throws(() => signedTraeResourceUrl({ code: CANARY }, URI), error =>
+    error.code === IMAGE_UNAVAILABLE && error.message === `${missing}（上游错误码未知）${notRetrieved}`)
 })
 
 /* -------------------------------- 三步编排 -------------------------------- */
@@ -359,87 +387,131 @@ test('参考图在本地拒绝：改图没有已验证的上传通路，不绑�
   assert.deepEqual(binds, [])
 })
 
-test('失败分类（生成阶段）：被拒的请求只发送一次，不重发、不换号', async () => {
+test('失败分类（生成阶段）：被拒的请求只发送一次，不重发、不换号，文案只有固定文字', async () => {
+  const panel = '请先在 TRAE 额度面板确认，不要立即重试。'
   const cases = [
-    [json(401, ''), AUTH, /401/],
-    [json(403, ''), AUTH, /403/],
-    [json(429, ''), RATE_LIMIT, /429/],
-    [json(500, 'boom'), UPSTREAM, /500/],
-    [json(200, { code: 3003, message: 'image size invalid, key=sk-SECRET-0123456789' }), UPSTREAM, /3003/],
-    [json(200, { message: 'success' }), SUBMISSION_UNKNOWN, /结果不明/],
-    [json(200, '<html>gateway</html>'), SUBMISSION_UNKNOWN, /结果不明/],
-    [new Error('socket hang up'), SUBMISSION_UNKNOWN, /结果不明/],
+    [json(401, CANARY), REJECTED, 'TRAE 拒绝了本次图片请求（HTTP 401），图片没有生成。'],
+    [json(403, CANARY), REJECTED, 'TRAE 拒绝了本次图片请求（HTTP 403），图片没有生成。'],
+    [json(429, CANARY), RATE_LIMIT, 'TRAE 图片生成被限流（HTTP 429），图片没有生成；没有切换账号。'],
+    [json(500, CANARY), UPSTREAM, 'TRAE 图片生成失败（HTTP 500）。'],
+    [{ ok: false, status: CANARY, body: CANARY }, UPSTREAM, 'TRAE 图片生成失败（HTTP 状态未知）。'],
+    [json(200, { code: 3003, message: `image size invalid ${CANARY}` }), UPSTREAM, 'TRAE 图片生成失败（上游错误码 3003）。没有自动重试。'],
+    [json(200, { code: `ERR-${CANARY}`, message: CANARY }), UPSTREAM, 'TRAE 图片生成失败（上游错误码未知）。没有自动重试。'],
+    [json(200, { message: CANARY }), SUBMISSION_UNKNOWN, `TRAE 已受理图片请求，但没有返回图片地址，图片可能已经生成并扣费。${panel}`],
+    [json(200, `<html>${CANARY}</html>`), SUBMISSION_UNKNOWN, `TRAE 返回了无法识别的应答，图片可能已经生成并扣费。${panel}`],
+    [new Error(`socket hang up ${CANARY}`), SUBMISSION_UNKNOWN, `TRAE 图片请求没有得到应答，图片可能已经生成并扣费。${panel}`],
   ]
-  for (const [reply, expected, pattern] of cases) {
+  for (const [reply, expected, message] of cases) {
     const { sender, calls } = fakeSender({ accounts: ['acc-1', 'acc-2'], replies: { [TRAE_TEXT_TO_IMAGE_PATH]: reply } })
     const { download, calls: downloads } = fakeDownload()
     const entry = traeProvider({ sender, download, isEnabled: () => true })
-    await assert.rejects(() => entry.image.execute(PARAMS, [], {}), error => {
-      assert.equal(error.code, expected, JSON.stringify(reply))
-      assert.match(error.message, pattern)
-      // 不回显上游原文或内部异常。
-      assert.doesNotMatch(error.message, /SECRET|socket hang up|<html>|boom/)
-      return true
-    })
+    await rejectsFixed(() => entry.image.execute(PARAMS, [], {}), expected, message, JSON.stringify(reply?.body ?? reply?.message ?? reply?.status))
     assert.equal(calls.length, 1, '生成请求出站后不重发')
     assert.equal(calls[0].accountId, 'acc-1', '失败后不切换账号')
     assert.deepEqual(downloads, [])
   }
-  // 发送器在出站前中止（账号变化 / 续期失败）：图片没有生成，如实透出它的安全文案。
-  for (const expected of ['ACCOUNT_CHANGED', 'AUTH']) {
-    const message = `发送器在出站前中止（${expected}）。`
-    const { sender, calls } = fakeSender({ replies: { [TRAE_TEXT_TO_IMAGE_PATH]: Object.assign(new Error(message), { code: expected }) } })
+  // 发送器在出站前中止（账号变化 / 续期失败）：按 code 换成本模块的固定文案，不转发发送器的异常原文。
+  for (const [code, message] of [
+    [ACCOUNT_CHANGED, 'TRAE 账号在请求发出前被移除、重新添加或停用，本次图片请求没有发送。'],
+    ['AUTH', 'TRAE 登录已过期且续期失败，本次图片请求没有发送。请重新登录该账号后再试。'],
+  ]) {
+    const { sender, calls } = fakeSender({ replies: { [TRAE_TEXT_TO_IMAGE_PATH]: Object.assign(new Error(`${CANARY} ${SIGNED}`), { code }) } })
     const entry = traeProvider({ sender, download: fakeDownload().download, isEnabled: () => true })
-    await assert.rejects(() => entry.image.execute(PARAMS, [], {}), error => error.code === expected && error.message === message)
+    await rejectsFixed(() => entry.image.execute(PARAMS, [], {}), code, message, code)
     assert.equal(calls.length, 1)
   }
+  // 发送器的其它异常（带着别的 code 或上游正文）：请求可能已经发出，按结果不明报告。
+  const unknown = fakeSender({ replies: { [TRAE_TEXT_TO_IMAGE_PATH]: Object.assign(new Error(CANARY), { code: 'TRANSPORT' }) } })
+  await rejectsFixed(() => traeProvider({ sender: unknown.sender, download: fakeDownload().download, isEnabled: () => true }).image.execute(PARAMS, [], {}),
+    SUBMISSION_UNKNOWN, `TRAE 图片请求没有得到应答，图片可能已经生成并扣费。${panel}`, 'transport')
   // 没有可用账号：不发送任何请求。
   const idle = fakeSender({ accounts: [] })
-  const entry = traeProvider({ sender: idle.sender, download: fakeDownload().download, isEnabled: () => true })
-  await assert.rejects(() => entry.image.execute(PARAMS, [], {}), withCode(NO_ACCOUNT))
+  await rejectsFixed(() => traeProvider({ sender: idle.sender, download: fakeDownload().download, isEnabled: () => true }).image.execute(PARAMS, [], {}),
+    NO_ACCOUNT, '没有可用于图片生成的 TRAE 账号：请先登录，或为需要重新授权的账号重新授权。', 'idle')
   assert.deepEqual(idle.calls, [])
+  // 读取账号状态时出错（发送器绑定阶段抛错）：同样没有发送请求，异常原文不进入文案。
+  const broken = fakeSender({ bindError: new Error(`credential store failure ref=UNIFIED_ROUTER_TRAE_ACCOUNT ${CANARY}`) })
+  const brokenEntry = traeProvider({ sender: broken.sender, download: fakeDownload().download, isEnabled: () => true })
+  await rejectsFixed(() => brokenEntry.image.execute(PARAMS, [], {}), ACCOUNT_UNAVAILABLE,
+    '无法确认可用于图片生成的 TRAE 账号，本次图片请求没有发送。请稍后重试。', 'bind')
+  assert.equal(await brokenEntry.resolveContext(), null)
+  assert.deepEqual(broken.calls, [])
 })
 
-test('失败分类（取图阶段）：图片已生成，一律归为取不回字节，不重试', async () => {
-  const cases = [
-    [json(401, ''), /HTTP 401/],
-    [json(500, ''), /HTTP 500/],
-    [json(200, { url_map: {} }), /下载地址/],
-    [json(200, 'not json'), /无法识别/],
-    [Object.assign(new Error('TRAE 登录已过期且续期失败，请求没有发送。'), { code: 'AUTH' }), /续期失败/],
-  ]
-  for (const [reply, pattern] of cases) {
+test('失败分类（取图阶段）：图片已生成，一律归为取不回字节并提示可能已扣费，不重试', async () => {
+  const prefix = '图片已生成，TRAE 积分可能已扣除，但没能取回图片：'
+  const suffix = '。为避免重复扣费，没有自动重试。'
+  const run = async (reply, label) => {
     const { sender, calls } = fakeSender({ replies: { [TRAE_RESOURCE_URL_PATH]: reply } })
     const { download, calls: downloads } = fakeDownload()
     const entry = traeProvider({ sender, download, isEnabled: () => true })
-    await assert.rejects(() => entry.image.execute(PARAMS, [], {}), error => {
-      // 取图阶段的 401 不是「凭据被拒」：图已生成、积分已扣，不能引导用户去重新登录。
-      assert.equal(error.code, IMAGE_UNAVAILABLE, JSON.stringify(reply))
-      assert.match(error.message, /图片已生成/)
-      assert.match(error.message, pattern)
-      return true
-    })
+    return { calls, downloads, rejection: rejectsFixed(() => entry.image.execute(PARAMS, [], {}), IMAGE_UNAVAILABLE, prefix + label + suffix, label) }
+  }
+  for (const [reply, reason] of [
+    [json(401, CANARY), '解析下载地址失败（HTTP 401）'],
+    [json(500, CANARY), '解析下载地址失败（HTTP 500）'],
+    [{ ok: false, status: CANARY, body: CANARY }, '解析下载地址失败'],
+    [json(200, { url_map: {} }), '上游没有给出这张图片的下载地址'],
+    [json(200, { code: 1001, message: CANARY, url_map: {} }), '上游没有给出这张图片的下载地址（上游错误码 1001）'],
+    [json(200, { code: CANARY, message: CANARY }), '上游没有给出这张图片的下载地址（上游错误码未知）'],
+    [json(200, `<html>${CANARY}</html>`), '解析下载地址的应答无法识别'],
+    // 取图阶段的 401 不再是「凭据被拒」：图已生成、积分已扣，不能引导用户去重新登录。
+    [Object.assign(new Error(`${CANARY} ${SIGNED}`), { code: 'AUTH' }), '解析下载地址的请求没有完成'],
+    [Object.assign(new Error(CANARY), { code: ACCOUNT_CHANGED }), '解析下载地址的请求没有完成'],
+    [new Error(CANARY), '解析下载地址的请求没有完成'],
+  ]) {
+    const { calls, downloads, rejection } = await run(reply, reason)
+    await rejection
     assert.equal(calls.length, 2, '不重新生成，也不重新解析')
     assert.deepEqual(downloads, [])
   }
-  // 下载被拒（白名单为空时的默认结果）或下载失败：同样不重试，文案里不回显签名地址。
-  for (const [failed, pattern] of [
-    [new Error('下载来源不在受信任主机白名单内'), /白名单/],
-    [new Error('媒体下载失败（HTTP 403）'), /HTTP 403/],
-    [{ bytes: Buffer.alloc(0), mediaType: 'image/jpeg' }, /内容为空/],
-    [{ bytes: JPEG, mediaType: '' }, /图片格式/],
-    [null, /内容为空/],
+  // 下载失败：只读取整数 HTTP 状态，下载器的异常原文不进入文案。
+  for (const [failed, reason] of [
+    [new Error(`下载来源不在受信任主机白名单内 ${SIGNED}`), '下载图片字节失败'],
+    [Object.assign(new Error(`${CANARY} ${SIGNED}`), { status: 403 }), '下载图片字节失败（HTTP 403）'],
+    [Object.assign(new Error(CANARY), { status: '403' }), '下载图片字节失败'],
+    [Object.assign(new Error(CANARY), { status: 99999 }), '下载图片字节失败'],
+    [null, '下载到的图片内容为空'],
+    [{ bytes: Buffer.alloc(0), mediaType: 'image/jpeg' }, '下载到的图片内容为空'],
+    // 声称是图片、字节却不是：以字节魔数为准，不采信声明的类型。
+    [{ bytes: Buffer.from(`<html>${CANARY}</html>`), mediaType: `text/html; x=${CANARY}` }, '下载到的内容不是图片'],
+    [{ bytes: Buffer.from('RIFFxxxxWAVEfmt '), mediaType: 'image/webp' }, '下载到的内容不是图片'],
   ]) {
     const { sender, calls } = fakeSender()
     const entry = traeProvider({ sender, download: fakeDownload(failed).download, isEnabled: () => true })
-    await assert.rejects(() => entry.image.execute(PARAMS, [], {}), error => {
-      assert.equal(error.code, IMAGE_UNAVAILABLE)
-      assert.match(error.message, /没有自动重试/)
-      assert.match(error.message, pattern)
-      assert.doesNotMatch(error.message, /SECRET-SIGNATURE|x-expires|cdn\.fixture\.invalid/)
-      return true
-    })
+    await rejectsFixed(() => entry.image.execute(PARAMS, [], {}), IMAGE_UNAVAILABLE, prefix + reason + suffix, reason)
     assert.equal(calls.length, 2)
+  }
+})
+
+test('脱敏：上游正文、对象 key、签名地址与异常原文都不会进入失败文案', async () => {
+  const prefix = '图片已生成，TRAE 积分可能已扣除，但没能取回图片：'
+  const suffix = '。为避免重复扣费，没有自动重试。'
+  const { fetchImpl, calls: fetches } = recordingFetch()
+  // 上游给出无效的下载地址（非 HTTPS、带用户信息、脚本协议、根本不是地址）：
+  // 真实下载器在发请求之前拒绝，文案同样只有固定文字。
+  for (const url of [`javascript:alert(1)//${CANARY}`, `http://cdn.fixture.invalid/${CANARY}?Signature=SECRET-SIGNATURE-123`,
+    `https://user:${CANARY}@cdn.fixture.invalid/x`, ` ${CANARY} `, 'https://cdn.fixture.invalid:8443/x?x-expires=1']) {
+    const { sender, calls } = fakeSender({ replies: { [TRAE_RESOURCE_URL_PATH]: json(200, { url_map: { [URI]: url } }) } })
+    const entry = traeProvider({ sender, download: downloadMediaBytes, isEnabled: () => true, fetchImpl })
+    await rejectsFixed(() => entry.image.execute(PARAMS, [], {}), IMAGE_UNAVAILABLE, `${prefix}下载图片字节失败${suffix}`, url)
+    assert.equal(calls.length, 2)
+  }
+  assert.deepEqual(fetches, [], '无效地址不发请求')
+  // 逐条走过全部失败路径后，任何一条文案都不含金丝雀。
+  const messages = []
+  const collect = async run => { try { await run() } catch (error) { messages.push(error.message); return } throw new Error('应当失败') }
+  const wired = (replies, download = fakeDownload().download) => traeProvider({ sender: fakeSender({ replies }).sender, download, isEnabled: () => true })
+  await collect(() => wired({ [TRAE_TEXT_TO_IMAGE_PATH]: json(200, { code: 3003, message: `${CANARY} ${SIGNED} ${URI}` }) }).image.execute(PARAMS, [], {}))
+  await collect(() => wired({ [TRAE_TEXT_TO_IMAGE_PATH]: json(200, `${CANARY} ${SIGNED}`) }).image.execute(PARAMS, [], {}))
+  await collect(() => wired({ [TRAE_TEXT_TO_IMAGE_PATH]: json(500, `${CANARY} ${SIGNED}`) }).image.execute(PARAMS, [], {}))
+  await collect(() => wired({ [TRAE_RESOURCE_URL_PATH]: json(200, { code: 1001, message: `${CANARY} ${SIGNED}` }) }).image.execute(PARAMS, [], {}))
+  await collect(() => wired({ [TRAE_RESOURCE_URL_PATH]: json(502, `${CANARY} ${SIGNED}`) }).image.execute(PARAMS, [], {}))
+  await collect(() => wired({}, fakeDownload(new Error(`${CANARY} ${SIGNED} ${URI}`)).download).image.execute(PARAMS, [], {}))
+  assert.equal(messages.length, 6)
+  for (const message of messages) {
+    for (const canary of CANARIES) assert.equal(message.includes(canary), false, `文案泄露了 ${canary}`)
+    assert.ok(message.length < 200, `文案过长：${message.length}`)
   }
 })
 
@@ -787,7 +859,9 @@ test('真实字节下载器：下载不带任何 TRAE 头；主机不在白名�
   // 预检只看「有没有可信主机」；签名地址的主机不在其中时，下载仍在发请求之前被拒，
   // 结果如实归为「已生成但取不回」，不重试。
   const other = traeProvider({ ...wired, env: { UNIFIED_ROUTER_MEDIA_TRUSTED_DOWNLOAD_HOSTS: 'other.fixture.invalid' } })
-  await assert.rejects(() => other.image.execute(PARAMS, [], {}), error => error.code === IMAGE_UNAVAILABLE && /白名单/.test(error.message))
+  // 下载器自己的拒绝原因不进入文案：只有固定的「下载图片字节失败」。
+  await rejectsFixed(() => other.image.execute(PARAMS, [], {}), IMAGE_UNAVAILABLE,
+    '图片已生成，TRAE 积分可能已扣除，但没能取回图片：下载图片字节失败。为避免重复扣费，没有自动重试。', 'host')
   assert.equal(calls.length, 1, '主机不在白名单：下载没有发请求')
 })
 
