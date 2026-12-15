@@ -11,7 +11,7 @@ import { guardedRpc, PROVIDERS, loginUrl } from '../lib/rpc.js'
 import { createSettingsSnapshots, SNAPSHOT_INTERVAL_MS } from '../lib/settings-snapshots.js'
 import { createDailyCheckin } from '../lib/daily-checkin.js'
 import { settingsCheckinAdapters, settingsResources } from '../lib/settings-providers.js'
-import { HOST_INTERNAL_METHODS, KIND_METHODS } from '../lib/channel-specs.js'
+import { HOST_INTERNAL_METHODS, KIND_METHODS, channelSpec } from '../lib/channel-specs.js'
 import { registerMediaProvider as registerMediaEntry, listMediaProviders } from '../lib/media-registry.js'
 import { registerImageProvider, listImageProviders, listUsableImageProviders } from '../lib/image-registry.js'
 import { registerSenseNovaTools, registerBailianTools, registerAgnesTools, pickImageProvider } from '../lib/image-tools.js'
@@ -1456,7 +1456,9 @@ test('独立后端挂载收到宿主侧媒体注入：注册表入口与 image_g
   } finally { host.dispose() }
 })
 
-test('独立后端媒体闸门随规格能力位与全局开关：能力位打开后名单与闸门一致（能力来源经测试注入）', async t => {
+test('独立后端媒体闸门与候选（能力来源经测试注入）：闸门随能力位与全局开关；注入的能力位不进入公开名单', async t => {
+  // 注入的能力来源只用来驱动闸门，覆盖「能力位打开之后」的分支；公开名单始终按真实规格投影，
+  // 所以本用例对名单的断言是真实规格下的事实（TRAE 未声明媒体能力位 → 名单为空），不是伪装出来的。
   let options
   const host = await tempHost(t, { backend: 'standalone', testDeps: {
     mediaCapabilityOf: id => (id === 'trae' ? { image: true } : undefined),
@@ -1467,6 +1469,7 @@ test('独立后端媒体闸门随规格能力位与全局开关：能力位打�
   } })
   try {
     await waitFor(() => options?.media)
+    assert.equal(channelSpec('trae').capabilities.media, undefined, '真实规格：TRAE 的媒体能力位未声明')
     assert.equal(options.media.isMediaEnabled('image'), false, '能力位已声明但全局图像开关关闭')
     assert.equal(options.media.isMediaEnabled('video'), false, '未声明的模态恒为 false')
     await host.call('automation.setConfig', { imageGeneration: true })
@@ -1475,7 +1478,12 @@ test('独立后端媒体闸门随规格能力位与全局开关：能力位打�
       image: { models: ['m'], sizes: ['2K'], ratios: ['1:1'], execute: async () => ({ bytes: Buffer.alloc(0) }) },
       resolveContext: async () => ({ id: 'acct-1' }), isEnabled: () => options.media.isMediaEnabled('image') })
     try {
-      assert.deepEqual((await listUsableImageProviders()).map(provider => provider.id), ['trae'], '闸门打开 → 条目可用')
+      assert.deepEqual((await listUsableImageProviders()).map(provider => provider.id), ['trae'], '闸门打开 → 条目进入候选')
+      // 公开名单不受测试注入影响：RPC 回包与快照都按真实规格投影，能力位未声明的渠道不进名单。
+      const status = await host.call('automation.status', {})
+      assert.deepEqual(status.result.value.mediaProviders, NO_MEDIA, 'RPC 回包：真实规格未声明能力位 → 名单为空')
+      const snapshot = await host.call('settings.snapshot', {})
+      assert.deepEqual(snapshot.result.value.entries[MEDIA_RESOURCE].value.mediaProviders, NO_MEDIA, '快照同理')
     } finally { dispose() }
   } finally { host.dispose() }
 })

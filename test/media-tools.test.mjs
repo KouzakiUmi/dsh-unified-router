@@ -848,3 +848,52 @@ test('鉴权方式二选一：上下文同时带 key 与账号发送器时只走
  await h2.tools.registered.get(VIDEO_GENERATE_TOOL).execute({ prompt: '猫' }, mockExec({ rootCallId: 'root-9' }))
  const post = h2.fetchImpl.calls.find(c => /\/video$/.test(c.url))
  assert.equal(post.init.headers.authorization, 'Bearer sk-test')})
+
+test('任务列表与单任务查询共用同一规则：中断 / 失败带阶段与错误码，恢复后的任务不带历史值', async t => {
+  let rejectCreates = false
+  const provider = fixtureProvider()
+  provider.video.foregroundMs = 40
+  provider.video.pollIntervalMs = 5
+  const { tools, taskStore } = await harness(t, { provider, handlers: [
+    { match: /api\.fixture\.example\/video$/, respond: () => (rejectCreates ? new Response('bad', { status: 400 }) : jsonResponse({ task_id: 'remote-1', status: 'pending' })) },
+    { match: /api\.fixture\.example\/video\/remote-1/, respond: () => jsonResponse({ status: 'running' }) },
+  ] })
+  const generate = tools.registered.get(VIDEO_GENERATE_TOOL)
+  const status = tools.registered.get(VIDEO_TASK_STATUS_TOOL)
+  const listed = async taskId => (await status.execute({}, mockExec())).tasks.find(row => row.taskId === taskId)
+  const first = await generate.execute({ prompt: '猫' }, mockExec())
+  const task = await taskStore.findById(first.taskId)
+  await taskStore.update(task.provider, task.credentialScope, task.id, { state: 'interrupted', phase: 'download', errorCode: 'download-expired' },
+    { expectedRevision: task.revision })
+  // 中断：列表与单任务查询都带阶段与错误码。
+  const interrupted = await listed(first.taskId)
+  assert.equal(interrupted.state, 'interrupted')
+  assert.equal(interrupted.phase, 'download')
+  assert.equal(interrupted.errorCode, 'download-expired')
+  // 单任务查询对「下载中断」会直接恢复下载：推进后同样不再带历史值。
+  const single = await status.execute({ task_id: first.taskId }, mockExec())
+  assert.equal(single.state, 'running', '恢复查询推进了任务')
+  // 恢复成 running：记录里旧的 errorCode / phase 仍在，列表与单任务查询都不再带。
+  assert.equal((await taskStore.findById(first.taskId)).errorCode, 'download-expired')
+  const resumed = await listed(first.taskId)
+  assert.equal(resumed.state, 'running')
+  assert.equal(Object.hasOwn(resumed, 'phase'), false, '列表不带历史中断阶段')
+  assert.equal(Object.hasOwn(resumed, 'errorCode'), false, '列表不带历史错误码')
+  assert.equal(Object.hasOwn(await status.execute({ task_id: first.taskId }, mockExec()), 'errorCode'), false)
+  // 失败任务：列表带错误码、不带阶段（failed 不是中断）。
+  rejectCreates = true
+  const failed = await generate.execute({ prompt: '狗' }, mockExec({ rootCallId: 'root-2' }))
+  assert.equal(failed.state, 'failed')
+  const failedRow = await listed(failed.taskId)
+  assert.equal(failedRow.state, 'failed')
+  assert.equal(failedRow.errorCode, 'rejected')
+  assert.equal(Object.hasOwn(failedRow, 'phase'), false)
+  // 列表投影自带防线：绕过存储写入的词表外阶段与超长错误码不透出（避免整条结果作废）。
+  const realList = taskStore.listAllSession.bind(taskStore)
+  const stored = (await realList('session-1', 20)).find(row => row.id === first.taskId)
+  taskStore.listAllSession = async () => [{ ...stored, state: 'interrupted', phase: 'not-a-phase', errorCode: 'x'.repeat(200) }]
+  const odd = await listed(first.taskId)
+  assert.equal(Object.hasOwn(odd, 'phase'), false)
+  assert.equal(Object.hasOwn(odd, 'errorCode'), false)
+  lossless(odd)
+})
