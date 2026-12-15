@@ -32,9 +32,9 @@ function loadClient(react = reactHarness(), extraGlobals = {}, clientSource = so
     assert.equal(spec.id, 'dsh-unified-router')
     module = spec.factory(name => { assert.equal(name, 'react'); return react })
   } } } }
-  const exposed = clientSource.replace("return { name: 'dsh-unified-router',", "globalThis.__providerById = providerById; return { name: 'dsh-unified-router',")
+  const exposed = clientSource.replace("return { name: 'dsh-unified-router',", "globalThis.__providerById = providerById; globalThis.__providers = PROVIDERS; return { name: 'dsh-unified-router',")
   vm.runInNewContext(exposed, context, { filename: 'client.js' })
-  return { module, react, providerById: context.__providerById }
+  return { module, react, providerById: context.__providerById, providers: context.__providers }
 }
 function hostFixture() {
   const calls = []; const overrides = new Map()
@@ -555,7 +555,9 @@ test('video_task_status 列表逐条渲染状态与复制入口', () => {
 // ===== 媒体自动化开关（全局硬闸 + 渠道显式许可）=====
 
 function fixtureMediaSettings({ caps = {}, config = {} } = {}) {
-  const { module, react, providerById } = loadClient()
+  const { module, react, providerById, providers } = loadClient()
+  // 先清空真实规格的媒体能力，确保「无能力」fixture 不会受主仓声明影响。
+  for (const provider of providers) if (provider.caps) delete provider.caps.media
   // fixture caps：真实规格由主仓 channel-specs 声明，集成后补真实断言。
   for (const [id, media] of Object.entries(caps)) providerById(id).caps.media = media
   const host = hostFixture()

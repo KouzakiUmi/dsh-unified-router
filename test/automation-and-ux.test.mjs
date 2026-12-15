@@ -275,7 +275,7 @@ test('全局区跨渠道可用：选项只显示一次、写入全局值、渠�
   assert.equal(getSwitch(panel(first), quotaLabel), undefined, '未读到数据时不猜测开关状态')
   await settle()
   assert.deepEqual(treeNodes(panel(render())).filter(n => n.props.role === 'switch').map(n => n.props['aria-label']),
-    [quotaLabel, '图像生成', '低余额自动换号', '自动每日签到', '自动领取奖励', '自动完成任务', '思考循环保护', '监控事件广播'])
+    [quotaLabel, '图像生成', '语音能力', '视频生成', '低余额自动换号', '自动每日签到', '自动领取奖励', '自动完成任务', '思考循环保护', '监控事件广播'])
   for (const previous of [true, false]) {
     const toggle = globalSwitch('低余额自动换号')
     assert.equal(toggle.props['aria-checked'], previous)

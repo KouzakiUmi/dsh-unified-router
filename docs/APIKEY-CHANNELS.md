@@ -322,6 +322,35 @@ createApiKeyManager(ctx, spec, deps = {}) -> { call(method, payload, signal), co
 
 模型字段与商汤渠道的 `plan.snapshot` 同形（`publicPlanModel`），客户端可复用同一套模型编辑器。
 
+### P1 非文本媒体工具
+
+2026-12-15 在既有 API Key 渠道上增加统一的音频 / 视频工具，不新增 RPC 方法，不改聊天模型目录：
+
+| 工具 | 能力 |
+|---|---|
+| `audio_generate` | 文本转语音，返回可播放的音频附件 |
+| `audio_transcribe` | 会话附件 / 批准目录音频 / 公网 URL 转写 |
+| `video_generate` | 文生视频；P1 不支持参考视频 / 参考音频 |
+| `video_task_status` | 查询或恢复当前会话的视频任务，省略 task id 时列出最近任务 |
+
+首批渠道：
+
+- **百炼 Token Plan**：`wan3.0-video` / `happyhorse-1.1-t2v` / `happywan` 文生视频，`qwen-audio-3.0-tts-plus` TTS，`qwen-audio-3.0-asr-flash` ASR。
+- **Agnes**：`agnes-video-2.5` 文生视频。
+- **Step Plan**：`stepaudio-2.5-tts` 二进制 TTS，`stepaudio-2.5-asr` SSE ASR。
+- **云知声**：旧 `unisound_synthesize` 复用同一次产物创建音频附件与媒体绑定，不重复合成。
+
+授权与任务边界：
+
+- `audioTools` / `videoGeneration` 是全局硬闸，渠道必须显式许可；`imageGeneration` 保持原有全局专属语义。
+- 视频提交前按 `sessionId + rootCallId` 持久化 intent；结果不明只查不重发。
+- API Key 媒体上下文使用 `keyScope` 身份，换 Key 后不串号恢复旧任务。
+- 音频 / 视频使用 `saveFileStream` 保存；播放绑定独立于临时任务，清理任务不删历史媒体。
+- 文件路由要求 Host 鉴权、session 绑定、`mediaId` 与 capability token；签名下载 URL 不落盘、不带凭据。
+- Agnes 视频下载 host 暂无文档证据，默认白名单为空；真实 host 需探针后补入规格。
+
+实现与契约见 [非文本模型接入设计](NON-TEXT-MODEL-INTEGRATION-DESIGN.md) 与 [Astra 审查报告](NON-TEXT-MODEL-INTEGRATION-DESIGN-REVIEW.md)。
+
 ## 3. 文件归属
 
 | 文件 | 职责 |
@@ -331,6 +360,7 @@ createApiKeyManager(ctx, spec, deps = {}) -> { call(method, payload, signal), co
 | `lib/apikey-models.js` | 模型开关与参数的落盘存储（每渠道一个文件） |
 | `lib/apikey-channel.js` | 管理器：Key、目录、注册、快照、写操作、工具开关、控制台会话 |
 | `lib/unisound-tools.js` | 云知声多模态能力工具（六个官方 Skill 的 Host 移植）+ `unisound-tools-prompts/` 资产 |
+| `lib/media-*.js`、`lib/media-providers/` | 媒体注册表、提交 intent、任务 / 播放绑定、下载、工具、文件路由、语音 provider 与渠道协议 |
 | `lib/apikey-quota.js` | 控制台额度与限流识别的**通用执行器**（按规格配方取数；凭据会话优先于 env；不含渠道名判断） |
 | `lib/browser-login.js` | 独立临时 Profile 浏览器登录 + CDP Cookie 收割（云知声控制台会话复用） |
 | `lib/rpc.js`、`lib/web-host.js`、`lib/settings-providers.js` | 方法白名单、管理器装配、公开投影、设置快照资源 |
