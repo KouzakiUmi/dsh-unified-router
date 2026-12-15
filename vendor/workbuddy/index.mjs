@@ -4729,7 +4729,16 @@ function makePlugin(site) {
           },
         },
       ],
-      async loader(getAuth, { dispatchRequest = send => send() } = {}) {
+      // replayOn401 (Unified Router's addition; the default is unchanged):
+      // false sends a request once. A 401 then goes up as WorkBuddy answered
+      // it — no renewed sign-in is asked for it, and it is not sent again —
+      // and the resends a chat's refusal gets below (a signature dropped, a
+      // system prompt moved, an empty reply added) are not made either. A
+      // request that makes something billed, a drawing or a video, must not
+      // reach WorkBuddy twice, whatever its first answer was: the first may
+      // have been taken and its answer lost. A sign-in renewed before the
+      // request goes out (current, above) is not a replay and stays.
+      async loader(getAuth, { dispatchRequest = send => send(), replayOn401 = true } = {}) {
         const auth = await getAuth()
         if (auth?.type !== "oauth" && auth?.type !== "api") return {}
         return {
@@ -4843,6 +4852,8 @@ function makePlugin(site) {
             const send = async (b) => {
               const res = await post(b)
               if (res.status !== 401) return res
+              // sent once: the 401 goes up as it was answered
+              if (!replayOn401) return res
               if (renewed) return out("it refused the token renewed for it too", invalidToken(res), res)
               // a key isn't renewed: the 401 says the key was refused
               if (a.source === "key") {
@@ -4896,7 +4907,7 @@ function makePlugin(site) {
             // route never sends twice.
             if (native && res.status >= 400) {
               const text = await res.text()
-              const again = BAD_SIGNATURE.test(text) ? withoutSignedThinking(body) : null
+              const again = replayOn401 && BAD_SIGNATURE.test(text) ? withoutSignedThinking(body) : null
               if (again) res = await send(again)
               else res = new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
             }
@@ -4908,7 +4919,7 @@ function makePlugin(site) {
               // prompt is what its next chats go with, one set in an assistant
               // message alone says nothing about the next chat's.
               const roles = new Set()
-              const paused = REFUSED.test(text) ? commaPaused(body, roles) : null
+              const paused = replayOn401 && REFUSED.test(text) ? commaPaused(body, roles) : null
               if (paused) {
                 body = paused
                 res = await send(shaped(body))
@@ -4921,7 +4932,7 @@ function makePlugin(site) {
                   if (commaSystems.size > 256) commaSystems.delete(commaSystems.values().next().value)
                 }
               }
-              const moved = res.status === 400 && REFUSED.test(text) && sysKey && !refusedSystems.has(sysKey) ? systemAsUser(body) : null
+              const moved = replayOn401 && res.status === 400 && REFUSED.test(text) && sysKey && !refusedSystems.has(sysKey) ? systemAsUser(body) : null
               if (moved) {
                 refusedSystems.add(sysKey)
                 if (refusedSystems.size > 256) refusedSystems.delete(refusedSystems.values().next().value)
@@ -4929,7 +4940,7 @@ function makePlugin(site) {
                 res = await send(shaped(body))
                 if (res.status === 400) text = await res.text()
               }
-              const again = res.status === 400 && !endsAfterTools.has(model) && AFTER_TOOLS_REFUSED.test(text) ? replyAfterTools(body) : null
+              const again = replayOn401 && res.status === 400 && !endsAfterTools.has(model) && AFTER_TOOLS_REFUSED.test(text) ? replyAfterTools(body) : null
               if (again) {
                 endsAfterTools.add(model)
                 res = await send(again)
