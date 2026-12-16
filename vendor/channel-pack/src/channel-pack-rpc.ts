@@ -654,6 +654,7 @@ export interface ModelCatalogSource {
     contextWindow?: number; contextOptions?: readonly number[]; maxTokens?: number; defaultMaxTokens?: number; efforts?: readonly string[]
     defaultEffort?: string; supportsImage?: boolean; rateBadge?: ModelRateBadge
     maxModeCapable?: boolean; maxModeContextWindow?: number; regularContextWindow?: number
+    channel?: string
   }[]
   /**
    * 手动刷新远端目录（可选能力）。返回本次目录的来源与条数。
@@ -1658,6 +1659,7 @@ function registerChannelPackEndpoints(
           contextWindow?: number; contextOptions?: readonly number[]; maxTokens?: number; defaultMaxTokens?: number; stale?: boolean; staleReason?: string
           efforts?: readonly string[]; defaultEffort?: string; supportsImage?: boolean; rateBadge?: ModelRateBadge
           maxModeCapable?: boolean; maxModeContextWindow?: number; regularContextWindow?: number
+          channel?: string
         }>
         if (all !== undefined) {
           catalog = [...all]
@@ -1733,6 +1735,9 @@ function registerChannelPackEndpoints(
               ...model.maxModeContextWindow === undefined ? {} : { maxModeContextWindow: model.maxModeContextWindow },
               ...model.regularContextWindow === undefined ? {} : { regularContextWindow: model.regularContextWindow },
             } : {},
+            // 功能通道（目前仅 TRAE 多通道目录声明）：推荐算法按它隔离自动换代，
+            // 设置页前后端共用同一份判断；缺席 = 无通道维度。
+            ...model.channel === undefined ? {} : { channel: model.channel },
           })),
         }
         return { ok: true, value }

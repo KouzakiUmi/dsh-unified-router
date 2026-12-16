@@ -2,10 +2,13 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
-## Unreleased（2026-12-16，未发布）
+## 0.10.1（2026-12-17）
 
+- **TRAE 离线兜底目录同步 2026-12-16 全通道**：旧表只有 2026-11-18 单 `solo_agent` 通道 20 条精选；现按当晚真实远端目录重采为 40 条（39 个在线可调用模型 + 1 个历史保留 `Doubao-Seed-Evolving`），按 7 个功能通道（`solo_agent` 22 / `solo_coder` 9 / `builder_v3` 3 / `chat_v3` 2 / `git_ai` 2 / `code_reviewer` 1 / `code_review_summary` 1）分组，每条带 `channel`、常规窗口与逐条常规输出上限。`Doubao-Seed-2.1-Pro` 纠正为 `builder_v3` / 116K；`glm-5.3` 按本渠道上游字段维持不支持图片。
+- **离线 Max 与通道可用**：20 个真 Max 模型（Max 窗口严格大于常规窗口，多为 1M，`mimo-v2.6-pro/flash` 为 981504）落表并带 `maxModeOutputTokens`（64000）；其余 10 个仅带 `max_mode` 标记但无更大窗口的模型不写 Max 字段。适配器在纯离线（无远端/缓存目录）时回退兜底表的通道、Max 判定与输出上限；在线仍以远端元数据为唯一权威，见过远端即不再借兜底 Max/输出。
+- **TRAE 多通道推荐按通道隔离**：设置页与对话模型选择器共用推荐算法。`channel` 经 RPC / wire 契约透传到客户端；自动版本换代只在同通道内比较，人工策展的精确命名后继仍可跨通道，目标缺失时的同代模糊回退限定同通道同代同族。修复 `solo_agent` 现役主力 `Doubao-Seed-2.1-Turbo`、`deepseek-v4.1-flash` 被 `chat_v3` 的 2.2 / 1214 日期快照误判为旧版并默认禁用的问题（推荐排除由 24 项回到 22 项）。
 - **设置页渠道分组可折叠**：Agent（8 张卡）/ API（11 张卡）两个提供商组的标题改为全宽折叠开关；首次进入默认只展开当前渠道所在组、收起另一组，手机首屏从 19 张卡缩到当前组。手动折叠 / 展开后，偏好以完整 `{agent,api}` JSON 持久化到 `localStorage` 键 `eac-unified-router-collapsed-groups-v1`（已存组键覆盖默认、缺键走默认）；存储不可用或数据损坏时退化为内存态。折叠只切换卡片容器的 `hidden`（配套 `.eac-providers[hidden]{display:none}` 压过网格的 `display:grid`），不卸载卡片；选中折叠组内渠道（点击 / 方向键穿越）或点页头「切换渠道」时自动展开该组。组标题带 `aria-expanded` / `aria-controls`，可见名为「组名 + 卡片数」，当前渠道所在组另有绿色圆点与旋转箭头；网格列规则与横向不滚动约束不变。
-- **回归**：`test/web-client.test.mjs` 新增 5 个用例覆盖默认折叠态、点击切换与持久化、存储偏好覆盖默认、选卡自动展开、隐藏与箭头样式锁；`npm test` 1928/1928 通过。
+- **回归**：新增 `test/trae-fallback-catalog.test.mjs`（兜底表结构、七通道计数与关键字段、纯兜底适配器通道/Max/输出、远端元数据存在时 Max 与常规输出不回退策展、`channel` 全量透传）；`test/backend.test.mjs` 更新 TRAE 目录总数 40 与推荐排除 22 项并新增跨通道隔离与同代模糊回退用例；`test/web-client.test.mjs` 新增 5 个折叠用例。`npm test` 1935/1935 通过，`check:residue`、`check:redistribution`、产物语法与打包校验通过。
 
 ## 0.10.0（2026-12-16）
 

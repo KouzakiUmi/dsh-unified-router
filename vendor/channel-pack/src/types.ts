@@ -633,6 +633,11 @@ export interface RpcModelListEntry {
    * 判据来自官方文档/上游目录的会员门槛声明，不是本地按倍率推断。
    */
   subscriptionOnly?: boolean
+  /**
+   * 功能通道（目前仅 TRAE 七通道目录声明）：同一模型名在不同通道是不同部署，
+   * 推荐算法的自动换代按它隔离；缺席 = 该渠道没有通道维度。
+   */
+  channel?: string
   rateBadge?: import('./model-rate-badge.js').ModelRateBadge
   /**
    * 该模型是否已被判定为**上游下架**（`dead-models.json` 命中）。

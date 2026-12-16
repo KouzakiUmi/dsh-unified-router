@@ -741,8 +741,9 @@ export class TraeAdapter extends LlmAdapter {
    *
    * ⚠️ **这里拿到的一定是白名单内的通道**（Issue IKJOZ7）：非白名单通道的条目
    * 已在 `parseTraeBatchModelList` 里被整组剔除，故 `remoteMeta` 里不可能存在
-   * 「通道不可调用」的模型。兜底路径（远端目录不可用 → 兜底表）本就没有通道
-   * 信息，只能回退 `product.function`（`solo_work_lite`，已在白名单内）。
+   * 「通道不可调用」的模型。兜底路径（远端目录不可用 → 兜底表）优先用兜底条目
+   * 自带的 `channel`（2026-12-16 重采后七通道均已落表）；旧兜底条目或未知 id
+   * 没有该字段时才回退 `product.function`（`solo_work_lite`，已在白名单内）。
    *
    * ⚠️ 若在此处**再加**一层白名单校验，会让「用户用 `DSH_TRAE_CHANNELS` 自定义
    * 白名单 + 模型来自兜底表」的组合出现两条判据不一致；故准入只在解析器一处
@@ -750,6 +751,7 @@ export class TraeAdapter extends LlmAdapter {
    */
   private channelFor(model: string): string {
     const channel = this.remoteMeta.get(model)?.function
+      ?? this.fallbackIndex.get(model)?.channel
     return channel !== undefined && channel.length > 0 ? channel : this.product.function
   }
 
@@ -800,9 +802,15 @@ export class TraeAdapter extends LlmAdapter {
   private maxModeSupportFor(model: string): number | undefined {
     if (this.product.maxMode !== true) return undefined
     const meta = this.remoteMeta.get(model)
-    const max = meta?.maxContextWindow
-    const regular = meta?.contextWindow ?? this.fallbackIndex.get(model)?.contextWindow
-    if (meta?.maxMode !== true || typeof max !== 'number' || !Number.isSafeInteger(max)
+    const curated = this.fallbackIndex.get(model)
+    // ⚠️ 在线/缓存目录里出现过该模型（meta 存在）时，Max 只认真实远端元数据：
+    // 即使 meta 因缺 max 窗口而判 false，也**绝不**回退策展表，避免给远端未标记
+    // Max 的模型伪造 strategy=max。只有 meta 完全缺席（纯兜底，或已下架的固定
+    // 旧会话模型）才使用策展的 maxMode / maxContextWindow。
+    const marker = meta ? meta.maxMode === true : curated?.maxMode === true
+    const max = meta ? meta.maxContextWindow : curated?.maxContextWindow
+    const regular = meta?.contextWindow ?? curated?.contextWindow
+    if (marker !== true || typeof max !== 'number' || !Number.isSafeInteger(max)
       || max <= 1 || (regular !== undefined && max <= regular)) return undefined
     const whitelist = this.product.maxModeModels
     if (whitelist?.length && !whitelist.includes('*') && !whitelist.includes(model)) return undefined
@@ -861,12 +869,17 @@ export class TraeAdapter extends LlmAdapter {
    */
   private maxOutputTokensFor(model: string): number | undefined {
     const meta = this.remoteMeta.get(model)
+    const curated = this.fallbackIndex.get(model)
     // Max 模式下 `model_detail_list` 的 `__max` 那条声明的输出上限才是准的
     // （实测 `custom_model_1M__max` 384000 vs `__dev` 64000）。
-    if (this.maxModeContextFor(model) !== undefined && meta?.maxModeOutputTokens !== undefined) {
-      return meta.maxModeOutputTokens
+    if (this.maxModeContextFor(model) !== undefined) {
+      const maxOut = meta?.maxModeOutputTokens ?? (meta ? undefined : curated?.maxModeOutputTokens)
+      if (maxOut !== undefined) return maxOut
     }
-    const regular = meta?.maxOutputTokens ?? this.product.fallbackMaxOutputTokens
+    // 在线/缓存见过该模型（meta 存在）时常规输出只信 meta：meta 缺字段就落产品
+    // 级默认，**不借兜底表**（兜底值可能已随上游调整而过时）；纯离线（meta 缺席）
+    // 才用兜底条目的常规输出上限。
+    const regular = (meta ?? curated)?.maxOutputTokens ?? this.product.fallbackMaxOutputTokens
     // regular 通道的实际出站仍受 64K 安全上限约束；目录与宿主预算必须引用同一值。
     return clampTraeMaxTokens(regular)
   }
@@ -949,6 +962,11 @@ export class TraeAdapter extends LlmAdapter {
       return {
         id: model.id,
         name: readableModelName(model.id, traeDisplayName(model)),
+        // 功能通道（`solo_agent` / `chat_v3` / `builder_v3` / …）：同一模型名在
+        // 不同通道是不同部署，推荐算法的自动换代必须按通道隔离（见 model-catalog.js
+        // 的 `scope`）。一律透传解析后的通道（含回退的 product.function），
+        // 避免省略后被当成「无通道通配」而被别的通道顶掉。
+        channel: this.channelFor(model.id),
         contextWindow: effectiveContext,
         ...(contextOptions.length ? { contextOptions } : {}),
         ...(supportContext !== undefined ? {
@@ -1226,9 +1244,18 @@ export class TraeAdapter extends LlmAdapter {
     const buildSoloBody = (useMaxMode: boolean, channel: string): string => {
       const payload: Record<string, unknown> = { ...openaiBody }
       const meta = this.remoteMeta.get(options.model)
+      const curated = this.fallbackIndex.get(options.model)
       const maxContext = useMaxMode ? this.maxModeContextFor(options.model) : undefined
-      const regularOutput = defaultModelOutputTokens(meta?.maxOutputTokens ?? this.product.fallbackMaxOutputTokens)
-      const output = maxContext === undefined ? regularOutput : meta?.maxModeOutputTokens ?? regularOutput
+      // 与 maxOutputTokensFor 同口径：在线只信 meta（缺字段落产品默认），
+      // 纯兜底（meta 缺席）才借策展条目的常规输出上限。
+      const regularOutput = defaultModelOutputTokens(
+        (meta ?? curated)?.maxOutputTokens ?? this.product.fallbackMaxOutputTokens,
+      )
+      // 与 maxOutputTokensFor 同口径：在线只信 meta；纯兜底（meta 缺席）才借策展
+      // 的 maxModeOutputTokens，缺失时回落到常规默认预算。
+      const maxOutput = meta?.maxModeOutputTokens
+        ?? (meta ? undefined : curated?.maxModeOutputTokens)
+      const output = maxContext === undefined ? regularOutput : maxOutput ?? regularOutput
       const requested = typeof options.maxTokens === 'number' && options.maxTokens > 0 ? options.maxTokens : output
       const bounded = Math.min(requested, output)
       if (maxContext !== undefined) Object.assign(payload, traeMaxModeFields(maxContext, bounded))

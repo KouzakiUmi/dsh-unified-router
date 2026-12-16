@@ -142,6 +142,47 @@ test('old badges distinguish exact Qoder generations and WorkBuddy pricing lanes
   assert.equal(workbuddy.has('hy4flash-free'), false)
 })
 
+test('带 channel 的目录：自动换代只在同通道内，人工命名后继仍可跨通道', () => {
+  const rows = (...items) => items.map(([id, channel]) => ({ id, name: '同一显示名', ...(channel ? { channel } : {}) }))
+  // TRAE 2026-12-16 七通道目录的真实冲突：
+  // solo_agent 现役主力不得被 chat_v3 的 2.2-turbo / 1214 日期快照判成旧版。
+  const trae = modelRecommendationExclusions(rows(
+    ['Doubao-Seed-2.1-Turbo', 'solo_agent'],
+    ['doubao-seed-2.2-turbo', 'chat_v3'],
+    ['deepseek-v4.1-flash', 'solo_agent'],
+    ['deepseek-v4.1-flash-1214', 'chat_v3'],
+    // 同通道旧版仍要标：solo_coder 的 glm-5 让位 glm-5.1，solo_agent 的 glm-5.3 让位 glm-5.4。
+    ['glm-5', 'solo_coder'], ['glm-5.1', 'solo_coder'],
+    ['glm-5.3', 'solo_agent'], ['glm-5.4', 'solo_agent'],
+    // 人工命名后继（精确目标）允许跨通道：code_reviewer 的 V3.1 → solo_agent 的 v4.1-flash。
+    ['deepseek-V3.1', 'code_reviewer'],
+  ), 'trae')
+  assert.equal(trae.has('Doubao-Seed-2.1-Turbo'), false, 'solo_agent 的 2.1-Turbo 不得被 chat_v3 的 2.2 顶掉')
+  assert.equal(trae.has('deepseek-v4.1-flash'), false, 'solo_agent 的 v4.1-flash 不得被 chat_v3 的 1214 顶掉')
+  assert.equal(trae.has('doubao-seed-2.2-turbo'), false)
+  assert.equal(trae.has('deepseek-v4.1-flash-1214'), false)
+  assert.equal(trae.get('glm-5')?.alternative, 'glm-5.1', '同通道内旧版照常标记')
+  assert.equal(trae.get('glm-5.3')?.alternative, 'glm-5.4')
+  // glm-5.1 本身在全局过时表里（`obsoleteIdentities`），与通道无关；这里只确认
+  // 同通道换代仍指向正确的后继。
+  assert.equal(trae.has('glm-5.1'), true)
+  assert.equal(trae.get('glm-5.1')?.alternative, undefined, '全局过时模型只标旧版、不指后继')
+  assert.equal(trae.get('deepseek-V3.1')?.alternative, 'deepseek-v4.1-flash', '人工命名后继仍可跨通道')
+  // 同一行不带 channel 时维持原行为（其它渠道不受影响）。
+  const plain = modelRecommendationExclusions(rows(
+    ['deepseek-v4.1-flash'], ['deepseek-v4.1-flash-1214'],
+  ), 'trae')
+  assert.equal(plain.get('deepseek-v4.1-flash')?.alternative, 'deepseek-v4.1-flash-1214')
+  // 带 scope 的模糊回退只接受同代同族：同通道只有旧代（V2 Flash）时，
+  // 不得把 V3.1 的跨通道目标缺失回退到 V2。
+  const olderOnly = modelRecommendationExclusions(rows(
+    ['deepseek-V3.1', 'code_reviewer'],
+    ['deepseek-v2-flash', 'code_reviewer'],
+  ), 'trae')
+  assert.equal(olderOnly.get('deepseek-V3.1')?.alternative, undefined,
+    'V3.1 的目标 v4.1-flash 缺失时不得回退到旧代 V2')
+})
+
 test('新渠道按真实调用 ID 标注旧版，不把后继或不同用途型号标旧', () => {
   for (const [provider, old, next, other] of [
     ['astudio', 'xopdsv4flash0731in', 'xdeepseek-flash-in', 'glm-5.3-flash'],
@@ -250,8 +291,21 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       'raccoon-pro': { total: 7, off: ['sn-glm-5-3-p'], legacy: [] },
       // 新的 Qwen4 Max/GLM-5.4 与旧路线共存；恢复推荐不删除旧路线。
       qodercn: { total: 13, off: ['dmodel', 'gmodel', 'kmodel', 'qfmodel', 'qmodel_38max'], legacy: ['kmodel'] },
-      // 同族旧版：kimi-k3 / minimax-m3；全平台旧版（off 且 UI 标旧版）：DeepSeek-V4-Pro-Official / qwen3.8-flash。
-      trae: { total: 20, off: ['Doubao-Seed-Code', 'kimi-k3', 'minimax-m3', 'qwen3.8-max', 'qwen3.8-flash', 'DeepSeek-V4-Pro-Official', 'glm-5.3'], legacy: ['Doubao-Seed-Code', 'kimi-k3', 'minimax-m3'] },
+      // 同族旧版：kimi-k3 / minimax-m3 / Doubao-Seed-Code；其余是全局过时表与同通道旧版。
+      // 2026-12-16 全通道重采：39 个在线可调用模型 + 1 个历史保留（Doubao-Seed-Evolving）= 40。
+      // ⚠️ 推荐排除按 `channel` 隔离：跨通道同名/同族模型不算后继（`Doubao-Seed-2.1-Turbo`
+      // 与 `deepseek-v4.1-flash` 是 solo_agent 现役主力，不得被 chat_v3 的 2.2/1214 顶掉）。
+      trae: {
+        total: 40,
+        off: [
+          'DeepSeek-V4-Flash', 'DeepSeek-V4-Pro', 'DeepSeek-V4-Pro-Official',
+          'Doubao-Seed-2.0-Code', 'Doubao-Seed-Code', 'deepseek-V3', 'deepseek-V3.1',
+          'doubao-2.0-mini', 'glm-4.7', 'glm-5', 'glm-5.1', 'glm-5.3', 'glm-5v-turbo',
+          'kimi-k2.5', 'kimi-k2.6', 'kimi-k3', 'minimax-m2.7', 'minimax-m3',
+          'qwen-3.5', 'qwen-3.6-plus', 'qwen3.8-flash', 'qwen3.8-max',
+        ],
+        legacy: ['Doubao-Seed-Code', 'kimi-k3', 'minimax-m3'],
+      },
     }
     // ⚠️ 每个被断言 `visible()` 的 provider 都必须有账号：适配器的
     // `providerCatalogVisible` 门禁在「无已登录账号」时返回 []（隐藏分组），
