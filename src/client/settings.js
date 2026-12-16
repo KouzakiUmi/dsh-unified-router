@@ -1,4 +1,5 @@
 const LAST_PROVIDER_KEY = 'eac-unified-router-last-provider'
+const GROUP_COLLAPSE_KEY = 'eac-unified-router-collapsed-groups-v1'
 
 function rememberedProvider() {
   try {
@@ -7,6 +8,31 @@ function rememberedProvider() {
   } catch { /* Storage unavailable. */ }
   return PROVIDERS[0].id
 }
+
+// 提供商分组（Agent / API）的折叠偏好独立于上次渠道：只存「组 id → 是否折叠」。
+function restoredCollapsedGroups() {
+  try {
+    const parsed = JSON.parse(globalThis.localStorage?.getItem(GROUP_COLLAPSE_KEY) || '{}')
+    if (!parsed || typeof parsed !== 'object') return {}
+    return Object.fromEntries(Object.entries(parsed).filter(([, value]) => value === true || value === false))
+  } catch { return {} }
+}
+
+function storeCollapsedGroups(groups) {
+  try { globalThis.localStorage?.setItem(GROUP_COLLAPSE_KEY, JSON.stringify(groups)) } catch { /* 无存储时仅本次内存生效。 */ }
+}
+
+// 默认收起「非当前渠道所在」的组：手机窄屏 19 张卡全铺开要占近十行，收起另一组后
+// 首屏只保留当前组。存储里出现过的组键覆盖对应默认；缺键（含首次使用）走默认，
+// 因此 state 始终含全部组键，首次写回即为完整的 {agent,api}。
+function initialCollapsedGroups(currentId) {
+  const defaults = Object.fromEntries(PROVIDER_GROUPS.map(group =>
+    [group.id, !group.providers.some(item => item.id === currentId)]))
+  return { ...defaults, ...restoredCollapsedGroups() }
+}
+
+const groupIdOfProvider = id =>
+  PROVIDER_GROUPS.find(group => group.providers.some(item => item.id === id))?.id ?? null
 
 function tabKeys(event, index, ids, activate) {
   const last = ids.length - 1
@@ -70,11 +96,24 @@ export function Settings({ ctx }) {
   const [selection, setSelection] = React.useState({ provider: state.provider, panel: panelsFor(state.provider)[0].id })
   const [more, setMore] = React.useState({})
   const [accountDisplayOrder, updateAccountDisplayOrder] = React.useState(restoredAccountDisplayOrder)
+  // 分组折叠偏好（Agent / API）。首屏默认只展开当前渠道所在组，其余组收起；
+  // 一旦用户手动折叠 / 展开，选择就持久化并完全覆盖默认。
+  const [collapsedGroups, setCollapsedGroupsState] = React.useState(() => initialCollapsedGroups(state.provider))
   const setAccountDisplayOrder = (providerId, ids) => {
     const next = { ...accountDisplayOrder, [providerId]: accountOrderIds(ids) }
     updateAccountDisplayOrder(next)
     storeAccountDisplayOrder(next)
   }
+  const isGroupCollapsed = groupId => {
+    const override = collapsedGroups[groupId]
+    return typeof override === 'boolean' ? override : groupId !== groupIdOfProvider(state.provider)
+  }
+  const setGroupCollapsed = (groupId, collapsed) => {
+    const next = { ...collapsedGroups, [groupId]: collapsed }
+    setCollapsedGroupsState(next)
+    storeCollapsedGroups(next)
+  }
+  const toggleGroup = groupId => setGroupCollapsed(groupId, !isGroupCollapsed(groupId))
   const [editParams, setEditParams] = React.useState('')
   const [importOpen, setImportOpen] = React.useState('')
   const [smsOpen, setSmsOpen] = React.useState('')
@@ -160,12 +199,25 @@ export function Settings({ ctx }) {
   }
   // 页头「切换渠道」：把渠道网格滚回视野并聚焦当前卡片（吸顶页头在任何位置都够得着）。
   function revealProviders() {
+    // 当前卡片可能随所在组一起被手动收起：先展开它，否则 getElementById 拿到的是
+    // hidden 节点，focus() 不会把它带进视野。
+    ensureProviderGroupExpanded(state.provider)
     if (typeof document === 'undefined') return
     const grid = document.querySelector?.('.eac-provider-groups')
     grid?.scrollIntoView?.({ block: 'start' })
-    document.getElementById?.(`eac-provider-${state.provider}`)?.focus?.({ preventScroll: true })
+    // 状态更新后的重渲染在本事件之后；等一帧再聚焦，真实 DOM 里 hidden 已移除。
+    const focusCard = () => document.getElementById?.(`eac-provider-${state.provider}`)?.focus?.({ preventScroll: true })
+    if (typeof globalThis.requestAnimationFrame === 'function') globalThis.requestAnimationFrame(focusCard)
+    else globalThis.setTimeout?.(focusCard, 0)
+  }
+  // 选中某渠道（卡片点击 / 方向键穿越）时，若其所在组处于折叠态就自动展开：
+  // hidden 容器里的卡片不可点也不该被键盘穿越，自动展开保证选择动作始终可达。
+  function ensureProviderGroupExpanded(id) {
+    const groupId = groupIdOfProvider(id)
+    if (groupId && isGroupCollapsed(groupId)) setGroupCollapsed(groupId, false)
   }
   function selectProvider(id) {
+    ensureProviderGroupExpanded(id)
     try { globalThis.localStorage?.setItem(LAST_PROVIDER_KEY, id) } catch { /* Storage unavailable. */ }
     const next = panelsFor(id)
     // 目标渠道有同名分区时留在原分区：跨渠道对比账号时不必每次被弹回「模型」。
@@ -186,30 +238,48 @@ export function Settings({ ctx }) {
     failed: state.loadFailed || provider.snapshot?.failed(state), importOpen, smsOpen,
     query, setQuery, page, setPage, enabledFirst, setEnabledFirst, more, editParams, setPanel,
     accountDisplayOrder, setAccountDisplayOrder, confirmKey, reorder, setReorder }
-  const providerIds = PROVIDERS.map(item => item.id)
   return h('div', { className: 'eac-settings' },
-    h('nav', { className: 'eac-provider-groups', role: 'tablist', 'aria-label': '选择渠道' },
-      ...PROVIDER_GROUPS.map(group => h('div', { key: group.id, className: 'eac-provider-group', 'data-group': group.id },
-        h('div', { className: 'eac-provider-group-title', 'aria-hidden': true }, group.title),
-        h('div', { className: 'eac-providers' },
-          ...group.providers.map(item => {
-            const index = providerIds.indexOf(item.id)
-            const value = item.statusFrom(state)
-            const selected = state.provider === item.id
-            // 标题可被渠道按状态改写（小浣熊统一模型模式去掉「体验版」后缀）。
-            const title = item.titleFor ? item.titleFor(state) : item.title
-            const metaText = value ? value.cardMeta ?? (value.closed ? '已关闭' : `${value.totalAccounts ?? value.accounts ?? '—'} 账号 · ${value.models ?? '—'} 模型`) : '待读取'
-            return h('button', { key: item.id, id: `eac-provider-${item.id}`, type: 'button', role: 'tab', className: 'eac-provider',
-              'aria-selected': selected, tabIndex: selected ? 0 : -1, 'aria-label': `切换到 ${title}`, 'aria-controls': 'eac-provider-workspace',
-              // 卡片上的连接状态与数量必须对读屏可见（aria-label 会盖掉可见文字，用 describedby 补上）。
-              'aria-describedby': `eac-provider-meta-${item.id}`,
-              onClick: () => { if (!selected) selectProvider(item.id) },
-              onKeyDown: event => tabKeys(event, index, providerIds, id => { if (id !== state.provider) selectProvider(id) }) },
-              h('span', { className: 'eac-provider-name' }, title),
-              h('span', { className: 'eac-provider-meta', id: `eac-provider-meta-${item.id}` },
-                h('span', { className: 'eac-provider-dot', 'data-tone': toneFor(value), 'aria-hidden': 'true' }),
-                metaText))
-          }))))),
+    h('nav', { className: 'eac-provider-groups', 'aria-label': '选择渠道' },
+      ...PROVIDER_GROUPS.map(group => {
+        const collapsed = isGroupCollapsed(group.id)
+        const listId = `eac-provider-group-${group.id}-list`
+        const groupHasActive = group.providers.some(item => item.id === state.provider)
+        return h('div', { key: group.id, className: 'eac-provider-group', 'data-group': group.id },
+          h('button', {
+            type: 'button', className: 'eac-provider-group-title eac-provider-group-toggle',
+            'aria-expanded': !collapsed, 'aria-controls': listId,
+            onClick: () => toggleGroup(group.id),
+          },
+            h('span', { className: 'eac-provider-group-name' }, group.title),
+            // 计数不标 aria-hidden：按钮可访问名即「Agent 8」，与可见文本一致（WCAG 2.5.3）。
+            h('span', { className: 'eac-provider-group-count' }, String(group.providers.length)),
+            groupHasActive
+              ? h('span', { className: 'eac-provider-group-current', title: '当前渠道所在分组', 'aria-hidden': 'true' })
+              : null,
+            h('span', { className: 'eac-provider-group-chevron', 'aria-hidden': 'true' })),
+          h('div', { id: listId, className: 'eac-providers', role: 'tablist', 'aria-label': `${group.title} 渠道`,
+            hidden: collapsed ? true : undefined },
+            ...group.providers.map(item => {
+              // 键盘漫游只在本组内循环：折叠后另一组的 tab 不在可见 tab 序列里。
+              const groupIndex = group.providers.findIndex(candidate => candidate.id === item.id)
+              const groupIds = group.providers.map(candidate => candidate.id)
+              const value = item.statusFrom(state)
+              const selected = state.provider === item.id
+              // 标题可被渠道按状态改写（小浣熊统一模型模式去掉「体验版」后缀）。
+              const title = item.titleFor ? item.titleFor(state) : item.title
+              const metaText = value ? value.cardMeta ?? (value.closed ? '已关闭' : `${value.totalAccounts ?? value.accounts ?? '—'} 账号 · ${value.models ?? '—'} 模型`) : '待读取'
+              return h('button', { key: item.id, id: `eac-provider-${item.id}`, type: 'button', role: 'tab', className: 'eac-provider',
+                'aria-selected': selected, tabIndex: selected ? 0 : -1, 'aria-label': `切换到 ${title}`, 'aria-controls': 'eac-provider-workspace',
+                // 卡片上的连接状态与数量必须对读屏可见（aria-label 会盖掉可见文字，用 describedby 补上）。
+                'aria-describedby': `eac-provider-meta-${item.id}`,
+                onClick: () => { if (!selected) selectProvider(item.id) },
+                onKeyDown: event => tabKeys(event, groupIndex, groupIds, id => { if (id !== state.provider) selectProvider(id) }) },
+                h('span', { className: 'eac-provider-name' }, title),
+                h('span', { className: 'eac-provider-meta', id: `eac-provider-meta-${item.id}` },
+                  h('span', { className: 'eac-provider-dot', 'data-tone': toneFor(value), 'aria-hidden': 'true' }),
+                  metaText))
+            })))
+      })),
     h('div', { className: 'eac-workspace', 'data-panel': panel, role: 'tabpanel', id: 'eac-provider-workspace', 'aria-labelledby': `eac-provider-${state.provider}` },
       // 页头 + 分区 tab + 操作提示一起吸顶：滚到列表深处也能换分区、看提示、切渠道。
       h('div', { className: 'eac-workspace-head' },

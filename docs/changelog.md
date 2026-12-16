@@ -2,6 +2,11 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## Unreleased（2026-12-16，未发布）
+
+- **设置页渠道分组可折叠**：Agent（8 张卡）/ API（11 张卡）两个提供商组的标题改为全宽折叠开关；首次进入默认只展开当前渠道所在组、收起另一组，手机首屏从 19 张卡缩到当前组。手动折叠 / 展开后，偏好以完整 `{agent,api}` JSON 持久化到 `localStorage` 键 `eac-unified-router-collapsed-groups-v1`（已存组键覆盖默认、缺键走默认）；存储不可用或数据损坏时退化为内存态。折叠只切换卡片容器的 `hidden`（配套 `.eac-providers[hidden]{display:none}` 压过网格的 `display:grid`），不卸载卡片；选中折叠组内渠道（点击 / 方向键穿越）或点页头「切换渠道」时自动展开该组。组标题带 `aria-expanded` / `aria-controls`，可见名为「组名 + 卡片数」，当前渠道所在组另有绿色圆点与旋转箭头；网格列规则与横向不滚动约束不变。
+- **回归**：`test/web-client.test.mjs` 新增 5 个用例覆盖默认折叠态、点击切换与持久化、存储偏好覆盖默认、选卡自动展开、隐藏与箭头样式锁；`npm test` 1928/1928 通过。
+
 ## 0.10.0（2026-12-16）
 
 - **非文本模型 P1 接入**：新增统一 `audio_generate` / `audio_transcribe` / `video_generate` / `video_task_status` 工具，首批支持百炼 Token Plan、Agnes、Step Plan 与云知声。视频提交前持久化 intent，结果不明只查不重发；API Key 媒体身份按 `keyScope` 隔离，换 Key 不串号恢复。

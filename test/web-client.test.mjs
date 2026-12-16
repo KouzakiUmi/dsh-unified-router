@@ -1200,6 +1200,130 @@ test('渠道卡片按 Agent / API 分组排布：普通 API 与 Plan 独立，Ra
   } finally { store.dispose(); react.dispose() }
 })
 
+test('渠道分组可折叠：默认只展开当前渠道所在组，标题按钮暴露状态且卡片不卸载', async () => {
+  // 手机窄屏 19 张卡全铺开占近十行：首屏只展开当前渠道（默认 raccoon → Agent）所在组，
+  // API 组收起。折叠只加 hidden、不卸载卡片，元素树里仍能找到并程序触发任意卡片。
+  const { module, react } = loadClient(); const host = hostFixture(); let Settings
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  const groupList = (tree, id) => treeNodes(tree).find(n => n.props?.id === `eac-provider-group-${id}-list`)
+  const groupToggle = (tree, id) => treeNodes(tree).find(n => n.type === 'button' && n.props?.['aria-controls'] === `eac-provider-group-${id}-list`)
+  try {
+    render(); await tick()
+    const tree = render()
+    assert.equal(groupList(tree, 'agent').props.hidden, undefined, '当前渠道所在的 Agent 组默认展开')
+    assert.equal(groupToggle(tree, 'agent').props['aria-expanded'], true)
+    assert.equal(groupList(tree, 'api').props.hidden, true, '非当前组（API）默认收起以缩短首屏')
+    assert.equal(groupToggle(tree, 'api').props['aria-expanded'], false)
+    assert.equal(groupToggle(tree, 'api').props['aria-controls'], 'eac-provider-group-api-list')
+    assert.equal(groupList(tree, 'api').props.role, 'tablist')
+    // 折叠只切换 hidden：19 张卡片全部保留，卡片自身的 aria-controls 仍指向工作区。
+    const cards = treeNodes(tree).filter(n => typeof n.props?.['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
+    assert.equal(cards.length, 19)
+    assert.ok(cards.every(card => card.props['aria-controls'] === 'eac-provider-workspace'))
+    // 标题按钮的可访问名与可见文本一致：组名 + 卡片数（WCAG 2.5.3 标签包含可见文本）。
+    const apiToggle = groupToggle(tree, 'api')
+    assert.ok(treeNodes(apiToggle).some(n => n.props?.className === 'eac-provider-group-name' && n.children.includes('API')))
+    assert.ok(treeNodes(apiToggle).some(n => n.props?.className === 'eac-provider-group-count' && n.children.includes('11')))
+  } finally { react.dispose() }
+})
+
+test('点击分组标题切换折叠并持久化，再次点击恢复', async () => {
+  const cells = new Map()
+  const localStorage = {
+    getItem: key => cells.has(key) ? cells.get(key) : null,
+    setItem: (key, value) => { cells.set(key, String(value)) },
+    removeItem: key => { cells.delete(key) },
+  }
+  const { module, react } = loadClient(undefined, { localStorage }); const host = hostFixture(); let Settings
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  const groupList = (tree, id) => treeNodes(tree).find(n => n.props?.id === `eac-provider-group-${id}-list`)
+  const groupToggle = (tree, id) => treeNodes(tree).find(n => n.type === 'button' && n.props?.['aria-controls'] === `eac-provider-group-${id}-list`)
+  const KEY = 'eac-unified-router-collapsed-groups-v1'
+  try {
+    render(); await tick()
+    let tree = render()
+    // 默认 API 组收起；点标题展开并写入显式偏好。
+    groupToggle(tree, 'api').props.onClick()
+    tree = render()
+    assert.equal(groupList(tree, 'api').props.hidden, undefined)
+    assert.equal(groupToggle(tree, 'api').props['aria-expanded'], true)
+    assert.equal(JSON.parse(cells.get(KEY)).api, false)
+    // 再点一次重新收起，偏好同步翻转。
+    groupToggle(tree, 'api').props.onClick()
+    tree = render()
+    assert.equal(groupList(tree, 'api').props.hidden, true)
+    assert.equal(groupToggle(tree, 'api').props['aria-expanded'], false)
+    assert.equal(JSON.parse(cells.get(KEY)).api, true)
+  } finally { react.dispose() }
+})
+
+test('已保存的分组偏好覆盖默认：非当前组可保持展开，当前组也可保持收起', async () => {
+  const KEY = 'eac-unified-router-collapsed-groups-v1'
+  const scenarios = [
+    { saved: { api: false }, group: 'api', expectedHidden: undefined, note: '显式展开优先于「非当前组默认收起」' },
+    { saved: { agent: true }, group: 'agent', expectedHidden: true, note: '显式折叠当前渠道所在组也被尊重' },
+  ]
+  for (const scenario of scenarios) {
+    const cells = new Map([[KEY, JSON.stringify(scenario.saved)]])
+    const localStorage = {
+      getItem: key => cells.has(key) ? cells.get(key) : null,
+      setItem: (key, value) => { cells.set(key, String(value)) },
+    }
+    const { module, react } = loadClient(undefined, { localStorage }); const host = hostFixture(); let Settings
+    const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+    module.apply(ctx)
+    const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+    const groupList = (tree, id) => treeNodes(tree).find(n => n.props?.id === `eac-provider-group-${id}-list`)
+    try {
+      render(); await tick()
+      const tree = render()
+      assert.equal(groupList(tree, scenario.group).props.hidden, scenario.expectedHidden, scenario.note)
+    } finally { react.dispose() }
+  }
+})
+
+test('折叠组内的渠道被选中时自动展开该组并记住偏好', async () => {
+  const cells = new Map()
+  const localStorage = {
+    getItem: key => cells.has(key) ? cells.get(key) : null,
+    setItem: (key, value) => { cells.set(key, String(value)) },
+  }
+  const { module, react } = loadClient(undefined, { localStorage }); const host = hostFixture(); let Settings
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  const groupList = (tree, id) => treeNodes(tree).find(n => n.props?.id === `eac-provider-group-${id}-list`)
+  const groupToggle = (tree, id) => treeNodes(tree).find(n => n.type === 'button' && n.props?.['aria-controls'] === `eac-provider-group-${id}-list`)
+  const KEY = 'eac-unified-router-collapsed-groups-v1'
+  try {
+    render(); await tick()
+    let tree = render()
+    assert.equal(groupList(tree, 'api').props.hidden, true)
+    // hidden 不卸载卡片：直接触发 API 组的 Agnes 卡片（等价键盘穿越 / 程序选择）。
+    treeNodes(tree).find(n => n.props['aria-label'] === '切换到 Agnes').props.onClick()
+    await tick()
+    tree = render()
+    assert.equal(groupList(tree, 'api').props.hidden, undefined, '选中折叠组内渠道时自动展开')
+    assert.equal(groupToggle(tree, 'api').props['aria-expanded'], true)
+    assert.equal(JSON.parse(cells.get(KEY)).api, false)
+    const workspace = treeNodes(tree).find(n => n.props.id === 'eac-provider-workspace')
+    assert.equal(workspace.props['aria-labelledby'], 'eac-provider-agnes')
+  } finally { react.dispose() }
+})
+
+test('分组折叠样式：hidden 真正隐藏网格，箭头随展开态旋转，触屏高度达标', () => {
+  // .eac-providers{display:grid} 的作者样式会压过 UA 的 [hidden]{display:none}，必须显式隐藏。
+  assert.match(source, /\.eac-providers\[hidden\]\{display:none\}/)
+  assert.match(source, /\.eac-provider-group-title\{[^}]*width:100%[^}]*cursor:pointer/)
+  assert.match(source, /\.eac-provider-group-toggle:hover\{/)
+  assert.match(source, /\.eac-provider-group-toggle\[aria-expanded=false\] \.eac-provider-group-chevron\{[^}]*rotate\(-45deg\)/)
+  assert.match(source, /@media \(pointer:coarse\)\{[\s\S]*?\.eac-provider-group-toggle\{min-height:36px\}/)
+})
+
 test('写操作后的自动重读不再重复查询余额且保留已查结果', async () => {
   const { module } = loadClient(); const host = hostFixture()
   const store = module.createRouterStore(host.call)

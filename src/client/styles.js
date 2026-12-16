@@ -81,8 +81,17 @@ export const CLIENT_STYLES = `
    而且藏起来的渠道要用户去猜（用户报障「最上面是左右拖动的滚动条，很难看」）。 */
 .eac-provider-groups{display:flex;flex-direction:column;gap:var(--eac-s2)}
 .eac-provider-group{display:flex;flex-direction:column;gap:var(--eac-s1)}
-.eac-provider-group-title{font-size:var(--eac-fs-xs);font-weight:620;letter-spacing:.04em;color:var(--eac-muted);padding:0 2px}
+.eac-provider-group-title{display:flex;align-items:center;gap:var(--eac-s2);width:100%;min-height:32px;margin:0;padding:4px var(--eac-s2);border:0;border-radius:var(--eac-r-sm);background:none;color:var(--eac-muted);font-size:var(--eac-fs-xs);font-weight:620;letter-spacing:.04em;text-align:left;cursor:pointer}
+.eac-provider-group-toggle:hover{background:var(--eac-hover);color:var(--eac-text)}
+.eac-provider-group-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.eac-provider-group-count{flex:none;min-width:18px;padding:0 5px;border-radius:var(--eac-r-pill);background:var(--eac-subtle);color:var(--eac-muted);font-size:var(--eac-fs-xs);font-weight:620;font-variant-numeric:tabular-nums;text-align:center}
+.eac-provider-group-current{flex:none;width:6px;height:6px;border-radius:50%;background:var(--eac-success)}
+/* 纯 CSS 箭头（右边+下边的 L 形旋转）：展开朝下，折叠朝右；过渡受全局 reduced-motion 规则约束。 */
+.eac-provider-group-chevron{flex:none;width:7px;height:7px;margin-left:auto;border-right:1.5px solid var(--eac-faint);border-bottom:1.5px solid var(--eac-faint);transform:rotate(45deg);transition:transform .16s ease}
+.eac-provider-group-toggle[aria-expanded=false] .eac-provider-group-chevron{transform:rotate(-45deg)}
 .eac-providers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--eac-s1);padding:0 0 var(--eac-s1)}
+/* 作者样式 .eac-providers{display:grid} 会压过 UA 的 [hidden]{display:none}，必须显式隐藏折叠组。 */
+.eac-providers[hidden]{display:none}
 @container eac (min-width:471px){.eac-provider-group[data-group=agent] .eac-providers{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .eac-provider{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;min-height:46px;padding:6px var(--eac-s3);border:1px solid var(--eac-border);border-radius:var(--eac-r);background:var(--eac-surface);color:var(--eac-text);cursor:pointer;text-align:left;transition:background .14s ease,color .14s ease,border-color .14s ease}
 .eac-provider:hover{background:var(--eac-subtle);color:var(--eac-text)}
@@ -485,7 +494,7 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
 @container eac (max-width:390px){.eac-title{font-size:15px}.eac-panels{gap:var(--eac-s3)}.eac-panel-tab{font-size:var(--eac-fs-sm)}}
 /* 触屏：可点区域放大到 36px 以上，输入框 16px（iOS 聚焦时不再自动放大整页）。 */
 @media (pointer:coarse){
-  .eac-settings .eac-button,.eac-settings .eac-more,.eac-settings .eac-tier,.eac-settings .eac-notice-close{min-height:36px}
+  .eac-settings .eac-button,.eac-settings .eac-more,.eac-settings .eac-tier,.eac-settings .eac-notice-close,.eac-settings .eac-provider-group-toggle{min-height:36px}
   .eac-settings .eac-switch{width:44px;height:24px}
   .eac-settings .eac-switch-knob{width:20px;height:20px}
   .eac-settings .eac-switch[aria-checked=true] .eac-switch-knob{transform:translateX(20px)}
