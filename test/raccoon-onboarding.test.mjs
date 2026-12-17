@@ -24,7 +24,7 @@ function installSourceHooks() {
   })
 }
 const hooks = installSourceHooks()
-const { claimRaccoonLoginReward, fetchRaccoonCreditBalance, fetchRaccoonOnboardingStatus } =
+const { claimRaccoonLoginReward, fetchRaccoonCreditBalance, fetchRaccoonOnboardingStatus, chinaDayEndMs } =
   await import('../vendor/channel-pack/src/raccoon-credits.ts')
 const { RACCOON } = await import('../vendor/channel-pack/src/raccoon-product.ts')
 
@@ -61,6 +61,7 @@ const grant = (points, extra = {}) => ({
 
 test('余额始终只读，个人不发组织头，组织账号保持原组织范围', async () => {
   for (const identity of [undefined, 'personal', 'org-code-fixture']) {
+    const dayEndBefore = chinaDayEndMs(Date.now())
     const balance = await fetchRaccoonCreditBalance(RACCOON, { ...credential, office_identity: identity }, async (url, init) => {
       assert.match(String(url), /\/points\/v1\/balance$/)
       assert.equal(init.method, 'GET')
@@ -69,6 +70,10 @@ test('余额始终只读，个人不发组织头，组织账号保持原组织�
     })
     assert.equal(balance.total, 570)
     assert.equal(balance.packages.find(p => p.name === '每日积分').remaining, 469)
+    // 每日积分带自然日失效时刻（UTC+8 次日 0 点）；奖励积分无已确认到期，不推导。
+    const dailyPkg = balance.packages.find(p => p.name === '每日积分')
+    assert.ok([dayEndBefore, chinaDayEndMs(Date.now())].includes(dailyPkg.deductionEndTime))
+    assert.equal(balance.packages.find(p => p.name === '奖励积分').deductionEndTime, undefined)
   }
 })
 

@@ -131,8 +131,17 @@ async function requestJson(
   }
 }
 
-/** 构造一个资源包条目。 */
-function makePackage(name: string, remaining: number): CreditPackage {
+/**
+ * 每日积分的自然日失效时刻（UTC+8 次日 0 点）。
+ * 上游余额接口不逐包下发到期时间；每日积分每日刷新、未用完即作废，
+ * 按已确认的重置口径推导，与宿主 `dayInChina` 的换日边界一致。
+ */
+export function chinaDayEndMs(now: number): number {
+  return (Math.floor((now + 8 * 3_600_000) / 86_400_000) + 1) * 86_400_000 - 8 * 3_600_000
+}
+
+/** 构造一个资源包条目。`deductionEndMs` 只在该池确有失效时刻时传入。 */
+function makePackage(name: string, remaining: number, deductionEndMs?: number): CreditPackage {
   return {
     name,
     unit: '积分',
@@ -143,6 +152,7 @@ function makePackage(name: string, remaining: number): CreditPackage {
     cycleStartTime: '',
     cycleEndTime: '',
     expiredTime: '',
+    ...(deductionEndMs !== undefined ? { deductionEndTime: deductionEndMs } : {}),
   }
 }
 
@@ -183,7 +193,8 @@ export async function fetchRaccoonCreditBalance(
   const topup = readNumber(envelope.data.topup_points)
   const monthly = readNumber(envelope.data.monthly_points)
   if (reward !== undefined) packages.push(makePackage('奖励积分', reward))
-  if (daily !== undefined) packages.push(makePackage('每日积分', daily))
+  // 每日积分当日有效：带上自然日失效时刻，供临期选号与界面「到期」展示。
+  if (daily !== undefined) packages.push(makePackage('每日积分', daily, chinaDayEndMs(Date.now())))
   if (monthly !== undefined && monthly > 0) packages.push(makePackage('会员积分', monthly))
   if (topup !== undefined) packages.push(makePackage('充值积分', topup))
 

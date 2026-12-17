@@ -9,6 +9,7 @@ import { astudioSpec, parseAStudioCatalog, sanitizeAStudioCredential } from '../
 import { createHash, createVerify, generateKeyPairSync } from 'node:crypto'
 import { applyCodeArtsThinkingVariants, codeartsSpec, createDpopJwt, signHuaweiRequest, parseCodeArtsBuiltinModels, mergeConsecutiveTurns, sanitizeCodeArtsCredential } from '../lib/managed-providers/codearts.js'
 import { acquireCodeArtsStream, codeArtsStreamGateStats } from '../lib/managed-providers/codearts-gate.js'
+import { nextChinaMidnight } from '../lib/quota-evidence.js'
 
 test('CodeArts none is selectable without losing the declared wire value', () => {
   const [row] = applyCodeArtsThinkingVariants([{ id: 'example', name: 'Example' }], {
@@ -868,9 +869,14 @@ test('CodeArts 额度：空值不推导为满额或耗尽，零与已知用量�
   const unknown = await fetchUsage(null, ' ', null)
   assert.equal(unknown.balance, null)
   assert.deepEqual(unknown.windows, [])
+  const dayEndBefore = nextChinaMidnight(Date.now())
   const actual = await fetchUsage(0, null, '0')
   assert.equal(actual.balance, 0)
   assert.deepEqual(actual.windows.map(w => [w.amount, w.used, w.balance]), [[100, 100, 0], [0, 0, 1000]])
+  // 免费日额度带自然日失效时刻；总积分包无已确认到期，不推导。
+  const dailyEnds = [dayEndBefore, nextChinaMidnight(Date.now())].map(ms => new Date(ms).toISOString())
+  assert.ok(dailyEnds.includes(actual.windows[1].expiresAt))
+  assert.equal('expiresAt' in actual.windows[0], false)
   const usageOnly = await fetchUsage(null, 20, null)
   assert.equal(usageOnly.balance, null)
   assert.equal(usageOnly.windows[0].used, 20)

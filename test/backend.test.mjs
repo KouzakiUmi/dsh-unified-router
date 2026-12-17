@@ -292,14 +292,16 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       // 新的 Qwen4 Max/GLM-5.4 与旧路线共存；恢复推荐不删除旧路线。
       qodercn: { total: 13, off: ['dmodel', 'gmodel', 'kmodel', 'qfmodel', 'qmodel_38max'], legacy: ['kmodel'] },
       // 同族旧版：kimi-k3 / minimax-m3 / Doubao-Seed-Code；其余是全局过时表与同通道旧版。
-      // 2026-12-16 全通道重采：39 个在线可调用模型 + 1 个历史保留（Doubao-Seed-Evolving）= 40。
-      // ⚠️ 推荐排除按 `channel` 隔离：跨通道同名/同族模型不算后继（`Doubao-Seed-2.1-Turbo`
-      // 与 `deepseek-v4.1-flash` 是 solo_agent 现役主力，不得被 chat_v3 的 2.2/1214 顶掉）。
+      // 2026-12-17 版本码 20261217 重采：39 个在线可调用模型 + 1 个历史保留（Doubao-Seed-Evolving）= 40。
+      // ⚠️ 推荐排除按 `channel` 隔离：跨通道同名/同族模型不算后继。2026-12-17 新目录里
+      // 2.2-turbo / 1214 已落 solo_agent，与 2.1-Turbo / v4.1-flash 同通道，按同族旧版
+      // 正常顶替（跨通道保护逻辑仍由下方合成 fixture 用例锁死）。
       trae: {
         total: 40,
         off: [
           'DeepSeek-V4-Flash', 'DeepSeek-V4-Pro', 'DeepSeek-V4-Pro-Official',
-          'Doubao-Seed-2.0-Code', 'Doubao-Seed-Code', 'deepseek-V3', 'deepseek-V3.1',
+          'Doubao-Seed-2.0-Code', 'Doubao-Seed-2.1-Turbo', 'Doubao-Seed-Code',
+          'deepseek-V3', 'deepseek-V3.1', 'deepseek-v4.1-flash',
           'doubao-2.0-mini', 'glm-4.7', 'glm-5', 'glm-5.1', 'glm-5.3', 'glm-5v-turbo',
           'kimi-k2.5', 'kimi-k2.6', 'kimi-k3', 'minimax-m2.7', 'minimax-m3',
           'qwen-3.5', 'qwen-3.6-plus', 'qwen3.8-flash', 'qwen3.8-max',

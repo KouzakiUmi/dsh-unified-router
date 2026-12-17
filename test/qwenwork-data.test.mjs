@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { enrichQwenWorkCatalog, parseQwenWorkCatalog, parseQwenWorkPersonalUsage, parseQwenWorkWallets } from '../lib/managed-providers/qwenwork-data.js'
+import { nextChinaMidnight } from '../lib/quota-evidence.js'
 import { createManagedModelSettings } from '../lib/managed-models.js'
 
 test('千问办公目录只读取 qwork 分组并保持实际上游 ID', () => {
@@ -128,11 +129,17 @@ test('千问办公个人剩余积分与钱包分开投影，不推导百分比',
   const account = { data: { user: { id: 'fixture' }, plan: { name: '个人免费版', user_type: 'personal' }, quota: { total: null, used: null, remaining: 48.5 } } }
   const wallets = { code: 'ok', data: { daily_credits: { total_balance: 0 }, monthly_credits: { total_balance: 2.5 }, longterm_credits: { total_balance: 45 } } }
   assert.deepEqual(parseQwenWorkPersonalUsage(account), { plan: '个人免费版', balance: 48.5, unit: '积分' })
-  assert.deepEqual(parseQwenWorkWallets(wallets), [
+  const dayEndBefore = new Date(nextChinaMidnight(Date.now())).toISOString()
+  const rows = parseQwenWorkWallets(wallets)
+  // 日钱包带自然日失效时刻；月度/长期钱包无已确认到期，不推导。
+  assert.ok([dayEndBefore, new Date(nextChinaMidnight(Date.now())).toISOString()].includes(rows[0].expiresAt))
+  assert.deepEqual(rows.map(({ expiresAt, ...rest }) => rest), [
     { name: '每日积分', balance: 0, unit: '积分' },
     { name: '月度积分', balance: 2.5, unit: '积分' },
     { name: '长期积分', balance: 45, unit: '积分' },
   ])
+  assert.equal(rows[1].expiresAt, undefined)
+  assert.equal(rows[2].expiresAt, undefined)
   assert.deepEqual(parseQwenWorkWallets({ code: 503 }), [])
   assert.equal(parseQwenWorkPersonalUsage({ ...account.data, user: { id: 'fixture', is_biz: true } }), null)
   assert.equal(parseQwenWorkPersonalUsage({ ...account.data, plan: { user_type: 'business' } }), null)

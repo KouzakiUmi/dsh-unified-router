@@ -183,3 +183,159 @@ params.raccoon_thinking = { managed:true, supported:true, can_disable:bool,
 | 商汤 Token Plan | 无模型表 | 纯上游 `GET /v1/models` |
 
 > 表中是当日历史快照，不代表当前安装版本。Qoder 中国版现行结构化目录、CLI、缓存的次序与仅有名称时的取舍见[目录说明](QODER-CLI.md)。兜底表只在「拉不到上游」（未登录 / 网络失败）时兜底；它不能替代账号当下的可用目录。
+
+## 15. 增补（2026-12-17 真拉复核）：TRAE「异常窗口/输出数值」均为上游逐通道真实声明
+
+用户报障「有些上下文窗口和最大输出数值异常」。本次用未过期账号**只读**真拉
+`POST /api/ide/v1/batch_get_detail_param`（22 通道全量，HTTP 200），用插件自己的
+`parseTraeBatchModelList` 重新解析并与磁盘缓存逐条对比：**39 条模型、0 差异**。
+原始响应中逐字可见下列声明（`context_window_tokens` / `model_detail_list[].max_tokens`）：
+
+| 模型 | 通道 | 上游原始声明 | 结论 |
+|---|---|---|---|
+| deepseek-V3 / doubao-2.0-mini | git_ai | `{dev:34096}`，输出 4096 | 上游原样，非解析错 |
+| deepseek-V3.1 | code_reviewer | `{dev:136192}`，`__dev` 8192 | 上游原样 |
+| minimax-m2.7 / qwen-3.6-plus / Doubao-Seed-2.1-Pro 等 | builder_v3 | `{dev:116000}`，输出 16000 | 上游原样 |
+| Doubao-Seed-2.0-Code | solo_coder | `{dev:184000,max:184000}`，`__dev/__max` 均 16000，`max_mode:true` | 上游原样；max==dev 故不开放 Max 档（正确） |
+| mimo-v2.6-flash / pro | solo_agent 等 | `{dev:200000,max:981504}`，`__max` 64000 | **981504 是上游写的数**，不是 1M 也不是解析错 |
+| deepseek-v4.1-flash-1214 | chat_v3 | `{dev:116000,max:1000000}`，`__dev` 16000 / `__max` 64000 | 常规与 Max 差距大是上游原样 |
+| glm-4.7 | code_review_summary | `{dev:116000}`，16000（其余通道均 hidden） | 上游原样 |
+
+**外部对照（2026-12-17 获取）**：
+- `autumnsentiment/Trae2api-cn` main（1248252，2026-12-12）`src/model_limits.py`：
+  `descriptor_context_window` 读 `context_window_tokens.dev/max`、`descriptor_output_tokens`
+  读 `__dev/__max` 明细的 `max_tokens`，与本插件同一套字段口径；`descriptor_max_profile`
+  明确「不为目录未声明的模型合成 1M/预算」，`prompt_max_tokens = max_context - max_tokens`
+  （**声明窗口是总窗口，输出从中预留**）。无逐模型静态数值表。
+- `Ebony-Vinyl/dsh-our-free-model` v3.1.2（d83417d，2026-12-16）`docs/issue-1055-trae-auth-routing.md`：
+  Max 默认关；关时「200,000 总窗口 + 32,000 输出 → 168,000 提示词」；Max 只用远端标记模型
+  声明的窗口（至 1M）。其 fallback 数值自认是估值。**本插件 Max 默认开是用户要求的有意差异**
+  （见 `trae-product.ts` 注释），不是漂移。
+- 官方 CN 文档（docs.trae.cn 企业模型设置/内置模型/CLI Max）只给「未开 Max 200k、开 Max 1M」
+  的模式级说明，无逐模型 token 数；国际版文档 Regular 最高 272K。34096/136192/981504/184000/116000
+  在任何外部来源均无记录——它们是 live descriptor 值，不是静态规格。
+- `connectedGraph/trae2api-web`（2026-12-14 起停止维护）与 `luckymiaow/trae-mate` v1.2.0 均无逐模型数值。
+
+**唯一可议的插件行为（非解析缺陷，已修）**：`minimax-m2.7` 与 `qwen-3.6-plus` 同时在
+`builder_v3`（116K/16K）与 `solo_coder`（200K/32K）可调用且**倍率相同**（0.27 / 0.26），
+旧白名单顺序 builder_v3 在前，故发布并出站小档。经用户确认，2026-12-17 把
+`solo_coder` 提到 `builder_v3` 之前（`resolveChannelList`），兜底表两条目同步改落
+`solo_coder` 200K（常规输出走产品级 32000）。真拉快照端到端复验：仅这两个模型
+改档，其余 37 条不变；`max_mode` 标记虽真但 max==dev / 缺 max，不开 Max。
+回归 `test/trae-catalog-merge.test.mjs`（新增优先级用例）+
+`test/trae-fallback-catalog.test.mjs`，全量 1937 条通过。
+
+**上游脏数据（无实际影响）**：`solo_work_lite` / `solo_work_remote` 的 `Doubao-Seed-2.0-Code`
+条目 cwt `{dev:232768}` 却挂 `Doubao-Seed-2.1-Turbo__dev:32768` 明细；`solo_design_*` 的
+Doubao-Seed-2.1-Pro 条目明细名也是 Turbo。这些条目均 `is_invisible_to_user:true`，已被硬性过滤。
+
+原始快照（3.6 MB，含 22 通道全量条目，不含凭据）本次存于会话临时目录 `/tmp/trae-probe/raw-batch.json`，
+未入库；关键声明已摘录上表。
+
+## 16. 增补（2026-12-17 桌面端/CLI 解包分析）：异常数值与接入方式无关
+
+用户假设「异常数值是 CLI 接入方式造成的」。本次下载并解包官方桌面端与 CLI 逐段核对，
+结论：**插件的目录接入与桌面端同端点、同字段、同语义；数值是服务端逐通道配置，与客户端无关。**
+
+### A. 样本（全部官方 CDN，sha256 校验）
+
+| 产物 | 版本 | 来源与校验 |
+|---|---|---|
+| TRAE CN Linux x64 tar.gz | 3.3.42（构建 2.3.17110，2026-03-28） | AUR `trae-cn-bin` PKGBUILD 的 CDN URL，sha256 逐字匹配 |
+| TRAE CN Windows x64 exe | **3.4.32**（构建 2.3.115364，2026-12-09） | winget `ByteDance.Trae.CN` manifest，sha256 逐字匹配（Inno 6.4，innoextract 1.9 不支持，未用） |
+| TRAE CN Linux arm64 tar.gz | **3.4.32**（同构建 2.3.115364） | 同版本目录 `…/stable/2.3.115364/linux/TRAE_CN-linux-arm64.tar.gz`（新命名无空格；旧命名 404） |
+| traecli linux-aarch64 | 0.223.0（2026-12-16 发布） | `trae-cli/v2/public/stable/latest.json` 的 URL 与 sha256 |
+
+3.3.42 是旧协议（`model_list` / `get_detail_param` / `llm_raw_chat`，无 `batch_get_detail_param`、
+无 `context_window_tokens`），仅作架构参照；**结论以 3.4.32 为准——与插件 impersonate 的版本完全相同**。
+
+### B. 桌面端 3.4.32 的目录接入与数值消费
+
+目录逻辑在 `modules/ai-agent/libharness.so`（Rust，`harness/cloud-api/src/model_config.rs`）与
+`node_modules/@byted-icube/ai-modules-chat`、`solo-lite` 的 JS 模块：
+
+- `BatchGetConfigDetail` 请求体 `{functions, access_type, mode_type, agent_type,
+  current_config_info, ab_force_vids, ab_autotest_advanced_mode, show_custom_model}` ——
+  与插件 `fetchModelsUncached` 同形；网关 `trae-api-cn.mchost.guru`、appId
+  `6eefa01c-1036-4c7e-9ca5-d891f63bfcd8` 与插件完全相同。
+- **UI 显示窗口**：`getModelMaxModeOpen(model) ? context_window_tokens.max : .dev`
+  （模型选择器与 Max 开关提示「Enable for a larger context window up to {maxContext}」）——
+  与插件 `contextWindowFor` 的 dev/max 分流一致。
+- **预算字段**：自定义模型面板 `tokenInput = prompt_max_tokens`、`tokenOutput = max_tokens`、
+  `toolCallRounds = max_turn`；出站 `model_hyper_params` 成套带 `max_tokens` / `prompt_max_tokens`。
+- **`prompt_max_tokens` 语义实证**（本次真拉原始数据逐通道成立）：
+  `prompt_max_tokens = dev(或 max) − max_tokens`。怪数字因此都是「整数提示词预算 + 输出预算」：
+  git_ai `30000+4096=34096`、code_reviewer `128000+8192=136192`、builder_v3/chat_v3
+  `100000+16000=116000`、solo_coder Seed-2.0-Code `168000+16000=184000`、
+  Max `936000+64000=1000000`、mimo `917504+64000=981504`。
+  即 **dev/max 是总窗口（输入+输出）**，与 OFM issue-1055 的口径一致，插件把 dev 当
+  DSH contextWindow（总窗口）发布是正确的。
+
+### C. 官方 CLI（traecli 0.223.0，codex-rs fork）
+
+- 聊天走 **`api/agent/v3/llm_utils_chat`**（内部名 `trae_utility_chat_http`， utility 短辅助接口），
+  目录走 `batch_get_detail_param` —— **与插件同路**；不查询 `create_agent_task`。
+  公共构建缺「utility request encryption material」（加密分支不可用），与插件明文请求可用一致。
+- ToB 目录请求（`debug tob-config` 实测渲染）：`functions:["chat"]`、`access_type:4`、
+  `app_id:7b3f9dc2-…`、`version_code:20260908` —— 企业专用窄请求，与桌面/插件的 IDE 身份不同；
+  ToC 默认 `solo_agent`。登录 `auth_from=traecli`、`login_channel=native_ide`、
+  `client_id=ono9krqynydwx5`（与 IDE 同一客户端号）。
+- 自带 `bdms/libmetasecml.so`（字节设备安全）与 bwrap 沙箱；`debug models` 未登录时为空目录。
+
+### D. 真正的差异与结论
+
+1. **聊天传输不同**：桌面 Agent 模式走服务端 agent（`create_agent_task` / v5 `generate`，
+   见 §v5 两份文档），插件与 CLI 走 `llm_utils_chat` 客户端循环。但**目录数值同源**——
+   都是服务端按 function 下发的配置，接入方式不改变它们。
+2. **目录范围不同**：桌面 Auto Mode 选择器只展示 `solo_agent` 通道模型（200K/256K + Max 1M）；
+   插件目录是**全部可调用通道的超集**，所以 git_ai / code_reviewer / builder_v3 的小窗口模型
+   （34096 / 136192 / 116000）才出现在列表里。桌面在对应功能（git 提交、代码审查、Builder）
+   里用的就是这些值，不是异常。
+3. 因此「CLI 接入方式造成数值异常」的假设**不成立**；唯一真实的择优缺陷（builder_v3 优先于
+   solo_coder）已在 §15 修复。若要进一步比对桌面服务端 agent 的会话级预算
+   （`create_agent_task` 的 `model_config` 事件），需一次计费的最小推理探针，另行授权。
+
+解包产物存于会话临时目录 `/tmp/trae-desktop/`（app3432 = 3.4.32 桌面、cli = traecli、
+app = 3.3.42 桌面），未入库。
+
+## 17. 增补（2026-12-17 修复）：版本码过期挡住新目录——Coze-2.2-Turbo 与 350K 升级
+
+用户报障「Coze-2.2-Turbo 插件读取不到，桌面端才能用」。根因**不是端点选择，而是
+`ideVersionCode` 过期**：服务端按 `X-Ide-Version-Code` 选择配置版本。
+
+### A. 实测证据（四账号一致，只读 batch 探针）
+
+- 旧码 `20260917`（插件原值，2026-12-11 实测快照）：623 条原始条目，**无 Kuka-T**。
+- `20260918` 仍无；**`20260925` 起出现**；`20261001` / `20261201` / `20261215` /
+  `20261217` 均 636 条。Coze-2.2-Turbo 的内部 id 是 **`Kuka-T`**（3.4.32 harness
+  路由表 `"Kuka-T": "doutops"` 佐证；按显示名搜 coze 会漏）。
+- 新码下 `solo_agent` / `solo_agent_remote` 均可见 Kuka-T：`dev:350000`、
+  `max:1064000`（remote 为 1000000）、`__dev:32000`、`__max:128000`（remote 64000）、
+  `max_mode:true`、`multimodal:true`、`support_thinking:false`。
+- **整个 solo_agent 主力目录同步升级**（新旧码逐值对比）：20 个 Max 模型
+  `dev 200000→350000`、`max 1000000→1064000`（mimo `981504→1045504`，差值恒 18496）、
+  `__max 64000→128000`；`deepseek-v4.1-flash-1214` 与 `doubao-seed-2.2-turbo` 从
+  chat_v3 落 solo_agent（1214 升级为 350K/32K，Max 1064000/128000）。
+- 桌面端动态取版本码：3.4.32 `extension.js` 的
+  `x-ide-version-code = getDomainConfig().xVersionCode.toString()`（域配置下发），
+  所以桌面能看到新目录；CLI 编译默认 20260728（ToC）/ 20260908（ToB）同样看不到。
+- 聊天验证：新码 + Kuka-T + solo_agent 最小请求 HTTP 200 SSE，正常进入排队
+  （queue position 135，试用模型拥堵），无 4001/4011——新码聊天路径可用。
+  探针消耗 2 次试用次数（活动期 0 积分）。
+
+### B. 官方活动背景
+
+docs.trae.cn「Coze-2.2-Turbo 模型限时免费体验」：2026-12-03 12:00 至 **12-17 12:00**
+（北京时间），个人版全体用户每日限次、0 积分，企业版不上线。因此 Kuka-T 是临时模型，
+**不入永久兜底表**（结束后大概率下架）；版本码升级本身是永久修复。
+
+### C. 修复内容
+
+- `trae-product.ts`：`ideVersionCode` 20260917 → **20261217**（实测快照，注释注明
+  门槛 ≥20260925 与桌面动态机制，需定期重测）；兜底表按新码重采（20 个 Max 模型
+  350K/1064000/128K、mimo 1045504，1214 与 2.2-turbo 改落 solo_agent）。
+- 推荐排除随之变化：2.2-turbo / 1214 与 2.1-Turbo / v4.1-flash 同通道后，按同族旧版
+  正常顶替（`backend.test.mjs` 期望表更新；跨通道保护逻辑仍由合成 fixture 锁死）。
+- 回归：`trae-fallback-catalog` / `trae-auth-protocol` / `trae-errors` /
+  `automation-and-ux` / `backend` 更新断言；全量 1937 条通过，check:residue 干净。
+- 生效需宿主重载插件；重载后目录刷新即见 Kuka-T（试用期内）与升级后的主力规格。

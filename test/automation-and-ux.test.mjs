@@ -598,7 +598,7 @@ test('模型输出规格与渠道硬上限：官方规格表正确，CodeArts �
 
 test('TRAE 模型参数与思考等级修复：客户端版本对齐本机 TRAE CN，兜底模型带实测思考档位与视觉能力', () => {
   assert.equal(TRAE.ideVersion, '3.4.32')
-  assert.equal(TRAE.ideVersionCode, '20260917')
+  assert.equal(TRAE.ideVersionCode, '20261217')
   assert.equal(TRAE.clientId, 'ono9krqynydwx5')
   assert.equal(TRAE.pluginVersion, '2.3.115364')
   assert.equal(TRAE.userAgent, 'Trae CN/3.4.32')

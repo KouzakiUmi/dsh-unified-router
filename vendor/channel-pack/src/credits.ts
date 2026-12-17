@@ -177,7 +177,8 @@ export interface CreditPackage {
    * ⇒ 判「会不会近期作废」**只能用本字段**：套餐（订阅）包的周期虽短，
    * 扣费截止却在 8 年后，取 `CycleEndTime` 会把每月刷新的套餐误判成快作废。
    *
-   * ⚠️ 可选字段：其余 provider 的余额解析器（loomy / qoder / trae / …）不产出它，
+   * ⚠️ 可选字段：TRAE（逐包 expire_time）、Qoder（专用资源包 expiresAt）与
+   * Raccoon 每日积分（按 UTC+8 自然日重置推导）会产出它；其余解析器不产出。
    * 依赖方必须把 `undefined` 当作「到期时间未知」而不是「已过期」。
    */
   deductionEndTime?: number

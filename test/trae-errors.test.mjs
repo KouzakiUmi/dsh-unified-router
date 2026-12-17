@@ -128,7 +128,7 @@ test('TRAE 真实出站头里的设备号是 15 位数字，machine_id 原样保
   assert.match(sent.get('X-Device-Id') ?? '', /^\d{15}$/, '出站设备号必须是 15 位纯数字')
   assert.notEqual(sent.get('X-Device-Id'), 'fixture', '存档不是 15 位时必须派生，不能原样发出')
   assert.equal(sent.get('X-Machine-Id'), 'fixture', 'machine_id 仍是原样透传，不做派生')
-  assert.equal(sent.get('X-Ide-Version-Code'), '20260917')
+  assert.equal(sent.get('X-Ide-Version-Code'), '20261217')
 })
 
 test('TRAE 仅在首次模型进度前依账号级拒单换号，HTTP/SSE 使用同一决策', async () => {

@@ -14,7 +14,7 @@ const managed = (id, name, resetsAt = null) => ({ id, signedIn: true, updatedAt:
 test('额度优先只重排已筛账号：每日、免费、临期；同档先到期、证据相同保留顺序', () => {
   let mode = 'manual', reads = 0
   const snapshot = entry([
-    pack('permanent', '充值积分'), pack('gift', '注册礼包'), pack('daily', '每日积分'),
+    pack('permanent', '充值积分'), pack('gift', '奖励积分'), pack('daily', '每日积分'),
     pack('later', '指定额度', now + 2 * day), pack('sooner', '指定额度', now + day),
     pack('wrong-side', '每日积分', now + 60_000), pack('expired', '每日积分', now - 10),
     pack('empty', '每日积分', null, { remaining: 0 }), pack('inactive', '每日积分', null, { active: false }),
@@ -58,6 +58,20 @@ test('已停服渠道不读快照、不重排账号；CodeArts 区分免费和�
   assert.deepEqual(rank('codearts', ['a', 'b'], { model: { free: false } }), ['b', 'a'])
   const free = createQuotaAccountOrder({ read, mode: () => 'free', clock: () => now })
   assert.deepEqual(free('astudio', ['a', 'b']), ['a', 'b'])
+})
+
+test('Raccoon 赠送按真实包名「奖励积分」命中；每日包带自然日失效时刻仍居每日档', () => {
+  // 真实投影里每日积分带 deductionEndTime → expiresAt（次日 0 点）；
+  // 失效时刻只作同档 tie-break，不得把每日档降成临期档。
+  const snapshot = entry([
+    pack('daily', '每日积分', now + 6 * 60 * 60_000),
+    pack('gift', '奖励积分'),
+    pack('billing-soon', '充值积分', now + day),
+  ])
+  const rank = createQuotaAccountOrder({ read: () => snapshot, mode: () => 'expiring', clock: () => now })
+  assert.deepEqual(rank('raccoon', ['billing-soon', 'gift', 'daily']), ['daily', 'gift', 'billing-soon'])
+  const free = createQuotaAccountOrder({ read: () => snapshot, mode: () => 'free', clock: () => now })
+  assert.deepEqual(free('raccoon', ['billing-soon', 'gift', 'daily']), ['daily', 'gift', 'billing-soon'])
 })
 
 test('粘滞（缓存优先）：最近服务账号置顶；无记录、记录失效或不在候选时回手动顺序', () => {

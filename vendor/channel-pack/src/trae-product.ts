@@ -165,6 +165,9 @@ export interface TraeProduct {
    * ⚠️ **顺序即优先级**：同一模型被多个白名单通道列出时，取更靠前者
    * （见 `parseTraeBatchModelList` 的规则 2）。`solo_agent` 排首位是对齐官方
    * Auto Mode 选择器；`solo_work_lite` 紧随其后以保既有模型的通道尽量不变。
+   * `solo_coder` 排在 `builder_v3` 之前（2026-12-17 调整）：两通道同时列出的
+   * `minimax-m2.7` / `qwen-3.6-plus` 在 `solo_coder` 声明 200K/32K、`builder_v3`
+   * 只有 116K/16K，且倍率相同（0.27 / 0.26，真拉核对），取更大档不改计费。
    * 专用通道（`multimodal` / `git_ai` / `code_reviewer` …）排末尾：只有当某个
    * 模型**不在**任何通用通道里时，才会落到它们上面（如
    * `multimodal_image_kimi-k2.5`）。
@@ -179,7 +182,8 @@ export interface TraeProduct {
    *
    * 2026-11-18 实测 `solo_agent` 全部 20 个保留模型的
    * `model_detail_list[__dev].max_tokens` 均为 **32000**；Max 模式那条
-   * 明细是 64000，由远端 `maxModeOutputTokens` 表达，不在本字段范围。
+   * 明细是 128000（2026-12-17 服务端升级，此前 64000），由远端
+   * `maxModeOutputTokens` 表达，不在本字段范围。
    * 远端可用时**以远端为准**。
    */
   fallbackMaxOutputTokens?: number
@@ -236,12 +240,14 @@ export const TRAE_OAUTH_HOST = 'https://api.trae.com.cn'
 export const TRAE_CONSOLE_HOST = 'https://www.trae.cn'
 
 /**
- * 兜底模型目录（39 个在线模型 + 1 个历史保留；2026-12-16 全通道重采）。
+ * 兜底模型目录（39 个在线模型 + 1 个历史保留；2026-12-16 全通道重采，
+ * 2026-12-17 随版本码升级重采）。
  *
  * 来源：`POST {agentHost}/api/ide/v1/batch_get_detail_param`（真实 CN IDE 用的
- * 批量目录端点，`functions` 一次传全部 22 个）。2026-12-16 对返回的全部可调用
- * 通道按适配器同一口径过滤，得到 39 条，按通道分组列出：`solo_agent` 21、
- * `solo_coder` 9、`builder_v3` 3、`chat_v3` 2、`git_ai` 2、`code_reviewer` 1、
+ * 批量目录端点，`functions` 一次传全部 22 个）。2026-12-17 以
+ * `ideVersionCode=20261217` 对返回的全部可调用通道按适配器同一口径过滤，
+ * 得到 39 条，按通道分组列出：`solo_agent` 23、`solo_coder` 11、`builder_v3` 1、
+ * `git_ai` 2、`code_reviewer` 1、
  * `code_review_summary` 1。过滤口径：
  * - `usage === 'chat_completion'`（排除 summary / 非对话条目）；
  * - `config_switch !== false`（排除上游已停用）；
@@ -255,10 +261,10 @@ export const TRAE_CONSOLE_HOST = 'https://www.trae.cn'
  * `solo_work_lite` 通道会发错通道（上游回流 `4001 param is invalid`）。
  * ⚠️ 顺序照抄远端返回顺序，不重排；`name` 用远端 `display_config.display_name`。
  * ⚠️ `contextWindow` 用 `context_window_tokens.dev`（常规窗口），各通道并不统一：
- * Doubao 系 256000、多数新模型与 `solo_coder` 老模型 200000、`chat_v3` /
+ * Doubao 系 256000、`solo_agent` 主力 350000、`solo_coder` 老模型 200000、
  * `builder_v3` / `code_review_summary` 小模型 116000、`code_reviewer` 136192、
  * `git_ai` 34096。20 个模型另带 `maxMode: true` + 严格更大的 `maxContextWindow`
- * （多为 1_000_000，`mimo-v2.6-*` 为 981_504）与 `maxModeOutputTokens`（64_000）；
+ * （多为 1_064_000，`mimo-v2.6-*` 为 1_045_504）与 `maxModeOutputTokens`（128_000）；
  * 只有 `max_mode` 标记但 max 窗口等于 dev 的 8 个模型（`Doubao-Seed-2.0-Code` /
  * `glm-5.1` / `glm-5v-turbo` / `glm-5` / `DeepSeek-V4-Flash` / `DeepSeek-V4-Pro` /
  * `kimi-k2.5` / `kimi-k2.6`）与缺 max 窗口的 2 个（`qwen-3.5` / `deepseek-V3.1`）
@@ -267,6 +273,9 @@ export const TRAE_CONSOLE_HOST = 'https://www.trae.cn'
  * 模型为 16000 / 8192 / 4096，逐条用 `maxOutputTokens` 表达。
  * ⚠️ `Doubao-Seed-Evolving` 在 2026-12-16 远端目录已下架，仅作历史 id 保留
  * （旧黑名单、推荐与徽标回归仍引用）；无新的 Max 证据，不标 Max。
+ * ⚠️ `Kuka-T`（显示名 Coze-2.2-Turbo）**不入兜底表**：它是 2026-12-03 至 12-17
+ * 的限时免费体验模型（每日限次、0 积分），且只在版本码 ≥20260925 时下发；
+ * 试用期在线目录可见，结束后大概率下架，写进永久兜底表会离线给出死模型。
  */
 /**
  * **订阅限定（付费专用）模型 id 集合**（2026-11-26 用户核实）。
@@ -292,39 +301,43 @@ const TRAE_EFFORTS_3_HIGH = Object.freeze({ options: ['light', 'high', 'extra_hi
 const TRAE_EFFORTS_3_XHIGH = Object.freeze({ options: ['light', 'high', 'extra_high'], defaultLevel: 'extra_high', supportThinking: true })
 
 const TRAE_FALLBACK_MODELS: readonly TraeFallbackModel[] = [
-  // ── 通用 Agent 通道（官方 Auto Mode 首选；2026-12-16 目录 21 条） ──
+  // ── 通用 Agent 通道（官方 Auto Mode 首选；2026-12-17 版本码 20261217 目录 23 条） ──
+  // 2026-12-17 服务端目录升级：主力常规窗口 200000→350000、Max 1000000→1064000
+  // （mimo 981504→1045504）、Max 输出 64000→128000。原 chat_v3 的 2.2-turbo 与
+  // 1214 日期快照在新版本码下也落 solo_agent（1214 升级为 350K/1064000/128K）。
   { id: 'Doubao-Seed-Code', name: 'Seed-Code', channel: 'solo_agent', contextWindow: 256_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_2, stale: true, staleReason: '上游目录已有同用途后继 Seed-2.0-Code。' },
   { id: 'Doubao-Seed-2.1-Turbo', name: 'Seed-2.1-Turbo', channel: 'solo_agent', contextWindow: 256_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_2 },
-  { id: 'glm-5.4', name: 'GLM-5.4', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH, subscriptionOnly: true },
-  { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
-  { id: 'glm-5.3-flashx', name: 'GLM-5.3-FlashX', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
-  { id: 'glm-5.3', name: 'GLM-5.3', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: false, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
-  { id: 'minimax-m4-highspeed', name: 'MiniMax-M4-Highspeed', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
-  { id: 'minimax-m4', name: 'MiniMax-M4', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
-  { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_HIGH },
-  { id: 'DeepSeek-V4-Pro-Official', name: 'DeepSeek-V4-Pro', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: false, reasoningConfig: TRAE_EFFORTS_3_HIGH },
-  { id: 'kimi-k3.1-pro-highspeed', name: 'Kimi-K3.1-Pro-Highspeed', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH, subscriptionOnly: true },
-  { id: 'kimi-k3.1-pro', name: 'Kimi-K3.1-Pro', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH, subscriptionOnly: true },
-  { id: 'kimi-k3', name: 'Kimi-K3', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH, stale: true, staleReason: '同目录已有 Kimi-K3.1-Pro。' },
-  { id: 'mimo-v2.6-flash', name: 'MiMo-V2.6-Flash', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 981_504, maxModeOutputTokens: 64_000, multimodal: true },
-  { id: 'mimo-v2.6-pro', name: 'MiMo-V2.6-Pro', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 981_504, maxModeOutputTokens: 64_000, multimodal: true },
-  { id: 'minimax-m3.1-flash', name: 'MiniMax-M3.1-Flash', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
-  { id: 'minimax-m3', name: 'MiniMax-M3', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, stale: true, staleReason: '同目录已有 MiniMax-M3.1-Flash。' },
-  { id: 'step-5-preview', name: 'Step-5', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_2 },
-  { id: 'qwen4-max', name: 'Qwen4-Max', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_HIGH, subscriptionOnly: true },
-  { id: 'qwen3.8-flash', name: 'Qwen3.8-Flash', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_HIGH },
-  { id: 'qwen3.8-max', name: 'Qwen3.8-Max', channel: 'solo_agent', contextWindow: 200_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_HIGH },
+  { id: 'glm-5.4', name: 'GLM-5.4', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH, subscriptionOnly: true },
+  { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
+  { id: 'glm-5.3-flashx', name: 'GLM-5.3-FlashX', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
+  { id: 'glm-5.3', name: 'GLM-5.3', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: false, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
+  { id: 'minimax-m4-highspeed', name: 'MiniMax-M4-Highspeed', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
+  { id: 'minimax-m4', name: 'MiniMax-M4', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
+  { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_HIGH },
+  { id: 'DeepSeek-V4-Pro-Official', name: 'DeepSeek-V4-Pro', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: false, reasoningConfig: TRAE_EFFORTS_3_HIGH },
+  { id: 'kimi-k3.1-pro-highspeed', name: 'Kimi-K3.1-Pro-Highspeed', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH, subscriptionOnly: true },
+  { id: 'kimi-k3.1-pro', name: 'Kimi-K3.1-Pro', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH, subscriptionOnly: true },
+  { id: 'kimi-k3', name: 'Kimi-K3', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH, stale: true, staleReason: '同目录已有 Kimi-K3.1-Pro。' },
+  { id: 'mimo-v2.6-flash', name: 'MiMo-V2.6-Flash', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_045_504, maxModeOutputTokens: 128_000, multimodal: true },
+  { id: 'mimo-v2.6-pro', name: 'MiMo-V2.6-Pro', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_045_504, maxModeOutputTokens: 128_000, multimodal: true },
+  { id: 'minimax-m3.1-flash', name: 'MiniMax-M3.1-Flash', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_XHIGH },
+  { id: 'minimax-m3', name: 'MiniMax-M3', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, stale: true, staleReason: '同目录已有 MiniMax-M3.1-Flash。' },
+  { id: 'step-5-preview', name: 'Step-5', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_2 },
+  { id: 'qwen4-max', name: 'Qwen4-Max', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_HIGH, subscriptionOnly: true },
+  { id: 'qwen3.8-flash', name: 'Qwen3.8-Flash', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_HIGH },
+  { id: 'qwen3.8-max', name: 'Qwen3.8-Max', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_HIGH },
+  { id: 'doubao-seed-2.2-turbo', name: 'Seed-2.2-Turbo', channel: 'solo_agent', contextWindow: 256_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_2 },
+  { id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek-V4.1-Flash-1214', channel: 'solo_agent', contextWindow: 350_000, maxMode: true, maxContextWindow: 1_064_000, maxModeOutputTokens: 128_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_HIGH },
 
-  // ── chat_v3 通道（2 条） ──
-  { id: 'doubao-seed-2.2-turbo', name: 'Seed-2.2-Turbo', channel: 'chat_v3', contextWindow: 256_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_2 },
-  { id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek-V4.1-Flash-1214', channel: 'chat_v3', contextWindow: 116_000, maxMode: true, maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000, maxOutputTokens: 16_000, multimodal: true, reasoningConfig: TRAE_EFFORTS_3_HIGH },
-
-  // ── builder_v3 通道（3 条） ──
-  { id: 'minimax-m2.7', name: 'MiniMax-M2.7', channel: 'builder_v3', contextWindow: 116_000, maxOutputTokens: 16_000, multimodal: false },
-  { id: 'qwen-3.6-plus', name: 'Qwen3.6-Plus', channel: 'builder_v3', contextWindow: 116_000, maxOutputTokens: 16_000, multimodal: true },
+  // ── builder_v3 通道（1 条） ──
   { id: 'Doubao-Seed-2.1-Pro', name: 'Seed-2.1-Pro', channel: 'builder_v3', contextWindow: 116_000, maxOutputTokens: 16_000, multimodal: true },
 
-  // ── solo_coder 通道（9 条，多为上一代模型） ──
+  // ── solo_coder 通道（11 条，多为上一代模型） ──
+  // minimax-m2.7 / qwen-3.6-plus 原落 builder_v3（116K/16K）；2026-12-17 通道
+  // 优先级调整后取 solo_coder 的 200K/32K（倍率相同，上游 __dev 明细 32000，
+  // 走产品级兜底输出）。max_mode 标记虽为 true，但 max==dev / 缺 max，不开 Max。
+  { id: 'minimax-m2.7', name: 'MiniMax-M2.7', channel: 'solo_coder', contextWindow: 200_000, multimodal: false },
+  { id: 'qwen-3.6-plus', name: 'Qwen3.6-Plus', channel: 'solo_coder', contextWindow: 200_000, multimodal: true },
   { id: 'Doubao-Seed-2.0-Code', name: 'Doubao-Seed-2.0-Code', channel: 'solo_coder', contextWindow: 184_000, maxOutputTokens: 16_000, multimodal: true },
   { id: 'glm-5.1', name: 'GLM-5.1', channel: 'solo_coder', contextWindow: 200_000, multimodal: false },
   { id: 'glm-5v-turbo', name: 'GLM-5V-Turbo', channel: 'solo_coder', contextWindow: 200_000, multimodal: true },
@@ -365,6 +378,8 @@ const TRAE_FALLBACK_MODELS: readonly TraeFallbackModel[] = [
  *   在此可用 —— 那两个模型**已从目录下架**（2026-10-04 实测不在任何通道里），
  *   该说法是过期快照，不要据此断言。
  * - `solo_agent_remote`：补上 agent 专有模型（`glm-5.1` / `kimi-k2.7-code` 等）。
+ * - `solo_coder` 在 `builder_v3` 之前（2026-12-17）：共享模型取更大窗口档，
+ *   见 `TraeProduct.channels` 注释。
  *
  * 可用 `DSH_TRAE_CHANNELS`（逗号分隔）覆盖。
  */
@@ -383,8 +398,8 @@ function resolveChannelList(raw: string | undefined): readonly string[] {
     'solo_agent_lite',
     // ── 专用通道（只有通用通道都不含某模型时才会命中）──
     'chat_v3',
-    'builder_v3',
     'solo_coder',
+    'builder_v3',
     'solo_design_lite',
     'solo_design_remote',
     'git_ai',
@@ -444,8 +459,13 @@ export const TRAE: TraeProduct = {
   // 本机 TRAE CN 3.4.32 的稳定版客户端号与 appVersion。
   // ideVersionCode 须 ≥20260901 才能解锁服务端模型配置（实测）；product.json 的 traeVersionCode=20250325
   // 是桌面遥测值，不是聊天/目录请求的版本码，照抄会落入 config item is empty。
+  // ⚠️ 版本码是服务端配置选择的门槛，桌面端经域配置动态取得
+  // （extension.js `getDomainConfig().xVersionCode`），本值是实测快照、需定期重测：
+  // 2026-12-17 实测 ≥20260925 解锁新目录（Kuka-T/Coze-2.2-Turbo、solo_agent 主力
+  // 350K/1064000/128K）；20260918 及以下仍回旧目录（200K/1M/64K、无 Kuka-T）。
+  // 服务器接受 3.4.32 + 新版本码的组合（目录 HTTP 200，聊天正常进入排队）。
   ideVersion: '3.4.32',
-  ideVersionCode: '20260917',
+  ideVersionCode: '20261217',
   deviceBrand: 'PC',
   osVersion: '',
   function: 'solo_work_lite',

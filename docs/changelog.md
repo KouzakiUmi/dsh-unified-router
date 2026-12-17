@@ -2,6 +2,16 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.10.2（2026-12-17）
+
+- **TRAE 版本码升级解锁新目录**：`ideVersionCode` 20260917 → **20261217**。服务端按 `X-Ide-Version-Code` 选择配置版本，旧码看不到 `Kuka-T`（显示名 **Coze-2.2-Turbo**，12-03～12-17 限时免费试用，内部 id 不是 coze，按显示名搜索会漏）；实测 ≥20260925 下发。新码下整个 `solo_agent` 主力目录同步升级：20 个 Max 模型常规窗口 200K→**350K**、Max 窗口 1M→**1064000**（mimo 981504→**1045504**，差值恒 18496）、Max 输出 64K→**128K**；`deepseek-v4.1-flash-1214` 与 `doubao-seed-2.2-turbo` 从 `chat_v3` 落 `solo_agent`（1214 升级 350K/32K、Max 1064000/128K，旧码下的 116K/16K 即此前快照）。桌面端经域配置动态取 `xVersionCode`（3.4.32 `extension.js` 实证），本值是实测快照、注释注明需定期重测。Kuka-T 为临时试用模型，**不入永久兜底表**。
+- **TRAE 兜底表按新码重采**：20 个 Max 条目与 1214/2.2-turbo 通道同步更新；推荐排除随之 22→24 项（2.2-turbo/1214 与 2.1-Turbo/v4.1-flash 同通道后按同族旧版正常顶替，跨通道保护逻辑仍由合成 fixture 锁死）。新码聊天探针 HTTP 200 正常进入排队（试用 0 积分）。
+- **TRAE 通道优先级调整**：`solo_coder` 提到 `builder_v3` 之前。`minimax-m2.7` / `qwen-3.6-plus` 两通道倍率相同（0.27/0.26），改取 `solo_coder` 的 **200K/32K**（原 builder_v3 116K/16K）；真拉快照枚举确认仅这两个模型受影响。
+- **桌面端/CLI 解包审计**（CATALOG-AUDIT §16/§17）：官方 CDN 下载 3.4.32 桌面（winget sha256 校验）与 traecli 0.223.0 解包核对——插件目录接入与桌面同端点同字段同语义（`dev/max` 分流、`prompt_max_tokens = 窗口 − 输出`），「异常数值」均为服务端逐通道真实声明（34096=30000+4096 等）；CLI 聊天同样走 `llm_utils_chat`。Seed-2.1-Pro 已被官方移出内置/Solo 列表（四账号 hidden 一致），插件如实发布唯一可见的 builder_v3 档。
+- **Raccoon 赠送包名修复**：智能选号策略包的赠送档改用余额解析的真实 wire 名「**奖励积分**」（原概念名「注册礼包」永不命中，免费模型临期选号失效的真实失配）。
+- **每日额度自然日失效时刻**：上游不逐包/逐窗下发到期时间时，按 UTC+8 次日 0 点推导（`nextChinaMidnight` / `chinaDayEndMs`）——Raccoon 每日积分、CodeArts 免费日额度、千问办公每日钱包；TRAE/Qoder 专用包仍以上游真实到期字段为准，月度/长期/充值等无确认到期的包不推导。
+- **回归**：`trae-fallback-catalog` / `trae-catalog-merge`（新增 solo_coder 优先级用例）/ `trae-auth-protocol` / `trae-errors` / `automation-and-ux` / `backend` 期望同步；`npm test` **1937/1937** 通过，`check:residue`、`check:redistribution` 与打包校验通过。
+
 ## 0.10.1（2026-12-17）
 
 - **TRAE 离线兜底目录同步 2026-12-16 全通道**：旧表只有 2026-11-18 单 `solo_agent` 通道 20 条精选；现按当晚真实远端目录重采为 40 条（39 个在线可调用模型 + 1 个历史保留 `Doubao-Seed-Evolving`），按 7 个功能通道（`solo_agent` 22 / `solo_coder` 9 / `builder_v3` 3 / `chat_v3` 2 / `git_ai` 2 / `code_reviewer` 1 / `code_review_summary` 1）分组，每条带 `channel`、常规窗口与逐条常规输出上限。`Doubao-Seed-2.1-Pro` 纠正为 `builder_v3` / 116K；`glm-5.3` 按本渠道上游字段维持不支持图片。

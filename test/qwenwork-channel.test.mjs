@@ -5,6 +5,7 @@ import { qwenworkSpec, __testing } from '../lib/managed-providers/qwenwork.js'
 import { buildQwenworkInferPayload } from '../lib/managed-providers/qwenwork-request.js'
 import { createManagedModelSettings } from '../lib/managed-models.js'
 import { createManagedAdapter } from '../lib/managed-llm.js'
+import { nextChinaMidnight } from '../lib/quota-evidence.js'
 
 const {
   buildAuthUrl, buildPollUrl, createDeviceSession, parseTokenPayload,
@@ -179,6 +180,7 @@ test('千问办公额度读取：个人版余额 + 三钱包窗口', async () =>
     }
     throw new Error(`意外的请求: ${url}`)
   }
+  const dayEndBefore = new Date(nextChinaMidnight(Date.now())).toISOString()
   const usage = await qwenworkSpec.fetchUsage({
     entry: { id: 'qwenwork-aaaaaaaa' },
     fetch: fetchImpl,
@@ -189,7 +191,8 @@ test('千问办公额度读取：个人版余额 + 三钱包窗口', async () =>
   assert.equal(usage.plan, '个人免费版')
   assert.equal(usage.balance, 48.5)
   assert.equal(usage.unit, '积分')
-  assert.deepEqual(usage.windows, [
+  assert.ok([dayEndBefore, new Date(nextChinaMidnight(Date.now())).toISOString()].includes(usage.windows[0].expiresAt))
+  assert.deepEqual(usage.windows.map(({ expiresAt, ...rest }) => rest), [
     { name: '每日积分', balance: 0, unit: '积分' },
     { name: '月度积分', balance: 2.5, unit: '积分' },
     { name: '长期积分', balance: 45, unit: '积分' },

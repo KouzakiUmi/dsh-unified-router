@@ -91,3 +91,23 @@ test('TRAE 目录合并：无上下文的条目让位给有上下文的条目', 
   assert.equal(merged.contextWindow, 256000, '上下文声明更全的一方胜出')
   assert.equal(merged.function, 'solo_work_lite')
 })
+
+test('TRAE 目录合并：solo_coder 优先于 builder_v3（2026-12-17 调整）', () => {
+  // 真实上游（2026-12-17 真拉）：minimax-m2.7 / qwen-3.6-plus 同时在两个可调用
+  // 通道，倍率相同；solo_coder 声明 200K/32K，builder_v3 只有 116K/16K。
+  // 两侧都无推理档位、完整度相同 → 按白名单顺序取 solo_coder 的更大档。
+  const models = [
+    entryOf('minimax-m2.7', { dev: 116000, channel: 'builder_v3' }),
+    entryOf('minimax-m2.7', { dev: 200000, max: 200000, maxMode: true, channel: 'solo_coder' }),
+  ]
+  const merged = one(models, 'minimax-m2.7')
+  assert.equal(merged.function, 'solo_coder')
+  assert.equal(merged.contextWindow, 200000)
+  // max==dev：Max 能力位保留，但适配器不会据此开 Max 档（max 须严格大于 dev）。
+  assert.equal(merged.maxMode, true)
+  assert.equal(merged.maxContextWindow, 200000)
+  // 反向顺序（builder_v3 先出现）结果相同：择优与响应顺序无关。
+  const reversed = one([...models].reverse(), 'minimax-m2.7')
+  assert.equal(reversed.function, 'solo_coder')
+  assert.equal(reversed.contextWindow, 200000)
+})
