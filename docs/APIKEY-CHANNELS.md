@@ -152,6 +152,36 @@
 | 思考 | OpenAI 协议三档 `reasoning_effort: 'low' \| 'medium' \| 'high'`（默认 `medium`，无 `off` 档）；`step-router-v1` 不下发 | [推理模型接入](https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api) |
 | 套餐额度 | 推理 API Key Bearer 调 `GET /step_plan/v1/usage`，不需要控制台 Cookie；`credit_buckets` 的 `total` / `remaining` 优先投影为 `monthly-credits` / `pack-credits`，界面按 M Credits 显示真实余量与总额度，只有缺绝对额度时才回退 `monthly-percent` | 2026-12-02 真拉响应与 [查询套餐用量](https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api) |
 
+### 蚂蚁数科 Token Plan（`antmaas`）
+
+**订阅套餐，不是按量付费。** 额度按 **Prompt（模型调用次数）** 扣减，分 5 小时 / 每周 / 每月三个窗口；套餐专属 Key 与通用按量 Key 是两种凭证。
+
+| 项 | 值 | 来源 |
+|---|---|---|
+| 推理端点 | `https://maas-api.antdigital.com` + `POST /v1/chat/completions`，Bearer 鉴权；200 响应含 `reasoning_content`（思考流）与 `content` | 2026-12-19 真实套餐 Key 实测 |
+| 文档/控制台域 | `maas.antdigital.com`：其 `/v1/*` 的 **POST 一律 405**「Request method 'POST' is not supported」，是文档/控制台后端，不是推理网关。**不要**把渠道端点指向它 | 2026-12-19 实测（`/v1`、`/api/v1`、`/openai/v1`、`/chat/completions` 均 405） |
+| 目录 | `GET /v1/models` 返回 **81 条**，字段实测为 `id`、`display_name`、`max_input_tokens`（上下文）、`max_tokens`（输出上限）、`type`（恒为 `model`）、`capabilities`（当前恒为 `null`）、`created_at`。**默认只返回 20 条且 `has_more: true`**；`after` / `starting_after` / `page` / `offset` 都不翻页（都返回同一页），**只有 `?limit=100` 能一次拉全**，故规格固定请求 `?limit=100` | 2026-12-19 实测 |
+| 模型过滤 | 两条判据：① 词元排除（embedding / rerank / tts / asr / speech / voice / audio / video / image / ocr / moderation / realtime，实测排除 `qwen-audio-3.1-tts-next`、`minimax-h3-image` 等）；② 实测打不通 chat 的清单：`happywan*`（万相视频，400 `url error`）、`lingdt-decision-*`（决策模型，400 `Protocol conversion is not supported`）。用词元而非子串，避免 `qwen3.5-image2text` 这类图像理解模型被误伤 | 2026-12-19 逐模型实测 |
+| 上下文/输出 | 直接取上游 `max_input_tokens` / `max_tokens`（与 OpenAI 字段名不同），缺失记 0；不设兜底清单，也不按 pi-ai 猜值 | 实测 + 规格 |
+| 额度 | **走控制台会话（Cookie）**：`GET /api/v1/tenants/me/credit/plan/overview` 与 `.../credit/plan/packages`，`success:true` + `data`；`tenants/me` 无需租户 ID。overview 给 `totalCredit` / `totalRemainingCredit` / `totalConsumedCredit` / `monthlyConsumedCredit` / `activePackages[]` / `nearestExpireDays`，packages 给逐套餐 `usedCredit` / `totalCredit` / `expireTime` / `status:'ACTIVE'`。归一化成一条 `monthly-credits` 窗口（used/limit/remaining + 最近到期 `resetInMs`），能力位 `quota: true` + `consoleSession: true`。推理 Key 无余额接口（`balance: null`），`/v1/usage`、`/v1/quota`、`/v1/billing/*` 全部落到文档 SPA，不是 API | 2026-12-19 登录控制台实测 |
+| 凭证 | 套餐专属 Key 在控制台 Token Plan 页面查看/复制；**配置通用 `sk-xxxxx`（如按量 Key）会被识别为按量付费**，套餐额度不抵扣且照常出账单（客户端 `keyGuide` 已明示） | 官方文档 §4 |
+
+**套餐档位（官方文档，2026-12-19 渲染核对）**
+
+| 套餐 | 5 小时额度 | 每周上限 | 每月上限 | 价格 |
+|---|---|---|---|---|
+| 免费版 | 100 次 Prompt | 1,000 | —（文档未列） | 0 元/月 |
+| 尝鲜版 | 100 次 Prompt | 1,000 | 2,000 | 9.9 元/月 |
+| 基础版 | 500 次 Prompt | 5,000 | 10,000 | 39.9 元/月 |
+| 进阶版 | 1,500 次 Prompt | 15,000 | 30,000 | 99.9 元/月 |
+| 高级版 | 4,000 次 Prompt | 40,000 | 80,000 | 199.9 元/月 |
+
+- 5 小时额度自动恢复；每周额度每周一 00:00:00（UTC+08:00）重置；每月额度在下一个订阅日 00:00:00（UTC+08:00）重置。
+- 每账号同时只能订阅一个 Token Plan；只能升级不能降级，购买后不支持退订退款。
+- 档位模型范围见官方文档 §1；**实现不硬编码白名单**——档位由用户实际订阅决定，越档报错由上游返回。
+
+**未验证项（补齐条件）**：① 套餐专属 Key 的前缀与 apiKey 页面约定的 Base URL（当前按 `maas-api.antdigital.com/v1` 实现，实测可用）；② 思考控制参数（响应有 `reasoning_content`，但 `reasoning_effort` / `enable_thinking` 等入参未实测，故不发布档位）；③ 控制台会话失效时上游的具体错误码（`pick` 现在只认 `success:true`，失效会落到 unavailable；`expiredCodes` 暂按 401/403，`expiredPattern` 按「未登录 / 登录失效 / session 超时」匹配，未实测）；④ 文档里的 Prompt 次数窗口（5 小时 / 周 / 月）在控制台 API 没有对应字段——控制台只按 Credit 计量，因此界面显示的是 Credit 余额，不是 Prompt 次数。
+
 ### 普通 API（按量）
 
 普通 API 有独立的提供方开关、凭据、模型目录与模型设置；默认关闭，不读取或自动复用现有 Plan 密钥。普通入口的推理可能产生按量费用，不消耗插件中的 Plan 套餐额度。

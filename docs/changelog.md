@@ -2,6 +2,14 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.10.3（2026-12-19）
+
+- **新增「蚂蚁数科 Token Plan」API Key 渠道（`antmaas`）**：推理网关是 `maas-api.antdigital.com/v1`（实测 `POST /v1/chat/completions` 200，响应含 `reasoning_content` 思考流）；`maas.antdigital.com/v1/*` 的 POST 一律 405「Request method 'POST' is not supported」（那是文档/控制台后端），渠道端点不指向它。
+- **目录按实测字段映射**：`GET /v1/models` 共 81 条；默认页仅 20 条且 `has_more: true`，`after` / `starting_after` / `page` / `offset` 都不翻页（返回同一页），只有 `?limit=100` 能一次拉全；字段实测为 `display_name` / `max_input_tokens`（上下文）/ `max_tokens`（输出上限），缺失记 0，不按 pi-ai 猜值。过滤两层：词元表（embedding / rerank / tts / asr / speech / voice / audio / video / image / ocr / moderation / realtime，实测排除 `qwen-audio-3.1-tts-next`、`minimax-h3-image`）+ 实测打不通 chat 的 `happywan*`（400 `url error`）、`lingdt-decision-*`（400 `Protocol conversion is not supported`）；用词元而非子串，避免 `qwen3.5-image2text` 这类图像理解模型被误伤。
+- **额度读控制台会话（Cookie）**：规格 `consoleQuota` 拉 `/api/v1/tenants/me/credit/plan/overview` 与 `.../credit/plan/packages`（`success: true` + `data`，`tenants/me` 无需租户 ID），归一化成一条 `monthly-credits` 窗口（`totalConsumedCredit` / `totalCredit` / `totalRemainingCredit`，`resetInMs` 取最近到期套餐的 `expireTime`），总览缺失时用活跃套餐求和兜底；能力位声明 `quota` + `consoleSession`。推理 Key 无余额接口（`balance: null`）。**控制台计量单位是 Credit**，官方文档里的 5 小时 / 周 / 月 Prompt 次数窗口没有公开接口，未实现。
+- **凭证区分**：套餐专属 Key 与通用 `sk-` 按量 Key 是两种凭证，后者调本渠道会被上游按按量计费、不抵扣套餐额度且照常出账单，客户端 `keyGuide` 已明示。
+- **回归**：新增 `test/antmaas-catalog.test.mjs`（端点、`limit=100`、字段映射、双层过滤、控制台额度归一化与兜底、能力位与 `quota-views` 契约）；`apikey-providers` 注册表 11 项、`apikey-host` 白名单、`web-client` 卡片数（API 组 12 张 / 全量 20 张）同步。`npm test` 1943 项中 1933 通过；10 项失败全部是 Windows 环境限制（符号链接 `EPERM`、`chmod 0600` 不生效、临时目录 `ENOTEMPTY`、快照落盘超时），在 HEAD 基线 worktree 可复现，与本次改动无关。`check:residue`、`check:redistribution` 与打包校验通过。
+
 ## 0.10.2（2026-12-17）
 
 - **TRAE 版本码升级解锁新目录**：`ideVersionCode` 20260917 → **20261217**。服务端按 `X-Ide-Version-Code` 选择配置版本，旧码看不到 `Kuka-T`（显示名 **Coze-2.2-Turbo**，12-03～12-17 限时免费试用，内部 id 不是 coze，按显示名搜索会漏）；实测 ≥20260925 下发。新码下整个 `solo_agent` 主力目录同步升级：20 个 Max 模型常规窗口 200K→**350K**、Max 窗口 1M→**1064000**（mimo 981504→**1045504**，差值恒 18496）、Max 输出 64K→**128K**；`deepseek-v4.1-flash-1214` 与 `doubao-seed-2.2-turbo` 从 `chat_v3` 落 `solo_agent`（1214 升级 350K/32K、Max 1064000/128K，旧码下的 116K/16K 即此前快照）。桌面端经域配置动态取 `xVersionCode`（3.4.32 `extension.js` 实证），本值是实测快照、注释注明需定期重测。Kuka-T 为临时试用模型，**不入永久兜底表**。

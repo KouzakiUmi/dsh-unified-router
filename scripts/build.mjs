@@ -70,7 +70,8 @@ const clientModules = [
   'providers/unisound.js',
   'providers/qianfan.js',    // 百度千帆 Token Plan 个人版
   'providers/bailian.js',    // 阿里云百炼 Token Plan
-  'providers/stepfun.js',    // 阶跃星辰 Step Plan
+'providers/stepfun.js',    // 阶跃星辰 Step Plan
+  'providers/antmaas.js',    // 蚂蚁数科 MaaS（OpenAI 兼容网关）
   'providers/bailu.js',      // 白鹿 OpenAPI
   'providers/teleai.js',     // 天翼 AI 开放平台
   'providers/codearts.js',   // CodeArts（华为云码道）

@@ -1151,10 +1151,10 @@ test('渠道卡片按 Agent / API 分组排布：普通 API 与 Plan 独立，Ra
   const groups = treeNodes(tree).filter(n => n.props?.className === 'eac-provider-group')
   assert.deepEqual(groups.map(g => g.props['data-group']), ['agent', 'api'])
   const tabs = treeNodes(tree).filter(n => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-  assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [8, 11])
+assert.deepEqual(groups.map(group => treeNodes(group).filter(n => n.props?.className === 'eac-provider').length), [8, 12])
   assert.deepEqual(tabs.map(n => n.props['aria-label'].replace('切换到 ', '')), [
     'Raccoon', 'Qoder 中国版', 'TRAE', 'WorkBuddy', 'CodeArts', '千问办公', 'MiniMax Code', 'QuWork',
-    '商汤 Token Plan', 'Agnes', '云知声', '千帆 Token Plan', '阿里云百炼', 'Step Plan',
+    '商汤 Token Plan', 'Agnes', '云知声', '千帆 Token Plan', '阿里云百炼', 'Step Plan', '蚂蚁数科 Token Plan',
     'StepFun API · 按量', '千帆 API · 按量', '百炼 API · 按量', '白鹿 OpenAPI', '天翼 AI',
   ])
   assert.equal(tabs[0].props['aria-selected'], true)
@@ -1218,14 +1218,14 @@ test('渠道分组可折叠：默认只展开当前渠道所在组，标题按�
     assert.equal(groupToggle(tree, 'api').props['aria-expanded'], false)
     assert.equal(groupToggle(tree, 'api').props['aria-controls'], 'eac-provider-group-api-list')
     assert.equal(groupList(tree, 'api').props.role, 'tablist')
-    // 折叠只切换 hidden：19 张卡片全部保留，卡片自身的 aria-controls 仍指向工作区。
+// 折叠只切换 hidden：20 张卡片全部保留，卡片自身的 aria-controls 仍指向工作区。
     const cards = treeNodes(tree).filter(n => typeof n.props?.['aria-label'] === 'string' && n.props['aria-label'].startsWith('切换到 '))
-    assert.equal(cards.length, 19)
+    assert.equal(cards.length, 20)
     assert.ok(cards.every(card => card.props['aria-controls'] === 'eac-provider-workspace'))
     // 标题按钮的可访问名与可见文本一致：组名 + 卡片数（WCAG 2.5.3 标签包含可见文本）。
     const apiToggle = groupToggle(tree, 'api')
     assert.ok(treeNodes(apiToggle).some(n => n.props?.className === 'eac-provider-group-name' && n.children.includes('API')))
-    assert.ok(treeNodes(apiToggle).some(n => n.props?.className === 'eac-provider-group-count' && n.children.includes('11')))
+    assert.ok(treeNodes(apiToggle).some(n => n.props?.className === 'eac-provider-group-count' && n.children.includes('12')))
   } finally { react.dispose() }
 })
 
