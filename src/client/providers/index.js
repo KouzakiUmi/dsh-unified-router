@@ -1,6 +1,6 @@
 // 按类型排布：Agent（账号池 + 自管多账号）在前，API（单 Key / Token Plan）在后。
 const registeredProviders = [
-  raccoon, raccoonPro, qodercn, trae, workbuddy, codearts, qwenwork, minimaxCode, quwork,
+  raccoon, raccoonPro, qodercn, trae, workbuddy, codearts, qwenwork, minimaxCode, quwork, lingxi,
   sensenova, agnes, unisound, qianfan, bailian, stepfun,
   ...[
     ['stepfun-api', 'api.stepfun.com/v1'], ['qianfan-api', 'qianfan.baidubce.com/v2'],

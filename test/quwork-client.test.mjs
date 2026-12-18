@@ -84,7 +84,7 @@ const fill = tree => {
 
 test('QuWork 独立账号卡只提供短信入口，链接固定，同意默认关闭，未确认或无效输入不发起请求', async t => {
   const { client, store, panel, open, render, calls } = await fixture(t)
-  assert.equal(client.PROVIDER_GROUPS.find(group => group.id === 'agent').providers.at(-1).title, 'QuWork')
+  assert.ok(client.PROVIDER_GROUPS.find(group => group.id === 'agent').providers.some(provider => provider.id === 'quwork' && provider.title === 'QuWork'))
   assert.doesNotMatch(content(panel()), /浏览器登录|粘贴凭据|本机登录|密码|打开登录页/)
   const form = open()
   assert.match(content(form), /非官方.*本人.*platform\.quwork\.cn.*标识.*自动创建账号/)

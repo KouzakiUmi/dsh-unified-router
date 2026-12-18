@@ -10,11 +10,17 @@ import { verifyPack } from '../scripts/verify-pack.mjs'
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
 
-test('当前发布清单通过 CI / Release 共用的校验', () => {
+test('当前发布清单的校验：正式构建通过，私有灵犀实验分支必须被拒绝', () => {
   const cli = process.env.npm_execpath || (process.platform === 'win32' ? join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js') : '')
   const args = ['pack', '--dry-run', '--offline', '--ignore-scripts', '--json']
   const out = cli ? execFileSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' }) : execFileSync('npm', args, { cwd, encoding: 'utf8' })
-  assert.equal(verifyPack(JSON.parse(out), pkg).version, pkg.version)
+  if (pkg.private === true) {
+    assert.throws(() => verifyPack(JSON.parse(out), pkg), /Private experiment package must not be verified or published/)
+    assert.throws(() => verifyPack(JSON.parse(out), { ...pkg, private: false }), /must be excluded: .*lib\/managed-providers\/lingxi/i)
+  } else {
+    assert.equal(pkg.private, undefined)
+    assert.equal(verifyPack(JSON.parse(out), pkg).version, pkg.version)
+  }
 })
 
 test('scripts/ 只放行 files 显式列出的文件', () => {
@@ -22,7 +28,7 @@ test('scripts/ 只放行 files 显式列出的文件', () => {
   const required = ['package.json', 'README.md', 'LICENSE', 'NOTICE.md', 'cordis.patch.yml', 'lib/web-host.js', 'lib/client.js', 'lib/backend.js',
     'vendor/sensenova-token-plan/index.js', 'vendor/workbuddy/index.mjs', 'vendor/channel-pack/LICENSE']
   const pack = extra => [{ ...base, files: [...required, ...extra].map(path => ({ path })) }]
-  const declared = { ...pkg, files: ['lib', 'scripts/check-client-releases.mjs'] }
+  const declared = { ...pkg, private: false, files: ['lib', 'scripts/check-client-releases.mjs'] }
   assert.doesNotThrow(() => verifyPack(pack(['scripts/check-client-releases.mjs']), declared))
   assert.throws(() => verifyPack(pack(['scripts/build.mjs']), declared), /must be excluded/)
   assert.throws(() => verifyPack(pack(['src/backend.ts']), declared), /must be excluded/)
@@ -33,5 +39,6 @@ test('scripts/ 只放行 files 显式列出的文件', () => {
   for (const module of ['astudio.js', 'teleagent.js', 'teleagent-account.js', 'loomy.js', 'loomy-sms.js']) {
     assert.throws(() => verifyPack(pack(['lib/managed-providers/' + module]), declared), /must be excluded/)
   }
+  if (pkg.private === true) assert.throws(() => verifyPack(pack(['lib/managed-providers/lingxi.js']), declared), /must be excluded/)
   assert.throws(() => verifyPack(pack([]).map(p => ({ ...p, files: p.files.slice(1) })), declared), /Missing packaged file/)
 })

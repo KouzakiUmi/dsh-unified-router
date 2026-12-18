@@ -1,5 +1,6 @@
 {
   "name": "dsh-unified-router",
+  "private": true,
   "version": "0.9.59",
   "type": "module",
   "main": "lib/web-host.js",

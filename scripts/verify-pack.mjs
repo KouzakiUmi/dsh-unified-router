@@ -15,6 +15,10 @@ const REQUIRED = [
 
 export function verifyPack(info, pkg) {
   if (!Array.isArray(info) || info.length !== 1) throw new Error('Expected exactly one npm package')
+  // feat/lingxi-desktop-probe is a local experiment, not a release candidate.
+  // Keep the guard here (the step shared by CI and Release) so a private
+  // branch cannot quietly upload a package. A normal release has no private flag.
+  if (pkg.private === true) throw new Error('Private experiment package must not be verified or published as a release asset')
   const pack = info[0]
   if (pack?.name !== 'dsh-unified-router' || typeof pack.version !== 'string' || !/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(pack.version)) throw new Error('Unexpected package name/version')
   if (pack.version !== pkg.version) throw new Error('Packed version differs from package.json')
@@ -25,6 +29,7 @@ export function verifyPack(info, pkg) {
   const excluded = pack.files.filter(file => /^(src|test)\//.test(file.path)
     || ['lib/browser-relay-server.js', 'lib/pack-slots.js'].includes(file.path)
     || /^lib\/managed-providers\/(?:astudio|teleagent|loomy)/i.test(file.path)
+    || /^lib\/managed-providers\/lingxi/i.test(file.path)
     || (/^scripts\//.test(file.path) && !declared.has(file.path))
     || /\.tgz$/.test(file.path) || /\.log$/.test(file.path))
   if (excluded.length) throw new Error(`Packaged files that must be excluded: ${excluded.map(file => file.path).join(', ')}`)
