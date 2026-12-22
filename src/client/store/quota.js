@@ -230,9 +230,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
     const noQuotaQuery = channelSpec(id)?.capabilities?.quota === false
     const raw = Array.isArray(first?.value?.accounts) ? first.value.accounts : []
     const catalog = entries['managed.models']?.value?.models
-    // `gateWindowsByModelFree`：该渠道的额度窗口按「免费 / 付费」分流，得先按当前
-    // 模型在目录里查它的免费属性；模型属性未知时宁可先不显示窗口，避免把付费窗口
-    // 当成免费额度报给用户（真实缺陷：用户以为有免费额度却调不动）。
+    // 没有模型计费分类时仅展示账号各池详情，避免将付费余额归给免费模型。
     const accountStyle = caps?.quotaAccount ?? {}
     const gateByModel = accountStyle.gateWindowsByModelFree === true
     const freeWindowName = accountStyle.freeWindowName
@@ -242,7 +240,13 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
       const scoped = caps?.accountQuotaView?.(account, model)
       if (scoped) return { id: account.id, label: account.name, plan: account.plan, at: account.updatedAt, stale: Boolean(account.error),
         amount: null, scopedSummary: scoped.summary, details: scoped.details }
-      const windows = (modelUnknown ? [] : account.windows).filter(window => !model || (!window.models.length || window.models.includes(model)) && !window.notModels.includes(model))
+      if (modelUnknown) {
+        const details = accountQuotaPools(account, freeWindowName, accountStyle.paidPrimaryWindowName)
+          .map(w => ({ ...quotaWindow(w, caps), primary: false }))
+        return { id: account.id, label: account.name, plan: account.plan, at: account.updatedAt, stale: !!account.error,
+          amount: null, scopedSummary: details.length ? '账号额度' : '', details }
+      }
+      const windows = account.windows.filter(window => !model || (!window.models?.length || window.models.includes(model)) && !window.notModels?.includes(model))
         .filter(window => !gatedModel || !freeWindowName || (window.name === freeWindowName) === (gatedModel.free === true))
       const wbCredits = type === 'buddy' ? workbuddyAccountCredits(windows) : null
       // WorkBuddy 的 Credits / Extra credits 是 Total credits 的**组成部分**（Total = 两者之和），
@@ -264,7 +268,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
       const summaryMode = accountStyle.summaryMode === 'modelAmount'
         ? (gatedModel?.free === false ? 'amount' : 'tightestPercent')
         : accountStyle.summaryMode ?? 'tightestPercent'
-      const amount = modelUnknown || gatedModel?.free ? null : derivedAmount
+      const amount = gatedModel?.free ? null : derivedAmount
       const windowReading = noQuotaQuery ? details.find(item => item.value)?.value || '' : ''
       return { id: account.id, label: account.name, plan: account.planLabel || account.plan,
         amount, summaryMode, windowReading, empty: noQuotaQuery && amount === null && !windowReading ? '不提供额度查询' : '',

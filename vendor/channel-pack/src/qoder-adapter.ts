@@ -1705,24 +1705,6 @@ export function promotionActiveNow(promotion: QoderModelPromotion, now: Date): b
     : minutes >= start || minutes < end
 }
 
-/**
- * 生成模型选择器里显示的名字。
- *
- * ```
- * Qwen3.8-Flash · 免费            ← priceFactor = 0
- * Qwen3.8-Max · x0.5→x0.2        ← 折扣窗口内：原价→折后价
- * Qwen3.8-Max · x0.5             ← 窗口外：只有原价
- * Sonus · x8                     ← 无促销
- * ```
- *
- * ⚠️ **倍率必须写进 `name` 而不是 `description`**：composer 的模型切换菜单
- * 只渲染 `name`（见 dsh-client-ui-model-selection 的 ModelSelect：
- * `children: model.name`），`description` 仅用于 `/model` 弹窗。
- *
- * ⚠️ 折后价**不直接采信目录的 `priceFactor`**：它是采集时刻的生效价，
- * 窗口切换后即失真。改为按 `beforePromotionPriceFactor × discountFactor`
- * 本地推算（实测三条全部吻合），窗口外则用原价。
- */
 export function qoderDisplayName(model: QoderFallbackModel): string {
   // ⚠️ 不拼倍率：选择器的倍率由核心原生 badge 显示（见 `model-rate-badge.ts`），
   // 名字里再写一遍就是重复（用户报障「完全冗余」）。
@@ -1730,10 +1712,7 @@ export function qoderDisplayName(model: QoderFallbackModel): string {
 }
 
 /**
- * Qoder 模型在**当前时刻**的计费结论（展示名与徽标共用同一个判据）。
- *
- * 三条分支与 {@link qoderDisplayName} 的三种输出一一对应，避免「名字说打折、
- * 徽标说常规价」这种自相矛盾：
+ * Qoder 模型在当前时刻的倍率（设置页与选择器共用）。
  *
  * - `free`：目录 `price_factor === 0`（免费额度）；
  * - `discount`：错峰折扣窗口**现在**开着，`effective = before × discountFactor`；
@@ -1762,10 +1741,7 @@ function qoderRate(model: QoderFallbackModel, now: Date): QoderRate {
 /**
  * Qoder 的模型选择器徽标（核心原生 `LlmModelInfo.badge`）。
  *
- * 数据源是兜底表的 `priceFactor` / `originalPriceFactor` / `promotion`
- *（Qoder 的目录端点需要 WASM 签名，本插件不实现，故目录恒为兜底表 ——
- * 见 `qoder-product.ts`）。判据与 {@link qoderDisplayName} 同源（{@link qoderRate}），
- * 故「名字怎么标价，徽标就怎么标」。
+ * 结构化目录和离线策展表都由 qoderRate 按展示时刻计算。
  */
 export function qoderRateBadge(model: QoderFallbackModel, now: Date = new Date()): ModelRateBadge | undefined {
   const rate = qoderRate(model, now)

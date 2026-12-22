@@ -2,7 +2,7 @@
 
 # Unified Router
 
-**一个设置页管理国内渠道的模型、账号与额度，包含 8 张 Agent 卡片和 11 张 API 卡片。**
+**一个设置页管理国内渠道的模型、账号与额度，包含 8 张 Agent 卡片和 12 张 API 卡片。**
 
 [![license](https://img.shields.io/badge/license-MIT-64748b)](#来源与许可证)
 [![DSH Core](https://img.shields.io/badge/DSH_Core-0.2.x-64748b)](#兼容性)
@@ -61,7 +61,7 @@ dsh plugin --profile <profile> add <路径>
 
 > **TeleAgent、Loomy 和 AStudio 已停止支持。** 三个渠道仅保留代码供技术参考。升级后不再显示卡片，也不执行登录、推理或后台任务。原有账号、凭据和本地设置保留，旧开关不会恢复这些渠道。
 >
-当前 **Agent** 组八张卡片，**API** 组十一张卡片（含四张独立按量卡与白鹿 OpenAPI 平台卡）。
+**Agent** 组按账号管理；**API** 组的套餐和按量入口分开配置。
 
 | 渠道 | 类型 | 登录或鉴权方式 | 额度或用量 | 签到 | 模型目录来源 |
 |---|---|---|---|---|---|
@@ -77,7 +77,8 @@ dsh plugin --profile <profile> add <路径>
 | Agnes | API Key | 渠道页填 API Key | New API 账单接口（`hard_limit_usd` / `total_usage`），实测返回无限额度 | 无 | 上游 `GET /v1/models` |
 | 云知声 | API Key | 渠道页填 API Key；控制台会话读 U Plan 额度 | U Plan 积分和窗口重置倒计时 | 无 | 上游 `GET /anthropic/v1/models`（Anthropic 兼容模型列表） |
 | 千帆 Token Plan | API Key | 渠道页填 API Key；控制台会话读额度 | 控制台按月度积分 / Token 制展示 | 无 | 上游 `GET /v2/tokenplan/personal/models`（OpenAI 兼容） |
-| 阿里云百炼 | API Key | 渠道页填 API Key；控制台会话读额度 | 5 小时 / 周 / 月度百分比窗口 | 无 | 上游 `GET /compatible-mode/v1/models`（OpenAI 兼容） |
+| 阿里云百炼 | API Key | 套餐专属 Key；阿里云 AK/SK 或控制台 Cookie 读额度 | 5 小时 / 周 / 月度百分比窗口 | 无 | 上游 `GET /compatible-mode/v1/models`（OpenAI 兼容） |
+| 蚂蚁数科 Token Plan | API Key | 套餐专属 Key；控制台会话读额度 | Credit 余额与套餐到期时间 | 无 | `maas-api.antdigital.com/v1/models?limit=100` |
 | Step Plan | API Key | 渠道页填 API Key；推理 Key 直接读额度 | M Credits 与百分比；详情显示完整数字 | 无 | 上游 `GET /step_plan/v1/models`（OpenAI 兼容） |
 | StepFun API（按量） | API Key | 平台 API Key，与 Step Plan 分开 | 推理 Key 直读账户余额（`GET /v1/accounts`） | 无 | `api.stepfun.com/v1/models` |
 | 千帆 API（按量） | API Key | 平台 API Key，与千帆 Token Plan 分开 | 不显示套餐额度 | 无 | `qianfan.baidubce.com/v2/models` |
@@ -89,7 +90,7 @@ dsh plugin --profile <profile> add <路径>
 
 **MiniMax Code 怎么选？** 在 DSH 对话的模型选择器中选 **MiniMax Code → M3.1-Flash、M4 或 DeepSeek-Flash**。M3.1-Flash 默认上下文为 512,000，M4 与 DeepSeek-Flash 为 400,000；如需 1,000,000，在卡片「模型 → 参数」选 `1M`。官方将该档标为用量较高，未公布精确倍率。
 
-**签到赠分只适用于已发布型号中的 M3.1-Flash，不适用于 M4 与 DeepSeek-Flash。** [国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)规定赠分自到账日起 30 天有效；[国内网页版](https://agent.minimax.cn/)的签到赠分排除 M4、DeepSeek Flash、H3 和 H3 Image。M Plan 是另一种额度：Go / Explore / Build 的 M3.1-Flash 用 5 小时和周窗口，M4 与 DeepSeek V4.1 Flash 仅用周窗口；Scale 的所有模型仅用周窗口。[套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md) · [模型、赠分与用量对照](docs/MANAGED-CHANNELS.md#6-minimax-code国内版)
+**赠送积分（含签到）只适用于 M3.1-Flash，已购积分适用于这三款模型。** M Plan 是另一种额度：Go / Explore / Build 的 M3.1-Flash 用 5 小时和周窗口，M4 与 DeepSeek V4.1 Flash 仅用周窗口；Scale 的所有模型仅用周窗口。[套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md) · [模型、赠分与用量对照](docs/MANAGED-CHANNELS.md#6-minimax-code国内版)
 
 设置页、Go 额度和会话药丸按这个口径显示：例如 Build 的 5 小时剩 0%、本周剩 80% 时，**M4 / DeepSeek-Flash 仍显示周额度 80%**；账号里的签到赠分不会被显示成它们的可用额度。Go 的「全部渠道」不计已关闭的模型提供方，无需为了隐藏旧余额而删除账号。
 

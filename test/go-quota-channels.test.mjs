@@ -71,15 +71,15 @@ test('MiniMax 按型号及档位展示真实主窗；旧钱包、新赠分与购
   const week = channel(m4), both = channel(flash), all = channel('')
   assert.deepEqual([week.summary, week.percent, both.summary, both.percent], ['周 80%', 80, '5 小时 0% · 周 80%', 0])
   assert.doesNotMatch(JSON.stringify(week.details), /5 小时|签到赠/)
-  assert.match(JSON.stringify(all.details), /MiniMax-M3\.1-Flash/); assert.match(JSON.stringify(all.details), /MiniMax-M4/)
-  assert.match(JSON.stringify(all.details), /适用范围未核实/); assert.doesNotMatch(JSON.stringify(all.details), /签到赠/)
+  assert.match(JSON.stringify(all.details), /5 小时 · M3\.1-Flash/); assert.match(JSON.stringify(all.details), /周 · 全模型/)
+  assert.ok(all.details.some(([k, v]) => k === '积分合计' && v === '400 积分')); assert.doesNotMatch(JSON.stringify(all.details), /签到赠|未核实/)
   assert.ok(both.details.some(([k, v]) => k.endsWith('重置') && v === timeText(reset))); assert.equal(both.at, 1234)
   const expired = channel(m4, [windows[0], { ...windows[1], balance: 0, resetsAt: '2000-01-01T12:00:00Z' }, windows[2]])
   assert.deepEqual([expired.hasReading, expired.percent, expired.summary], [false, null, '套餐额度未读到'])
-  assert.doesNotMatch(JSON.stringify(expired.details), /0%/); assert.match(JSON.stringify(expired.details), /400 积分/)
+  assert.doesNotMatch(JSON.stringify(expired.details), /0%|400 积分/)
   assert.equal(channel(flash, windows, 'M Plan Scale').summary, '周 80%')
   assert.equal(channel(m4, []).summary, '套餐额度未读到')
-  assert.equal(channel(m4, []).hasReading, false); assert.match(JSON.stringify(channel(m4, []).details), /400 积分/)
+  assert.equal(channel(m4, []).hasReading, false); assert.doesNotMatch(JSON.stringify(channel(m4, []).details), /400 积分/)
   assert.equal(channel('', windows, '未订阅套餐').summary, '未订阅套餐')
   const unlimited = channel(m4, [{ name: '每周额度', unit: '%', display: '不限量' }])
   assert.deepEqual([unlimited.summary, unlimited.percent, unlimited.hasReading], ['周 不限量', null, true])
@@ -144,16 +144,18 @@ test('WorkBuddy 按模型选窗，Total + Prepaid 不重复累计构成项，Tok
   assert.equal(missing.hasReading, false)
 })
 
-test('CodeArts 未知模型与目录缺免费字段均不采用付费余额；免费 0% 仍是已知读数', () => {
+test('CodeArts 目录缺项时分列账号两池，不替当前模型指定扣费池；免费 0% 仍是已知读数', () => {
   const snapshot = managed('codearts', [acc('a', { balance: 800, windows: [
     { name: '总积分包', balance: 800, limit: 900 }, { name: '免费日额度', used: 100 },
   ] })])
   snapshot.entries['codearts/managed.models'] = { value: { models: [{ id: 'free', free: true }, { id: 'paid', free: false }, { id: 'uncertain' }] } }
   for (const model of ['uncertain', 'new']) {
     const value = channelFor(snapshot, 'codearts', model)
-    assert.deepEqual([value.summary, value.hasReading, value.configured, value.details], ['—', false, true, []])
-    assert.match(value.status, /未知/)
-    assert.ok(value.accounts.every(r => r.trailing === '—'))
+    assert.deepEqual([value.summary, value.hasReading, value.hasReference, value.percent], ['账号额度', false, true, null])
+    assert.deepEqual(value.details, [['免费日额度 · 剩余', '0%'], ['总积分包 · 剩余积分', '800'], ['总积分包 · 总额积分', '900']])
+    const page = buildQuotaData(snapshot, { provider: 'codearts', model })
+    assert.ok(page.actions.some(a => a.action === 'copy'))
+    assert.doesNotMatch(page.summaryText, /未知|未核实/)
   }
   const free = channelFor(snapshot, 'codearts', 'free')
   assert.deepEqual([free.summary, free.percent, free.hasReading], ['0%', 0, true])
@@ -180,6 +182,9 @@ test('API 匹配模型赠送额度；重置从 quota.updatedAt 起算，元信�
   assert.equal(view.summary, '80%')
   assert.equal(view.at, 60000)
   assert.deepEqual(view.details.slice(-2), [['重置', timeText(120000)], ['模型赠送额度', '0 Token']])
+  const all = buildQuotaData(api(id, value), { provider: id, model: 'm' }, id)
+  assert.deepEqual(all.details.slice(-2), [['m · 赠送额度', '0 Token'], ['x · 赠送额度', '12,345 Token']])
+  assert.doesNotMatch(buildQuotaData(api(id, value), { provider: id, model: 'm' }).summaryText, /12,345/)
   const empty = channelFor(api(id, { quota: { status: 'ready', plan: 'Pro' } }), id)
   assert.deepEqual([empty.summary, empty.plan, empty.hasReading, empty.configured, empty.details], ['—', 'Pro', false, true, []])
 })

@@ -17,7 +17,7 @@
 | 用什么 | 浏览器授权后的登录态，或本机导入的登录凭据 | 你在上游平台申请的 Key |
 | 怎么拿 | 点「添加账号」，按该渠道支持的方式登录、导入或粘贴凭据 | 到平台控制台创建后复制 |
 | 谁存 | DSH 按账号保存凭据引用 | DSH 凭据服务（一个渠道一个引用名） |
-| 涉及渠道 | Raccoon、Qoder 中国版、TRAE、WorkBuddy、CodeArts、千问办公、MiniMax Code | 商汤 Token Plan、Agnes、云知声、千帆 Token Plan、阿里云百炼、Step Plan，以及 StepFun、千帆、百炼、天翼 AI 的独立按量卡片与白鹿 OpenAPI |
+| 涉及渠道 | Raccoon、Qoder 中国版、TRAE、WorkBuddy、CodeArts、千问办公、MiniMax Code、QuWork | 商汤 Token Plan、Agnes、云知声、千帆 Token Plan、阿里云百炼、Step Plan、蚂蚁数科 Token Plan，以及 StepFun、千帆、百炼、天翼 AI 的独立按量卡片与白鹿 OpenAPI |
 
 账号池渠道的登录地址由插件在设置页生成，页面不填写或显示系统密钥。**登录地址按授权流程临时读取**，凭据与上游响应原文均通过投影过滤，不进入账号或额度快照。
 

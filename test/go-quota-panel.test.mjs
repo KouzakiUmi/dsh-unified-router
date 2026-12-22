@@ -109,13 +109,51 @@ test('Go 旧会话及旧导航不恢复已归档的渠道，MiniMax Code 模型�
   snapshot.entries['minimax-code/managed.snapshot'].value.accounts[0].balance = 0
   const zero = buildQuotaData(snapshot, selection)
   assert.equal(zero.summary, '额度待更新', '账号积分真实为零，仍不是模型主额度')
-  assert.ok(zero.details.some(([name, value]) => name.includes('适用范围未核实') && value === '0 积分'))
+  assert.equal(zero.hasReference, false)
+  assert.deepEqual(buildQuotaData(snapshot, selection, 'minimax-code').details, [['积分合计', '0 积分']])
   const account = snapshot.entries['minimax-code/managed.snapshot'].value.accounts[0]
   delete account.balance; account.plan = 'M Plan Build'
   account.windows = [{ name: '5 小时额度', used: 40, balance: 60, limit: 100, unit: '%' }]
   const window = buildQuotaData(snapshot, {}, 'minimax-code')
   assert.equal(window.hasReading, true)
   assert.doesNotMatch(window.status, /不提供额度查询/)
+})
+
+test('统一额度：切换 MiniMax 型号、手动查看账号与复制摘要使用同一份积分范围', () => {
+  const provider = 'minimax-code'
+  const credit = (creditKind, balance) => ({ name: creditKind, unit: '积分', quotaRole: 'reference', creditKind, balance })
+  const account = { id: 'm', signedIn: true, plan: 'M Plan Go', windows: [
+    { name: '每周额度', unit: '%', balance: 77 }, { name: '5 小时额度', unit: '%', balance: 0 },
+    credit('total', 13600), credit('free', 13600), credit('purchased', 0),
+  ] }
+  const accounts = [account], snapshot = { entries: { 'minimax-code/managed.snapshot': entry({ accounts }) } }
+  const page = (model, navigation) => buildQuotaData(snapshot, { provider, model }, navigation)
+  for (const model of ['MiniMax-M4', 'DeepSeek-Flash']) {
+    const current = page(model)
+    assert.equal(current.summary, '周 77%')
+    assert.deepEqual(current.body.find(n => n.type === 'keyValue').items, [['周', '77%'], ['已购积分', '0 积分']])
+    assert.match(current.summaryText, /已购积分：0 积分/)
+    assert.doesNotMatch(current.summaryText, /赠送|13,600|积分合计|未核实|5 小时/)
+  }
+  const flash = page('MiniMax-M3.1-Flash')
+  assert.equal(flash.summary, '5 小时 0% · 周 77%')
+  assert.match(flash.summaryText, /赠送积分：13,600 积分/)
+  assert.equal(flash.summaryText.match(/13,600/g).length, 1)
+  const wallet = page('MiniMax-M4', provider)
+  assert.match(wallet.summaryText, /积分合计：13,600 积分\n赠送积分 · M3\.1-Flash：13,600 积分\n已购积分 · 全模型：0 积分/)
+  assert.ok(wallet.actions.some(a => a.action === 'follow'))
+  assert.doesNotMatch(wallet.caption, /MiniMax-M4/)
+  assert.equal(page('archived').summary, '未收录此模型')
+  assert.doesNotMatch(page('archived').summaryText, /积分|未核实|77%/)
+  account.windows = account.windows.slice(2)
+  assert.equal(page('MiniMax-M4').summary, '套餐额度未读到')
+  const overview = () => page('MiniMax-M4', 'all')
+  assert.equal(overview().summary, '1 个渠道有读数')
+  assert.match(overview().summaryText, /账号积分 13,600/)
+  accounts.push({ ...account, id: 'm2' })
+  assert.match(overview().summaryText, /2 个账号有积分读数/)
+  assert.ok(overview().actions.some(a => a.action === 'copy'))
+  assert.doesNotMatch(overview().summaryText, /27,200|未核实/)
 })
 
 test('大量长昵称不挤爆原生桥数据预算，摘要仍合计全部账号', async () => {

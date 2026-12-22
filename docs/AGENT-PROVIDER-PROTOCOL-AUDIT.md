@@ -1,6 +1,6 @@
 # Agent 渠道协议与 Provider UX 核查
 
-本文记录渠道接入边界、出站字段复核和历史协议对照。当前支持 8 张 Agent 卡片与 11 张 API 卡片，见[支持清单](../README.md#支持清单)。AStudio、TeleAgent 和 Loomy 已停止支持。
+本文记录渠道接入边界、出站字段复核和历史协议对照。当前渠道见[支持清单](../README.md#支持清单)，下文数量为审计当时的覆盖范围。AStudio、TeleAgent 和 Loomy 已停止支持。
 
 ## 实现边界
 
@@ -115,7 +115,7 @@
 | TRAE | 本机签名有效的 TRAE CN **3.4.32**（`packageType=TRAE_CN`，`quality=stable`，内置构建 **2.3.115364**，`product.json` 的 `traeVersionCode=20250325`）。旧 TraeWork / SOLO 的[官方迁移公告](https://forum.trae.cn/t/topic/184023)指定 **0.2.2**，不再作为本插件的登录客户端号。 | 新登录的实测可用身份是本机稳定版：客户端号 `ono9krqynydwx5`（旧 SOLO 的 `en1oxy7wnw8j9n` 已不再使用）、`x_app_version=3.4.32`、`x_app_type=stable`、`plugin_version=2.3.115364`、`auth_from=trae`、`login_channel=native_ide`，设备类型跟随宿主（本机 `windows`），聊天/目录版本码 `ideVersionCode=20260917`（`traeVersionCode=20250325` 是遥测值不作聊天版本码）。这些是**实测能跑通的组合**，不是穷举证明的「唯一必须值」：版本码门槛只验证过 `20250325` 失败、`20260917` 与 `20261201` 通过，临界值未穷举；旧客户端号能否授权也未被单独证伪。`llm_utils_chat` 的 `4011` 已定位为出站 `X-Device-Id` 的**形态**（32 hex 被判定异常客户端，官方桌面用 15 位数字），与客户端版本号、`machine_id`、品牌、系统版本都无关；`create_agent_task` 路径未取到推理成功样本，不并入该结论。详见 [probe 记录](trae-create-agent-task-probe.md) 的修正结论。[企业 CLI](https://docs.trae.cn/cli_about-trae-code-cli-2)的 [ACP](https://docs.trae.cn/cli_agent-client-protocol)是 Agent 接口，不代表个人模型订阅已开放给第三方。 |
 | CodeArts 码道 | [华为官方下载](https://codearts.huaweicloud.com/download.html)仍列 Windows 桌面 Beta **0.2.9**；本机同版 `work` 产品清单的插件版本为 **5.1.0**。 | 两者与现用组件一致。IDE `26.11.302` 和独立扩展 `26.11.300` 不替换桌面内的插件。 |
 
-该表不改变现有账号、积分、费用来源或启停设置。小浣熊、Qoder、TRAE 的仓库实现用于独立模式，共用模式继续由外部 channel-pack 提供。11 张 API 卡和已停用渠道不追桌面版本；MiniMax Code 另按[官方运行时版本](MANAGED-CHANNELS.md#6-minimax-code国内版)验证。
+该表不改变现有账号、积分、费用来源或启停设置。小浣熊、Qoder、TRAE 的仓库实现用于独立模式，共用模式继续由外部 channel-pack 提供。API 卡和已停用渠道不追桌面版本；MiniMax Code 另按[官方运行时版本](MANAGED-CHANNELS.md#6-minimax-code国内版)验证。
 
 ### TRAE CN 3.4.32：桌面身份与插件推理路径
 

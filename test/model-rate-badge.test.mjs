@@ -123,7 +123,7 @@ test('四个渠道的模型选择器和设置页共享倍率徽标，模型 ID �
       return { badgeOf: id => models.find(model => model.id === id)?.badge, models }
     }
 
-    // ===== qodercn：兜底表的 priceFactor / promotion（不能真拉上游，需 WASM 签名） =====
+    // ===== qodercn：此用例仅验证离线兜底表的 priceFactor / promotion =====
     const qoder = await badges('qodercn')
     // 错峰折扣窗口是 22:00–08:00（UTC+8），故折后价随运行时刻变化 —— 这里按同一
     // 规则算期望值，避免用例只在白天通过（口径见 `promotionActiveNow`）。
@@ -131,14 +131,13 @@ test('四个渠道的模型选择器和设置页共享倍率徽标，模型 ID �
     const minutes = utc8.getUTCHours() * 60 + utc8.getUTCMinutes()
     const peakPromo = minutes >= 22 * 60 || minutes < 8 * 60
     // `qfmodel`（Qwen3.8 Flash）已列为全平台旧版、默认关闭，不再出现在选择器列表（仍在 model.list 保留倍率）。
-    // ⚠️ `Qwen4-Max` 只有显示名、没有可用 model key，已从策展表移除（拿显示名请求会回落
-    // 默认模型且不产出思考），故这里改用同样带实测倍率的 `dfmodel`（DeepSeek-Flash）验证。
+    // `Qwen4-Max` 是显示名，真实 key 为 `qmodel_latest`。
     assert.equal(qoder.badgeOf('qfmodel'), undefined)
     assert.equal(qoder.badgeOf('Qwen4-Max'), undefined, '显示名不是 id')
     assert.deepEqual(qoder.badgeOf('qmodel_latest'), reference('0.40'), 'Qwen4-Max 的真实 key')
     assert.deepEqual(qoder.badgeOf('auto'), reference('0.30'), '上游目录给 auto 0.3')
     assert.deepEqual(qoder.badgeOf('dfmodel'), reference('0.10'))
-    // `model.list`（设置页读的 RPC）不吃徽标，name 里的倍率文本照旧 —— 契约未变。
+    // `model.list`（设置页读的 RPC）使用独立的 rateBadge 字段。
     const listed = await rpc('model.list', { provider: 'qodercn' })
     assert.equal(listed.ok, true)
     // 名字里不再拼倍率（避免与选择器徽标重复）；倍率只出现在 badge 上。

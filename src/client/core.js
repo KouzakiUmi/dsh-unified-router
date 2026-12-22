@@ -416,7 +416,8 @@ export function workbuddyWindowFrom(value) {
     limit: number(value.limit), balance: number(value.balance), display: text(value.display, 120),
     unit: text(value.unit, 40), resetsAt: text(value.resetsAt, 40), span: number(value.span),
     expiresAt: text(value.expiresAt, 48), aside: value.aside === true,
-    models: [], notModels: [], ...managedWindowScope(value),
+    // 缺席表示沿用渠道规则；显式空白名单表示不匹配任何模型。
+    ...managedWindowScope(value),
     runsOutAt: text(value.runsOutAt, 40), runsOut: number(value.runsOut),
     estimate: value.estimate === true,
   }

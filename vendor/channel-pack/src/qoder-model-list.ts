@@ -42,6 +42,8 @@ interface QoderModelListRow {
   display_name?: unknown
   enable?: unknown
   price_factor?: unknown
+  original_price_factor?: unknown
+  promotion?: unknown
   is_vl?: unknown
   is_reasoning?: unknown
   max_input_tokens?: unknown
@@ -62,6 +64,24 @@ const object = (value: unknown): value is Record<string, unknown> =>
 
 const nonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 256
+
+function factor(value: unknown): number | undefined {
+  const n = typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) : value
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : undefined
+}
+
+// 实时目录的 price_factor 是采集当刻的价格。只有明确的折扣、原价和可复算的
+// UTC+8 时段同时存在时才随时段切价；其余情况保留目录给出的当前倍率。
+function timedPromotion(raw: unknown, original?: number): QoderFallbackModel['promotion'] {
+  if (!object(raw) || (raw.timezone != null && raw.timezone !== 'Asia/Singapore' && raw.timezone !== 'Asia/Shanghai')) return
+  const before = factor(raw.before_promotion_price_factor ?? original)
+  const discount = factor(raw.discount_factor)
+  const clock = (v: unknown): v is string => typeof v === 'string' && /^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(v)
+  if (!before || !discount || discount >= 1 || !clock(raw.window_start) || !clock(raw.window_end)
+    || raw.window_start === raw.window_end || Number((before * discount).toFixed(4)) === 0) return
+  return { active: raw.active === true, beforePromotionPriceFactor: before, discountFactor: discount,
+    windowStart: raw.window_start, windowEnd: raw.window_end }
+}
 
 /** 把一条目录行转成本插件的模型条目；缺 id 的行返回 `null`。 */
 export function toQoderModelRow(entry: unknown): QoderFallbackModel | null {
@@ -98,9 +118,9 @@ export function toQoderModelRow(entry: unknown): QoderFallbackModel | null {
   const contextOptions = [...new Set(sizes.map(cfg => cfg.tokens))].sort((a, b) => a - b).slice(0, 16)
   const contextWindow = sizes.find(cfg => cfg.preferred && contextOptions.includes(cfg.tokens))?.tokens
     ?? contextOptions[0] ?? Number(row.max_input_tokens)
-  const rawPrice = row.price_factor
-  const priceFactor = typeof rawPrice === 'number' || (typeof rawPrice === 'string' && rawPrice.trim() !== '')
-    ? Number(rawPrice) : NaN
+  const priceFactor = factor(row.price_factor)
+  const originalPriceFactor = factor(row.original_price_factor)
+  const promotion = priceFactor ? timedPromotion(row.promotion, originalPriceFactor) : undefined
   return {
     id: row.key,
     name: nonEmptyString(row.display_name) ? row.display_name : row.key,
@@ -116,7 +136,9 @@ export function toQoderModelRow(entry: unknown): QoderFallbackModel | null {
     ...(defaultEffort !== undefined ? { defaultEffort } : {}),
     supportsDisable: row.thinking_config?.disabled !== undefined,
     // ⚠️ `0` 是合法的「免费」倍率，不能当缺失处理（`Number.isFinite` 判据）。
-    ...(Number.isFinite(priceFactor) && priceFactor >= 0 ? { priceFactor } : {}),
+    ...(priceFactor !== undefined ? { priceFactor } : {}),
+    ...(originalPriceFactor !== undefined ? { originalPriceFactor } : {}),
+    ...(promotion ? { promotion } : {}),
   }
 }
 

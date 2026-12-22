@@ -215,7 +215,20 @@ test('QoderAdapter：CLI 部分目录即时展示但不剪枝/覆盖完整历史
   const { build } = await import('esbuild'), built = join(root, 'adapter.mjs')
   await build({ entryPoints: [fileURLToPath(new URL('../vendor/channel-pack/src/qoder-adapter.ts', import.meta.url))], outfile: built,
     bundle: true, platform: 'node', format: 'esm', target: 'node22', external: ['@deepseek-ai/*'] })
-  const { QoderAdapter, registerQoderLlm } = await import(pathToFileURL(built).href)
+  const { QoderAdapter, registerQoderLlm, qoderRateBadge } = await import(pathToFileURL(built).href)
+  await t.test('实时目录错峰倍率随 UTC+8 时段切换，异常促销保留原读数', async () => {
+    const { toQoderModelRow } = await import('../vendor/channel-pack/src/qoder-model-list.ts')
+    const promotion = { active: true, discount_factor: '0.4', before_promotion_price_factor: 0.5,
+      timezone: 'Asia/Singapore', window_start: '22:00', window_end: '08:00' }
+    const live = toQoderModelRow({ key: 'qmodel_38max', price_factor: 0.2, original_price_factor: '0.5', promotion })
+    assert.equal(live.originalPriceFactor, 0.5)
+    assert.equal(qoderRateBadge(live, new Date('2026-12-23T22:00:00+08:00')).text.zh, 'x0.20')
+    assert.equal(qoderRateBadge(live, new Date('2026-12-24T08:00:00+08:00')).text.zh, '参考 x0.50')
+    for (const invalid of [{ window_end: '25:00' }, { discount_factor: false }, { timezone: 'UTC' }]) {
+      const row = toQoderModelRow({ key: 'm', price_factor: 0.3, promotion: { ...promotion, ...invalid } })
+      assert.equal(qoderRateBadge(row).text.zh, '参考 x0.30')
+    }
+  })
   const cache = join(root, 'catalog.json'), prior = [{ id: 'previous-verified', name: 'Verified', contextWindow: 250000 },
     { id: 'old', name: 'Omitted', contextWindow: 400000 }]
   await saveQoderCatalog(cache, prior)

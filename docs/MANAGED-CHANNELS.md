@@ -91,7 +91,7 @@
 
 **签到**（官方 `/checkin` 的 HTTP 等价）：`GET https://agent.minimaxi.com/minimax-cloud/api/v1/signin/status` 读七日面板，今日已领返回「已签到」，有可领日才 `POST /minimax-cloud/api/v1/signin/claim`。请求带官方 `sYe` 的查询参数与签名。只认 `claim_result` 回执；提交后结果不明记「签到待确认」，不重放。「查询状态」只读面板。
 
-| DSH 模型 ID | 默认上下文 | 可选长上下文 | 免费账号的签到赠分 | M Plan：Go / Explore / Build | M Plan：Scale |
+| DSH 模型 ID | 默认上下文 | 可选长上下文 | 赠送积分（含签到） | M Plan：Go / Explore / Build | M Plan：Scale |
 |---|---:|---:|---|---|---|
 | `MiniMax-M3.1-Flash` | 512,000 | 1,000,000 | 可用 | 5 小时额度和周额度 | 仅周额度 |
 | `MiniMax-M4` | 400,000 | 1,000,000 | 不可用 | 仅周额度 | 仅周额度 |
@@ -99,9 +99,9 @@
 
 - **上下文是运行选项**：[国内正式目录](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)用 `limit.context` 给出默认值，`context_window_options` 列出可选值。各型号的 1M 档均标 `higher_usage`（用量较高），未给出精确倍率。只采用可以实际传给运行时的档位，不补任意长度，也不把 1M 另列为模型。目录里还有 `MiniMax-M3`，不在本插件发布范围。
 - **DeepSeek-Flash（2026-12-13 接入）**：即官方 M Plan 文档里的 **DeepSeek V4.1 Flash**。真拉目录行与 M4 形状完全一致（`forced_on` + `effort_options` 低/中/高/极高/最大 + `default_effort: default` + `variants.thinking.type: adaptive`，输入含图片），走同一条已核对的托管路由与出站形态（删 `thinking`、effort 进 `output_config`）。上游 `whitelist` 暂缺该 id，但 `models` 映射与 `model_order` 均已列出——whitelist 只约束 MiniMax 自家型号，第三方型号以 `models` 显式条目为准（`enabled: false` 仍撤回）。官方 [M Plan 概览](https://platform.minimax.cn/docs/m-plan/intro)确认四个档位都可用该模型。
-- **签到赠分**：[国内用量说明](https://code.minimax.cn/docs/code/account/usage.md)写明自到账日起 **30 天**有效，正文列出 H3、H3 Image 不适用；[国内网页版](https://agent.minimax.cn/)的 `free_credit_excluded_models_signin` 为「M4、DeepSeek Flash、H3、H3 Image 模型」（2026-12-13 复核）。在本插件发布的型号中，仅 **M3.1-Flash** 适用签到赠分；这不是「免费模型」标记。
-- **M Plan 订阅额度**：[国内套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md)按档位和模型规定上表的时间窗口；双窗口分别刷新。该页的「先用套餐、超出再扣」针对**已购积分包**，不说明签到赠分与套餐之间的扣除顺序。插件只展示账号当前的积分与窗口剩余，不判断某次调用实际扣了哪项。
-- **如何读面板**：先看当前型号适用的套餐额度，再看积分明细。Build 的 5 小时已用尽、周剩 80% 时，不能把 M4 / DeepSeek-Flash 也标为用尽；套餐读数缺失不能用签到积分填补。只有总积分的旧快照显示为未拆分的积分，赠送余额也不一律当成签到所得。Go、Web 和额度推送只消费同一份宿主数据，不单独查询 MiniMax。
+- **积分来源与范围**（2026-12-23 复核）：[国内网页版](https://agent.minimax.cn/)的 `free_credit_excluded_models` 和 `free_credit_excluded_models_signin` 均列出「M4、DeepSeek Flash、H3、H3 Image 模型」。`usage_credit_tooltip` 明示「积分 = 付费积分 + 免费积分（如签到奖励），语言模型M4、DeepSeek Flash、图片和视频生成仅消耗付费积分。」因此 `free_remaining_amount` 是赠送余额（含签到），在本插件只匹配 M3.1-Flash；`purchased_remaining_amount` 是三款型号均支持的已购包。不能把全部赠分标为签到，也不能把签到分再加一次。
+- **M Plan 订阅额度**：[国内套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md)按档位和模型规定上表的时间窗口；双窗口分别刷新。[积分包说明](https://platform.minimax.cn/docs/m-plan/faq.md)明确已购包支持语言模型，可单独使用或在套餐用尽后接续；自动扣除由用户设置控制。
+- **如何读面板**：跟随当前型号只列适用窗口与积分分项；账号视图显示总额和分项，旧数据只有总额时不反推分项。Build 的 5 小时已用尽、周剩 80% 时，M4 / DeepSeek-Flash 仍显示周剩 80%。Go、Web 和额度推送只消费同一份宿主数据，不单独查询 MiniMax。
 
 **实测范围（2026-12-04）**：请求形态逐项对照官方 `@minimax-ai/code@0.8.2` 发布包源码（`chunk-KFDJUZHD` OAuth 核心、`chunk-NKM4MNXZ` 模型解析与签到、`chunk-ZD3UUY6A` 账号身份）并由离线测试锁定（`test/minimax-code-native.test.mjs`）。本次改动未用真实账号重新联调登录、推理与签到。
 

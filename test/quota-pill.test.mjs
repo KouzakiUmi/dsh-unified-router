@@ -305,7 +305,11 @@ test('CodeArts 使用当前模型积分池，重置与到期字段不混用', ()
   assert.equal(paid.viewed.details[0].cycleEnd, when)
   assert.equal(paid.viewed.details[0].reset, '')
   assert.equal(modelData('codearts', 'free', code, catalog).summary, '75%')
-  assert.equal(modelData('codearts', 'unknown', code, catalog).summary, '')
+  const unclassified = modelData('codearts', 'unknown', code, catalog)
+  assert.equal(unclassified.summary, '账号额度')
+  assert.equal(unclassified.viewed.amount, null)
+  assert.equal(unclassified.metrics.length, 0)
+  assert.deepEqual(Array.from(unclassified.viewed.details, d => d.label), ['免费日额度', '总积分包'])
 })
 
 test('商汤当前模型优先展示专属池，重置、赠送到期与采集时间独立', () => {
@@ -592,7 +596,7 @@ test('MiniMax Code 药丸与设置：旧快照按模型并列套餐窗；辅助�
   const missing = sample(m4, { plan: 'M Plan', balance: 400, windows: [] })
   assert.equal(missing.summary, '套餐额度未读到')
   assert.equal(missing.metrics.length, 0)
-  assert.equal(missing.viewed.details.find(d => d.label === '积分合计').note, '适用范围未核实')
+  assert.equal(missing.viewed.details.some(d => d.label === '积分合计'), false)
   const serving = quotaPillData('minimax-code', 'managed', { entries: [{ value: { accounts: [
     { id: 'a', name: '默认账号', signedIn: true }, { id: 'b', name: '实际调用账号', signedIn: true },
   ] } }] }, { accountId: 'b', live: true }, '', 'MiniMax-M4')
@@ -610,14 +614,14 @@ test('MiniMax Code 药丸与设置：旧快照按模型并列套餐窗；辅助�
   assert.deepEqual(Array.from(weekly.metrics, d => d.fraction), [.8])
   assert.equal(weekly.viewed.amount, null)
   assert.equal(weekly.viewed.details.some(d => d.label === '5 小时额度' || d.label === '签到赠分'), false)
-  assert.equal(weekly.viewed.details.filter(d => d.value === '400 积分').length, 1)
+  assert.equal(weekly.viewed.details.filter(d => d.value === '400 积分').length, 0)
   assert.equal(sample(flash, { ...old, plan: 'M Plan Scale' }).summary, '周 80%')
   const elapsed = sample(m4, { ...old, windows: [{ ...old.windows[2], balance: 0, used: 100, resetsAt: new Date(Date.now() - 60_000).toISOString() }] })
   assert.deepEqual([elapsed.summary, elapsed.tight, elapsed.metrics.length], ['套餐额度未读到', null, 0], '上周期已用尽不能染红当前模型')
   assert.equal(sample(m4, { ...old, plan: '未订阅套餐', balance: 0, windows: [] }).summary, '未订阅套餐')
   const zero = sample(flash, { balance: 0, unit: '积分' })
   assert.equal(zero.summary, '额度待更新')
-  assert.equal(zero.viewed.details.find(d => d.label === '积分合计').value, '0 积分')
+  assert.equal(zero.viewed.details.some(d => d.label === '积分合计'), false)
   const state = plugin.managedSnapshotFrom({ provider: id, accounts: [old, { ...old, id: 'cn-2' }] }).managed
   const view = plugin.minimaxCode.accounts({ managed: { [id]: state } })
   assert.equal(view.poolSummary, '', '不把百分比与辅助积分相加或推导临时、永久额度')
@@ -626,7 +630,18 @@ test('MiniMax Code 药丸与设置：旧快照按模型并列套餐窗；辅助�
   assert.equal(main.items[0].notes[0], flash)
   assert.equal(main.items[1].notes[0], `${flash} / ${m4} / ${ds}`)
   assert.equal(info.items[0].value, '400 积分')
-  assert.equal(info.items[0].notes[0], '适用范围未核实')
+  assert.equal(info.items[0].notes.length, 0)
+  const wallet = { ...base, plan: 'M Plan Go', windows: [
+    ...old.windows.slice(1), ...['total', 'free', 'purchased'].map((creditKind, i) => ({ name: creditKind, creditKind,
+      quotaRole: 'reference', unit: '积分', balance: i === 2 ? 0 : 13600 })),
+  ] }
+  for (const model of [m4, ds, flash]) {
+    const scoped = sample(model, wallet).viewed.details.filter(d => d.primary === false)
+    assert.deepEqual(Array.from(scoped, d => `${d.label}：${d.value}`), [...(model === flash ? ['赠送积分：13,600 积分'] : []), '已购积分：0 积分'])
+  }
+  const account = plugin.managedSnapshotFrom({ provider: id, accounts: [wallet] }).managed
+  const items = plugin.minimaxCode.accounts({ managed: { [id]: account } }).rows[0].groups[1].items
+  assert.deepEqual(Array.from(items, d => d.notes.join('')), ['', 'M3.1-Flash', '全模型'])
   const scope = { name: '签到赠分', creditKind: 'checkin', quotaRole: 'reference', models: [flash], balance: 52, unit: '积分' }
   assert.ok(sample(flash, { ...old, windows: [scope] }).viewed.details.some(d => d.label === '签到赠分' && d.value === '52 积分'))
   assert.ok(!sample(m4, { ...old, windows: [scope] }).viewed.details.some(d => d.label === '签到赠分'))

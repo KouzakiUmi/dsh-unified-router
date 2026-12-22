@@ -1069,7 +1069,7 @@ test('MiniMax Code：从模型卡登录、签到、启用提供方；模型与�
     assert.equal(byId(tree, 'eac-tab-models').props['aria-selected'], true)
     assert.ok(byText(workspace(tree), 'button', '刷新目录'))
     for (const model of models) assert.ok(byLabel(workspace(tree), `启用模型 ${model.name}`))
-    assert.match(JSON.stringify(workspace(tree)), /签到赠分只适用于 M3\.1-Flash.*Go \/ Explore \/ Build.*5 小时.*每周.*Scale 仅每周/)
+    assert.match(JSON.stringify(workspace(tree)), /赠送积分仅限 M3\.1-Flash.*已购积分适用全部模型.*Go \/ Explore \/ Build.*5 小时.*每周.*Scale 仅每周/)
     byText(workspace(tree), 'button', '添加账号').props.onClick(); tree = await settle()
     assert.equal(byId(tree, 'eac-tab-accounts').props['aria-selected'], true)
     assert.match(JSON.stringify(workspace(tree)), /还没有账号.*浏览器登录.*注册或登录国内账号/)

@@ -25,7 +25,7 @@
 
 **视觉理解**：`xing-vl2.0` 走同一 chat 端点，实测接受 `image_url` 内容块（HTTP 200）。上游目录不给模态字段，按实测证据标 `attachment`。`TeleOCR-*` 虽然是「多模态理解」组，但它是文档解析专用服务、走另一套接口，不作为视觉对话模型发布。
 
-**多模态生成与 OCR 不在本渠道**：`Xing-Image2.0`、`Xing-Video2.0` 与 `TeleOCR-Parse/KIE` 的接口文档指向 `/v1/async` + `/v1/asyncResult/query` 的异步任务模型，实测在 `api-maas` 网关上是 404（网关重写到 `/aipaas/lm/api/plan/v1/async` 后不存在）。官方另有一份「签名认证方式」文档使用 `X-App-Key` + HMAC `signature` 鉴权 —— 说明这类服务是**另一套签名 API**，不是 Bearer Key 这套网关。要接需要单独实现签名鉴权与异步任务轮询，目前未做。
+**生成与 OCR 接入进度**：旧路径 `/v1/async` 返回 404，不能据此断定生成服务都需要另一套签名。[天翼视频接口文档](https://www.teleai.com.cn/doc/Im4Zp3LRtbMvyY8RiuUY/dRRAI3tnr4szrwlEF3bn)（2026-12-23 复核）明确 `Xing-Video2.1` 支持 Bearer API Key，提交 `POST /v1/services/aigc/video-generation/video-synthesis`，查询 `GET /v1/tasks/{task_id}`。当前插件只接入天翼聊天，视频还需接入异步任务和结果下载。图片生成和 OCR 各自核对接口，不能套用视频结论。
 
 控制台标价（2026-12-12 截图）：`Xing4.1-Preview` 输入 0.0003 元/千 Tokens（有折扣价，另含 99M/100M 免费包与 1000M 已购包）；`Xing4.0-29B-A4B` 与 `Xing4.0-29B-Intent` 均为 0.0015 元/千 Tokens（各含 100M 免费包）。本渠道不发布倍率或价格徽标，数值仅供对账。
 
@@ -38,7 +38,7 @@
 | `xing4.0-29b-a4b` | 无 | 无 | 无 | 无 |
 | `xing-vl2.0` | 无 | 无 | 无 | 无 |
 
-后两条在 OpenAI 协议下四档都不产出思考，故**不发布档位**（即使它们的 `protocols` 里另有 `anthropic`/`responses`——那属于别的协议面，本渠道不切换）。视觉能力上游未给结构化字段，`xing-vl2.0` 按纯文本发布，需要时可在模型参数里手动开 `supportsImage`。
+后两条在 OpenAI 协议下四档都不产出思考，故不发布思考档位。`xing-vl2.0` 按上述实测结果发布视觉理解能力。
 
 目录不给上下文与输出上限，且 `xing*` 型号不在 pi-ai 内置目录里，真拉时两字段都是 0。按官方文档值（2026-12-04）在规格里策展补齐：`Xing4.1-Preview` 1M/128K，`Xing4.0-29B-A4B` / `TeleChat3-438B-A24B` / `Xing4.0-29B-Intent` 256K/64K；上游真给值时原样采用、不覆盖，官方未给值的（如 `xing-vl2.0`）记 0 不编造。兜底表与真拉目录共用同一份策展值（`teleaiCurated`），拉不到目录时数值一致。网关无 per-key 额度接口，官方「支付与计费」文档亦无余额/账单 API，额度需在控制台/财务中心查看。
 
@@ -124,15 +124,15 @@
 | 项 | 值 | 来源 |
 |---|---|---|
 | 端点 | OpenAI 兼容 `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`（`POST /compatible-mode/v1/chat/completions`），`sk-sp-` 专属 API Key Bearer 鉴权 | [Cursor 接入指南](https://help.aliyun.com/zh/model-studio/cursor) · [Token Plan FAQ](https://help.aliyun.com/zh/model-studio/token-plan-faq)（2026-11-21） |
-| 目录 | `GET /compatible-mode/v1/models`（2026-11-26 真实 Key 实测 HTTP 200 返回 22 条，仅 `id`/`object`/`created`/`owned_by`，**无类型/参数字段**）。以下方官方支持模型名单为**白名单**：只发布名单内「文本生成」模型，名单外一律不发布（`happywan` 等视频/图片/语音模型即被过滤）；读磁盘缓存时同样过滤，旧缓存里的被过滤 id 不复活；空表回落官方兜底清单 | 2026-11-26 真实 Key 实测 + 2026-12-08 目录缓存 + [个人版订阅与权益](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview) |
+| 目录 | `GET /compatible-mode/v1/models` 不提供类型字段。聊天目录及其缓存只收下表文本模型；视频、语音由媒体工具从同一响应分流，图片由图像工具提供 | 2026-11-26 真实 Key 实测 + 2026-12-08 目录缓存 + [个人版订阅与权益](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview) |
 | 模型 | `auto`、`qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`、`qwen3.7-max`、`qwen3.7-plus`、`qwen3.6-flash`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1017`、`deepseek-v4-pro`、`deepseek-v4-pro-0813`、`deepseek-v4-flash-0731`、`glm-5.4`、`glm-5.3`、`glm-5.2`（`qwen4-max-preview` 已随预览期结束下线，`decision-model-preview` 在 chat 端点报 400 已过滤） | 2026-11-26 真实 Key 实测 + [个人版订阅与权益](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview) |
 | 思考 | `enable_thinking: true \| false`；Qwen4/Qwen3.8/DeepSeek V4 系列同时支持 `reasoning_effort`（`low`/`high`/`xhigh`，实测 `off`/`high`/`xhigh` 均正常）；**`glm-5.3` 实测发 `enable_thinking: false` 回 HTTP 400（`restricted to True`），仅提供开启档**；`auto` 不下发思考参数 | 2026-11-26 真实 Key 逐模型实测 + [OpenAI 兼容 Chat 文档](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions) |
-| 控制台额度 | 专属 `sk-sp-` Key 只授权推理；浏览器登录 `https://bailian.console.aliyun.com/cn-beijing?tab=plan`（或粘贴 Cookie，存 `UNIFIED_ROUTER_BAILIAN_CONSOLE`），两步取数：① GET 控制台页提取 `SEC_TOKEN`；② POST `BroadScopeAspnGateway` 调 `zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage`（**严禁硬编码 `switchAgent`**），按 `per5HourPercentage` / `per1WeekPercentage` / `per1MonthPercentage` 投影为百分比窗口（`window-percent` / `weekly-percent` / `monthly-percent`） | 控制台网关实测协议（参考 `can1357/oh-my-pi#12260`） |
+| 控制台额度 | 专属 `sk-sp-` Key 用于推理。额度支持阿里云 AK/SK（`GenerateCLIAccessToken` → `/cli/api.json`，无需浏览器）或控制台 Cookie（`SEC_TOKEN` → `/data/api.json`，不硬编码 `switchAgent`）。两者均按 `per5HourPercentage` / `per1WeekPercentage` / `per1MonthPercentage` 投影百分比窗口 | `fetchBailianConsoleGateway` 与 `test/apikey-providers.test.mjs` |
 | 限流/耗尽 | `429 Requests rate limit exceeded` / `Throttling*` 记限速；`429 insufficient_quota` 为套餐额度耗尽不记短时限速 | [Token Plan FAQ](https://help.aliyun.com/zh/model-studio/token-plan-faq) |
 
 #### 官方支持模型名单（目录白名单）
 
-来源：[个人版订阅与权益 · 支持的模型](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview)（2026-12-08 抓取）。目录端点不返回模型类型，且会混入 Token Plan 不支持的模型，因此目录解析以这份名单为准：**只发布「文本生成」模型，名单外的 id 一律不发布**（读磁盘缓存时同样过滤）。官方新增模型时，同步更新 `lib/apikey-providers.js` 的 `BAILIAN_MODEL_TYPES` 与本表。
+来源：[个人版订阅与权益 · 支持的模型](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview)（2026-12-08 抓取）。下表「过滤」仅指不进入聊天选择器。例如 `happywan` 走视频工具。实际工具清单由 `lib/media-providers/bailian.js` 和图像注册表决定。新增时同步 `BAILIAN_MODEL_TYPES` 和对应工具规格。
 
 | 类型 | 模型 ID |
 |---|---|
@@ -238,8 +238,8 @@ Agnes 原入口已使用普通网关。云知声只保留 U Plan 入口（按量
 ### 渠道规格（`lib/apikey-providers.js`）
 
 ```js
-export const APIKEY_PROVIDERS    // { agnes, unisound, qianfan, bailian, stepfun }，Object.freeze
-export const APIKEY_PROVIDER_IDS // ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun']
+export const APIKEY_PROVIDERS    // 按渠道 id 索引的冻结规格表
+export const APIKEY_PROVIDER_IDS // Object.freeze(Object.keys(APIKEY_PROVIDERS))
 export function apikeyProvider(id) // 未知 id 返回 undefined
 
 spec = {

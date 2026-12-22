@@ -64,10 +64,12 @@
 - **无硬编码模型目录**（已核实）：`lib/sensenova.js` 只从 `llm-models.js` 取 `buildDescriptors`，目录走上游 `GET https://token.sensenova.cn/v1/models`（Bearer API Key）。`llm-models.js` 只有 `FALLBACK_CONTEXT_WINDOW=128e3` 等默认参数。
 - 上游实测 HTTP 200，**8 条**：`deepseek-v4-flash`、`deepseek-flash`、`glm-5.2`、`glm-5.3`、`kimi-k3`、`sensenova-6.8-flash`、`sensenova-6.8-flash-lite`、`sensenova-u1.5-lite`（output=image）。无差异可比。
 
-## 7. Qoder 中国版 —— 无法核验
+## 7. Qoder 中国版 —— 2026-11-17 历史快照
+
+> **现行实现**：`refreshRemoteModels()` 优先读取账号结构化目录，失败后才尝试 CLI、缓存和策展表。实时目录可按 `promotion` 的起止时间重算错峰倍率。以下是当时的采样条件，不是接入限制。
 
 - 硬编码表 `QODER_CN_FALLBACK_MODELS` **11 条**：`auto`、`fast`、`qmodel_38max`、`qfmodel`、`dmodel`、`dfmodel`、`gmodel`、`gfmodel`、`kmodel_latest`、`kmodel`、`mmodel`。
-- **目录永远等于这张表**：`QoderAdapter.refreshRemoteModels()` 无条件返回 `{count, source:'fallback'}`，`listModels()` 只读 `product.fallbackModels`（WASM 加密签名未实现）。本审计未尝试绕过。
+- 当时的 `QoderAdapter.refreshRemoteModels()` 仅返回 `{count, source:'fallback'}`，`listModels()` 只读 `product.fallbackModels`。
 - 表内 isFree/priceFactor/促销窗口（qmodel_38max 错峰 4 折 22:00–08:00、qfmodel priceFactor 0 + 原价 0.1）与 dmodel/gmodel/kmodel 的 stale 标记全是编译期快照，**无法核验**。
 
 ## 8. 死代码与覆盖键失效

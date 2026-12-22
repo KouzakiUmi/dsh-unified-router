@@ -368,6 +368,9 @@ test('额度：个人工作区 + 会员合并 + 套餐窗口，按官方字段�
   assert.equal(usage.balance, null, '账号辅助积分不进入通用余额字段')
   assert.deepEqual(miniMaxQuotaView(usage).credits, { total: 1234.5, free: 1200, purchased: 34.5, checkin: null }, '详情摘要优先，赠送未必来自签到')
   assert.deepEqual(usage.windows.map(w => w.name), ['5 小时额度', '每周额度', '积分合计', '赠送积分', '已购积分', '套餐到期'])
+  assert.deepEqual(usage.windows.filter(w => w.creditKind).map(w => w.models),
+    [[], ['MiniMax-M3.1-Flash'], ['MiniMax-M3.1-Flash', 'MiniMax-M4', 'DeepSeek-Flash']])
+  assert.deepEqual(miniMaxQuotaView(usage, 'DeepSeek-Flash').credits, { total: null, free: null, purchased: 34.5, checkin: null })
   assert.deepEqual([usage.windows[0].used, usage.windows[0].resetsAt], [38, new Date(reset).toISOString()])
   assert.deepEqual([usage.windows[1].used, usage.windows[1].balance], [75, 25])
   assert.equal(miniMaxQuotaView(usage, 'MiniMax-M4', reset - 1).summary, '周 25%')

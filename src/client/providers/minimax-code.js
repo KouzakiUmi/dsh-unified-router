@@ -4,7 +4,7 @@ function miniMaxAccountQuota(account, model = '') {
   // 没选模型时并列窗口并注明作用域；切换模型后不列无关窗口。辅助积分只在详情出现。
   const details = view.windows.map(w => ({ label: w.name, value: w.display, fraction: w.remaining === null ? null : w.remaining / 100,
     primary: true, reset: w.resetsAt || '', note: model ? '' : w.models.join(' / ') }))
-  for (const { value, label, note } of miniMaxCreditDetails(view.credits)) {
+  for (const { value, label, note } of view.creditDetails) {
     details.push({ label, value: quotaValue(value, '积分'), note, fraction: null, primary: false })
   }
   if (view.expiresAt) details.push({ label: '套餐到期', value: displayTime(view.expiresAt), primary: false, fraction: null })
@@ -20,7 +20,7 @@ export const minimaxCode = managedChannel({
   accountSetup: '还没有账号。点「浏览器登录」，在官方页面注册或登录国内账号并确认授权。',
   extraCaps: {
     accountQuotaView: miniMaxAccountQuota,
-    modelNotice: '签到赠分只适用于 M3.1-Flash；Go / Explore / Build：M3.1-Flash 用 5 小时及每周额度，M4 与 DeepSeek-Flash 仅每周；Scale 仅每周。',
+    modelNotice: '赠送积分仅限 M3.1-Flash，已购积分适用全部模型。Go / Explore / Build：M3.1-Flash 用 5 小时及每周额度，M4 与 DeepSeek-Flash 仅每周；Scale 仅每周。',
     loginFailure: '登录未完成。请点「浏览器登录」，在官方页面重新授权。',
   },
   accountLinks: [
