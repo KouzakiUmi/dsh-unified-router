@@ -15,6 +15,14 @@ test('Step Plan 摘要显示百分比，详情显示完整 Credit 数字', () =>
   ])
 })
 
+test('Step Plan 原生面板显示 DeepSeek 月度上限', () => {
+  const data = buildQuotaData(doc({ 'stepfun/apikey.snapshot': { quota: {
+    status: 'ready', plan: 'Token-Pro', windows: [{ id: 'monthly-credits', used: 2000000000, limit: 8000000000, remaining: 6000000000 }],
+    caps: [{ id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek 月度上限', limit: 800000000, sharePercent: 10 }],
+  } } }), { provider: 'stepfun', model: 'deepseek-v4.1-flash' })
+  assert.ok(data.details.some(([label, value]) => label === 'DeepSeek 月度上限' && value === '800,000,000 Credit · 月度总额度的 10%'))
+})
+
 test('WorkBuddy Token 窗口不冒充积分', () => {
   const data = buildQuotaData(doc({ 'workbuddy/workbuddy.snapshot': { accounts: [{ id: 'a', name: '甲', signedIn: true, windows: [{ name: '免费额度（token 窗口）', used: 100, limit: 100, balance: 0, unit: '', estimate: true }] }] } }), { provider: 'workbuddy', model: 'm' })
   assert.equal(data.summary, '0%')

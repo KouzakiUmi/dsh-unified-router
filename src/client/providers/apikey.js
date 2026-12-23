@@ -67,6 +67,11 @@ function apiQuotaRows(quota, consoleUrl, capabilities, balance, hasConsoleSessio
     ...quota.windows.map(row => ({ id: row.id, name: apiQuotaLabels[row.id],
       meta: [apiQuotaValueText(row, true, capabilities), apiQuotaResetHint(row, quota.updatedAt)].filter(Boolean).join(' · '),
       metric: percentMetric(remainingFraction(row.remaining, row.limit)) })),
+    ...(Array.isArray(quota.caps) ? quota.caps.map(cap => ({
+      id: `cap-${cap.id}`, name: cap.label || `${cap.modelId} 月度上限`,
+      meta: `上限 ${capabilities.creditMillions ? apiQuotaMillions(cap.limit) : displayNumber(cap.limit)} Credits${cap.sharePercent ? ` · 月度总额度的 ${cap.sharePercent}%` : ''}`,
+      tags: [['上限', 'info']],
+    })) : []),
     ...(Array.isArray(quota.gifts) ? quota.gifts.map(row => ({ id: `gift-${row.modelId}`, name: `${row.modelId} 赠送额度`,
       meta: `${row.remaining === null ? `已用 ${displayNumber(row.used)}` : `剩余 ${displayNumber(row.remaining)}`}${row.limit === null ? '' : ` / ${displayNumber(row.limit)}`}${row.unit ? ` ${row.unit}` : ''}`,
       metric: percentMetric(remainingFraction(row.remaining, row.limit)) })) : []),
@@ -138,13 +143,15 @@ export function apiKeyChannel({
   creditMillions = channelSpec(id)?.capabilities.creditMillions === true,
   // 控制台会话的手机登录路径（能力声明，共享层不认识渠道名）：
   // proxy = 回环反代官方页收割 Set-Cookie（系统浏览器本人登录）。
+  // relay = 跨域 SSO 留在本机浏览器，回环页只显示官方画面。
   consoleProxyLogin = channelSpec(id)?.capabilities.consoleProxyLogin === true,
+  consoleRelayLogin = channelSpec(id)?.capabilities.consoleRelayLogin === true,
   metered = false,
   keyGuide,
 }) {
   const entry = state => state.apikeys?.[id]
   // 能力声明打包一次：共享渲染层只看这些布尔，不认识渠道名。
-  const capabilities = Object.freeze({ freeTier, preferCreditsWindows, creditMillions, consoleProxyLogin })
+  const capabilities = Object.freeze({ freeTier, preferCreditsWindows, creditMillions, consoleProxyLogin, consoleRelayLogin })
   const withEntry = (state, next) => ({ apikeys: { ...state.apikeys, [id]: next } })
   const provider = {
     id, title,
@@ -152,7 +159,7 @@ export function apiKeyChannel({
     // 声明，不必知道具体渠道名。与账号池与自管渠道的形状保持一致。
     caps: {
       freeTier, preferCreditsWindows, creditMillions,
-      consoleProxyLogin,
+      consoleProxyLogin, consoleRelayLogin,
       // 有独立的模型设置文件（`<id>-models.json`）→ 消费「默认输出上限」设置。
       defaultMaxOutput: true,
       // 媒体能力从渠道规格透传（纯数据）：共享层只读 caps.media 的布尔位。
@@ -227,6 +234,7 @@ export function apiKeyChannel({
       const current = entry(state)
       const usage = current?.balance
       const signingIn = state.pending?.[`console-login:${id}`] === true
+      const mobileRelay = consoleRelayLogin && isMobileClient()
       return [
         { id: 'models', name: '模型提供方',
           enabled: current?.hasApiKey ? current.registerProvider : undefined,
@@ -254,14 +262,15 @@ export function apiKeyChannel({
         // 控制台会话：额度读取的凭据。桌面端支持浏览器自动收割；手机或无头环境可直接打开控制台并粘贴 Cookie / cURL / AK:SK。
         ...(current && 'hasConsoleSession' in current ? [{
           id: 'console', name: '控制台会话',
-          meta: signingIn ? '正在等待浏览器登录并验证额度。请停留在登录页面，验证完成后会自动保存。' : consoleMeta,
+          meta: signingIn ? mobileRelay ? '用支付宝扫描画面中的官方二维码完成登录，二维码太小可点「放大」，验证后自动保存。'
+            : '正在等待浏览器登录并验证额度。请停留在登录页面，验证完成后会自动保存。' : consoleMeta,
           tags: [[current.hasConsoleSession ? '已配置' : '待配置', current.hasConsoleSession ? 'success' : undefined]],
           actions: signingIn ? [
             { label: '取消登录', call: [id + 'CancelConsoleLogin'] },
             ...(current.consoleLoginUrl ? [{ label: '打开登录页', href: current.consoleLoginUrl }] : []),
             ...(current.consoleLoginUrl ? [{ label: '复制登录地址', call: [id + 'CopyConsoleLoginUrl'] }] : []),
           ] : [
-            { label: current.hasConsoleSession ? '重新登录' : '浏览器登录', call: [id + 'ConsoleLogin'], primary: !current.hasConsoleSession },
+            { label: current.hasConsoleSession ? '重新登录' : mobileRelay ? '扫码登录' : '浏览器登录', call: [id + 'ConsoleLogin'], primary: !current.hasConsoleSession },
             ...(current.consoleQuotaUrl ? [{ label: '打开控制台', href: current.consoleQuotaUrl }] : []),
             ...(current.hasConsoleSession ? [{ label: '清除会话', call: [id + 'ClearConsole'], danger: true }] : []),
           ],
@@ -385,9 +394,10 @@ function createApiKeyActions(provider, { getState, publish, mutate, request, per
       if (consoleLoginControllers.has(id)) return false
       const controller = new AbortController()
       consoleLoginControllers.set(id, controller)
-      // 手机主路径：回环反代官方登录页（系统浏览器打开），代理层收割 Set-Cookie；
+      // 手机按能力选择：跨域 SSO 走转接画面；同源控制台走反代收割 Set-Cookie；
       // 桌面保持独立临时 Profile 浏览器收割。
-      const proxy = isMobileClient() && provider.caps.consoleProxyLogin === true
+      const relay = isMobileClient() && provider.caps.consoleRelayLogin === true
+      const proxy = !relay && isMobileClient() && provider.caps.consoleProxyLogin === true
       const options = {
         scope: `console-login:${id}`, controller, refresh: false,
         progress: `正在打开 ${title} 控制台登录…`,
@@ -403,7 +413,7 @@ function createApiKeyActions(provider, { getState, publish, mutate, request, per
           }
         },
       }
-      const login = mutate('apikey.consoleLogin', proxy ? { method: 'proxy' } : {}, options)
+      const login = mutate('apikey.consoleLogin', relay ? { method: 'relay' } : proxy ? { method: 'proxy' } : {}, options)
       // 轮询快照拿登录地址（宿主 onUrl 写入），显示在控制台会话行；登录结束即停。
       // 与 managed 登录同款守卫：测试 VM 无 setTimeout 时跳过轮询（登录本身不受影响）。
       let polling = true

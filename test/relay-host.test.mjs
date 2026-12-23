@@ -259,7 +259,7 @@ test('回调已到、资料仍在读取时撤销：终止在途写入，空行�
   await waitFor(async () => (await h.rows(true))?.length === 0)
 })
 
-test('宿主：API Key 渠道不接转接——画面/输入/取消与 relay 登录一律拒', async t => {
+test('宿主：未声明能力的 API Key 渠道不接转接——白鹿画面/输入/取消与 relay 登录一律拒', async t => {
   const f = await fixture(t), h = f.mount()
   const key = { provider: 'bailu', relaySession: 'b'.repeat(32) }
   assert.equal((await h.call('relay.frame', key)).ok, false)

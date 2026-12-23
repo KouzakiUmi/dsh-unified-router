@@ -95,9 +95,19 @@
 
 **凭据存在哪**：引用名 `UNIFIED_ROUTER_STEPFUN_API_KEY`。
 
-**控制台会话**：「控制台额度」行支持浏览器登录或粘贴 Cookie / 裸 `Oasis-Token`，存入 `UNIFIED_ROUTER_STEPFUN_CONSOLE`，读取周 / 月度百分比窗口。
+**额度**：推理 Key 直接读 `GET /step_plan/v1/usage` 的月度 Credits 余额，不需要控制台会话；DeepSeek V4.1 Flash 的月度上限为月度总额度的 10%，接口不提供分模型用量，设置页只显示该上限。
 
-## 七、账号池渠道（Raccoon、Qoder 中国版、TRAE）
+## 七、蚂蚁数科 Token Plan
+
+**去哪里获得凭据**：[蚂蚁数科 MaaS 控制台](https://maas.antdigital.com/console/token-plan-agent) 的「管理 → Token Plan」页面获取套餐专属 Key；不要填通用 `sk-` 按量 Key。端点是 OpenAI 兼容的 `https://maas-api.antdigital.com/v1/chat/completions`，Bearer 鉴权。
+
+**在设置页哪里填**：设置 → 能力 → Unified Router → **蚂蚁数科 Token Plan** 卡片 → 「渠道」分区 → **API Key** 输入框 → 保存。
+
+**凭据存在哪**：推理 Key 引用名 `UNIFIED_ROUTER_ANTMAAS_API_KEY`；控制台会话引用名 `UNIFIED_ROUTER_ANTMAAS_CONSOLE`。
+
+**控制台会话（读额度）**：使用支付宝账号经官方 SSO 登录，实名与 MFA 都在官方页面完成。桌面点「浏览器登录」自动收割；手机点「扫码登录」在设置页内嵌画面中扫描支付宝官方二维码（可放大平移）；也可打开官方登录页后粘贴 Cookie / cURL。插件只保存 `ALIPAYJSESSIONID` 与 `authorization`，用控制台额度接口复验后生效。
+
+## 八、账号池渠道（Raccoon、Qoder 中国版、TRAE）
 
 这三个渠道都走 channel-pack 的账号池机制：每个渠道各自一个账号池，登录进入该渠道的池，凭据按账号保存，多账号按顺序轮换。
 
@@ -119,7 +129,7 @@
 
 凭据续期由插件在设置页触发，续期只回写该账号自己的引用名，不串号。
 
-## 八、自管账号渠道
+## 九、自管账号渠道
 
 不走账号池，由各自的独立多账号管理器持有账号索引与凭据。
 

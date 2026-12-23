@@ -3,12 +3,21 @@ import assert from 'node:assert/strict'
 import { APIKEY_PROVIDERS, APIKEY_PROVIDER_IDS, apikeyProvider, parseAliyunAccessKey } from '../lib/apikey-providers.js'
 import { detectApiKeyRateLimit, readApiKeyQuota } from '../lib/apikey-quota.js'
 import { projectApiKeyQuota } from '../lib/apikey-quota-projection.js'
-import { settingsChannelForRoute } from '../lib/channel-specs.js'
+import { channelSpec, settingsChannelForRoute } from '../lib/channel-specs.js'
 import { normalizeConsoleCookieInput, extractAliyunAccessKeyPair } from '../lib/apikey-channel.js'
 
 // 规格对象就是额度执行器的入参：渠道差异全在规格里，执行器不含渠道名。
 const SPEC_UNISOUND = apikeyProvider('unisound')
 const SPEC_AGNES = apikeyProvider('agnes')
+
+test('控制台会话能力、独立凭据与登录规格必须一致', () => {
+  for (const id of APIKEY_PROVIDER_IDS) {
+    const spec = apikeyProvider(id)
+    const declared = channelSpec(id)?.capabilities.consoleSession === true
+    assert.equal(declared, Boolean(spec.consoleCredentialRef), `${id}：consoleSession 与 consoleCredentialRef 不一致`)
+    assert.equal(declared, Boolean(spec.consoleLogin), `${id}：声明控制台会话却缺少登录校验与收割规格`)
+  }
+})
 
 test('白鹿使用独立路由，思考 off 映射 none', () => {
   const spec = apikeyProvider('bailu')

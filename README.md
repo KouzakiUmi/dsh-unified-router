@@ -78,8 +78,8 @@ dsh plugin --profile <profile> add <路径>
 | 云知声 | API Key | 渠道页填 API Key；控制台会话读 U Plan 额度 | U Plan 积分和窗口重置倒计时 | 无 | 上游 `GET /anthropic/v1/models`（Anthropic 兼容模型列表） |
 | 千帆 Token Plan | API Key | 渠道页填 API Key；控制台会话读额度 | 控制台按月度积分 / Token 制展示 | 无 | 上游 `GET /v2/tokenplan/personal/models`（OpenAI 兼容） |
 | 阿里云百炼 | API Key | 套餐专属 Key；阿里云 AK/SK 或控制台 Cookie 读额度 | 5 小时 / 周 / 月度百分比窗口 | 无 | 上游 `GET /compatible-mode/v1/models`（OpenAI 兼容） |
-| 蚂蚁数科 Token Plan | API Key | 套餐专属 Key；控制台会话读额度 | Credit 余额与套餐到期时间 | 无 | `maas-api.antdigital.com/v1/models?limit=100` |
-| Step Plan | API Key | 渠道页填 API Key；推理 Key 直接读额度 | M Credits 与百分比；详情显示完整数字 | 无 | 上游 `GET /step_plan/v1/models`（OpenAI 兼容） |
+| 蚂蚁数科 Token Plan | API Key | 套餐专属 Key；控制台会话读额度（支付宝扫码 / 浏览器登录 / 粘贴 Cookie） | Credit 余额与套餐到期时间 | 无 | `maas-api.antdigital.com/v1/models?limit=100`（仅发布 LLM，旧版默认移出推荐） |
+| Step Plan | API Key | 渠道页填 API Key；推理 Key 直接读额度 | M Credits 与百分比；详情显示完整数字；DeepSeek 月度上限为月度总额度的 10% | 无 | 上游 `GET /step_plan/v1/models`（OpenAI 兼容） |
 | StepFun API（按量） | API Key | 平台 API Key，与 Step Plan 分开 | 推理 Key 直读账户余额（`GET /v1/accounts`） | 无 | `api.stepfun.com/v1/models` |
 | 千帆 API（按量） | API Key | 平台 API Key，与千帆 Token Plan 分开 | 不显示套餐额度 | 无 | `qianfan.baidubce.com/v2/models` |
 | 百炼 API（按量） | API Key | 百炼普通 API Key，与百炼 Token Plan 分开 | 不显示套餐额度 | 无 | 百炼工作空间的文本生成模型目录 |

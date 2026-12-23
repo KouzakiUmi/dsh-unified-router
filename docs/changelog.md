@@ -2,6 +2,13 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.10.5（2026-12-23）
+
+- **蚂蚁数科 Token Plan 登录**：补齐通用控制台登录规格；桌面用独立浏览器收割 Cookie，手机新增 `consoleRelayLogin` 本机转接登录——在设置页内嵌画面中显示支付宝官方二维码，由用户本人扫码并完成官方实名 / MFA，跨域 SSO 不走单源反代。Cookie 同时接受 host 域与 `antdigital.com` 父域，经额度接口复验后保存。转接画面默认完整显示、可手动放大平移；回环页增加 Host / JSON 校验，浏览器主进程或渲染进程断开时立即失败，不再显示旧二维码。
+- **蚂蚁数科模型目录**：按官方分类区分多媒体模型与 LLM，补充 `happyhorse*`、`wan*`、`minimax-h3*`、`qwen-image*`、`agentar_*`、`qwen3-tts/asr` 等非对话过滤（真实目录 78 条保留 42 条 LLM），视觉对话模型保留；旧缓存恢复时同样过滤。旧版标记补齐 `ling` / `lingsante` 版本比较、`deepseek-flash` 别名及 Qwen 旧代码 / Qwen3.5 / Qwen3-VL / Ling 3.0 等过时条目，真实目录 29 条默认移出推荐。
+- **Step Plan 接入 DeepSeek V4.1 Flash 1214（`deepseek-v4.1-flash`）**：补齐 `none/low/high/max` 思考档位（默认 `high`，关闭思考映射 `reasoning_effort: none`），输出上限沿用上游 64K，不取文档标称的 384K 最大值；额度读取新增 DeepSeek 月度上限报告（月度套餐总额度的 10%，当前 Pro 为 800M Credits），不推算接口不提供的分模型用量。设置页与原生额度面板均展示该上限。
+- **回归**：新增 `test/console-relay-login.test.mjs`、`test/relay-page.test.mjs`，扩展蚂蚁目录、API Key 登录、Step Plan 参数与额度、设置页与原生额度面板用例；`npm test` **1961/1961** 通过，`check:residue`、`check:redistribution`、`git diff --check` 与打包校验通过。
+
 ## 0.10.4（2026-12-23）
 
 - **MiniMax Code 按模型显示积分**：M4、DeepSeek-Flash 只列周额度和已购积分；M3.1-Flash 另列赠送积分，5 小时窗口按套餐显示。设置页、会话药丸、手机面板和复制摘要共用同一套规则。

@@ -690,7 +690,8 @@ test('Step Plan 真实 Credit 额度按 M 显示，百分比窗口仍按百分�
       { id: 'monthly-credits', used: 2000000000, limit: 8000000000, remaining: 6000000000, resetInMs: 10 * 86_400_000 },
       { id: 'weekly-percent', used: 25, limit: 100, remaining: 75, resetInMs: 3 * 86_400_000 },
       { id: 'pack-credits', used: 5999000, limit: 6000000, remaining: 1000 },
-    ], balance: null, updatedAt: now },
+    ], caps: [{ id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek 月度上限', limit: 800000000, sharePercent: 10 }],
+    balance: null, updatedAt: now },
   })
   const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } },
     connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
@@ -706,6 +707,8 @@ test('Step Plan 真实 Credit 额度按 M 显示，百分比窗口仍按百分�
     assert.match(text, /剩余 75%/)
     assert.match(text, /剩余 <0\.01M \/ 6M · <0\.1%/)
     assert.doesNotMatch(text, /剩余 6,000,000,000/)
+    assert.match(text, /DeepSeek 月度上限/)
+    assert.match(text, /上限 800M Credits · 月度总额度的 10%/)
   } finally { react.dispose() }
 })
 
@@ -865,4 +868,46 @@ test('反代登录地址是 http 回环：「打开登录页」必须是可点�
   assert.deepEqual(copied, ['http://127.0.0.1:39999'])
   login.resolve({ ok: true, value: { signedIn: false } })
   await pending
+})
+
+test('蚂蚁手机扫码登录：走 relay，内嵌官方转接画面且不借用通用 relay RPC', async t => {
+  const { module, react, run } = mobileConsoleFixture()
+  t.after(() => react.dispose())
+  const host = hostFixture()
+  host.state.antmaas = snapshotOf('antmaas', { hasConsoleSession: false })
+  const login = Promise.withResolvers()
+  host.overrides.set('apikey.consoleLogin', () => login.promise)
+  host.overrides.set('apikey.snapshot', payload => payload.localOnly
+    ? { ok: true, value: { consoleLoginUrl: 'http://127.0.0.1:39995' } }
+    : { ok: true, value: host.state.antmaas })
+  let Settings
+  const ctx = { slots: { inject(_slot, fn) { fn() }, register(_spec, view) { Settings = view } },
+    connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const nodes = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return treeNodes(tree) }
+  nodes()
+  nodes().find(node => node.props?.['aria-label'] === '切换到 蚂蚁数科 Token Plan').props.onClick()
+  await tick(); await tick(); await tick()
+  nodes().find(node => node.props?.id === 'eac-tab-advanced').props.onClick()
+  await tick()
+  const button = nodes().find(node => node.type === 'button' && node.children.includes('扫码登录'))
+  assert.ok(button, '手机蚂蚁入口必须明确显示扫码登录')
+  const pending = button.props.onClick()
+  await run(800)
+  assert.equal(host.calls.find(call => call.method === 'apikey.consoleLogin')?.payload.method, 'relay')
+  assert.equal(host.calls.some(call => call.method.startsWith('relay.')), false)
+  assert.equal(nodes().find(node => node.type === 'iframe')?.props.src, 'http://127.0.0.1:39995')
+  assert.match(JSON.stringify(nodes()), /官方二维码/)
+  login.resolve({ ok: true, value: { signedIn: false } })
+  await pending
+
+  const desktop = loadClient(), desktopHost = hostFixture()
+  desktopHost.state.antmaas = snapshotOf('antmaas', { hasConsoleSession: false })
+  desktopHost.overrides.set('apikey.consoleLogin', async () => ({ ok: true, value: { signedIn: true, hasConsoleSession: true } }))
+  const store = desktop.module.createRouterStore(desktopHost.call, 'antmaas')
+  try {
+    await store.load('antmaas')
+    assert.equal(await store.antmaasConsoleLogin(), true)
+    assert.equal(desktopHost.calls.find(call => call.method === 'apikey.consoleLogin')?.payload.method, undefined)
+  } finally { store.dispose() }
 })

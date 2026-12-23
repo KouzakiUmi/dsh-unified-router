@@ -38,6 +38,38 @@ test('Step Plan：keyQuota 用推理 Key 读，不需要控制台会话', async 
   assert.equal(quota.status, 'ready')
   assert.deepEqual(quota.windows.map(row => [row.id, row.used, row.limit, row.remaining]),
     [['monthly-credits', 0, 8000000000, 8000000000]])
+  // DeepSeek V4.1 Flash 月度上限 = 套餐月度总额度的 10%；用量接口不含分模型用量。
+  assert.deepEqual(quota.caps, [{
+    id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek 月度上限',
+    limit: 800000000, sharePercent: 10,
+  }])
+})
+
+test('Step Plan：DeepSeek 上限只按月度套餐总额计算，不把加油包算进去', () => {
+  const quota = spec.keyQuota.read([{ quota: { credit_buckets: [
+    { type: 'subscription', total: '1600000000', remaining: '1000000000' },
+    { type: 'pack', total: '1600000000', remaining: '1600000000' },
+  ] } }])
+  assert.equal(quota.caps[0].limit, 160000000)
+  // 没有月度套餐总额（如旧 Coding Plan）时不报告上限，也不编造 0。
+  const legacy = spec.keyQuota.read([{ quota: { credit_buckets: [{ type: 'pack', total: '400000000', remaining: '400000000' }] } }])
+  assert.equal('caps' in legacy, false)
+})
+
+test('Step Plan：上限投影只保留白名单字段，坏行丢弃', () => {
+  const projected = projectApiKeyQuota({
+    status: 'ready', windows: [], updatedAt: 1,
+    caps: [
+      { id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek 月度上限', limit: 800000000, sharePercent: 10, secret: 'x' },
+      { id: 'bad id', modelId: 'm', limit: 1 },
+      { id: 'zero', modelId: 'm', limit: 0 },
+      { id: 'ok', modelId: 'm', limit: '123' },
+    ],
+  })
+  assert.deepEqual(projected.caps, [
+    { id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek 月度上限', limit: 800000000, sharePercent: 10 },
+    { id: 'ok', modelId: 'm', limit: 123 },
+  ])
 })
 
 test('Step Plan：缺少绝对额度时才回退百分比', () => {

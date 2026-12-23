@@ -155,7 +155,7 @@
 来源为 [APIKEY-CHANNELS.md](APIKEY-CHANNELS.md) 与 `lib/apikey-providers.js`。
 
 - **端点**：OpenAI 兼容 `https://api.stepfun.com/step_plan/v1`（`POST /step_plan/v1/chat/completions`），Step Plan API Key Bearer 鉴权。
-- **模型目录来源**：`GET /step_plan/v1/models`，过滤 `stepaudio*`、`step-tts*`、`step-asr*`、`step-1x*`、`step-video*`，空表回落官方兜底清单。
-- **模型**：`step-5-preview`（1,024,000 / 64,000，多模态）、`step-3.7-flash`（256K，多模态）、`step-3.5-flash-2603`（256K）、`step-3.5-flash`（256K）、`step-router-v1`。
-- **思考档位**：OpenAI 协议三档 `reasoning_effort: 'low' | 'medium' | 'high'`（默认 `medium`，无 `off` 档）；`step-router-v1` 不下发。
-- **额度 / 用量**：浏览器登录直达 `https://platform.stepfun.com/step-plan`（或粘贴 Cookie / 裸 `Oasis-Token`，存 `UNIFIED_ROUTER_STEPFUN_CONSOLE`），调 `POST /api/step.openapi.devcenter.Dashboard/QueryStepPlanRateLimit`，按 `*_left_rate` 投影为周 / 月度百分比窗口。
+- **模型目录来源**：`GET /step_plan/v1/models`，按上游 `model_type` 与 `supported_protocols` 只发布对话模型，过滤 `stepaudio*` 等语音 / 实时语音模型；空表回落官方兜底清单。
+- **模型**：`step-5`（1,024,000 / 128,000，多模态）、`step-3.7-flash`（256K，多模态）、`step-3.5-flash-2603`（256K）、`step-3.5-flash`（256K）、`deepseek-v4.1-flash`（DeepSeek V4.1 Flash 1214，1,024,000 / 64,000，多模态）。
+- **思考档位**：Step 5 支持 `low/medium/high/xhigh/max`；Step 3.7 Flash 支持 `low/medium/high`（默认 `medium`）；DeepSeek V4.1 Flash 支持 `none/low/high/max`（默认 `high`，`none` 关闭思考，插件映射 DSH `off → none`）。
+- **额度 / 用量**：推理 API Key 直接调 `GET /step_plan/v1/usage`（不需要控制台 Cookie），按 `credit_buckets` 投影月度 Credits 余额；接口不返回分模型用量，DeepSeek V4.1 Flash 的月度上限（月度套餐总额度的 10%）作为独立上限行报告。

@@ -1149,6 +1149,87 @@ test('云知声 proxy 模式：默认 verifyUrl 判据经反代收割写回', as
   assert.equal(creds.values.get(spec.consoleCredentialRef), 'JSESSIONID=unisound-fixture')
 })
 
+test('蚂蚁桌面浏览器登录：接受 host/父域会话 Cookie，复验后写回并拒绝 proxy', async t => {
+  const spec = apikeyProvider('antmaas')
+  const creds = credentialsFixture()
+  const expected = 'ALIPAYJSESSIONID=ant-session-fixture; authorization=ant-token-fixture'
+  let clock = 1000, verifyCalls = 0
+  const manager = createApiKeyManager(context(creds), spec, {
+    ...await tempPaths(t), consoleClock: () => clock,
+    fetch: async (url, init) => {
+      verifyCalls += 1
+      assert.equal(String(url), 'https://maas.antdigital.com/api/v1/tenants/me/credit/plan/overview')
+      assert.equal(init.headers.cookie, expected)
+      return Response.json({ success: true, data: { totalCredit: 100, totalRemainingCredit: 80 } })
+    },
+    consoleProxyLogin: async () => assert.fail('跨域 SSO 不得启动单源反代'),
+    browserLogin: async options => {
+      assert.equal(options.url, 'https://maas.antdigital.com/console/token-plan-agent')
+      assert.deepEqual(options.cookieUrls, ['https://maas.antdigital.com'])
+      const cookies = [
+        { domain: 'maas.antdigital.com', name: 'ALIPAYJSESSIONID', value: 'ant-session-fixture' },
+        { domain: '.antdigital.com', name: 'authorization', value: 'ant-token-fixture' },
+      ]
+      assert.equal(await options.matchCookies(cookies), null, '首次验证后必须等待会话稳定')
+      clock += 1500
+      return options.matchCookies(cookies)
+    },
+  })
+  t.after(() => manager.dispose())
+  await assert.rejects(manager.call('apikey.consoleLogin', { provider: 'antmaas', method: 'proxy' }), /不支持此操作/)
+  assert.deepEqual(await manager.call('apikey.consoleLogin', { provider: 'antmaas' }),
+    { signedIn: true, hasConsoleSession: true })
+  assert.equal(creds.values.get(spec.consoleCredentialRef), expected)
+  assert.equal(verifyCalls, 2)
+})
+
+test('蚂蚁 relay 模式：回环转接地址透出，Cookie 复验后写回并释放会话', async t => {
+  const spec = apikeyProvider('antmaas')
+  const creds = credentialsFixture()
+  const expected = 'ALIPAYJSESSIONID=ant-relay-fixture; authorization=ant-relay-token'
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let clock = 1000, verifyCalls = 0, disposedRelay = false
+  const manager = createApiKeyManager(context(creds), spec, {
+    ...await tempPaths(t), consoleClock: () => clock,
+    fetch: async (url, init) => {
+      verifyCalls += 1
+      assert.equal(String(url), 'https://maas.antdigital.com/api/v1/tenants/me/credit/plan/overview')
+      assert.equal(init.headers.cookie, expected)
+      return Response.json({ success: true, data: { totalCredit: 100 } })
+    },
+    consoleRelayLogin: async options => {
+      assert.equal(options.url, 'https://maas.antdigital.com/console/token-plan-agent')
+      assert.deepEqual(options.cookieUrls, ['https://maas.antdigital.com'])
+      assert.equal(options.title, '蚂蚁数科 Token Plan · 官方登录')
+      options.onUrl('http://127.0.0.1:39995')
+      const cookies = [
+        { domain: 'maas.antdigital.com', name: 'ALIPAYJSESSIONID', value: 'ant-relay-fixture' },
+        { domain: '.antdigital.com', name: 'authorization', value: 'ant-relay-token' },
+      ]
+      return {
+        result: (async () => {
+          assert.equal(await options.matchCookies(cookies), null)
+          entered.resolve(); await release.promise
+          clock += 1500
+          return options.matchCookies(cookies)
+        })(),
+        dispose() { disposedRelay = true },
+      }
+    },
+  })
+  t.after(() => manager.dispose())
+  const pending = manager.call('apikey.consoleLogin', { provider: 'antmaas', method: 'relay' })
+  await entered.promise
+  assert.deepEqual(await manager.call('apikey.snapshot', { provider: 'antmaas', localOnly: true }),
+    { consoleLoginUrl: 'http://127.0.0.1:39995' })
+  release.resolve()
+  assert.deepEqual(await pending, { signedIn: true, hasConsoleSession: true })
+  assert.equal(creds.values.get(spec.consoleCredentialRef), expected)
+  assert.equal(verifyCalls, 2)
+  assert.equal(disposedRelay, true)
+  assert.deepEqual(await manager.call('apikey.snapshot', { provider: 'antmaas', localOnly: true }), { consoleLoginUrl: null })
+})
+
 test('白鹿不接转接兜底：relay 模式一律拒绝（cap PoW 过不了合成输入）', async t => {
   const spec = apikeyProvider('bailu')
   const manager = createApiKeyManager(context(credentialsFixture()), spec, {

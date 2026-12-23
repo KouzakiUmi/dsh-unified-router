@@ -5,6 +5,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { apikeyProvider, APIKEY_PROVIDER_IDS } from '../lib/apikey-providers.js'
 import { channelSpec } from '../lib/channel-specs.js'
+import { selectConsoleCookies } from '../lib/apikey-channel.js'
+import { modelRecommendationExclusions } from '../lib/model-catalog.js'
 
 const spec = apikeyProvider('antmaas')
 
@@ -45,6 +47,41 @@ test('蚂蚁数科 Token Plan：额度只走控制台会话（Cookie），推理
   assert.equal(channelSpec('antmaas').capabilities.consoleSession, true)
   assert.equal(channelSpec('antmaas').kind, 'apikey')
   assert.equal(channelSpec('antmaas').title, '蚂蚁数科 Token Plan')
+})
+
+test('蚂蚁数科 Token Plan：复用桌面浏览器登录，筛选 host/父域 Cookie 并验证会话', async () => {
+  const login = spec.consoleLogin
+  assert.ok(login)
+  assert.equal(login.url, 'https://maas.antdigital.com/console/token-plan-agent')
+  assert.deepEqual(login.cookieUrls, ['https://maas.antdigital.com'])
+  // 官方 authUrl 指向 auth.cloud.alipay.com：跨域 SSO 不适用现有单源反代。
+  assert.equal(channelSpec('antmaas').capabilities.consoleProxyLogin, undefined)
+  assert.equal(channelSpec('antmaas').capabilities.consoleRelayLogin, true)
+
+  const cookies = [
+    { domain: '.maas.antdigital.com', name: 'ALIPAYJSESSIONID', value: 'session-fixture' },
+    { domain: '.antdigital.com', name: 'authorization', value: 'token-fixture' },
+    { domain: 'maas.antdigital.com', name: 'unrelated', value: 'not-exported' },
+    { domain: 'example.test', name: 'ALIPAYJSESSIONID', value: 'wrong-origin' },
+  ]
+  assert.equal(selectConsoleCookies(cookies, login.cookieDomains, login),
+    'ALIPAYJSESSIONID=session-fixture; authorization=token-fixture')
+  assert.equal(selectConsoleCookies([
+    ...cookies,
+    { domain: 'maas.antdigital.com', name: 'authorization', value: 'host-preferred' },
+  ], login.cookieDomains, login), 'ALIPAYJSESSIONID=session-fixture; authorization=host-preferred')
+  assert.equal(selectConsoleCookies(cookies.slice(1, 2), login.cookieDomains, login), null)
+
+  const requests = []
+  let response = { success: true, data: { totalCredit: 1 } }
+  const fetchJson = async request => { requests.push(request); return response }
+  assert.equal(await login.verify('ALIPAYJSESSIONID=session-fixture; authorization=token-fixture', fetchJson), true)
+  assert.equal(requests[0].url, 'https://maas.antdigital.com/api/v1/tenants/me/credit/plan/overview')
+  assert.deepEqual(requests[0].headers, { cookie: 'ALIPAYJSESSIONID=session-fixture; authorization=token-fixture' })
+  response = { success: false, errorMsg: '未登录' }
+  assert.equal(await login.verify('ALIPAYJSESSIONID=expired', fetchJson), false)
+  response = { success: true, data: null }
+  assert.equal(await login.verify('ALIPAYJSESSIONID=empty', fetchJson), false)
 })
 
 test('蚂蚁数科 Token Plan：控制台额度归一化按实测字段（totalCredit / remaining / 最近到期）', () => {
@@ -93,10 +130,22 @@ test('蚂蚁数科 Token Plan：目录字段按实测映射（display_name / max
       // 媒体模型：按词元排除
       { type: 'model', id: 'qwen-audio-3.1-tts-next', display_name: 'Qwen-Audio-3.1-TTS-Next' },
       { type: 'model', id: 'minimax-h3-image', display_name: 'MiniMax-H3-Image' },
+      { type: 'model', id: 'minimax-h3', display_name: 'MiniMax-H3', max_input_tokens: null, max_tokens: null },
+      { type: 'model', id: 'minimax-h3-fast', display_name: 'MiniMax-H3-Fast' },
+      { type: 'model', id: 'happyhorse-1.1-r2v', display_name: 'HappyHorse-1.1-R2V' },
+      { type: 'model', id: 'wan2.7-t2v', display_name: 'Wan2.7-T2V' },
+      { type: 'model', id: 'wan2.6-t2i', display_name: 'Wan2.6-T2I' },
+      { type: 'model', id: 'wan3.0-video', display_name: 'Wan3.0-Video' },
+      { type: 'model', id: 'qwen-image-2.0', display_name: 'Qwen-Image-2.0' },
+      { type: 'model', id: 'agentar_video_pro', display_name: 'Agentar-Video-Pro' },
+      { type: 'model', id: 'qwen3-tts-flash', display_name: 'Qwen3-TTS-Flash' },
+      { type: 'model', id: 'qwen3-asr-flash', display_name: 'Qwen3-ASR-Flash' },
       { type: 'model', id: 'text-embedding-v4', display_name: 'Embedding V4' },
       { type: 'model', id: 'gte-rerank', display_name: 'GTE Rerank' },
       // 词元判据不得误伤「图像理解」类对话模型（image 与 text 连写）
       { type: 'model', id: 'qwen3.5-image2text', display_name: 'Qwen3.5 Image2Text' },
+      // 视觉语言对话模型仍属于 LLM
+      { type: 'model', id: 'qwen3-vl-plus', display_name: 'Qwen3-VL-Plus', max_input_tokens: 128000, max_tokens: 32000 },
       // 重复行与空 id
       { type: 'model', id: 'minimax-m4', display_name: 'MiniMax-M4' },
       { type: 'model', id: '' },
@@ -105,7 +154,7 @@ test('蚂蚁数科 Token Plan：目录字段按实测映射（display_name / max
   }
   const rows = spec.catalog.parse(json)
   assert.deepEqual(rows.map(row => row.id), [
-    'ling-3.1-flash', 'lingsante-3.1-flash', 'minimax-m4', 'qwen3.5-image2text',
+    'ling-3.1-flash', 'lingsante-3.1-flash', 'minimax-m4', 'qwen3.5-image2text', 'qwen3-vl-plus',
   ])
   assert.equal(rows[0].name, 'Ling-3.1-Flash')
   assert.equal(rows[0].context, 1000000)
@@ -114,6 +163,57 @@ test('蚂蚁数科 Token Plan：目录字段按实测映射（display_name / max
   assert.equal(rows[1].context, 1024000)
   assert.equal(rows[1].output, 0)
   for (const row of rows) assert.deepEqual(row.efforts, [])
+})
+
+test('蚂蚁数科 Token Plan：多媒体模型不进 LLM 列表，老旧模型按同渠道规则打「旧版」', () => {
+  // 2026-12-23 真实目录中的代表行（字段与线上一致）。
+  const rows = spec.catalog.parse({ data: [
+    { id: 'deepseek-v4.1-flash-1214', display_name: 'DeepSeek-V4.1-Flash-1214', max_input_tokens: 1000000, max_tokens: 384000 },
+    { id: 'deepseek-v4.1-flash-1017', display_name: 'DeepSeek-V4.1-Flash-1017', max_input_tokens: 1000000, max_tokens: 384000 },
+    { id: 'deepseek-flash', display_name: 'DeepSeek-V4.1-Flash', max_input_tokens: 1000000, max_tokens: 384000 },
+    { id: 'ling-3.2-flash', display_name: 'Ling-3.2-flash', max_input_tokens: 1000000, max_tokens: 256000 },
+    { id: 'ling-3.1-flash', display_name: 'Ling-3.1-Flash', max_input_tokens: 1000000, max_tokens: 256000 },
+    { id: 'ling-3.0-flash-fin', display_name: 'Ling-3.0-flash-Fin', max_input_tokens: 256000, max_tokens: 256000 },
+    { id: 'qwen4-max', display_name: 'Qwen4-Max', max_input_tokens: 1000000, max_tokens: 128000 },
+    { id: 'qwen3.8-max', display_name: 'Qwen3.8-Max', max_input_tokens: 1000000, max_tokens: 128000 },
+    { id: 'qwen3.5-27b', display_name: 'qwen3.5-27b', max_input_tokens: 256000, max_tokens: 64000 },
+    { id: 'qwen3-coder-flash', display_name: 'Qwen3-Coder-Flash', max_input_tokens: 1000000, max_tokens: null },
+    { id: 'qwen3-coder-plus', display_name: 'Qwen3-Coder-Plus', max_input_tokens: 1000000, max_tokens: 64000 },
+    { id: 'qwen-coder-turbo', display_name: 'Qwen-Coder-Turbo', max_input_tokens: 128000, max_tokens: 8000 },
+    { id: 'qwen3-vl-plus', display_name: 'Qwen3-VL-Plus', max_input_tokens: 128000, max_tokens: 32000 },
+    // 多媒体模型不得混入
+    { id: 'happyhorse-1.1-r2v', display_name: 'HappyHorse-1.1-R2V' },
+    { id: 'wan2.7-t2v', display_name: 'Wan2.7-T2V' },
+    { id: 'minimax-h3', display_name: 'MiniMax-H3' },
+    { id: 'minimax-h3-fast', display_name: 'MiniMax-H3-Fast' },
+    { id: 'qwen-image-max', display_name: 'Qwen-Image-Max' },
+    { id: 'qwen3-tts-flash', display_name: 'Qwen3-TTS-Flash' },
+  ] })
+  const ids = rows.map(row => row.id)
+  for (const media of ['happyhorse-1.1-r2v', 'wan2.7-t2v', 'minimax-h3', 'minimax-h3-fast', 'qwen-image-max', 'qwen3-tts-flash']) {
+    assert.equal(ids.includes(media), false, `${media} 不应进入 LLM 列表`)
+  }
+  const exclusions = modelRecommendationExclusions(rows, 'antmaas')
+  // 同族新版与未带日期的别名
+  assert.equal(exclusions.get('deepseek-v4.1-flash-1017')?.alternative, 'deepseek-v4.1-flash-1214')
+  assert.equal(exclusions.get('deepseek-flash')?.kind, 'older')
+  assert.equal(exclusions.has('deepseek-v4.1-flash-1214'), false)
+  assert.equal(exclusions.get('ling-3.1-flash')?.alternative, 'ling-3.2-flash')
+  assert.equal(exclusions.has('ling-3.2-flash'), false)
+  assert.equal(exclusions.get('ling-3.0-flash-fin')?.kind, 'older')
+  // Qwen 旧代与旧代码模型
+  assert.equal(exclusions.get('qwen3.8-max')?.alternative, 'qwen4-max')
+  assert.equal(exclusions.get('qwen3.5-27b')?.kind, 'older')
+  assert.equal(exclusions.get('qwen3-coder-flash')?.kind, 'older')
+  assert.equal(exclusions.get('qwen3-coder-plus')?.kind, 'older')
+  assert.equal(exclusions.get('qwen-coder-turbo')?.kind, 'older')
+  assert.equal(exclusions.get('qwen3-vl-plus')?.kind, 'older')
+  assert.equal(exclusions.has('qwen4-max'), false)
+  // 旧缓存里的媒体行在恢复时同样被过滤，LLM 行原样保留。
+  assert.equal(spec.catalog.restore({ id: 'happyhorse-1.1-r2v' }), null)
+  assert.equal(spec.catalog.restore({ id: 'minimax-h3' }), null)
+  assert.equal(spec.catalog.restore({ id: 'wan2.7-t2v' }), null)
+  assert.deepEqual(spec.catalog.restore({ id: 'qwen4-max', name: 'Qwen4-Max' }), { id: 'qwen4-max', name: 'Qwen4-Max' })
 })
 
 test('蚂蚁数科 Token Plan：目录形状非法时抛错，与其它 OpenAI 兼容渠道一致', () => {

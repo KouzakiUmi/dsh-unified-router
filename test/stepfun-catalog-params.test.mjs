@@ -82,3 +82,31 @@ test('StepFun 按量：上游没给规格字段时回落策展表（不记 0）'
 test('StepFun 按量：router 始终不发布', () => {
   assert.equal(parse([{ id: 'step-router-v1', model_type: '大语言模型', max_input_tokens: 262144, supported_protocols: ['chat'] }]).length, 0)
 })
+
+test('Step Plan：DeepSeek V4.1 Flash 支持 none/low/high/max，默认 high，输出沿用上游 64K', () => {
+  const plan = apikeyProvider('stepfun')
+  const raw = {
+    id: 'deepseek-v4.1-flash', model_type: '大语言模型', max_input_tokens: 1024000,
+    max_output_tokens: 64000, enable_vision_input: true, enable_reason: true,
+    supported_protocols: ['chat', 'messages', 'responses'],
+  }
+  const [row] = plan.catalog.parse({ data: [raw] })
+  assert.equal(row.name, 'DeepSeek V4.1 Flash')
+  assert.equal(row.context, 1024000)
+  // 文档标称模型最高 384K，但按工程考虑不把最大值当默认上限，沿用上游 64K。
+  assert.equal(row.output, 64000)
+  assert.equal(row.attachment, true)
+  assert.equal(row.reasoning, true)
+  assert.deepEqual(row.efforts, ['off', 'low', 'high', 'max'])
+  assert.equal(row.defaultEffort, 'high')
+  assert.deepEqual(plan.effortBody('off', row), { reasoning_effort: 'none' })
+  assert.deepEqual(plan.effortBody('high', row), { reasoning_effort: 'high' })
+  assert.deepEqual(plan.effortBody('max', row), { reasoning_effort: 'max' })
+  // 上游将来下发不含 none 的档位表时，策展表的关闭档仍保留。
+  const [withList] = plan.catalog.parse({ data: [{ ...raw, reasoning_effort_support_list: ['low', 'high', 'max'] }] })
+  assert.deepEqual(withList.efforts, ['off', 'low', 'high', 'max'])
+  // 兜底表同样包含新模型。
+  const fallback = plan.fallback.find(item => item.id === 'deepseek-v4.1-flash')
+  assert.equal(fallback.output, 64000)
+  assert.deepEqual(fallback.efforts, ['off', 'low', 'high', 'max'])
+})

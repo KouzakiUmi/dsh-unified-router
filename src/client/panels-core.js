@@ -656,20 +656,19 @@ function ChannelPanel(rows, ui, provider, state) {
     rows = rows.map(row => row.providerSwitch ? { ...row, warning: AGENT_ACCOUNT_WARNING } : row)
   }
   const renderRows = list => renderSettingRows(list, ui, `${ui.providerId}:channel`, `channel:${ui.providerId}`)
-  // 控制台反代登录页同站 iframe 内嵌（手机主路径）：设置岛 WebView 与反代同在
-  // 127.0.0.1 回环（同站不同端口），Cookie 不受第三方限制；真实引擎 + 真实触摸
-  // 能过 PoW 人机验证。**不能同标签导航**：那会销毁设置页 JS、中止维持反代的
-  // 长请求；_blank 在 WebView 又被静默丢弃。iframe 让父页存活、登录在框内完成。
-  const proxyUrl = provider?.caps?.consoleProxyLogin === true && state.pending?.[`console-login:${provider.id}`] === true
+  // 控制台反代 / 转接页用同站 iframe 内嵌：不能同标签导航，否则会销毁设置页 JS、
+  // 中止维持登录的长请求；_blank 在 WebView 又可能被静默丢弃。
+  const consoleFrameUrl = (provider?.caps?.consoleProxyLogin === true || provider?.caps?.consoleRelayLogin === true)
+    && state.pending?.[`console-login:${provider.id}`] === true
     ? state.apikeys?.[provider.id]?.consoleLoginUrl : ''
-  const proxyFrame = typeof proxyUrl === 'string' && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/.test(proxyUrl)
-    ? h('iframe', { key: 'console-proxy', src: proxyUrl, title: '官方登录页（本机回环反代）',
+  const consoleFrame = typeof consoleFrameUrl === 'string' && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/.test(consoleFrameUrl)
+    ? h('iframe', { key: 'console-login', src: consoleFrameUrl, title: '官方登录页（本机登录会话）',
       style: { width: '100%', height: '62vh', border: 0, background: '#fff', borderRadius: 8 } })
     : null
   return Section({
     title: '渠道设置',
     children: [
-      proxyFrame,
+      consoleFrame,
       rows.length ? h('div', { className: 'eac-group', key: 'channel' },
         autoRows.length ? h('p', { className: 'eac-group-title' }, '渠道连接与配置') : null,
         renderRows(rows)) : null,
