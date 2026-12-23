@@ -2,6 +2,11 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.10.6（2026-12-24）
+
+- **TRAE 403/4011 修复（官方客户端改用新版 Agent 任务通道）**：实测 `llm_utils_chat` 返回 HTTP 403 `{"code":4011,"message":"access_rejected [U002]"}`，同账号官方客户端正常。新增 `create_agent_task` 密封通道（AES-256-GCM 请求体、`X-Request-Pin` / `X-Requested-At`、`Trae CN 3.4.38 / 20261124` 身份头），在 403/200 的 4011 后自动回退；成功后该账号 1 小时内优先走任务，请求级拒绝透出任务自身错误码，已产出分片不重放。解析 `thought` / `tool_call` / `turn_completion` 事件并还原 `run_mcp` 工具调用；当前轮带图仍走旧通道，任务体只发基础模型与推理档位。见 [TRAE 新版 Agent 任务通道](trae-agent-task.md)。
+- **回归**：新增 `test/trae-agent-task.test.mjs`（密封固定向量、请求头/体、参数合并、`run_mcp` 解包、403 回退、1 小时直连、任务请求级错误）；真实账号端到端验证文本回复与 `get_weather` 工具调用。`npm test` **1969/1969** 通过，`check:residue`、`check:redistribution`、入口语法检查与打包许可校验通过。
+
 ## 0.10.5（2026-12-23）
 
 - **蚂蚁数科 Token Plan 登录**：补齐通用控制台登录规格；桌面用独立浏览器收割 Cookie，手机新增 `consoleRelayLogin` 本机转接登录——在设置页内嵌画面中显示支付宝官方二维码，由用户本人扫码并完成官方实名 / MFA，跨域 SSO 不走单源反代。Cookie 同时接受 host 域与 `antdigital.com` 父域，经额度接口复验后保存。转接画面默认完整显示、可手动放大平移；回环页增加 Host / JSON 校验，浏览器主进程或渲染进程断开时立即失败，不再显示旧二维码。

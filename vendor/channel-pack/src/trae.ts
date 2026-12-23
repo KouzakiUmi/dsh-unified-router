@@ -1708,8 +1708,13 @@ export type TraeSSEEventType =
   | 'metadata'
   | 'timing_cost'
   | 'output'
+  | 'thought'
+  | 'message'
+  | 'tool_call'
   | 'extra_info'
   | 'token_usage'
+  | 'turn_completion'
+  | 'chat_done'
   | 'done'
   | 'error'
 
@@ -1731,6 +1736,12 @@ export interface TraeSSEEvent {
   finishReason?: string
   errorCode?: number
   errorMessage?: string
+  /** Agent 任务 (`create_agent_task`) 的独立 `tool_call` 事件。 */
+  agentToolCall?: {
+    id?: string
+    name?: string
+    arguments?: unknown
+  }
 }
 
 /**
@@ -1755,8 +1766,10 @@ export function parseTraeSSELine(eventName: string, dataLine: string): TraeSSEEv
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { event }
 
   // 模型正文、工具参数或任意 message 不能当作排队拒单。模型事件存在时以输出优先。
-  if (event !== 'done' && event !== 'token_usage' && raw.response === undefined
-    && raw.reasoning_content === undefined && raw.tool_calls === undefined) throwIfModelQueued(traeQueueReceipt(raw))
+  if (!['done', 'token_usage', 'thought', 'message', 'tool_call', 'turn_completion', 'chat_done'].includes(event)
+    && raw.response === undefined && raw.reasoning_content === undefined && raw.tool_calls === undefined) {
+    throwIfModelQueued(traeQueueReceipt(raw))
+  }
   const ev: TraeSSEEvent = { event }
   switch (event) {
     case 'output':
@@ -1768,14 +1781,52 @@ export function parseTraeSSELine(eventName: string, dataLine: string): TraeSSEEv
         }
       }
       break
+    case 'thought': {
+      if (typeof raw.reasoning_content === 'string') ev.reasoningContent = raw.reasoning_content
+      const text = typeof raw.thought === 'string' ? raw.thought
+        : typeof raw.response === 'string' ? raw.response
+        : typeof raw.content === 'string' ? raw.content : undefined
+      if (text !== undefined) ev.response = text
+      break
+    }
+    case 'message': {
+      if (typeof raw.reasoning_content === 'string') ev.reasoningContent = raw.reasoning_content
+      const text = typeof raw.response === 'string' ? raw.response
+        : typeof raw.content === 'string' ? raw.content : undefined
+      if (text !== undefined) ev.response = text
+      if (raw.tool_calls !== null && raw.tool_calls !== undefined && Array.isArray(raw.tool_calls)) {
+        ev.toolCalls = normalizeTraeToolCalls(raw.tool_calls)
+      }
+      break
+    }
+    case 'tool_call': {
+      const idRaw = raw.toolcall_id ?? raw.tool_call_id ?? raw.toolCallId
+      const nameRaw = raw.tool_name ?? raw.name
+      const call: { id?: string; name?: string; arguments?: unknown } = {}
+      if (typeof idRaw === 'string' && idRaw.trim()) call.id = idRaw.trim()
+      else if (typeof idRaw === 'number') call.id = String(idRaw)
+      if (typeof nameRaw === 'string' && nameRaw.trim()) call.name = nameRaw.trim()
+      if (Object.hasOwn(raw, 'arguments')) call.arguments = raw.arguments
+      else if (Object.hasOwn(raw, 'args')) call.arguments = raw.args
+      ev.agentToolCall = call
+      break
+    }
     case 'token_usage':
-      ev.usage = raw
+      ev.usage = typeof raw.usage === 'object' && raw.usage !== null && !Array.isArray(raw.usage)
+        ? raw.usage as Record<string, unknown>
+        : raw
       break
     case 'metadata':
       ev.metadata = raw
       break
     case 'done':
-      if (typeof raw.finish_reason === 'string') ev.finishReason = raw.finish_reason
+    case 'turn_completion':
+    case 'chat_done':
+      if (typeof raw.finish_reason === 'string') {
+        ev.finishReason = raw.finish_reason === 'max_tokens' ? 'length' : raw.finish_reason
+      } else if (event === 'turn_completion' || event === 'chat_done') {
+        ev.finishReason = 'stop'
+      }
       break
     case 'error':
       if (typeof raw.code === 'number') ev.errorCode = raw.code

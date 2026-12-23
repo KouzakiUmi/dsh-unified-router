@@ -44,6 +44,14 @@ import {
 import { traeCacheUsage } from './trae-cache.js'
 import { TRAE, TRAE_REFERENCE_RATES, TRAE_SUBSCRIPTION_ONLY_MODELS, type TraeFallbackModel, type TraeProduct } from './trae-product.js'
 import { traeFailure, traeQueueReceipt, shouldRotateTraeAccount, type TraeFailure } from './trae-errors.js'
+import {
+  TRAE_AGENT_TASK_PATH,
+  buildTraeAgentTaskBody,
+  mergeTraeAgentArgumentPieces,
+  sealTraeAgentTaskBody,
+  traeAgentTaskHeaders,
+  unwrapTraeAgentToolCall,
+} from './trae-agent-task.js'
 import { retryAfterMsFromResponse } from './retry-after.js'
 import { normalizeHarnessMessages } from './message-shape.js'
 import { createBlankReasoningSuppressor, createReasoningLoopDetector, hasUsableToolName, isProseTruncatedByStopString, isReasoningLoopGuardEnabled, isTruncatedArguments, normalizeToolArguments, readWithIdleTimeout, reasoningLoopFailure, resolveEmptyResponseReason, resolveToolPairing, splitThinkTaggedContent, stripBareThinkCloseTagIfEnabled, stripCourseLeakFromHistoryContent, stripCourseLeakIfEnabled } from './sse.js'
@@ -183,6 +191,36 @@ const TRAE_MAX_RETRY_AFTER_MS = 24 * 3_600_000
 
 /** 单次请求最多换几个账号（含首次），防雪崩。 */
 const TRAE_MAX_ROTATE = 3
+
+/** `llm_utils_chat` 4011 后优先走 Agent 任务的时长（内存，1 小时）。 */
+const TRAE_AGENT_TASK_PREFERENCE_MS = 3_600_000
+
+/** Agent 任务前的账号级 4011/额度/凭据码不作为「本次请求被拒」的证据。 */
+const AGENT_TASK_ACCOUNT_CODES = new Set([1001, 1002, 1003, 1005, 3004, 4007, 4008, 4010, 4011, 4017])
+
+function shouldFallbackToAgentTask(failure: TraeFailure): boolean {
+  return failure.code === 4011 && (failure.status === 403 || failure.status === 200)
+}
+
+function isAgentTaskRequestRefusal(failure: TraeFailure): boolean {
+  if (failure.status === 401 || failure.status === 429 || failure.status >= 500) return false
+  if (failure.code === undefined) return false
+  return !AGENT_TASK_ACCOUNT_CODES.has(failure.code)
+}
+
+type TraeAgentTaskOutcome =
+  | { kind: 'unavailable' }
+  | { kind: 'answered' }
+  | { kind: 'refused'; refusal: TraeRefusal }
+
+interface TraeAgentTaskInputs {
+  model: string
+  messages: readonly Record<string, unknown>[]
+  system?: string
+  tools?: readonly { name: string; description?: string; parameters?: unknown }[]
+  effort?: string
+  conversationId?: string
+}
 
 /** 仅含已投影的错误类别、状态和已知业务码，不持有上游文本。 */
 class TraeRefusal extends LlmError {
@@ -622,6 +660,8 @@ export class TraeAdapter extends LlmAdapter {
   private remoteMeta: ReadonlyMap<string, TraeRemoteModel> = new Map()
   /** 产品级兜底模型索引。 */
   private readonly fallbackIndex: ReadonlyMap<string, TraeFallbackModel>
+  /** 账号级：`llm_utils_chat` 4011 后优先走 Agent 任务的截止时间（内存）。 */
+  private readonly agentTaskPreferredUntil = new Map<string, number>()
 
   constructor(private readonly options: TraeAdapterOptions) {
     super()
@@ -1281,12 +1321,36 @@ export class TraeAdapter extends LlmAdapter {
       .filter((fn) => fn !== activeChannel)
     let fallbackChannelIndex = 0
     let body = buildSoloBody(usingMaxMode, activeChannel)
+    const sessionIdOption = (options as { sessionId?: unknown }).sessionId
+    const agentTaskInputs: TraeAgentTaskInputs = {
+      model: options.model,
+      messages: wireMessages,
+      ...(options.system !== undefined && options.system.length > 0 ? { system: options.system } : {}),
+      ...(options.tools !== undefined && options.tools.length > 0
+        ? { tools: options.tools.map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters })) }
+        : {}),
+      ...(effort !== undefined ? { effort } : {}),
+      ...(typeof sessionIdOption === 'string' && sessionIdOption.length > 0 ? { conversationId: sessionIdOption } : {}),
+    }
+    const agentTaskKey = (current: TraeCredential): string => lease?.accountId ?? current.uid ?? 'default'
+    const prefersAgentTask = (current: TraeCredential): boolean => {
+      const until = this.agentTaskPreferredUntil.get(agentTaskKey(current))
+      return until !== undefined && until > Date.now()
+    }
+    const markAgentTask = (current: TraeCredential): void => {
+      this.agentTaskPreferredUntil.set(agentTaskKey(current), Date.now() + TRAE_AGENT_TASK_PREFERENCE_MS)
+    }
+    const clearAgentTask = (current: TraeCredential): void => {
+      this.agentTaskPreferredUntil.delete(agentTaskKey(current))
+    }
 
     // 所有初选/替补账号共用此出站点：已知过期先续；401 至多再续一次，403 不续。
     const tried = new Set<string>()
     if (lease) tried.add(lease.accountId)
     let rotateBudget = TRAE_MAX_ROTATE - 1
     let retriedEmpty = false
+    let taskAttempted = false
+    let pendingTaskRefusal: TraeRefusal | undefined
     let checkedExpiry = false, retriedAuth = false
     for (;;) {
       assertActive()
@@ -1296,6 +1360,18 @@ export class TraeAdapter extends LlmAdapter {
       }
       if (!credential?.access_token) throw new LlmError('trae: no usable credential; log in first', 'MISSING_CREDENTIAL')
       assertActive()
+      if (!taskAttempted && prefersAgentTask(credential)) {
+        taskAttempted = true
+        const outcome = yield* this.streamAgentTask(credential, agentTaskInputs, options)
+        if (outcome.kind === 'answered') {
+          markAgentTask(credential)
+          return
+        }
+        if (outcome.kind === 'refused') {
+          if (isAgentTaskRequestRefusal(outcome.refusal.failure)) pendingTaskRefusal = outcome.refusal
+          else clearAgentTask(credential)
+        }
+      }
       const response = await this.send(credential, body, options)
       if (response.status === 401 && !retriedAuth) {
         retriedAuth = true
@@ -1314,11 +1390,16 @@ export class TraeAdapter extends LlmAdapter {
         }
         refusal = new TraeRefusal(traeFailure(response.status, data))
       } else {
+        let streamYielded = false
         try {
-          yield* this.consumeSse(response, options)
+          for await (const chunk of this.consumeSse(response, options)) {
+            streamYielded = true
+            yield chunk
+          }
           return
         } catch (error) {
           if (options.signal?.aborted) throw error
+          if (streamYielded) throw error
           if (error instanceof TraeEmptyStream && !retriedEmpty) {
             retriedEmpty = true
             continue
@@ -1326,6 +1407,22 @@ export class TraeAdapter extends LlmAdapter {
           if (!(error instanceof TraeRefusal)) throw error
           refusal = error
         }
+      }
+      if (shouldFallbackToAgentTask(refusal.failure) && !taskAttempted && !options.signal?.aborted) {
+        taskAttempted = true
+        const outcome = yield* this.streamAgentTask(credential, agentTaskInputs, options)
+        if (outcome.kind === 'answered') {
+          markAgentTask(credential)
+          return
+        }
+        if (outcome.kind === 'refused') {
+          if (isAgentTaskRequestRefusal(outcome.refusal.failure)) refusal = outcome.refusal
+          else clearAgentTask(credential)
+        }
+      }
+      if (pendingTaskRefusal !== undefined && shouldFallbackToAgentTask(refusal.failure)) {
+        refusal = pendingTaskRefusal
+        pendingTaskRefusal = undefined
       }
       if (!refusal.replayAllowed || options.signal?.aborted) throw refusal
       if (refusal.failure.kind === 'hard-plan') {
@@ -1359,6 +1456,71 @@ export class TraeAdapter extends LlmAdapter {
       checkedExpiry = false
       retriedAuth = false
     }
+  }
+
+  /**
+   * 走新版 Agent 任务通道；当前轮带图（无法上传）时返回 `unavailable`。
+   *
+   * 只有 HTTP/流在产出任何 chunk 之前被拒才返回 `refused`：一旦已经向宿主
+   * 吐出内容，后续失败必须原样抛出，不能重放到另一条通道重复计费/执行工具。
+   */
+  private async *streamAgentTask(
+    credential: TraeCredential,
+    inputs: TraeAgentTaskInputs,
+    options: GenerateOptions,
+  ): AsyncGenerator<StreamChunk, TraeAgentTaskOutcome> {
+    const taskBody = buildTraeAgentTaskBody({
+      model: inputs.model,
+      credential,
+      messages: inputs.messages,
+      ...(inputs.system !== undefined && inputs.system.length > 0 ? { system: inputs.system } : {}),
+      ...(inputs.tools !== undefined && inputs.tools.length > 0 ? { tools: inputs.tools } : {}),
+      ...(inputs.effort !== undefined && inputs.effort.length > 0 ? { effort: inputs.effort } : {}),
+      ...(inputs.conversationId !== undefined && inputs.conversationId.length > 0 ? { conversationId: inputs.conversationId } : {}),
+    })
+    if (taskBody === undefined) return { kind: 'unavailable' }
+    const sealed = sealTraeAgentTaskBody(JSON.stringify(taskBody))
+    const headers = new Headers(traeAgentTaskHeaders(credential, this.product, sealed))
+    let response: Response
+    try {
+      response = await this.fetchImpl(`${this.product.agentHost}${TRAE_AGENT_TASK_PATH}`, {
+        method: 'POST',
+        headers,
+        body: sealed.body,
+        signal: options.signal,
+      })
+    } catch {
+      if (options.signal?.aborted) throw new LlmError('trae: 请求已取消', 'ABORTED')
+      throw transportFailure()
+    }
+    if (!response.ok) {
+      const text = await response.text().catch(() => '')
+      let data: unknown = text
+      try {
+        const parsed: unknown = JSON.parse(text)
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed
+      } catch { /* 保留原始文本供分类器识别 */ }
+      return { kind: 'refused', refusal: new TraeRefusal(traeFailure(response.status, data)) }
+    }
+    const contentType = response.headers.get('content-type') ?? ''
+    if (contentType !== '' && !contentType.toLowerCase().includes('event-stream')) {
+      const text = await response.text().catch(() => '')
+      let data: unknown = text
+      try { data = JSON.parse(text) } catch { /* 保留文本 */ }
+      return { kind: 'refused', refusal: new TraeRefusal(traeFailure(response.status, data)) }
+    }
+    let emitted = false
+    try {
+      for await (const chunk of this.consumeSse(response, options)) {
+        emitted = true
+        yield chunk
+      }
+    } catch (error) {
+      if (emitted) throw error
+      if (error instanceof TraeRefusal) return { kind: 'refused', refusal: error }
+      throw error
+    }
+    return { kind: 'answered' }
   }
 
   /** 发起一次 chat 请求；网络失败映射为可重试的 TRANSPORT 错误。 */
@@ -1454,6 +1616,9 @@ export class TraeAdapter extends LlmAdapter {
     // 工具分片在本地积累；直到真正 done 且整批可关联之前，不把可执行的 partial 块交给宿主。
     const toolCalls = new Map<number, { text: string; callId?: string; name?: string }>()
     const idOwners = new Map<string, number>()
+    /** Agent 任务的 `tool_call` 事件参数分片（按 wireIndex 累积）。 */
+    const agentCallPieces = new Map<number, unknown[]>()
+    const agentCallKeys = new Map<string, number>()
     let buffer = ''
     let streamEnded = false
     /**
@@ -1546,7 +1711,8 @@ export class TraeAdapter extends LlmAdapter {
               sawAnyUpstreamEvent = true
               // 只兼容真正空行结尾、完全没有 data 字段的裸 done；已声明的
               // data（即使为空/null/传输损坏）在真实分隔符或 EOF 下规则一致。
-              if (rawEvent === 'done' && (hasData || eofReached) && !isCompleteJsonObject(rawData)) {
+              const terminalEvent = rawEvent === 'done' || rawEvent === 'turn_completion' || rawEvent === 'chat_done'
+              if (terminalEvent && (rawEvent === 'done' ? (hasData || eofReached) : hasData) && !isCompleteJsonObject(rawData)) {
                 badTerminator = true
                 continue
               }
@@ -1572,7 +1738,9 @@ export class TraeAdapter extends LlmAdapter {
                     && poolRecord !== null && poolRecord !== undefined
                   break
                 }
-                case 'output': {
+                case 'output':
+                case 'thought':
+                case 'message': {
                   const delta: Record<string, unknown> = {}
                   if (ev.response !== undefined && ev.response.length > 0) {
                     delta.content = ev.response
@@ -1680,6 +1848,40 @@ export class TraeAdapter extends LlmAdapter {
                   }
                   break
                 }
+                case 'tool_call': {
+                  const call = ev.agentToolCall
+                  if (call === undefined || (!call.id && !call.name && call.arguments == null)) break
+                  const key = call.id || `name:${call.name ?? ''}`
+                  let wireIndex = agentCallKeys.get(key)
+                  if (wireIndex === undefined) {
+                    wireIndex = toolCalls.size
+                    agentCallKeys.set(key, wireIndex)
+                  }
+                  let block = toolCalls.get(wireIndex)
+                  if (block === undefined) {
+                    block = { text: '' }
+                    toolCalls.set(wireIndex, block)
+                  }
+                  if (call.id) {
+                    const owner = idOwners.get(call.id)
+                    if ((owner !== undefined && owner !== wireIndex) || (block.callId && block.callId !== call.id)) {
+                      throw new LlmError('TRAE 工具调用标识冲突', 'MALFORMED_RESPONSE')
+                    }
+                    block.callId = call.id
+                    idOwners.set(call.id, wireIndex)
+                  }
+                  if (call.name) {
+                    if (block.name && block.name !== call.name) throw new LlmError('TRAE 工具调用名称冲突', 'MALFORMED_RESPONSE')
+                    block.name = call.name
+                  }
+                  noteProgress()
+                  if (call.arguments !== undefined && call.arguments !== null && call.arguments !== '') {
+                    const pieces = agentCallPieces.get(wireIndex) ?? []
+                    pieces.push(call.arguments)
+                    agentCallPieces.set(wireIndex, pieces)
+                  }
+                  break
+                }
                 case 'token_usage': {
                   if (ev.usage !== undefined) {
                     noteProgress()
@@ -1714,6 +1916,8 @@ export class TraeAdapter extends LlmAdapter {
                   break
                 }
                 case 'done':
+                case 'turn_completion':
+                case 'chat_done':
                   if (ev.finishReason !== undefined) {
                     finishReason = ev.finishReason
                   }
@@ -1796,6 +2000,32 @@ export class TraeAdapter extends LlmAdapter {
     let emittedProse = ''
     // 按创建顺序关闭每个块
     const textBlock = blocks.find(block => block.kind === 'text')
+    // Agent 任务的工具参数按事件分片下发，收束时统一合并；无法合并的参数按残缺处理。
+    for (const [wireIndex, pieces] of agentCallPieces) {
+      if (pieces.length === 0) continue
+      const block = toolCalls.get(wireIndex)
+      if (block === undefined) continue
+      const merged = mergeTraeAgentArgumentPieces(pieces)
+      if (merged === undefined) {
+        malformedOutput = true
+        continue
+      }
+      block.text = JSON.stringify(merged)
+    }
+    // 把 run_mcp 封装还原成声明里的工具名与参数对象（只处理 Agent 任务的工具调用）。
+    if (agentCallKeys.size > 0) {
+      const declaredNames = new Set((options.tools ?? []).map(tool => tool.name))
+      const seen = new Set<number>()
+      for (const wireIndex of agentCallKeys.values()) {
+        if (seen.has(wireIndex)) continue
+        seen.add(wireIndex)
+        const block = toolCalls.get(wireIndex)
+        if (block === undefined || block.name === undefined) continue
+        const unwrapped = unwrapTraeAgentToolCall(block.name, block.text, declaredNames)
+        block.name = unwrapped.name
+        block.text = unwrapped.arguments
+      }
+    }
     const tools = [...toolCalls.values()]
     const incompleteTools = tools.some(block => !block.callId || !hasUsableToolName(block.name) || isTruncatedArguments(block.text))
     // 没有真实 done / length / 批内残缺时，不允许宿主把 partial 拼成工具，也不发送批内的“好”半批。

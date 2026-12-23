@@ -20,6 +20,15 @@
 
 `lib/pi-ai-catalog.js` 随包分发。用[本仓库生成脚本](https://github.com/KouzakiUmi/dsh-unified-router/blob/214a87ec1a8a1f31f0d870008fdcb942fdec3594/scripts/gen-pi-ai-catalog.cjs)读取 [@earendil-works/pi-ai 1.3.0 发行包](https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.3.0.tgz) 的 `dist/providers/data/*.json`，生成的 38 行 `DATA` 与该版路由器完全相同。它们是筛选、映射后的 ID、名称、上下文窗口、输出上限和图片能力，并非直接复制整份 JSON 或库代码。1.3.0 是可复现基线，不能据此断言原构建机只有这一个可能版本。上游[包元数据](https://github.com/earendil-works/pi/blob/71023aec1546d6d677a65669c5665c0927ce0dd0/packages/ai/package.json) / [目录生成逻辑](https://github.com/earendil-works/pi/blob/71023aec1546d6d677a65669c5665c0927ce0dd0/packages/ai/scripts/generate-models.ts) / [原始 MIT 许可证](https://github.com/earendil-works/pi/blob/71023aec1546d6d677a65669c5665c0927ce0dd0/LICENSE)（[随包副本](pi-ai-LICENSE)，Copyright (c) 2025 Mario Zechner）。该仓库的许可证不是对第三方模型、服务或商标的授权。
 
+## TRAE CN Agent 任务协议（协议参考）
+
+`vendor/channel-pack/src/trae-agent-task.ts`（随包编译进 `lib/backend.js`）按
+[`@magpie-community/opencode-trae-auth` 0.2.90](https://registry.npmjs.org/@magpie-community/opencode-trae-auth/-/opencode-trae-auth-0.2.90.tgz)
+的实测协议与公开客户端行为原生实现：`create_agent_task` 端点、AES-256-GCM 密封请求体
+格式（`X-Request-Pin` / `X-Requested-At`）、任务请求体字段、`run_mcp` 工具调用解包与
+工具提示文本。只适配 TRAE 通道，不分发 Magpie 网关、其他渠道或依赖。上游许可：
+[magpie-community contributors MIT](magpie-community-LICENSE)。
+
 ## 已识别但未取得相应分发授权的材料
 
 - **云知声医疗分类提示词。** [官方 SkillHub：u1-ocr-med-pro 1.0.0（版本 10460）](https://skill.unisound.com/api/v1/skills/global/u1-ocr-med-pro/versions/1.0.0) / [版本 ZIP](https://skill.unisound.com/api/v1/skills/global/u1-ocr-med-pro/versions/1.0.0/download) 中 `references/task_prompt/文书分类.txt` 为 7,813 字节（SHA-256 `96c85548c7c6f87e74899fad8b38ecc42d2c96714024b861d8fc25e87a76e45d`）；0.8.41 的 `lib/unisound-tools-prompts/medical-classify.txt` 为 7,809 字节（`771ffa6b6d86940a5da7fcc5a9046794949ab4713f6027182242b4027496e156`），仅少四个 ASCII 空格。它是实际随包的第三方文本，不只是 API 协议参考。该 ZIP 无 LICENSE / NOTICE，SKILL.md 与版本清单未给出再分发许可；公开下载不等于授权。应取得覆盖再分发的许可或移除/替换后再分发。
