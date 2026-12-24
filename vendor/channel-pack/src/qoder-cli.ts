@@ -125,7 +125,7 @@ export async function saveQoderCatalog(file: string, catalog: readonly QoderFall
   } finally { await unlink(temporary).catch(() => {}) }
 }
 
-export type QoderCatalogIssue = 'login-required' | 'cli-missing' | 'timeout' | 'cli-failed' | 'empty' | 'no-model-key' | 'partial-model-keys' | 'invalid-format'
+export type QoderCatalogIssue = 'login-required' | 'cli-missing' | 'timeout' | 'cli-failed' | 'empty' | 'no-model-key' | 'partial-model-keys' | 'invalid-format' | 'partial-free-view'
 
 export async function refreshQoderCatalog(
   runCli: () => Promise<QoderCliResult>,

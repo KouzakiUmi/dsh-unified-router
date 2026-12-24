@@ -252,6 +252,7 @@ export function balancesFrom(value) {
         name: text(p.name, 80), remaining: number(p.remaining),
         unit: displayCreditUnit(rawUnit),
         expiresAt: number(p.expiresAt), active: p.active !== false,
+        ...(p.unlimited === true ? { unlimited: true } : {}),
       }
     }),
   }))
@@ -262,14 +263,15 @@ export function displayCreditPackages(packages) {
   for (const pkg of Array.isArray(packages) ? packages : []) {
     if (!pkg) continue
     const rawName = pkg.name || ''
-    const key = `${rawName}\0${pkg.active !== false ? '1' : '0'}\0${pkg.unit || ''}`
+    const key = `${rawName}\0${pkg.active !== false ? '1' : '0'}\0${pkg.unit || ''}\0${pkg.unlimited === true ? '1' : '0'}`
     let entry = grouped.get(key)
     if (!entry) {
-      entry = { base: pkg, count: 0, knownRemaining: false, remaining: 0, expiresAt: null }
+      entry = { base: pkg, count: 0, knownRemaining: false, remaining: 0, expiresAt: null, unlimited: pkg.unlimited === true }
       grouped.set(key, entry)
       ordered.push(entry)
     }
     entry.count += 1
+    entry.unlimited ||= pkg.unlimited === true
     if (typeof pkg.remaining === 'number' && Number.isFinite(pkg.remaining)) {
       entry.knownRemaining = true
       entry.remaining += pkg.remaining
@@ -278,16 +280,17 @@ export function displayCreditPackages(packages) {
       entry.expiresAt = entry.expiresAt === null ? pkg.expiresAt : Math.min(entry.expiresAt, pkg.expiresAt)
     }
   }
-  return ordered.map(({ base, count, knownRemaining, remaining, expiresAt }) => {
+  return ordered.map(({ base, count, knownRemaining, remaining, expiresAt, unlimited }) => {
     const total = knownRemaining ? Math.round(remaining * 100) / 100 : null
     // 已用完的包不显示到期时间；剩余未知（null）不当作零。
     const exhausted = total !== null && total <= 0
-    return count === 1 ? { ...base, exhausted } : {
+    return count === 1 ? { ...base, ...(unlimited ? { unlimited: true, remaining: null } : {}), exhausted: unlimited ? false : exhausted } : {
       ...base,
+      ...(unlimited ? { unlimited: true } : {}),
       name: `${base.name || '额度包'}（${count} 笔）`,
-      remaining: total,
+      remaining: unlimited ? null : total,
       expiresAt,
-      exhausted,
+      exhausted: unlimited ? false : exhausted,
     }
   })
 }

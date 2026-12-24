@@ -87,9 +87,39 @@ export class ModelQueuedError extends LlmError {
  */
 export const BILLING_BUSINESS_CODE = '110'
 
+const QUOTA_BUSINESS_CODES = new Set(['110', '112', '113', '114', '115', '116', '117', '118', '119', '122', '145', '146'])
+const PAID_CONFIRM_CODES = new Set(['145', '146'])
+
 /** 业务码是否命中**额度用尽**（兼容字符串与数字两种编码）。 */
 export function isBillingBusinessCode(code: unknown): boolean {
-  return code === BILLING_BUSINESS_CODE || code === Number(BILLING_BUSINESS_CODE)
+  return QUOTA_BUSINESS_CODES.has(String(code))
+}
+
+/** 145/146 要求用户确认后改用积分；插件不得代为确认。 */
+export function isPaidConfirmationBusinessCode(code: unknown): boolean {
+  return PAID_CONFIRM_CODES.has(String(code))
+}
+
+/** 从 HTTP/SSE 错误体取业务码；message/details 可能再包一层 JSON。 */
+export function qoderBusinessCode(text: string): string | undefined {
+  let value: unknown
+  try { value = JSON.parse(text) } catch {
+    // SSE 包装器会把码附在 `(145/model_error)` 后缀里。
+    return /\b(145|146)\s*\/\s*(?:model_error|error)\b/i.exec(text)?.[1]
+  }
+  for (let depth = 0; depth < 4 && typeof value === 'object' && value !== null && !Array.isArray(value); depth++) {
+    const row = value as Record<string, unknown>
+    const code = row.code ?? row.errorCode ?? row.error_code
+    if ((typeof code === 'string' || typeof code === 'number') && String(code).trim()) return String(code)
+    const nested = row.message ?? row.details ?? row.error
+    if (typeof nested !== 'string') return undefined
+    try { value = JSON.parse(nested) } catch { return undefined }
+  }
+  return undefined
+}
+
+export function isPaidConfirmationError(text: string): boolean {
+  return isPaidConfirmationBusinessCode(qoderBusinessCode(text))
 }
 
 /**
@@ -141,7 +171,8 @@ export function nextUtc8DayStartMs(nowMs: number = Date.now()): number {
  * 里恰好讨论「余额」）。故只认明确的英文错误短语。
  */
 export function looksLikeBillingError(text: string): boolean {
-  return /billing\s+daily\s+count\s+exceeded|daily\s+count\s+exceeded|billing_error/i.test(text)
+  return /billing\s+daily\s+count\s+exceeded|daily\s+count\s+exceeded|billing_error|daily\s+allowance\s+exhausted|user\s+quota\s+exhausted/i.test(text)
+    || isBillingBusinessCode(qoderBusinessCode(text))
 }
 
 /**

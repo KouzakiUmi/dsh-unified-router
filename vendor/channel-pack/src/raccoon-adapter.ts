@@ -33,7 +33,7 @@ import type {
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { canonicalEffortId, privateEffortFor, uniqueCanonicalEfforts } from './reasoning-ladder.js'
-import { AccountPool, accountCredentialContextOf, providerCatalogVisible } from './account-pool.js'
+import { AccountPool, accountCredentialContextOf, providerCatalogVisible, type AccountCredentialLease } from './account-pool.js'
 import { readCatalogCache, saveCatalogCache } from '../../../lib/catalog-cache.js'
 import { isModelDisabled } from './model-selection.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
@@ -157,6 +157,14 @@ export function raccoonThinkingExtraBody(
   return { thinking: { type } }
 }
 
+/** 只补 Raccoon 要求的根 schema 约束；已声明 type 的 schema 原样保留。 */
+export function raccoonToolParameters(parameters: unknown): unknown {
+  if (typeof parameters !== 'object' || parameters === null || Array.isArray(parameters)) return parameters
+  const schema = parameters as Record<string, unknown>
+  if (Object.hasOwn(schema, 'type')) return parameters
+  return { type: 'object', ...schema, ...(schema.properties ? {} : { properties: {} }) }
+}
+
 /**
  * 把 DSH 的档位 id 映射成**顶层** `raccoon_thinking_level` 的取值。
  *
@@ -180,7 +188,7 @@ export function raccoonThinkingLevel(
   thinking: RaccoonThinkingInfo,
 ): string | undefined {
   // 界面给的是 DSH 规范档位名，先翻译回上游 level_N（含 off）。
-  const wireEffort = privateEffortFor(effort, thinking.levels)
+  const wireEffort = privateEffortFor(effort, thinking.levels, true)
   const candidate = wireEffort !== undefined
     ? wireEffort
     : thinking.defaultLevel
@@ -376,6 +384,8 @@ export class RaccoonAdapter extends LlmAdapter {
   private catalogSource: 'remote' | 'cached' | 'fallback' = 'fallback'
   private catalogComplete = false
   private catalogScope: string | undefined
+  /** 每个账号最近一次成功读取的目录；只在新鲜期内可作为「明确不含」的证据。 */
+  private readonly accountCatalogs = new Map<string, { ids: ReadonlySet<string>; at: number }>()
 
   constructor(private readonly options: RaccoonAdapterOptions) {
     super()
@@ -389,6 +399,7 @@ export class RaccoonAdapter extends LlmAdapter {
     const scope = this.options.catalogScope?.() ?? ''
     if (scope !== this.catalogScope) {
       this.catalogScope = scope
+      this.accountCatalogs.clear()
       this.remoteModels = readCatalogCache(this.catalogFileFor(scope), scope) as RaccoonRemoteModel[] | undefined
       this.catalogSource = this.remoteModels ? 'cached' : 'fallback'
       this.catalogComplete = false
@@ -400,6 +411,31 @@ export class RaccoonAdapter extends LlmAdapter {
   private catalogFileFor(scope: string): string | undefined {
     const file = this.options.catalogFile
     return file && scope ? `${file}.${scope}` : file
+  }
+
+  private catalogModelId(id: string): string {
+    const bare = id.slice(id.lastIndexOf('/') + 1)
+    return this.catalogScope === 'unified-routing-v1' ? bare.replace(/-p$/, '') : bare
+  }
+
+  /** 复用该账号最近一次成功目录拉取的结果；绝不为出站校验额外联网。 */
+  rememberAccountCatalog(credential: RaccoonCredential, models: readonly RaccoonRemoteModel[]): void {
+    const lease = accountCredentialContextOf(credential)
+    if (lease === undefined || models.length === 0) return
+    const key = `${lease.accountId}:${lease.credentialRef}:${lease.generation}`
+    const ids = new Set(models.map(model => this.catalogModelId(model.id)))
+    this.accountCatalogs.set(key, { ids, at: Date.now() })
+    while (this.accountCatalogs.size > 32) this.accountCatalogs.delete(this.accountCatalogs.keys().next().value!)
+  }
+
+  /** undefined = 目录不可读/缓存缺失，保持原有宽松路由；false = 新鲜目录明确不含。 */
+  private accountListsModel(lease: AccountCredentialLease, modelId: string): boolean | undefined {
+    const key = `${lease.accountId}:${lease.credentialRef}:${lease.generation}`
+    const cached = this.accountCatalogs.get(key)
+    if (cached !== undefined && Date.now() - cached.at < 10 * 60_000) {
+      return cached.ids.has(this.catalogModelId(modelId))
+    }
+    return undefined
   }
 
   unifiedAvailability(modelId: string): RaccoonRemoteModel['unifiedAvailability'] {
@@ -718,7 +754,7 @@ export class RaccoonAdapter extends LlmAdapter {
               function: {
                 name: tool.name,
                 ...tool.description.length > 0 ? { description: tool.description } : {},
-                ...tool.parameters === undefined ? {} : { parameters: tool.parameters },
+                ...tool.parameters === undefined ? {} : { parameters: raccoonToolParameters(tool.parameters) },
               },
             })),
           }
@@ -876,6 +912,9 @@ export class RaccoonAdapter extends LlmAdapter {
         // 鉴权重放只允许同一租约一次，且仅在还没产出任何 chunk 时进行。
         for (let authAttempt = 0; ; authAttempt++) {
           try {
+            if (lease !== undefined && this.accountListsModel(lease, wireModel) === false) {
+              throw new LlmError(`raccoon: 当前账号的模型目录不含 "${options.model}"`, 'MODEL_NOT_FOUND')
+            }
             const response = await send()
             if (!response.ok) {
               const text = await response.text().catch(() => { throw new LlmError('raccoon: 无法确认上游拒单', 'SERVER') })
@@ -923,10 +962,12 @@ export class RaccoonAdapter extends LlmAdapter {
         if (options.signal?.aborted || outputPossible || !(error instanceof LlmError)) throw error
         // 额度耗尽、频率限制与鉴权失效都表示「该账号暂时不可用」，共用换号路径；
         // 账号风控是 PERMISSION_DENIED，不会进入这里，也不会被换号/重试掩盖。
-        if (error.code !== 'RATE_LIMIT' && error.code !== 'QUOTA_EXCEEDED' && error.code !== 'AUTH') throw error
+        if (error.code !== 'RATE_LIMIT' && error.code !== 'QUOTA_EXCEEDED' && error.code !== 'AUTH' && error.code !== 'MODEL_NOT_FOUND') throw error
         if (lease === undefined || lease.accountId !== accountId) throw error
         const { limitScope, rateLimitResetAtMs } = error as RaccoonRateLimitError
-        if (error.code === 'AUTH') {
+        if (error.code === 'MODEL_NOT_FOUND') {
+          // 目录不含该模型不是限流：不冷却当前账号，直接换下一个候选。
+        } else if (error.code === 'AUTH') {
           // 同账号续期已失败一次：冷却当前账号×模型 5 分钟并换下一个候选。
           await this.options.accountPool?.updateModelRateLimit?.(lease.accountId, wireModel, Date.now() + 5 * 60_000, lease.generation)
         } else if (error.code === 'RATE_LIMIT') {

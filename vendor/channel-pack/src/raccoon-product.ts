@@ -163,8 +163,10 @@ const RACCOON_THINKING_LEVELS: readonly string[] = Object.freeze([
 export function parseRaccoonThinking(value: unknown): RaccoonThinkingInfo | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
-  if (raw.managed !== true) return undefined
+  if (raw.managed === false) return undefined
   if (raw.supported === false) return undefined
+  if (raw.managed !== true && raw.supported !== true
+    && !(Array.isArray(raw.display_levels) && raw.display_levels.length > 0)) return undefined
 
   const levels: string[] = []
   if (Array.isArray(raw.display_levels)) {

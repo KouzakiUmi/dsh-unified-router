@@ -255,7 +255,7 @@ export function parseRaccoonCredential(value: string): RaccoonCredential | undef
 }
 
 /** 把远端模型条目归一（含展示名）。 */
-function normalizeRemoteModel(entry: Record<string, unknown>): RaccoonRemoteModel | undefined {
+export function normalizeRemoteModel(entry: Record<string, unknown>): RaccoonRemoteModel | undefined {
   const id = typeof entry.name === 'string' ? entry.name.trim() : ''
   if (id.length === 0) return undefined
   // 远端 visible 缺省视为可见（保守：不因字段缺失而隐藏模型）
@@ -264,9 +264,9 @@ function normalizeRemoteModel(entry: Record<string, unknown>): RaccoonRemoteMode
   const params = typeof entry.params === 'object' && entry.params !== null
     ? entry.params as Record<string, unknown>
     : {}
-  const description = typeof entry.description === 'string' && entry.description.length > 0
-    ? entry.description
-    : id
+  const description = (typeof entry.display_name === 'string' && entry.display_name.trim())
+    || (typeof entry.description === 'string' && entry.description.trim())
+    || id
   const effective = typeof entry.billing_effective_multiplier === 'number'
     ? entry.billing_effective_multiplier
     : Number.NaN

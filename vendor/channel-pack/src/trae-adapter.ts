@@ -1360,7 +1360,7 @@ export class TraeAdapter extends LlmAdapter {
       }
       if (!credential?.access_token) throw new LlmError('trae: no usable credential; log in first', 'MISSING_CREDENTIAL')
       assertActive()
-      if (!taskAttempted && prefersAgentTask(credential)) {
+      if (!taskAttempted && prefersAgentTask(credential) && imageRefs.size === 0) {
         taskAttempted = true
         const outcome = yield* this.streamAgentTask(credential, agentTaskInputs, options)
         if (outcome.kind === 'answered') {
@@ -1407,6 +1407,14 @@ export class TraeAdapter extends LlmAdapter {
           if (!(error instanceof TraeRefusal)) throw error
           refusal = error
         }
+      }
+      if (imageRefs.size > 0 && shouldFallbackToAgentTask(refusal.failure)) {
+        // 任务通道不能伪造图片上传；旧通道又明确要求改用任务通道。此时不能
+        // 把 4011 当成旧身份证据，也不能冷却整个账号或继续重放带图请求。
+        throw new LlmError(
+          'trae: 该账号当前需走新版任务通道，暂不支持图片输入，请换账号或去掉图片',
+          'UNSUPPORTED_CONTENT',
+        )
       }
       if (shouldFallbackToAgentTask(refusal.failure) && !taskAttempted && !options.signal?.aborted) {
         taskAttempted = true
@@ -1622,6 +1630,9 @@ export class TraeAdapter extends LlmAdapter {
     /** Agent 任务的 `tool_call` 事件参数分片（按 wireIndex 累积）。 */
     const agentCallPieces = new Map<number, unknown[]>()
     const agentCallKeys = new Map<string, number>()
+    // Agent 任务一回合会调用模型多次，每次一条 token_usage。后续 prompt 包含
+    // 本轮已写内容，不能逐帧覆盖（DSH 组装器只保留末帧），也不能把 prompt 相加。
+    const usageCalls: Record<string, unknown>[] = []
     let buffer = ''
     let streamEnded = false
     /**
@@ -1888,33 +1899,7 @@ export class TraeAdapter extends LlmAdapter {
                 case 'token_usage': {
                   if (ev.usage !== undefined) {
                     noteProgress()
-                    const promptTokens = typeof ev.usage.prompt_tokens === 'number' ? ev.usage.prompt_tokens : 0
-                    const completionTokens = typeof ev.usage.completion_tokens === 'number' ? ev.usage.completion_tokens : 0
-                    const reasoningTokens = typeof ev.usage.reasoning_tokens === 'number' ? ev.usage.reasoning_tokens : undefined
-                    // prompt_tokens 是**含缓存**的总量（#213 实测：prompt_tokens 4233
-                    // 里已含 cache_read_input_tokens 4224），所以 inputTokens 只计
-                    // 未命中部分，命中量单列 cacheReadTokens —— 与 openai-compat.ts
-                    // 的 DSH 口径一致，否则缓存命中率恒为 0、账本全按 cacheMiss 计价。
-                    //
-                    // ⚠️ 上游自 2026-10-27 起不再如实回填缓存计数（恒 0 且
-                    // `prompt_cache_pool_record` 为 null）。0 只有在上游明确挂了
-                    // 缓存池时才采信；否则字段缺失（未知），不把「没报」写成 0%。
-                    const cache = traeCacheUsage(ev.usage, cachePoolAssigned)
-                    // 命中量不可能超过 prompt 总量：上游异常（候选 > prompt）时
-                    // 夹到 prompt，否则 inputTokens 变负数、账本钳 0 后缓存量
-                    // 仍大于输入，破坏「input + cacheRead = prompt」的守恒。
-                    const cachedTokens = Math.min(cache.read ?? 0, promptTokens)
-                    yield {
-                      type: 'usage',
-                      usage: {
-                        inputTokens: promptTokens - cachedTokens,
-                        outputTokens: completionTokens,
-                        // 可信的 0 照常下发（0% 是测量值）；只有「未知」才省略字段。
-                        ...(cache.read !== undefined ? { cacheReadTokens: cachedTokens } : {}),
-                        ...(cache.write !== undefined ? { cacheWriteTokens: cache.write } : {}),
-                        ...reasoningTokens !== undefined && reasoningTokens > 0 ? { reasoningTokens } : {},
-                      },
-                    }
+                    usageCalls.push(ev.usage)
                   }
                   break
                 }
@@ -1970,6 +1955,37 @@ export class TraeAdapter extends LlmAdapter {
     } finally {
       await reader.cancel().catch(() => {})
       reader.releaseLock()
+    }
+
+    if (usageCalls.length > 0) {
+      // 同一 prompt 的重复帧是同一调用重报，不另算一次。首帧 prompt / cache
+      // 是本回合的输入；各次 completion 与 reasoning 才是本回合累计写出。
+      const calls = usageCalls.filter((usage, index) => usage.prompt_tokens !== usageCalls[index + 1]?.prompt_tokens)
+      const first = calls[0]!
+      const promptTokens = typeof first.prompt_tokens === 'number' ? first.prompt_tokens : 0
+      const completionTokens = calls.reduce((sum, usage) =>
+        sum + (typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0), 0)
+      const reasoningTokens = calls.reduce((sum, usage) => {
+        const details = usage.completion_tokens_details
+        const nested = typeof details === 'object' && details !== null
+          ? (details as Record<string, unknown>).reasoning_tokens
+          : undefined
+        return sum + (typeof usage.reasoning_tokens === 'number' ? usage.reasoning_tokens
+          : typeof nested === 'number' ? nested : 0)
+      }, 0)
+      // prompt_tokens 含缓存；inputTokens 只计未命中部分，命中量单列。
+      const cache = traeCacheUsage(first, cachePoolAssigned)
+      const cachedTokens = Math.min(cache.read ?? 0, promptTokens)
+      yield {
+        type: 'usage',
+        usage: {
+          inputTokens: promptTokens - cachedTokens,
+          outputTokens: completionTokens,
+          ...(cache.read !== undefined ? { cacheReadTokens: cachedTokens } : {}),
+          ...(cache.write !== undefined ? { cacheWriteTokens: cache.write } : {}),
+          ...reasoningTokens > 0 ? { reasoningTokens } : {},
+        },
+      }
     }
 
     // ── 空响应判定（可重试信号）──

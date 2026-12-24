@@ -55,7 +55,7 @@ const STATE_PATTERN = /^[a-f0-9]{64}$/u
 const CONTROL_CHARS = /[\x00-\x1f\x7f]/u
 
 /** 查询参数只允许这两个键（官方 receiver 逐键核对，多余即拒）。 */
-const ALLOWED_QUERY_KEYS = new Set(['code', 'state'])
+const ALLOWED_QUERY_KEYS = new Set(['code', 'state', 'error'])
 
 /** 路径与 code 的长度上限（官方 receiver 同口径）。 */
 const MAX_URL_LENGTH = 8192
@@ -183,6 +183,8 @@ export interface ParsedLoopbackCallback {
   code?: string
   /** 合法时的 state。 */
   state?: string
+  /** 授权页明确拒绝；state 匹配后立即失败。 */
+  error?: string
 }
 
 /**
@@ -223,12 +225,22 @@ export function parseRaccoonLoopbackCallback(requestUrl: string, authority: stri
   // 不能「取第一个」放行 —— 两个 state 一真一假时会骗过单值比对。
   const states = params.getAll('state')
   const codes = params.getAll('code')
-  if (states.length !== 1 || codes.length !== 1) {
+  if (states.length !== 1) {
     return { isCallback: true, invalidReason: 'state 与 code 必须各出现且仅出现一次' }
   }
   const state = states[0] ?? ''
   if (!STATE_PATTERN.test(state)) {
     return { isCallback: true, invalidReason: 'state 形态非法' }
+  }
+  const errors = params.getAll('error')
+  if (errors.length > 0) {
+    if (errors.length !== 1 || codes.length !== 0) {
+      return { isCallback: true, invalidReason: 'error 与 code 不能同时出现或重复' }
+    }
+    return { isCallback: true, state, error: errors[0] ?? 'authorization_failed' }
+  }
+  if (codes.length !== 1) {
+    return { isCallback: true, invalidReason: 'state 与 code 必须各出现且仅出现一次' }
   }
   const code = (codes[0] ?? '').trim()
   if (code.length === 0 || code.length > MAX_CODE_LENGTH || CONTROL_CHARS.test(code)) {
@@ -392,6 +404,12 @@ export async function startRaccoonLoopbackLogin(
     // state 常量时间比对（长度不等走安全路径返回 false，不崩）。
     if (!raccoonLoopbackStateMatches(state, parsed.state ?? '')) {
       writeHtml(response, 400, 'Raccoon 登录', '<p>登录状态校验失败，请回到应用重新发起登录。</p>')
+      return
+    }
+
+    if (parsed.error !== undefined) {
+      writeHtml(response, 400, 'Raccoon 登录', '<p>登录未获授权，请回到应用重新登录。</p>')
+      settleErr(new Error('raccoon: 授权被拒绝，请重新登录'))
       return
     }
 

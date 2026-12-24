@@ -413,13 +413,13 @@ const QODER_CN_FALLBACK_MODELS: readonly QoderFallbackModel[] = [
     efforts: ['xhigh', 'low', 'medium'], defaultEffort: 'medium', supportsDisable: true,
   },
   {
-    id: 'dmodel', name: 'DeepSeek-V4-Pro', contextWindow: 200_000, priceFactor: 0.5,
+    id: 'dmodel', name: 'DeepSeek-V4-Pro', contextWindow: 1_000_000, priceFactor: 0.5,
     supportsImage: true, supportsThinking: true,
     efforts: ['high', 'max'], defaultEffort: 'max', supportsDisable: true,
   },
   // 上游 `is_reasoning:false` 但目录给了三档，实测有思考帧 —— 以档位为准。
   {
-    id: 'dfmodel', name: 'DeepSeek-Flash', contextWindow: 200_000, maxTokens: 393_216, priceFactor: 0.1,
+    id: 'dfmodel', name: 'DeepSeek-Flash', contextWindow: 1_000_000, maxTokens: 393_216, priceFactor: 0.1,
     supportsImage: true, supportsThinking: true,
     efforts: ['high', 'max', 'low'], defaultEffort: 'high', supportsDisable: true,
   },

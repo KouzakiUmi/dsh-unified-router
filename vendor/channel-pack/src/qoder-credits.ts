@@ -288,6 +288,56 @@ function readString(source: unknown, key: string): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
+function field(source: unknown, camel: string, snake: string): unknown {
+  if (typeof source !== 'object' || source === null) return undefined
+  const row = source as Record<string, unknown>
+  return row[camel] !== undefined ? row[camel] : row[snake]
+}
+
+function dedicatedScope(source: unknown): string {
+  if (typeof source !== 'object' || source === null) return ''
+  const row = source as Record<string, unknown>
+  const raw = row.models ?? row.model_ids ?? row.modelIds ?? row.model_names ?? row.modelNames
+    ?? row.applicableModels ?? row.applicable_models ?? row.model
+  const values = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]
+  const explicit = [...new Set(values.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .map(value => value.trim()))].join('、')
+  if (explicit) return explicit
+  const labels = row.displayLabels ?? row.display_labels
+  if (!Array.isArray(labels)) return ''
+  for (const label of labels) {
+    if (typeof label !== 'object' || label === null) continue
+    const item = label as Record<string, unknown>
+    if (item.dimension !== 'description') continue
+    const i18n = item.valueI18n ?? item.value_i18n
+    if (typeof i18n === 'object' && i18n !== null) {
+      const localized = i18n as Record<string, unknown>
+      const text = localized['zh-CN'] ?? localized['en-US']
+      if (typeof text === 'string' && text.trim()) return text.trim()
+    }
+  }
+  return ''
+}
+
+/** Qoder 的到期字段可能是 ISO、秒或毫秒；统一成 ISO 再交给 Date.parse。 */
+function readExpiry(source: unknown, keys: readonly string[]): string | undefined {
+  if (typeof source !== 'object' || source === null) return undefined
+  const row = source as Record<string, unknown>
+  for (const key of keys) {
+    const value = row[key]
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      return new Date(value < 1e12 ? value * 1000 : value).toISOString()
+    }
+    if (typeof value === 'string' && value.trim()) {
+      const text = value.trim()
+      if (!/^\d+(?:\.\d+)?$/.test(text)) return text
+      const numeric = Number(text)
+      if (Number.isFinite(numeric) && numeric > 0) return new Date(numeric < 1e12 ? numeric * 1000 : numeric).toISOString()
+    }
+  }
+  return undefined
+}
+
 /**
  * 把一个 quota 对象转成 `CreditPackage`。
  *
@@ -308,30 +358,31 @@ export const QODER_PLAN_PACKAGE = '套餐额度'
 function toPackage(
   name: string,
   quota: unknown,
-  options: { active?: boolean; expiredTime?: string } = {},
+  options: { expiredTime?: string } = {},
 ): CreditPackage | undefined {
-  const total = readNumber(quota, 'total')
+  const total = readNumber(quota, 'total') ?? readNumber(quota, 'cap')
   const used = readNumber(quota, 'used')
   const remainingRaw = readNumber(quota, 'remaining')
   if (total === undefined && used === undefined && remainingRaw === undefined) return undefined
   const totalValue = Math.max(0, total ?? 0)
-  const usedValue = Math.max(0, used ?? 0)
+  const usedValue = Math.max(0, used ?? (total !== undefined && remainingRaw !== undefined ? total - remainingRaw : 0))
   const remaining = remainingRaw !== undefined
     ? Math.max(0, remainingRaw)
     : Math.max(0, totalValue - usedValue)
   // 到期时间归一化：Qoder 的专用资源包用 expiredTime 字段（ISO 日期字符串）。
   // 套餐额度/资源包没有独立到期（统一"领取后 30 天"），不设置 deductionEndTime，
   // 前端 formatPackageExpiry 对 Qoder 的特定包名走"30 天内有效"的特殊显示。
-  const expMs = options.expiredTime && options.expiredTime.length > 0
-    ? Date.parse(options.expiredTime.replace(' ', 'T'))
+  const end = options.expiredTime ?? ''
+  const expMs = end.length > 0 ? Date.parse(end.replace(' ', 'T'))
     : Number.NaN
+  const active = !Number.isFinite(expMs) || expMs > Date.now()
   return {
     name,
     unit: readString(quota, 'unit') ?? 'credits',
     remaining,
     total: totalValue,
     used: usedValue,
-    active: options.active ?? true,
+    active,
     cycleStartTime: '',
     cycleEndTime: '',
     expiredTime: options.expiredTime ?? '',
@@ -349,7 +400,7 @@ function toPackage(
  * 那种模式不提供额度数字，只给一个外部链接（`enterpriseUsage.detailUrl`），
  * 报 0 会误导用户以为没额度。
  */
-function parseQoderCreditBalance(body: unknown): CreditBalance | null {
+export function parseQoderCreditBalance(body: unknown): CreditBalance | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null
   const root = body as Record<string, unknown>
 
@@ -361,20 +412,24 @@ function parseQoderCreditBalance(body: unknown): CreditBalance | null {
 
   const packages: CreditPackage[] = []
   // 顺序即展示顺序：套餐额度 → 赠送/资源包 → 专用资源包。
-  const userQuota = toPackage(QODER_PLAN_PACKAGE, (usage as Record<string, unknown>).userQuota)
+  const subscriptionEnd = readExpiry(usage, ['expiresAt', 'expires_at']) ?? readExpiry(root, ['expiresAt', 'expires_at']) ?? ''
+  const userQuota = toPackage(QODER_PLAN_PACKAGE, field(usage, 'userQuota', 'user_quota'), { expiredTime: subscriptionEnd })
   if (userQuota !== undefined) packages.push(userQuota)
-  const addOnQuota = toPackage('资源包', (usage as Record<string, unknown>).addOnQuota)
+  const addOnQuota = toPackage('资源包', field(usage, 'addOnQuota', 'add_on_quota'))
   if (addOnQuota !== undefined) packages.push(addOnQuota)
+  const orgQuota = toPackage('组织共享包', field(usage, 'orgResourcePackage', 'org_resource_package'))
+  if (orgQuota !== undefined) packages.push(orgQuota)
 
-  const dedicated = (usage as Record<string, unknown>).dedicatedResourcePackages
+  const dedicated = field(usage, 'dedicatedResourcePackages', 'dedicated_resource_packages')
   if (Array.isArray(dedicated)) {
     for (const item of dedicated) {
+      const scope = dedicatedScope(item)
       const pkg = toPackage(
         readString(item, 'name') ?? readString(item, 'id') ?? '专用资源包',
         item,
-        { expiredTime: readString(item, 'expiresAt') ?? readString(item, 'expires_at') ?? '' },
+        { expiredTime: readExpiry(item, ['expiresAt', 'expires_at', 'expiredTime', 'expired_time']) ?? '' },
       )
-      if (pkg !== undefined) packages.push(pkg)
+      if (pkg !== undefined) packages.push(scope ? { ...pkg, name: `${pkg.name}（${scope.startsWith('仅') ? scope : `仅 ${scope}`}）` } : pkg)
     }
   }
 
@@ -382,8 +437,11 @@ function parseQoderCreditBalance(body: unknown): CreditBalance | null {
   // 而不是「余额为 0」——后者会让用户以为额度被清空了。
   if (packages.length === 0) return null
 
-  const total = roundCredits(packages.reduce((sum, pkg) => sum + pkg.remaining, 0))
-  return { total, packages, expiredTotal: 0 }
+  // 专用包只在命中的模型/代理内消费，不能计入通用余额；过期包同样不计。
+  const general = packages.slice(0, (userQuota ? 1 : 0) + (addOnQuota ? 1 : 0) + (orgQuota ? 1 : 0))
+  const total = roundCredits(general.reduce((sum, pkg) => sum + (pkg.active ? pkg.remaining : 0), 0))
+  const expiredTotal = roundCredits(packages.reduce((sum, pkg) => sum + (pkg.active ? 0 : pkg.remaining), 0))
+  return { total, packages, expiredTotal }
 }
 
 // 同一合同和官方 Qoder CN 桌面 0.5.20 账号页的 userType → 中文套餐标签。

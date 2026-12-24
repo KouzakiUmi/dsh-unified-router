@@ -262,12 +262,13 @@ test('托管档位模型只发顶层 raccoon_thinking_level，旧模型只发 ex
     assert.equal(resolvedManaged.reasoning.defaultEffort, 'medium')
 
     /** 跑一次 stream 并取实际发出的请求体。 */
-    const bodyFor = async (model, reasoningEffort) => {
+    const bodyFor = async (model, reasoningEffort, tools) => {
       chatBodies.length = 0
       for await (const _chunk of adapter.stream({
         model,
         messages: [{ role: 'user', content: 'hi' }],
         ...reasoningEffort === undefined ? {} : { reasoningEffort },
+        ...(tools === undefined ? {} : { tools }),
       })) { /* 只为触发一次请求 */ }
       assert.equal(chatBodies.length, 1)
       return chatBodies[0]
@@ -318,6 +319,13 @@ test('托管档位模型只发顶层 raccoon_thinking_level，旧模型只发 ex
     const legacyOn = await bodyFor('sn-legacy', 'high')
     assert.deepEqual(legacyOn.extra_body, { thinking: { type: 'enabled' } })
     assert.equal('raccoon_thinking_level' in legacyOn, false)
+
+    const toolBody = await bodyFor('sn-legacy', 'high', [
+      { name: 'empty', description: '', parameters: {} },
+      { name: 'typed', description: '', parameters: { type: 'string' } },
+    ])
+    assert.deepEqual(toolBody.tools[0].function.parameters, { type: 'object', properties: {} })
+    assert.deepEqual(toolBody.tools[1].function.parameters, { type: 'string' }, '已声明 type 的原样保留')
 
     // ---- 容错：档位表里没有 off / 档位不认识 → 退回该模型默认档 ----
     const lockedDefault = await adapter.resolveModel('raccoon', 'sn-locked')

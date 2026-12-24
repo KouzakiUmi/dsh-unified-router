@@ -111,3 +111,24 @@ test('TRAE 目录合并：solo_coder 优先于 builder_v3（2026-12-17 调整）
   assert.equal(reversed.function, 'solo_coder')
   assert.equal(reversed.contextWindow, 200000)
 })
+
+test('TRAE 目录合并：明确 Max 档严格优先于只有 dev 的条目', () => {
+  const max = entryOf('Doubao-Seed-Code', { dev: 256000, max: 1000000, maxMode: true, channel: 'solo_agent' })
+  const dev = entryOf('Doubao-Seed-Code', { dev: 512000, maxMode: false, channel: 'solo_work_lite' })
+  for (const models of [[dev, max], [max, dev]]) {
+    const merged = one(models, 'Doubao-Seed-Code')
+    assert.equal(merged.function, 'solo_agent')
+    assert.equal(merged.maxContextWindow, 1000000)
+    assert.equal(merged.maxMode, true)
+  }
+})
+
+test('TRAE 目录合并：Max 能力位优先于 dev，Max 数值优先于仅能力位', () => {
+  const flag = entryOf('m', { maxMode: true, channel: 'solo_agent' })
+  const dev = entryOf('m', { dev: 512000, maxMode: false, channel: 'solo_work_lite' })
+  assert.equal(one([dev, flag], 'm').function, 'solo_agent')
+  const numeric = entryOf('m', { dev: 256000, max: 1000000, maxMode: true, channel: 'solo_work_lite' })
+  const merged = one([numeric, flag], 'm')
+  assert.equal(merged.function, 'solo_work_lite')
+  assert.equal(merged.maxContextWindow, 1000000)
+})

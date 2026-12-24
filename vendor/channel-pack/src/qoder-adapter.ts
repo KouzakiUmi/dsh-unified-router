@@ -35,7 +35,7 @@ import { QoderEncryptedInfer, type QoderInferMessage, type QoderInferRequest, ty
 import { unwrapQoderEnvelopeStream } from './qoder-envelope.js'
 import { QODER, type QoderFallbackModel, type QoderModelPromotion, type QoderProduct } from './qoder-product.js'
 import { defaultRunQoderCli, readQoderCatalog, refreshQoderCatalog, saveQoderCatalog, qoderCachedCapabilities, type QoderCliResult, type QoderCatalogIssue } from './qoder-cli.js'
-import { QODER_MODEL_LIST_PATH, parseQoderModelList } from './qoder-model-list.js'
+import { QODER_MODEL_LIST_PATH, parseQoderModelCatalog } from './qoder-model-list.js'
 import { cosyHeaders, newCosySession } from './qoder-cosy.js'
 import { defaultModelEffort, defaultModelOutputTokens, officialModelSpec, readableModelName, modelRecommendationExclusions } from '../../../lib/model-catalog.js'
 import { reasoningRankOf, canonicalEffortId, privateEffortFor, uniqueCanonicalEfforts } from './reasoning-ladder.js'
@@ -61,6 +61,7 @@ import {
   QUEUE_MAX_ATTEMPTS,
   QUEUE_MAX_DELAY_MS,
   isBillingBusinessCode,
+  isPaidConfirmationError,
   isQueueBusinessCode,
   looksLikeBillingError,
   nextUtc8DayStartMs,
@@ -115,13 +116,13 @@ export {
  * 换号逻辑写回真实的解禁时刻 —— 否则卡片会显示一个偏早的时间、选号又把
  * 同一个账号选回来。
  */
-function rateLimitedFailure(body: string, modelId: string, status: number): LlmError {
+function rateLimitedFailure(body: string, modelId: string, status: number, headers?: { get(name: string): string | null } | null): LlmError {
   const failure = new LlmError(
     `qoder: ${errorDetail(body)}`,
     'RATE_LIMIT',
     { status },
   ) as LlmError & { rateLimitResetAtMs?: number }
-  const parsed = parseRateLimitError(body, modelId, status)
+  const parsed = parseRateLimitError(body, modelId, status, headers)
   failure.rateLimitResetAtMs = parsed?.resetTimeMs ?? Date.now() + RATE_LIMIT_FALLBACK_MS
   return failure
 }
@@ -322,6 +323,7 @@ export function buildQoderTools(
 interface QoderWireMessage {
   role?: unknown
   content?: unknown
+  reasoning_content?: unknown
   tool_calls?: unknown
   tool_call_id?: unknown
 }
@@ -446,12 +448,14 @@ export function buildQoderHistory(messages: readonly QoderWireMessage[]): QoderI
     const isEmpty = parts === undefined
       ? content.length === 0
       : (content as Array<Record<string, unknown>>).length === 0
-    if (isEmpty && toolCalls === undefined && toolCallId === undefined) continue
+    const reasoning = typeof message.reasoning_content === 'string' ? message.reasoning_content : ''
+    if (isEmpty && toolCalls === undefined && toolCallId === undefined && reasoning.length === 0) continue
     history.push({
       // ⚠️ 上游不认 `developer` 角色（OpenAI 新角色）：原样发出去会被当成未知
       // role 忽略整条消息（社区插件的同一结论）。折叠为 `system`。
       role: message.role === 'developer' ? 'system' : message.role,
       content,
+      ...(message.role === 'assistant' && reasoning.length > 0 ? { reasoning_content: reasoning } : {}),
       ...(toolCalls === undefined ? {} : { tool_calls: toolCalls }),
       ...(toolCallId === undefined ? {} : { tool_call_id: toolCallId }),
     })
@@ -757,12 +761,22 @@ export class QoderAdapter extends LlmAdapter {
     // 还带 `price_factor` / `thinking_config` / `max_input_tokens`。
     const direct = await this.fetchDirectCatalog()
     if (direct !== null) {
+      if (direct.freeView) {
+        // 网关对陌生/失效 token 可能只回免费模型。它不是完整目录：不覆盖完整
+        // 缓存、不置 authoritative，也不能据此剪掉用户的付费模型开关。
+        this.catalogIssue = 'partial-free-view'
+        this.catalogAuthoritative = false
+        this.cliCatalog = this.lastFullCatalog
+        this.catalogSource = this.cliCatalog ? 'cached' : 'fallback'
+        return { source: this.catalogSource, count: this.cliCatalog?.length ?? 0, catalog: this.cliCatalog }
+      }
+      const models = direct.models
       this.catalogIssue = undefined
-      this.lastFullCatalog = this.cliCatalog = direct
+      this.lastFullCatalog = this.cliCatalog = models
       this.catalogSource = 'remote'
       this.catalogAuthoritative = true
-      if (this.options.cliCatalogFile) await saveQoderCatalog(this.options.cliCatalogFile, direct).catch(() => {})
-      return { source: this.catalogSource, count: direct.length, catalog: direct }
+      if (this.options.cliCatalogFile) await saveQoderCatalog(this.options.cliCatalogFile, models).catch(() => {})
+      return { source: this.catalogSource, count: models.length, catalog: models }
     }
     // 接口不可用（无凭据 / 网络 / 形状变化）→ 回退 CLI，行为与旧版一致。
     const { catalog, authoritative, ...result } = await refreshQoderCatalog(
@@ -796,7 +810,7 @@ export class QoderAdapter extends LlmAdapter {
    * 凭据取当前可用账号的 `uid` + `security_oauth_token`（签名身份）；
    * **凭据不进日志**。
    */
-  private async fetchDirectCatalog(): Promise<QoderFallbackModel[] | null> {
+  private async fetchDirectCatalog(): Promise<{ models: QoderFallbackModel[]; freeView: boolean } | null> {
     try {
       const credential = await this.options.resolveCredential(undefined)
       if (credential === undefined) return null
@@ -809,7 +823,7 @@ export class QoderAdapter extends LlmAdapter {
         headers: cosyHeaders(session, url, ''), signal: AbortSignal.timeout(20_000),
       })
       if (!response.ok) return null
-      return parseQoderModelList(await response.json().catch(() => null))
+      return parseQoderModelCatalog(await response.json().catch(() => null))
     } catch { return null }
   }
 
@@ -1226,7 +1240,10 @@ export class QoderAdapter extends LlmAdapter {
         // 这条与 SSE 层那条**必须都有**：Qoder 的额度错误实测走 SSE 通道
         // （HTTP 200），但若哪天服务端改成用 HTTP 状态码下发，只处理一条就会漏。
         // 两处调用**同一个** `switchAccountOnQuota`，不会漂移。
-        if (isBillingBusinessCode(response.status) || looksLikeBillingError(errorText)) {
+        if (isPaidConfirmationError(errorText)) {
+          throw new LlmError(`qoder: ${errorDetail(errorText)}`, 'QUOTA_EXCEEDED', { status: response.status })
+        }
+        if (looksLikeBillingError(errorText)) {
           const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, activeLease?.generation)
           if (switched !== undefined) {
             credential = switched.credential
@@ -1285,9 +1302,28 @@ export class QoderAdapter extends LlmAdapter {
 
       if (!response.ok) {
         const errorText = await response.text().catch(() => '')
+        // 付费确认是本次请求的最终拒绝，不自动带上 Cosy-Paid-Confirmed。
+        if (isPaidConfirmationError(errorText)) {
+          throw new LlmError(`qoder: ${errorDetail(errorText)}`, 'QUOTA_EXCEEDED', { status: response.status })
+        }
+        // 429 也可能携带额度码；先按额度分类，不能误当成普通频控冷却。
+        if (looksLikeBillingError(errorText)) {
+          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, activeLease?.generation)
+          if (switched !== undefined) {
+            credential = switched.credential
+            activeAccountId = switched.accountId
+            activeLease = accountCredentialContextOf(switched.credential)
+            authRefreshed = false
+            accountQueueAttempts = 0
+            accountQueueStartedAt = undefined
+            accountQueueLastCheckAt = undefined
+            continue
+          }
+          throw new LlmError('qoder: 当前账号积分不足或额度受限', 'QUOTA_EXCEEDED', { status: response.status })
+        }
         if (isRateLimited(errorText, response.status)) {
           // HTTP 429 与 SSE 频控走同一条换号路径：冷却当前账号并切下一个。
-          const failure = rateLimitedFailure(errorText, options.model, response.status)
+          const failure = rateLimitedFailure(errorText, options.model, response.status, response.headers)
           const switched = await this.switchAccountOnRateLimit(options, triedAccounts, activeAccountId, failure, activeLease?.generation)
           if (switched !== undefined) {
             credential = switched.credential
@@ -1301,8 +1337,8 @@ export class QoderAdapter extends LlmAdapter {
           }
           throw failure
         }
-        // 额度/积分耗尽（402 或正文明确 billing 文案）：账号级冷却到日界并换号。
-        if (response.status === 402 || looksLikeBillingError(errorText)) {
+        // 额度/积分耗尽（402）：账号级冷却到日界并换号。
+        if (response.status === 402) {
           const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, activeLease?.generation)
           if (switched !== undefined) {
             credential = switched.credential
@@ -1377,6 +1413,7 @@ export class QoderAdapter extends LlmAdapter {
           // ⚠️ 必须**在这里**捕获（SSE 层）而不只在 HTTP 层：Qoder 的额度错误
           // 实测以 **HTTP 200 + SSE 内嵌帧** 下发（与排队同通道），
           // 只在 HTTP 层处理会漏掉真实链路。
+          if (isPaidConfirmationError(error instanceof Error ? error.message : String(error))) throw error
           if (isQuotaExceededError(error)) {
             const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, activeLease?.generation)
             if (switched !== undefined) {
@@ -1847,10 +1884,10 @@ function qoderRate(model: QoderFallbackModel, now: Date): QoderRate {
   const hasPromo = promo !== undefined && before !== undefined && discount !== undefined
   const active = hasPromo && promotionActiveNow(promo, now)
 
-  if (model.priceFactor === 0) return { kind: 'free' }
   if (hasPromo && active) {
     return { kind: 'discount', before, effective: Number((before * discount).toFixed(4)) }
   }
+  if (model.priceFactor === 0) return { kind: 'free' }
   return { kind: 'flat', multiplier: hasPromo ? before : model.priceFactor }
 }
 
