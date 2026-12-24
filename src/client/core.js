@@ -463,6 +463,13 @@ export function workbuddyAccountFrom(value) {
     signedIn: value.signedIn === true, plan: text(value.plan, 160),
     signIn: text(value.signIn, 20) === 'renewed' ? 'renewed' : 'kept',
     freeTierExhausted: value.freeTierExhausted === true,
+    ...(Number.isSafeInteger(value.cooldownUntil) && value.cooldownUntil > Date.now() ? {
+      cooldownUntil: value.cooldownUntil,
+      cooldownKind: text(value.cooldownKind, 40),
+      cooldownReason: text(value.cooldownReason, 120),
+    } : {}),
+    reloginRequired: value.reloginRequired === true,
+    restricted: value.restricted === true,
     windows: Array.isArray(value.windows) ? value.windows.slice(0, 16).map(workbuddyWindowFrom).filter(Boolean) : [],
     updatedAt: number(value.updatedAt),
     error: WORKBUDDY_ERROR_CODES.has(rawError) ? rawError : '',

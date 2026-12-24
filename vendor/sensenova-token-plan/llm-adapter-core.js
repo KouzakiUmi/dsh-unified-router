@@ -174,6 +174,7 @@ const RATE_SIGNAL = [
 const HARD_QUOTA_WORDING = [
 	/\b(?:balance|credits?)\s+(?:exhausted|depleted)\b/i,
 	/\bout[\s_-]+of[\s_-]+(?:credits?|budget)\b/i,
+	/\bresource[\s_-]+pool(?:\s+instance)?\s+(?:\w+\s+)?exhausted\b/i,
 	/额度\s*(?:已)?\s*(?:用尽|耗尽|不足)/,
 	/quota\s*(?:exceeded|exhausted|reached)/i
 ];
@@ -276,6 +277,9 @@ const REASON = Object.freeze({
 function reclassifyReason(failure) {
 	if (!failure || failure.code !== CODE.QUOTA) return REASON.NOT_QUOTA_CODE;
 	const message = typeof failure.message === "string" ? failure.message : "";
+	// A shared resource-pool refusal is not this account's RPM window. Retrying
+	// it in place only spends more attempts against the same exhausted pool.
+	if (HARD_QUOTA_WORDING.some((re) => re.test(message.toLowerCase()))) return REASON.TEXT_HARD_QUOTA;
 	const type = extractStructuredType(message);
 	if (type !== null) {
 		const t = type.toLowerCase();

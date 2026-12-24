@@ -1062,7 +1062,8 @@ function outputModalityOf(entry) {
 * @returns {boolean} whether the entry is usable as a chat model.
 */
 function isChatModel(entry) {
-	return outputModalityOf(entry) !== "declared-image";
+	const businesses = Array.isArray(entry?.businesses) ? entry.businesses : [];
+	return (businesses.length === 0 || businesses.includes("tokenplan")) && outputModalityOf(entry) !== "declared-image";
 }
 /**
 * Whether one catalog entry is an image-GENERATION model.
@@ -1075,7 +1076,8 @@ function isChatModel(entry) {
 * @returns {boolean}
 */
 function isImageGenModel(entry) {
-	return outputModalityOf(entry) === "declared-image";
+	const businesses = Array.isArray(entry?.businesses) ? entry.businesses : [];
+	return (businesses.length === 0 || businesses.includes("tokenplan")) && outputModalityOf(entry) === "declared-image";
 }
 
 //#endregion
@@ -1217,14 +1219,20 @@ const LLM_PROVIDER_ID = "sensenova-token-plan";
 /** What the DSH model picker shows as the provider's name. */
 const LLM_DISPLAY_NAME = "SenseNova Token Plan";
 /**
-* The thinking effort the profile pins as DSH's "Default" on this provider.
-*
-* One constant for two claims: `llm-adapter.ts` pins it into the profile, and
-* the snapshot echoes it to the panel roster, so the number the user reads is
-* the number the adapter dispatches. Editing one without the other is now
-* impossible by construction.
+ * Fallback thinking effort for models without an official per-model default.
+ * Documented models use {@link defaultReasoningEffortFor}; GLM-5.3 defaults to max.
 */
 const DEFAULT_REASONING_EFFORT = "high";
+/** Official per-model effort defaults; GLM-5.3 is always-on and defaults to max. */
+const DOCUMENTED_EFFORT = Object.freeze({
+	"glm-5.3": { default: "max", map: { low: "low", high: "high", max: "max" } },
+	"sensenova-6.9-flash": { default: "high", map: { off: "none", minimal: "low", low: "low", medium: "high", high: "high", xhigh: "high", max: "max" } },
+	"sensenova-6.8-flash-lite": { default: "high", map: { off: "none", low: "low", medium: "medium", high: "high", max: "max" } },
+	"deepseek-flash": { default: "high", map: { off: "none", minimal: "low", low: "low", medium: "high", high: "high", xhigh: "high", max: "max" } }
+});
+function defaultReasoningEffortFor(entry) {
+	return DOCUMENTED_EFFORT[str(entry?.id, "")]?.default ?? DEFAULT_REASONING_EFFORT;
+}
 /**
 * Per-token prices are unknowable for a quota plan; report zero everywhere.
 *
@@ -1423,6 +1431,8 @@ const PROBED_EFFORT = Object.freeze({
 });
 function thinkingLevelMapFor(entry) {
 	const id = str(entry?.id, "");
+	const documented = DOCUMENTED_EFFORT[id];
+	if (documented !== void 0) return Object.fromEntries(THINKING_LADDER.map((level) => [level, documented.map[level] ?? null]));
 	const probed = PROBED_EFFORT[id];
 	return {
 		off: "none",
@@ -1485,7 +1495,7 @@ function toPiDescriptor(entry, options = {}) {
 	if (id === "") throw new Error("toPiDescriptor: catalog entry has no id");
 	const vision = identifyVisionModel(entry).vision === true;
 	const contextWindow = contextWindowOf(entry);
-	const effectiveMaxTokens = defaultModelOutputTokens(maxTokensFor(entry, options.maxTokensOverrides), contextWindow);
+	const maxTokens = maxTokensFor(entry, options.maxTokensOverrides);
 	return {
 		id,
 		name: readableModelName(id, str(entry.name, id)),
@@ -1497,7 +1507,10 @@ function toPiDescriptor(entry, options = {}) {
 		thinkingLevelMap: thinkingLevelMapFor(entry),
 		cost: { ...NO_COST },
 		contextWindow,
-		maxTokens: effectiveMaxTokens,
+		// maxTokens is the declared request ceiling; the harness's default budget
+		// is separate and must never clamp that ceiling (1M models allow 393216).
+		maxTokens,
+		defaultMaxTokens: defaultModelOutputTokens(maxTokens, contextWindow),
 		compat: {
 			maxTokensField: "max_tokens",
 			supportsDeveloperRole: false
@@ -1654,4 +1667,4 @@ function assertProviderOwnership(models, providerId) {
 }
 
 //#endregion
-export { pickDefined as A, resolveSettings as C, numOrNull as D, num as E, str as F, verbatim as I, redactSecrets as M, resolveServiceWithRetry as N, obj as O, retryBounded as P, resolveDrawTimeoutMs as S, errMsg as T, hostName as _, buildDescriptors as a, name as b, filterByEnabled as c, isImageGenModel as d, checkShape as f, CONFIG_DEFAULTS as g, parseTrend as h, assertProviderOwnership as i, pluginError as j, optional as k, rosterWithAvailability as l, parsePools as m, LLM_DISPLAY_NAME as n, drainedPoolsWithoutModels as o, identifyVisionModel as p, LLM_PROVIDER_ID as r, exhaustedModelIds as s, DEFAULT_REASONING_EFFORT as t, summarizeCatalog as u, inject as v, degrade as w, resolveAuthOverrides as x, isAdmitted as y };
+export { pickDefined as A, resolveSettings as C, numOrNull as D, num as E, str as F, verbatim as I, redactSecrets as M, resolveServiceWithRetry as N, obj as O, retryBounded as P, resolveDrawTimeoutMs as S, errMsg as T, hostName as _, buildDescriptors as a, name as b, filterByEnabled as c, isImageGenModel as d, checkShape as f, CONFIG_DEFAULTS as g, parseTrend as h, assertProviderOwnership as i, pluginError as j, optional as k, rosterWithAvailability as l, parsePools as m, LLM_DISPLAY_NAME as n, drainedPoolsWithoutModels as o, identifyVisionModel as p, LLM_PROVIDER_ID as r, exhaustedModelIds as s, DEFAULT_REASONING_EFFORT as t, summarizeCatalog as u, inject as v, degrade as w, resolveAuthOverrides as x, isAdmitted as y, defaultReasoningEffortFor as z };

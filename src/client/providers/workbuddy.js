@@ -122,6 +122,9 @@ export const workbuddy = {
             account.plan && [account.plan, 'info'],
             account.enabled === false && ['已停用'],
             !account.signedIn && ['待登录', 'warn'],
+            account.restricted && ['账号受限', 'warn'],
+            account.reloginRequired && !account.restricted && ['需重新登录', 'warn'],
+            account.cooldownUntil > Date.now() && [`冷却中 · ${account.cooldownReason || '请稍后重试'}`, 'warn'],
             // 免费额度用尽：已自动转付费，不是「不可用」。与「读取失败」分开表达。
             account.freeTierExhausted && ['免费额度已用尽 · 已转付费', 'info'],
             // 「读取失败」与数值位的「—」是同一件事：没有读数。不要在同一行里

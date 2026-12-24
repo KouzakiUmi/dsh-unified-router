@@ -1,5 +1,5 @@
 import { defaultModelEffort, effectiveModelEffort } from "../../lib/model-catalog.js";
-import { a as buildDescriptors, n as LLM_DISPLAY_NAME, r as LLM_PROVIDER_ID, t as DEFAULT_REASONING_EFFORT } from "./llm-models.js";
+import { a as buildDescriptors, n as LLM_DISPLAY_NAME, r as LLM_PROVIDER_ID, z as defaultReasoningEffortFor } from "./llm-models.js";
 import { t as assemblePiAiAdapter } from "./llm-adapter-core.js";
 
 //#region src/host/llm-adapter.ts
@@ -69,10 +69,12 @@ function createSensenovaAdapter({ entries, enabledIds = [], baseUrl, resolveApiK
 		displayName: LLM_DISPLAY_NAME,
 		apiKeyName: "SenseNova API key",
 		models,
-		configuredMaxTokens: new Map(models.map(model => [model.id, model.maxTokens])),
+		// The descriptor keeps the declared ceiling; the profile's default budget
+		// is the separately computed value so a 1M window does not clamp to 128K.
+		configuredMaxTokens: new Map(models.map(model => [model.id, model.defaultMaxTokens ?? model.maxTokens])),
 		modelEfforts: new Map(models.map(model => {
 			const efforts = Object.keys(model.thinkingLevelMap).filter(level => model.thinkingLevelMap[level] !== null);
-			const fallback = defaultModelEffort(efforts, DEFAULT_REASONING_EFFORT);
+			const fallback = defaultModelEffort(efforts, defaultReasoningEffortFor(model));
 			return [model.id, effectiveModelEffort(efforts, modelParams?.[model.id]?.reasoningEffort, fallback)];
 		})),
 		resolveCredential: resolveApiKey,
