@@ -168,3 +168,22 @@ test('非 Unified Router 模型显示全部渠道摘要', () => {
   assert.equal(data.providerLabel, '全部渠道')
   assert.ok(data.details.some(([label]) => label === 'Step Plan'))
 })
+
+// 用户报障「Go 额度面板没有更新」：0.10.8 起快照已带 DeepSeek 专属池真实已用/剩余，
+// 原生面板仍只显示「上限」。跟随模型时：专属池按窗口口径展示并参与摘要；换成别的模型不列该池。
+test('Step Plan 原生面板：DeepSeek 专属池真实余量按窗口展示，并限制该模型的摘要', () => {
+  const snapshot = { 'stepfun/apikey.snapshot': { quota: {
+    status: 'ready', plan: 'Token-Pro', windows: [{ id: 'monthly-credits', used: 2000000000, limit: 8000000000, remaining: 6000000000 }],
+    caps: [{ id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash 专属额度', limit: 800000000, used: 600000000, remaining: 200000000, resetInMs: 86400000 }],
+  } } }
+  const deepseek = buildQuotaData(doc(snapshot), { provider: 'stepfun', model: 'deepseek-v4.1-flash' })
+  assert.equal(deepseek.summary, '25%', '专属池剩 25% 比总池 75% 更紧，摘要取瓶颈')
+  assert.deepEqual(deepseek.details.filter(([label]) => label.startsWith('DeepSeek')), [
+    ['DeepSeek V4.1 Flash 专属额度 · 剩余 Credit', '200,000,000'],
+    ['DeepSeek V4.1 Flash 专属额度 · 总额 Credit', '800,000,000'],
+    ['DeepSeek V4.1 Flash 专属额度 · 重置', '1970/01/02 08:00'],
+  ])
+  const step = buildQuotaData(doc(snapshot), { provider: 'stepfun', model: 'step-5' })
+  assert.equal(step.summary, '75%')
+  assert.equal(step.details.some(([label]) => label.startsWith('DeepSeek')), false, 'Step 系列不占 DeepSeek 额度，不列该池')
+})

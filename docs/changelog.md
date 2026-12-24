@@ -2,6 +2,11 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.10.10（2026-12-24）
+
+- **DSH Go 统一额度面板与会话额度药丸显示 DeepSeek 专属池真实余量**：0.10.8 起 Step Plan 快照已带控制台下发的 DeepSeek V4.1 Flash 专属池已用 / 剩余 / 重置，但原生面板仍只显示推算上限，Web 药丸没有接专属池。现在跟随 DeepSeek 模型时两处都列出「剩余 / 总额 / 重置」，摘要取总池与专属池中更紧的比例（专属池用完即不能调用该模型）；跟随 Step 系列模型时不列该池（调用 Step 不占用 DeepSeek 额度）。没有控制台会话、只有按 10% 推算的上限时，仍只报上限，不参与摘要。
+- **回归**：新增原生面板与额度药丸的专属池用例；`npm test` **2002/2002** 通过，`check:residue`、`check:redistribution`、入口语法检查与打包校验通过。
+
 ## 0.10.9（2026-12-24）
 
 - **Step Plan 控制台登录修复（0.10.8 回归）**：登录后不读 Cookie、不关闭。根因是入口被改成账号中心 `/login`，而平台会话只经平台自己的 SSO 回调（`/auth/callback`）写入，平台域永远没有会话。入口改回 `platform.stepfun.com/step-plan`；`cookieUrls` 只取平台（`Network.getCookies` 按 URL 过滤，含父域），不再用 Cookie 名白名单，账号中心 token 不进候选；统计类 Cookie（`Hm_*` / `_ga` 等）由新的通用规格字段 `ignoreCookies` 排除，否则「两次收割一致」的复验永远不收口；请求头与官方前端拦截器一致补 `oasis-appid: 10300` / `oasis-platform: web`；单条任意名 Cookie 不再被误当成裸 token。

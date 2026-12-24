@@ -725,3 +725,21 @@ test('已用完的积分包/窗口不显示到期时间，剩余未知仍保留'
   assert.equal(reset.notes.some(note => /重置/.test(note)), true)
   assert.equal(reset.notes.some(note => /到期/.test(note)), false)
 })
+
+test('Step Plan 额度药丸：当前模型的专属池真实余量参与摘要，其它模型不列', () => {
+  const entry = { value: { quota: { status: 'ready', windows: [
+    { id: 'monthly-credits', used: 2000000000, limit: 8000000000, remaining: 6000000000 },
+  ], caps: [{ id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash 专属额度', limit: 800000000, used: 600000000, remaining: 200000000 }] } } }
+  const deepseek = modelData('stepfun', 'deepseek-v4.1-flash', entry)
+  assert.equal(deepseek.summary, '25%')
+  const pool = deepseek.rows[0].details.find(detail => detail.label === 'DeepSeek V4.1 Flash 专属额度')
+  assert.equal(pool.value, '200,000,000 / 800,000,000 · 25%')
+  const step = modelData('stepfun', 'step-5', entry)
+  assert.equal(step.summary, '75%')
+  assert.equal(step.rows[0].details.some(detail => detail.label.startsWith('DeepSeek')), false)
+  // 只有推算上限（无控制台会话）：不参与摘要，只报上限。
+  const capOnly = modelData('stepfun', 'deepseek-v4.1-flash', { value: { quota: { status: 'ready', windows: entry.value.quota.windows,
+    caps: [{ id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek 月度上限', limit: 800000000, sharePercent: 10 }] } } })
+  assert.equal(capOnly.summary, '75%')
+  assert.match(capOnly.rows[0].details.find(detail => detail.label === 'DeepSeek 月度上限').value, /^上限 800,000,000 · 月度总额度的 10%$/)
+})
