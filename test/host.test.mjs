@@ -1501,7 +1501,7 @@ test('legacy 图像三渠道经真实登记入口进入有效名单：商汤按�
   try {
     assert.deepEqual(listImageProviders().map(provider => provider.id), ['sensenova', 'bailian', 'agnes'], '注册表条目 id 不变')
     const usable = await listUsableImageProviders()
-    assert.equal(pickImageProvider(usable, 'sensenova/sensenova-u1.5-lite').spec.id, 'sensenova', '工具契约：provider/model 仍用条目 id')
+    assert.equal(pickImageProvider(usable, 'sensenova/sensenova-u1.6-lite').spec.id, 'sensenova', '工具契约：provider/model 仍用条目 id')
     assert.deepEqual((await host.call('automation.status', {})).result.value.mediaProviders, expected, '直接 RPC 回包按规格渠道 id 列出')
     assert.deepEqual((await host.call('automation.setConfig', { autoCheckin: true })).result.value.mediaProviders, expected, '写后回包一致')
     assert.deepEqual((await host.call('settings.snapshot', {})).result.value.entries[MEDIA_RESOURCE].value.mediaProviders, expected, '快照一致')

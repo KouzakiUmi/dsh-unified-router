@@ -28,7 +28,7 @@ test('统一生图 execute 把明确选择的模型原样交给正确渠道，�
   for (const [requested, provider, model, host] of [
     ['agnes/agnes-image-2.1-flash', 'agnes', 'agnes-image-2.1-flash', 'api.agnes-ai.cn'],
     ['bailian/qwen-image-3.0-pro', 'bailian', 'qwen-image-3.0-pro', 'token-plan.cn-beijing.maas.aliyuncs.com'],
-    ['sensenova/sensenova-u1.5-lite', 'sensenova', 'sensenova-u1.5-lite', 'token.sensenova.cn'],
+    ['sensenova/sensenova-u1.6-lite', 'sensenova', 'sensenova-u1.6-lite', 'token.sensenova.cn'],
     ['agnes-image-2.1-flash', 'agnes', 'agnes-image-2.1-flash', 'api.agnes-ai.cn'],
     [undefined, 'agnes', 'agnes-image-2.5-flash', 'api.agnes-ai.cn'],
   ]) {

@@ -474,31 +474,36 @@ test('Agnes effortBody：off→none、有效档直发、其他 undefined', () =>
   assert.equal(JSON.stringify(agnes.effortBody('off', row)).includes('thinking'), false)
 })
 
-test('Agnes balance：两个请求、美分换算、unlimited 阈值、缺字段 null', () => {
+test('Agnes balance：两个请求、分换算、unlimited 阈值、缺字段与错误信封 null', () => {
   const requests = agnes.balance.requests('KEY-2')
   assert.equal(requests.length, 2)
   assert.deepEqual(requests[0], {
     url: 'https://api.agnes-ai.cn/v1/dashboard/billing/subscription',
-    headers: { authorization: 'Bearer KEY-2' },
+    headers: { authorization: 'Bearer KEY-2', accept: 'application/json' },
   })
   assert.deepEqual(requests[1], {
     url: 'https://api.agnes-ai.cn/v1/dashboard/billing/usage',
-    headers: { authorization: 'Bearer KEY-2' },
+    headers: { authorization: 'Bearer KEY-2', accept: 'application/json' },
   })
-  // total_usage 是美分（OpenAI 账单口径），hard_limit_usd 是美元。
+  // total_usage 是「分」（OpenAI 账单口径），hard_limit_usd 字段名沿用 OpenAI，但中国站按人民币计价。
   assert.deepEqual(
     agnes.balance.parse([{ hard_limit_usd: 50 }, { total_usage: 12345 }]),
-    { used: 123.45, limit: 50, unlimited: false, unit: 'USD' },
+    { used: 123.45, limit: 50, unlimited: false, unit: 'CNY' },
   )
+  // 1000 万是有限额度（旧阈值误判无限）；实测无限标记是 1 亿。
   assert.deepEqual(
     agnes.balance.parse([{ hard_limit_usd: 10_000_000 }, { total_usage: 100 }]),
-    { used: 1, limit: null, unlimited: true, unit: 'USD' },
+    { used: 1, limit: 10_000_000, unlimited: false, unit: 'CNY' },
   )
   assert.deepEqual(
     agnes.balance.parse([{ hard_limit_usd: 100_000_000 }, { total_usage: 0 }]),
-    { used: 0, limit: null, unlimited: true, unit: 'USD' },
+    { used: 0, limit: null, unlimited: true, unit: 'CNY' },
   )
-  assert.equal(agnes.balance.parse([{ hard_limit_usd: 9_999_999 }, { total_usage: 0 }]).unlimited, false)
+  assert.equal(agnes.balance.parse([{ hard_limit_usd: 99_999_999 }, { total_usage: 0 }]).unlimited, false)
+  // 带 error 的 200 信封、负数不是读数。
+  assert.equal(agnes.balance.parse([{ error: { message: 'x' }, hard_limit_usd: 50 }, { total_usage: 1 }]), null)
+  assert.equal(agnes.balance.parse([{ hard_limit_usd: 50 }, { total_usage: -1 }]), null)
+  assert.equal(agnes.consoleQuota.expiredCodes.includes('521'), false, '521 是源站故障，不是会话失效')
   for (const bad of [
     undefined, null, [], [{}, {}], [null, null],
     [{ hard_limit_usd: '50' }, { total_usage: 1 }],
@@ -1395,4 +1400,13 @@ test('千帆 / 百炼按量：限流码与思考方言补齐（接入清单缺�
   assert.deepEqual(bailianApi.effortBody('medium', qwen38), { enable_thinking: true, reasoning_effort: 'medium' })
   assert.deepEqual(unknown.efforts, [])
   assert.equal((await detectApiKeyRateLimit(bailianApi, reply('Throttling.RateQuota'), 1000)).reason, 'rpm')
+})
+
+test('千帆 Token Plan Flash：思考参数单发（不建议同时使用多个思维链控制参数）', () => {
+  const qianfan = apikeyProvider('qianfan')
+  const row = qianfan.fallback.find(r => r.id === 'ernie-5.5-flash-preview') ?? { id: 'ernie-5.5-flash-preview', output: 0 }
+  const send = effort => qianfan.requestBody({ model: 'ernie-5.5-flash-preview', reasoning_effort: 'x' }, row, effort)
+  assert.deepEqual(send('low'), { model: 'ernie-5.5-flash-preview', reasoning_effort: 'low' })
+  assert.deepEqual(send('high'), { model: 'ernie-5.5-flash-preview', thinking: { type: 'enabled' } })
+  assert.deepEqual(send('off'), { model: 'ernie-5.5-flash-preview', thinking: { type: 'disabled' } })
 })

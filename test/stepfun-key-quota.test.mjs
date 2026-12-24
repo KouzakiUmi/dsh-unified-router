@@ -226,3 +226,20 @@ test('Step Plan：粘贴会话的有效性判据走控制台 RPC', async () => {
   assert.equal(requests[0].method, 'POST')
   assert.equal(requests[0].headers['oasis-token'], 'tok')
 })
+
+test('Step Plan：多批加油包合并成一个窗口，到期取最早一批（不再产生重复窗口 id）', () => {
+  const now = Date.now()
+  const quota = spec.keyQuota.read([{ quota: { credit_buckets: [
+    { type: 'subscription', total: '1600000000', remaining: '1000000000', resets_at_ms: now + 10 * 86400000 },
+    { type: 'pack', total: '400000000', remaining: '100000000', expires_at_ms: now + 20 * 86400000 },
+    { type: 'pack', total: '1600000000', remaining: '1600000000', expires_at_ms: now + 5 * 86400000 },
+  ] } }])
+  const packs = quota.windows.filter(row => row.id === 'pack-credits')
+  assert.equal(packs.length, 1)
+  assert.equal(packs[0].limit, 2000000000)
+  assert.equal(packs[0].remaining, 1700000000)
+  assert.ok(packs[0].resetInMs > 4 * 86400000 && packs[0].resetInMs <= 5 * 86400000)
+  // 单批加油包也用它自己的到期时间。
+  const single = spec.keyQuota.read([{ quota: { credit_buckets: [{ type: 'pack', total: '400000000', remaining: '400000000', expires_at_ms: now + 3 * 86400000 }] } }])
+  assert.ok(single.windows[0].resetInMs > 2 * 86400000)
+})
