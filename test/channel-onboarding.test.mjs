@@ -16,9 +16,6 @@ const KNOWN_GAPS = Object.freeze({
   // 千帆 / 百炼控制台是跨域 SSO，手机尚无转接路径（可参照蚂蚁 / Step 声明 consoleRelayLogin）。
   qianfan: ['mobileConsoleLogin'],
   bailian: ['mobileConsoleLogin'],
-  // 按量渠道尚未采集 429 错误码。
-  'qianfan-api': ['rateLimit'],
-  'bailian-api': ['rateLimit', 'effortBody'],
 })
 
 function gapsOf(channel) {

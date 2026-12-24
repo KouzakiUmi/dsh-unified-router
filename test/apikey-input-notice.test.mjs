@@ -41,7 +41,8 @@ test('StepFun Plan 与按量共用同一套非 chat 判据', () => {
     { id: 'stepaudio-2.5-asr' }, { id: 'step-tts-mini' }, { id: 'step-1x-medium' },
     { id: 'step-audio-2' }, { id: 'dr-search-api' },
   ] })
-  assert.deepEqual(parsed.map(row => row.id), ['step-5-preview', 'step-3.7-flash', 'step-router-v1'])
+  // step-5-preview / step-router-v1 已在 Step Plan 停服，与非 chat 模型一起不发布。
+  assert.deepEqual(parsed.map(row => row.id), ['step-3.7-flash'])
 })
 
 test('宿主透出本插件自己的输入校验文案，但仍吞掉其它错误', () => {

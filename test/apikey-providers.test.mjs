@@ -343,7 +343,7 @@ test('限速区分 RPM/TPM、账单耗尽、明确等待时间与估算', async 
 const agnes = apikeyProvider('agnes')
 const unisound = apikeyProvider('unisound')
 const AGNES_EFFORTS = ['off', 'low', 'medium', 'high']
-const UNISOUND_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
+const UNISOUND_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 test('注册表：十一个渠道、id 顺序与冻结', () => {
   assert.deepEqual(APIKEY_PROVIDER_IDS, ['agnes', 'unisound', 'qianfan', 'bailian', 'stepfun', 'stepfun-api', 'qianfan-api', 'bailian-api', 'bailu', 'teleai', 'antmaas'])
@@ -421,7 +421,9 @@ test('Agnes parse：规格合并、图片/视频与无端点决策模型过滤�
     attachment: true, reasoning: true, efforts: AGNES_EFFORTS, defaultEffort: 'off', free: true,
   })
   assert.equal(rows.find(entry => entry.id === 'agnes-3.0-flash').free, true)
-  for (const id of ['agnes-3.0-pro', 'agnes-2.5-pro', 'agnes-2.5-pro-beta', 'agnes-2.5-pro-alpha']) {
+  // 官方 2026-12 文档：agnes-3.0-pro 最大输出 256K（其余 Pro 仍 65,536）。
+  assert.equal(rows.find(row => row.id === 'agnes-3.0-pro').output, 262_144)
+  for (const id of ['agnes-2.5-pro', 'agnes-2.5-pro-beta', 'agnes-2.5-pro-alpha']) {
     const row = rows.find(entry => entry.id === id)
     assert.equal(row.context, 1_048_576, id)
     assert.equal(row.output, 65_536, id)
@@ -429,11 +431,11 @@ test('Agnes parse：规格合并、图片/视频与无端点决策模型过滤�
     assert.equal(row.reasoning, true, id)
     assert.equal(row.paidOnly, true, id)
   }
-  // 文档未给规格的 theta 与表外新 id：context/output 记 0，不假设图片输入。
+  // theta：官方文档明确支持「文本 + 公开图像 URL」；上下文/输出未给值，记 0。表外新 id 不假设图片输入。
   const theta = rows.find(row => row.id === 'agnes-2.5-pro-theta')
   assert.equal(theta.context, 0)
   assert.equal(theta.output, 0)
-  assert.equal(theta.attachment, false)
+  assert.equal(theta.attachment, true)
   assert.equal(theta.name, 'Agnes 2.5 Pro Theta')
   const fresh = rows.find(row => row.id === 'agnes-9.9-new')
   assert.equal(fresh.context, 0)
@@ -522,14 +524,14 @@ test('Agnes fallback：七个确认存在的文本模型，字段与 parse 一�
   assert.equal(agnes.fallback.find(row => row.id === 'agnes-2.5-pro-theta').context, 0)
 })
 
-test('云知声 catalog.request：固定分页 URL、游标拼接与双鉴权头', () => {
+test('云知声 catalog.request：固定分页 URL、游标拼接，只发 Bearer（官方：二选一）', () => {
   assert.deepEqual(unisound.catalog.request('KEY-3'), {
     url: 'https://maas-api.unisound.com/anthropic/v1/models?limit=1000',
-    headers: { 'x-api-key': 'KEY-3', authorization: 'Bearer KEY-3' },
+    headers: { authorization: 'Bearer KEY-3' },
   })
   const paged = unisound.catalog.request('KEY-3', 'model id/1')
   assert.equal(paged.url, 'https://maas-api.unisound.com/anthropic/v1/models?limit=1000&after_id=model%20id%2F1')
-  assert.deepEqual(paged.headers, { 'x-api-key': 'KEY-3', authorization: 'Bearer KEY-3' })
+  assert.deepEqual(paged.headers, { authorization: 'Bearer KEY-3' })
 })
 
 test('云知声 parse：字段映射、校验、去重', () => {
@@ -590,13 +592,15 @@ test('云知声 u2 系列思考档位', () => {
   const catalog = unisound.catalog.parse({ data: [
     { id: 'u2-flash' }, { id: 'u2' }, { id: 'u2-med' }, { id: 'u2-radimed' }, { id: 'kimi-k2' },
   ] })
-  for (const id of ['u2-flash', 'u2', 'u2-med']) {
+  // 官方 reasoning_effort 表：u2 / u2-flash 支持 none…max 全部七档；u2-med 仅 none/low/medium/high。
+  for (const id of ['u2-flash', 'u2']) {
     const row = catalog.find(entry => entry.id === id)
     assert.deepEqual(row.efforts, UNISOUND_EFFORTS, id)
     assert.equal(row.defaultEffort, 'high', id)
     assert.equal(row.reasoning, true, id)
-    assert.equal(unisound.normalizeEffort(row, 'max'), 'xhigh', id + ' 旧 max 偏好迁移到 xhigh')
   }
+  assert.deepEqual(catalog.find(entry => entry.id === 'u2-med').efforts, ['off', 'low', 'medium', 'high'])
+  assert.equal(unisound.normalizeEffort, undefined, 'max 是 u2 的独立档位，不再迁移成 xhigh')
   // u2-radimed 默认关闭且不支持开启。
   const radimed = catalog.find(row => row.id === 'u2-radimed')
   assert.deepEqual(radimed.efforts, [])
@@ -624,10 +628,10 @@ test('云知声 catalog.next：has_more+last_id 才翻页', () => {
 test('云知声 effortBody：只在行档位表内发 reasoning_effort', () => {
   const u2 = unisound.fallback.find(row => row.id === 'u2')
   assert.deepEqual(unisound.effortBody('off', u2), { reasoning_effort: 'none' })
-  for (const effort of ['minimal', 'low', 'medium', 'high', 'xhigh']) {
+  for (const effort of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
     assert.deepEqual(unisound.effortBody(effort, u2), { reasoning_effort: effort })
   }
-  for (const effort of [undefined, 'max', 'banana', 'none']) {
+  for (const effort of [undefined, 'banana', 'none']) {
     assert.equal(unisound.effortBody(effort, u2), undefined, `effort=${String(effort)}`)
   }
   // 无思考档位的行（含兜底表外模型）任何档位都不发。
@@ -795,7 +799,8 @@ test('阿里云百炼 Token Plan：静态字段、过滤非聊天模型与思考
   // （图片/视频/语音/决策模型，以及上游误暴露的未知 id）。
   assert.deepEqual(parsed.map(r => r.id), ['qwen4-max', 'qwen3.8-flash', 'glm-5.4', 'glm-5.3'])
   assert.equal(parsed[0].attachment, true)
-  assert.equal(parsed[2].attachment, false)
+  // glm-5.4：官方支持图片输入（旧表缺这一条时按无图发布）。
+  assert.equal(parsed[2].attachment, true)
   // `happywan` 是视频生成模型（官方支持模型表；2026-12-08 目录缓存真拉），不在名单 → 过滤；
   // 读磁盘缓存时也过一遍，旧缓存里的被过滤行不得复活。
   assert.equal(bailian.catalog.restore({ id: 'happywan', name: 'happywan' }), null)
@@ -809,10 +814,22 @@ test('阿里云百炼 Token Plan：静态字段、过滤非聊天模型与思考
   assert.deepEqual(bailian.effortBody('high', qwen4), { enable_thinking: true, reasoning_effort: 'high' })
   assert.deepEqual(bailian.effortBody('xhigh', qwen4), { enable_thinking: true, reasoning_effort: 'xhigh' })
   const glm53 = bailian.fallback.find(r => r.id === 'glm-5.3')
-  assert.deepEqual(bailian.effortBody('high', glm53), { enable_thinking: true })
+  // 官方 2026-12 表：GLM-5.3 low/high/max、默认 max，始终思考。
+  assert.deepEqual(glm53.efforts, ['low', 'high', 'max'])
+  assert.deepEqual(bailian.effortBody('max', glm53), { enable_thinking: true, reasoning_effort: 'max' })
   assert.equal(bailian.effortBody('off', glm53), undefined, '实测 glm-5.3 发 enable_thinking:false 回 HTTP 400')
   const glm52 = bailian.fallback.find(r => r.id === 'glm-5.2')
   assert.deepEqual(bailian.effortBody('off', glm52), { enable_thinking: false })
+  assert.deepEqual(glm52.efforts, ['off', 'high', 'max'])
+  // Qwen3.8：low/medium/xhigh 是实际档位（high/max 映射 xhigh，不另列）。
+  assert.deepEqual(bailian.fallback.find(r => r.id === 'qwen3.8-max').efforts, ['off', 'low', 'medium', 'xhigh'])
+  // DeepSeek V4.1 Flash：low/high/max（旧表的 xhigh 实际映射到 high）。
+  assert.deepEqual(bailian.fallback.find(r => r.id === 'deepseek-v4.1-flash').efforts, ['off', 'low', 'high', 'max'])
+  // qwen4-max 关思考时输出夹到非思考上限 131,072。
+  assert.deepEqual(bailian.requestBody({ model: 'qwen4-max', max_tokens: 262144 }, qwen4, 'off'), { model: 'qwen4-max', max_tokens: 131072 })
+  assert.deepEqual(bailian.requestBody({ model: 'qwen4-max', max_tokens: 262144 }, qwen4, 'high'), { model: 'qwen4-max', max_tokens: 262144 })
+  // Qwen3.7 Max 规格（官方 1M / 131,072）。
+  assert.equal(bailian.fallback.find(r => r.id === 'qwen3.7-max').output, 131072)
   const auto = bailian.fallback.find(r => r.id === 'auto')
   assert.equal(bailian.effortBody('high', auto), undefined)
 })
@@ -1329,4 +1346,53 @@ test('白鹿：off 只给实测能关思考的模型；目录未声明但实测�
   assert.deepEqual(spec.catalog.restore({ id: 'bailu-2.8', efforts: ['off', 'low', 'high', 'max'] }).efforts, ['low', 'high', 'max'])
   assert.deepEqual(spec.catalog.restore({ id: 'bailu-apex-openclaw', efforts: ['off', 'low'] }).efforts, ['off', 'low'])
   assert.ok(spec.rateLimit, '限流识别已声明')
+})
+
+test('云知声转售第三方模型：按官方 reasoning_effort 表发布，off 只给文档写明 none 关闭的模型', () => {
+  const rows = unisound.catalog.parse({ data: [
+    { id: 'deepseek-v4.1-flash-1214' }, { id: 'kimi-k3' }, { id: 'glm-5.4' }, { id: 'qwen3.8-max' }, { id: 'qwen4-max' },
+    { id: 'deepseek-v4-pro' }, { id: 'doubao-seed-2.1-pro' }, { id: 'hy3' }, { id: 'MiniMax-M3' },
+  ] })
+  const byId = Object.fromEntries(rows.map(row => [row.id, row]))
+  assert.deepEqual(byId['deepseek-v4.1-flash-1214'].efforts, ['off', 'low', 'high', 'max'])
+  // 始终思考：不发布 off。
+  assert.deepEqual(byId['kimi-k3'].efforts, ['low', 'high', 'max'])
+  assert.equal(byId['glm-5.4'].defaultEffort, 'max')
+  assert.deepEqual(byId['qwen3.8-max'].efforts, ['off', 'low', 'medium', 'xhigh'])
+  assert.deepEqual(byId['qwen4-max'].efforts, ['off', 'low', 'high', 'xhigh'])
+  assert.deepEqual(byId['deepseek-v4-pro'].efforts, ['high', 'max'])
+  // doubao 的 none 语义是 minimal，关闭档暂不发布。
+  assert.equal(byId['doubao-seed-2.1-pro'].efforts.includes('off'), false)
+  assert.deepEqual(byId['hy3'].efforts, ['off', 'low', 'high'])
+  // 表外模型不猜。
+  assert.deepEqual(byId['MiniMax-M3'].efforts, [])
+})
+
+test('阿里云百炼：套餐周期额度用完的 429 判额度耗尽，不按 TPM 限流显示长倒计时', async () => {
+  const { detectApiKeyRateLimit } = await import('../lib/apikey-quota.js')
+  const bailian = apikeyProvider('bailian')
+  // 2026-12-24 真实信封（月额度用完，retry-after 约 25 小时）。
+  const exhausted = new Response(JSON.stringify({ error: { message: 'Your token-plan 1-month quota has been exhausted. The quota will reset at 12-25 16:00:00 UTC.', type: 'insufficient_quota', code: 'insufficient_quota' } }),
+    { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '89569' } })
+  assert.equal(await detectApiKeyRateLimit(bailian, exhausted, 1_800_000_000_000), null)
+})
+
+test('千帆 / 百炼按量：限流码与思考方言补齐（接入清单缺口清零）', async () => {
+  const { detectApiKeyRateLimit } = await import('../lib/apikey-quota.js')
+  const reply = code => new Response(JSON.stringify({ error: { code, message: 'limited' } }), { status: 429, headers: { 'content-type': 'application/json' } })
+  const qianfan = apikeyProvider('qianfan-api')
+  assert.equal((await detectApiKeyRateLimit(qianfan, reply('rpm_rate_limit_exceeded'), 1000)).reason, 'rpm')
+  assert.equal((await detectApiKeyRateLimit(qianfan, reply('output_tpm_rate_limit_exceeded'), 1000)).reason, 'tpm')
+  const [glm52] = qianfan.catalog.parse({ data: [{ id: 'glm-5.2' }] })
+  assert.deepEqual(glm52.efforts, ['off', 'high'])
+  assert.deepEqual(qianfan.effortBody('off', glm52), { thinking: { type: 'disabled' } })
+  const bailianApi = apikeyProvider('bailian-api')
+  const [qwen38, unknown] = bailianApi.catalog.parse({ success: true, output: { models: [
+    { model: 'qwen3.8-max', name: 'Qwen3.8 Max', capabilities: ['TG'] }, { model: 'brand-new', capabilities: ['TG'] },
+  ] } })
+  assert.deepEqual(qwen38.efforts, ['off', 'low', 'medium', 'xhigh'])
+  assert.equal(qwen38.defaultEffort, 'xhigh')
+  assert.deepEqual(bailianApi.effortBody('medium', qwen38), { enable_thinking: true, reasoning_effort: 'medium' })
+  assert.deepEqual(unknown.efforts, [])
+  assert.equal((await detectApiKeyRateLimit(bailianApi, reply('Throttling.RateQuota'), 1000)).reason, 'rpm')
 })

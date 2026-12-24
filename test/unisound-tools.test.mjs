@@ -118,7 +118,13 @@ test('真实规格：控制台登录直达 /login（避免 SPA 匿名会话干�
   const { apikeyProvider } = await import('../lib/apikey-providers.js')
   const real = apikeyProvider('unisound')
   assert.equal(real.consoleLogin.url, 'https://maas.unisound.com/login')
-  assert.equal(real.consoleLogin.verifyUrl, 'https://maas.unisound.com/manager/account/info')
+  // 会话有效判据改走额度读取同一接口（subscription/current），账号有效但无订阅权限不算登录成功。
+  const seen = []
+  const ok = await real.consoleLogin.verify('JSESSIONID=a; XSRF-TOKEN=t%3D', async request => { seen.push(request); return { errorCode: '0', result: { planCode: 'U-FREE' } } })
+  assert.equal(ok, true)
+  assert.equal(seen[0].url, 'https://maas.unisound.com/manager/u-plan/subscription/current')
+  assert.equal(seen[0].headers['x-xsrf-token'], 't=')
+  assert.equal(await real.consoleLogin.verify('JSESSIONID=a', async () => ({ errorCode: '0', result: null })), false)
 })
 
 test('工具工作流：转写/合成/克隆/解析/抽取走官方端点，Key 只进请求头不进结果', async () => {
