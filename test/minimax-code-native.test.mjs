@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { minimaxCodeSpec as spec } from '../lib/managed-providers/minimax-code.js'
 import {
-  __testing as auth, freshMiniMaxCredential, miniMaxBusinessRequest, miniMaxUid, sanitizeMiniMaxCredential, signedRequest,
+  __testing as auth, freshMiniMaxCredential, miniMaxBusinessRequest, miniMaxUid, refreshMiniMaxCredential, sanitizeMiniMaxCredential, signedRequest,
 } from '../lib/managed-providers/minimax-code-auth.js'
 import { __testing as transportTesting, createMiniMaxTransport, miniMaxQuotaRefusals, turnHeaders } from '../lib/managed-providers/minimax-code-transport.js'
 import { minimaxCodeCheckin, minimaxCodeCheckinStatus } from '../lib/managed-providers/minimax-code-checkin.js'
@@ -93,13 +93,86 @@ test('凭据白名单：只收 v2 国内 OAuth 记录；临近过期按 refresh_
   await assert.rejects(freshMiniMaxCredential(expired), { code: 'MINIMAX_AUTH' })
 })
 
-test('MiniMax 轮换保存失败时不返回未持久化的新令牌', async () => {
+test('MiniMax 轮换保存失败时在内存保留新令牌，下次补存且不重发旧 refresh token', async () => {
   const rotated = jwt({ scope: 'agent.default', n: 2 })
+  let refreshes = 0
   const h = handle(async () => Response.json({ access_token: rotated, token_type: 'Bearer', expires_in: 3600 }),
     credential({ expiresAtMs: 0 }))
+  const savePatch = h.saveCredentialPatch
   h.saveCredentialPatch = async () => null
-  await assert.rejects(freshMiniMaxCredential(h), /凭据保存失败/)
-  assert.equal(h.stored.accessToken, access, '保存失败不能假装轮换已提交')
+  assert.equal((await freshMiniMaxCredential(h)).accessToken, rotated)
+  assert.equal(h.stored.accessToken, access, '保存失败时磁盘仍旧值')
+  assert.equal((await freshMiniMaxCredential(h)).accessToken, rotated, '下次仍使用内存新令牌')
+  assert.equal(refreshes, 0)
+  h.saveCredentialPatch = async (patch, expected) => {
+    assert.equal(expected.refreshToken, 'refresh-1')
+    return savePatch(patch, expected)
+  }
+  const fetchImpl = h.fetch
+  h.fetch = async (...args) => { refreshes++; return fetchImpl(...args) }
+  assert.equal((await freshMiniMaxCredential(h)).accessToken, rotated)
+  assert.equal(refreshes, 0, '已消费的 refresh token 绝不重发')
+  assert.equal(h.stored.accessToken, rotated, '下次使用补存成功')
+})
+
+test('MiniMax 令牌响应：token_type/scope 缺席继承请求，access/refresh/expires 必填', () => {
+  const plainAccess = jwt({ sub: 'fixture-sub' })
+  const next = auth.tokenResult({ access_token: plainAccess, refresh_token: 'r', expires_in: 60 })
+  assert.equal(next.accessToken, plainAccess)
+  assert.equal(auth.tokenResult({ access_token: plainAccess, refresh_token: 'r', expires_in: 60, scope: 'agent.default' }).refreshToken, 'r')
+  for (const body of [
+    { refresh_token: 'r', expires_in: 60 },
+    { access_token: access, expires_in: 60 },
+    { access_token: access, refresh_token: 'r' },
+    { access_token: access, refresh_token: 'r', expires_in: 60, token_type: 'mac' },
+    { access_token: access, refresh_token: 'r', expires_in: 60, scope: 'other' },
+  ]) assert.throws(() => auth.tokenResult(body), { code: 'MINIMAX_AUTH' })
+})
+
+test('MiniMax 设备码轮询对临时失败指数退避并复用 device code/verifier，终态错误不重试', async () => {
+  const forms = []
+  let polls = 0
+  const fetchImpl = async (url, init) => {
+    if (String(url) === auth.DEVICE_ENDPOINT) return Response.json({ device_code: 'dev-retry', user_code: 'RETRY',
+      verification_uri: 'https://account.minimax.cn/device', expires_in: 600, interval: 0.001 })
+    if (String(url) === auth.TOKEN_ENDPOINT) {
+      forms.push(form(init))
+      if (++polls === 1) throw Object.assign(new Error('reset'), { code: 'ECONNRESET' })
+      return Response.json({ access_token: access, refresh_token: 'r', token_type: 'Bearer', expires_in: 3600 })
+    }
+    if (String(url).startsWith('https://agent.minimaxi.com/v1/api/user/info?')) return Response.json({ data: { userInfo: { realUserID: '1' } } })
+    throw new Error('unexpected')
+  }
+  await spec.loginWithBrowser({ fetch: fetchImpl })
+  assert.equal(forms.length, 2)
+  assert.deepEqual(forms[0], forms[1])
+  assert.equal(forms[0].device_code, 'dev-retry')
+  assert.ok(forms[0].code_verifier)
+  for (const status of [408, 429, 500, 503]) assert.equal(auth.transientDeviceError({ status }), true)
+  assert.equal(auth.transientDeviceError({ status: 400, code: 'invalid_json_response' }), true)
+  for (const code of ['invalid_grant', 'access_denied', 'expired_token', 'invalid_client']) {
+    assert.equal(auth.transientDeviceError({ status: 400, code }), false)
+  }
+  let deniedPolls = 0
+  await assert.rejects(spec.loginWithBrowser({ fetch: async url => {
+    if (String(url) === auth.DEVICE_ENDPOINT) return Response.json({ device_code: 'd', user_code: 'D', verification_uri: 'https://account.minimax.cn/device', expires_in: 60, interval: 0.001 })
+    deniedPolls++
+    return Response.json({ error: 'invalid_grant' }, { status: 400 })
+  } }), /登录失败/)
+  assert.equal(deniedPolls, 1)
+})
+
+test('MiniMax 鉴权失败仅 invalid_grant + 400 算签出，临时续期与业务 403 保留凭据', async () => {
+  const expired = handle(async () => Response.json({ error: 'invalid_grant' }, { status: 400 }), credential({ expiresAtMs: 0 }))
+  await assert.rejects(freshMiniMaxCredential(expired), { code: 'MINIMAX_AUTH' })
+  for (const [error, status] of [['invalid_grant', 503], ['invalid_client', 400], ['temporarily_unavailable', 429]]) {
+    const temporary = handle(async () => Response.json({ error }, { status }), credential({ expiresAtMs: 0 }))
+    await assert.rejects(refreshMiniMaxCredential(temporary.fetch, temporary.stored), error => error.code !== 'MINIMAX_AUTH')
+    assert.equal(temporary.stored.refreshToken, 'refresh-1')
+  }
+  const forbidden = handle(async () => new Response('private', { status: 403 }), credential({ realUserID: '42' }))
+  await assert.rejects(miniMaxBusinessRequest(forbidden, { path: '/fixture/business' }), error => error.code !== 'MINIMAX_AUTH')
+  assert.equal(forbidden.stored.refreshToken, 'refresh-1')
 })
 
 test('MiniMax 身份补全晚于轮换只合并字段，不回滚旧令牌', async () => {
@@ -190,6 +263,7 @@ test('推理出站对齐官方托管路由：Bearer + sk-xxx、Mavis 会话/轮�
   assert.equal(headers.get('x-mavis-session-id'), 'session-1')
   assert.equal(headers.get('x-mavis-agent-id'), 'main')
   assert.equal(headers.get('x-mavis-turn-phase'), 'iteration')
+  assert.equal(headers.get('accept-encoding'), 'identity', 'SSE 不得被 gzip 缓冲')
   assert.equal(headers.get('anthropic-version'), '2023-06-01')
   const outgoing = JSON.parse(init.body)
   assert.equal(outgoing.thinking, undefined); assert.deepEqual(outgoing.output_config, { effort: 'high' }, '只保留用户选定的思考深度'); assert.equal(outgoing.max_tokens, 8)
@@ -236,6 +310,15 @@ test('推理 403/5xx 不透传上游正文', async () => {
   assert.doesNotMatch(await response.text(), /secret-upstream-detail/)
 })
 
+test('MiniMax 强制续期临时失败返回暂时错误，不伪装成签出', async () => {
+  const h = handle(async () => new Response('private', { status: 503 }), credential({ expiresAtMs: 0 }))
+  const transport = createMiniMaxTransport(h, { modelId: 'MiniMax-M4' })
+  const response = await transport.fetch(transportTesting.ENDPOINT, { method: 'POST', body: JSON.stringify({ model: 'MiniMax-M4', messages: [] }) })
+  assert.equal(response.status, 401)
+  assert.match(await response.text(), /续期暂时失败/)
+  assert.equal(h.stored.refreshToken, 'refresh-1')
+})
+
 test('额度耗尽拒单转账号级 429 换号；频率限制 429 原样透传（对齐 magpie minimax）', async () => {
   const body = JSON.stringify({ model: 'MiniMax-M4', messages: [] })
   const mk = upstream => createMiniMaxTransport(handle(async (url) => {
@@ -265,21 +348,53 @@ test('额度耗尽拒单转账号级 429 换号；频率限制 429 原样透传�
   assert.equal(quota429.status, 429)
   assert.equal(spec.rateLimitScope(quota429), 'account')
 
-  // ④ 无额度信号的 429 是频率限制：原样透传（body 可读）、provider 级、不换号。
+  // ④ 模型级 1008 在额度文案前识别：只冷却当前账号×模型，绝不按账号额度耗尽处理。
+  for (const [status, payload] of [
+    [402, { base_resp: { status_code: 1008, status_msg: 'insufficient balance' } }],
+    [403, { error: { message: 'insufficient balance (1008)' } }],
+    [429, 'insufficient balance (1008)'],
+  ]) {
+    const unpaid = await ask(mk(() => typeof payload === 'string' ? new Response(payload, { status }) : Response.json(payload, { status })))
+    assert.equal(unpaid.status, 429)
+    assert.equal(spec.rateLimitScope(unpaid), 'account-model')
+    assert.equal(miniMaxQuotaRefusals.has(unpaid), false)
+    assert.match((await unpaid.json()).error.message, /其他模型不受影响/)
+  }
+
+  // ⑤ 无额度信号的 429 是频率限制：保留状态码与 Retry-After，正文固定、当前账号×模型。
   const rate = await ask(mk(() => new Response('{"error":{"message":"rate limit, slow down"}}', { status: 429, headers: { 'retry-after': '30' } })))
   assert.equal(rate.status, 429)
   assert.equal(spec.rateLimitScope(rate), 'provider')
-  assert.match(await rate.text(), /slow down/, '频控响应原样透传')
+  assert.equal(rate.headers.get('retry-after'), '30')
+  assert.doesNotMatch(await rate.text(), /slow down/, '频控响应不暴露上游原文')
 
-  // ⑤ 403 无额度文案仍是权限错误（不转账号级）。
+  // ⑥ 403 无额度文案仍是权限错误（不转账号级）。
   const denied = await ask(mk(() => new Response('{"error":{"message":"model not allowed"}}', { status: 403 })))
   assert.equal(denied.status, 403)
   assert.equal(spec.rateLimitScope(denied), 'provider')
   for (const message of ['权限不足', '上下文达到上限', 'failed to query credit balance', '积分即将用完']) {
     const other = await ask(mk(() => Response.json({ error: { message } }, { status: 429 })))
     assert.equal(spec.rateLimitScope(other), 'provider', message)
-    assert.equal((await other.json()).error.message, message)
+    assert.doesNotMatch(await other.text(), new RegExp(message))
   }
+})
+
+test('MiniMax 套餐窗口归零但当前模型仍有适用积分时 ready，仅适用积分为 0/未知才 empty', () => {
+  const account = { plan: 'M Plan Go', windows: [
+    { name: '5 小时额度', period: '5h', quotaRole: 'primary', unit: '%', balance: 0, limit: 100 },
+    { name: '每周额度', period: '7d', quotaRole: 'primary', unit: '%', balance: 0, limit: 100 },
+    { name: '赠送积分', creditKind: 'free', quotaRole: 'reference', unit: '积分', balance: 10, models: ['MiniMax-M3.1-Flash'] },
+    { name: '已购积分', creditKind: 'purchased', quotaRole: 'reference', unit: '积分', balance: 0, models: ['MiniMax-M3.1-Flash', 'MiniMax-M4', 'DeepSeek-Flash'] },
+  ] }
+  assert.equal(spec.quotaStateForModel(account, { id: 'MiniMax-M3.1-Flash' }), 'ready')
+  assert.equal(spec.quotaStateForModel(account, { id: 'MiniMax-M4' }), 'empty')
+  assert.equal(spec.quotaStateForModel(account, { id: 'DeepSeek-Flash' }), 'empty')
+  account.windows[2].balance = 0
+  account.windows[3].balance = 5
+  assert.equal(spec.quotaStateForModel(account, { id: 'MiniMax-M3.1-Flash' }), 'ready')
+  assert.equal(spec.quotaStateForModel(account, { id: 'DeepSeek-Flash' }), 'ready')
+  account.windows[3].balance = undefined
+  assert.equal(spec.quotaStateForModel(account, { id: 'DeepSeek-Flash' }), 'empty', '未知积分不能当可用')
 })
 
 const panel = (todayStatus, extra = {}) => ({ scene: 2, days: Array.from({ length: 7 }, (_, i) => ({
@@ -305,6 +420,26 @@ test('签到：先读面板，可领才提交；只认官方回执', async () =>
   assert.deepEqual(await minimaxCodeCheckin(ambiguous), { outcome: 'pending', pendingReason: 'response-unconfirmed' })
   const unreadable = handle(async () => Response.json({ data: { days: [] } }), credential({ realUserID: '42' }))
   assert.deepEqual(await minimaxCodeCheckin(unreadable), { outcome: 'failed', unsubmitted: true })
+})
+
+test('MiniMax 签到最小回执即成功；明确 4xx/业务拒绝记 failed，5xx 仍 pending', async () => {
+  const minimal = handle(async url => new URL(url).pathname.endsWith('/status')
+    ? Response.json({ data: panel(2) })
+    : Response.json({ data: { claim_result: 1, points: 30, day_no: 3 } }), credential({ realUserID: '42' }))
+  assert.deepEqual(await minimaxCodeCheckin(minimal), { outcome: 'claimed', credit: 30, streak: 3 })
+  const already = handle(async url => new URL(url).pathname.endsWith('/status')
+    ? Response.json({ data: panel(2) })
+    : Response.json({ data: { claim_result: 2, points: 30, day_no: 3 } }), credential({ realUserID: '42' }))
+  assert.deepEqual(await minimaxCodeCheckin(already), { outcome: 'already-claimed', streak: 3 })
+  for (const [reply, outcome] of [
+    [() => new Response('private', { status: 403 }), 'failed'],
+    [() => Response.json({ base_resp: { status_code: 40001, status_msg: 'private' } }), 'failed'],
+    [() => Response.json({ data: { claim_result: 9, points: 30, day_no: 3 } }), 'failed'],
+    [() => new Response('private', { status: 503 }), 'pending'],
+  ]) {
+    const h = handle(async url => new URL(url).pathname.endsWith('/status') ? Response.json({ data: panel(2) }) : reply(), credential({ realUserID: '42' }))
+    assert.equal((await minimaxCodeCheckin(h)).outcome, outcome)
+  }
 })
 
 test('签到缺 realUserID 时先读官方账号信息并写回凭据', async () => {

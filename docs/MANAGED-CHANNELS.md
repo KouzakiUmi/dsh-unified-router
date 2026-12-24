@@ -31,7 +31,7 @@
 ### CodeArts 模型积分倍率
 
 - **调用权益与倍率分开判定**。按账号读取普通、福利及教育目录。只有相应开关已启用、网关目录业务成功才合入独立权益模型。普通目录排除 `model_type: third`。优先识别 `maas_type: education`，其余以 `is_free_benefit === true` 确认福利。普通模型即使零倍率也省略权益头。
-- **同名模型按已发布的权益类型选号**。合并时保留首条，换号和出站复核均要求账号目录中的模型 ID、权益类型匹配。有效空目录撤回旧模型，目录整体不可读时保留上次记录。见[本机客户端对照](AGENT-PROVIDER-PROTOCOL-AUDIT.md#本机客户端对照与修复结果)。
+- **同名模型按已发布的权益类型选号**。合并时福利/教育权益行优先于普通目录行，换号和出站复核均要求账号目录中的模型 ID、权益类型匹配。有效空目录撤回旧模型，目录整体不可读时保留上次记录。见[本机客户端对照](AGENT-PROVIDER-PROTOCOL-AUDIT.md#本机客户端对照与修复结果)。
 - 倍率直接读取 `GET /v1/model/builtin` 的 `builtinModels[].credit[].ratio_display`，兼容旧版的单对象 `credit`。2026-11-27 只读实测 12 个模型均返回倍率数组；同一倍率可能因输入或输出区间重复出现。
 - 所有档位的倍率相同就显示单值；倍率不同就显示上游值的范围。比如 DeepSeek-V4.1-Flash 显示 `x0.09–x0.18`，DeepSeek-V4.1-Flash-1017 显示 `x0.12–x0.18`。范围不是某一时刻的生效价，不作为单一倍率参与推荐比较。峰谷时段见[华为云积分计费说明](https://support.huaweicloud.com/price-codeartsagent/codeartsagent_billing_0028.html)。
 - 设置页和选择器共用解析后的模型目录；档位不全不挂倍率，仅在上游明确标免费或所有档位都是零时标「免费」。倍率随现有目录刷新更新，不新增请求。双入口见 [倍率回归](../test/model-rate-badge-paths.test.mjs)。
@@ -40,7 +40,7 @@
 
 - 自管适配器遇到 429 时按上游 `Retry-After` 的秒数或 HTTP 日期记冷却；只有缺失或无效才估算 60 秒。零或过去日期不是缺失，同一账号和模型仍保留 5 秒的本地最短冷却。
 - **额度耗尽拒单统一转「账号级 429 + retry-after」换号**（2026-12-06，对齐 magpie 各渠道「A refusal that says the credits or quota ran out goes on as a 429」的口径；此前 402/400 形态的额度拒单不换号，坏号一直挡在队首）：
-  - **MiniMax Code**：402/403/429 只有错误信息明确表示额度耗尽时才转为带内部标记的账号级 429；冷却使用 `Retry-After`，缺失时到 UTC+8 次日 0 点。普通频控不跨号重放；「权限不足」「上下文上限」和「查询余额失败」都不是额度耗尽。回归 `test/minimax-code-native.test.mjs`。
+   - **MiniMax Code**：402/403/429 只有错误信息明确表示额度耗尽时才转为带内部标记的账号级 429；冷却使用 `Retry-After`，缺失时到 UTC+8 次日 0 点。普通频控按 2026-12-24 共享重试设计只冷却当前账号×模型并换号；模型级 1008 拒单也只冷却当前账号×模型，绝不锁整个账号。「权限不足」「上下文上限」和「查询余额失败」都不是额度耗尽。回归 `test/minimax-code-native.test.mjs`。
   - **千问办公**：额度码（110–119/122）→ 429 + `retry-after` 到 UTC+8 次日 0 点、内部弱引用标记判账号级；其余 429 是频控，provider 级。无错误码但正文明确说积分/额度/点数用尽的拒单同样账号级（有未知码不按文案猜）。**流内拒单**（2026-12-13 修真实缺陷）：点数不够时上游可能以 HTTP 200 的流内错误信封/错误事件收尾、不带额度码，旧实现判成「流式请求错误」，账号不冷却也不换号，坏号一直报错。现在流规范化（`qwenwork-stream.js`）把额度码/额度文案的拒绝事件识别为账号级拒单，经 `onQuotaRefusal` 报告装配层（`managed-llm.js`）：**尚未向宿主投递任何字节**时冷却该账号并立即换号重放（返回已规范化的替代流原样透传）；已投递、预算耗尽或池耗尽只冷却到每日重置、按拒单帧收尾，绝不重放已开始的流。正文 delta 里出现「积分不足」字样不是拒单证据。回归 `test/qwenwork-channel.test.mjs` + `test/qwenwork-stream.test.mjs`。
   - **WorkBuddy**：14018 / `credits exhausted` / `额度已用尽`（整码匹配，140185 不算；vendor 只加提示、状态码多为 400）纳入既有 429 换号循环；无重置文案不猜冷却时刻。5xx/网络/401/403 也冷却当前账号并换号；每次换号都重新按当前余额快照与限流记账排序剩余候选。回归 `test/workbuddy.test.mjs`。
   - **共享重试兜底**（2026-12-24）：`lib/managed-retry.js` 在未收到响应/未产出且可重放时，对网络抛错/超时（60s）、5xx（60s，`retryServerErrors:false` 可关）、401/403（5 分钟，`retryAuthErrors:false` 可关）、402 与 400/403 中明确额度文案（到 UTC+8 次日 0 点，`retryQuotaText:false` 可关）冷却当前账号并换号；provider 级 429 只冷却当前账号×模型并换号（`retryProviderRateLimit:false` 保留旧 provider 冷却）；`retryRateLimited:false` 只禁止额度/限流换号。取消、不可重放 body、本地/最终拒绝不重试。QuWork 流内错误与 CodeArts 流内错误在未产出前换号，已产出后绝不重放。停用渠道 Loomy 用上述开关保留既有离线研究契约。回归 `test/managed-retry.test.mjs`。
@@ -52,7 +52,7 @@
 - CodeArts 推理使用 `/api/v2/chat/completions`。`openpangu-2.0-flash` 在旧 v1 路径出现无正文的结束帧；同账号的 v2 请求返回标准 OpenAI 正文和用量帧。旧版累计 `text`、顶层 `delta.content` 和完整 `choices[].message` 仍转为增量，去除重复快照；已返回工具调用时将 `stop`、`other` 或仅有 `[DONE]` 的收尾归一为 `tool_calls`。裸断流不补成功终止，业务错误返回固定摘要。
 - CodeArts 的并发限制按账号计算。同一插件实例每个账号最多同时发送 3 条推理请求；第 4 条起在本地排队，最多等候 8 条，等待者可取消；其他账号不受影响。单条流持有名额达到 15 分钟时会中止该流，同时释放名额与会话心跳。明确的 HTTP 400 `TM.00001041` 会转为 429 交给现有选号逻辑；5xx、网络/超时与 401/403 刷新失败在未产出时换号；已经进入 200 响应流的错误在未产出任何正文/工具字节前可换号重放，已产出后不换号。
 - CodeArts 的工具名超过 64 字符时，在签名前将工具声明、指定调用和历史消息改用同一短名。还原映射只在本次请求内有效，回复中的工具调用交回宿主时使用原名；其他渠道不做这项转换。
-- CodeArts 可调思考档来自 `/v1/model/thinking-variants`，不从模型名或 `think_level` 推断。盘古 2.0 Flash 和 2.1 Pro 未提供档位，GLM-5.3 Flash 与 DeepSeek-V4.1-Flash-1017 提供 `low/high/max`。推理传入所选 `reasoning_effort`。
+- CodeArts 可调思考档来自 `/v1/model/thinking-variants`，不从模型名或 `think_level` 推断。盘古 2.0 Flash 和 2.1 Pro 未提供档位，GLM-5.3 Flash 与 DeepSeek-V4.1-Flash-1017 提供 `low/high/max`。已选档位只传 `reasoning_effort`；未选档位且模型可思考时注入 `thinking:{type:'enabled'}`；选 `off` 时删除 `reasoning_effort` 并发 `thinking:{type:'disabled'}`（`none` 仍会思考）。上游 400 拒绝注入字段时去掉 `thinking` 重试一次。大陆网关拒绝任何非空 `stop`，出站一律省略。
 - CodeArts 推理和心跳使用同一个 `user-session-id`，同一账号、同一会话的并行流共用心跳；最后一条流完成或取消后发 `idle`。释放使用独立超时，不受已取消的回复流信号影响。
 
 ## 3. 自动化开关与 Host/Client 解耦
