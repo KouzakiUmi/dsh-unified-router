@@ -1,5 +1,5 @@
 import { normalizePlanParamMap } from "../../lib/sensenova-params.js";
-import { A as pickDefined, C as resolveSettings, D as numOrNull, E as num, F as str, I as verbatim, M as redactSecrets, N as resolveServiceWithRetry, O as obj, P as retryBounded, S as resolveDrawTimeoutMs, T as errMsg, _ as hostName, b as name, c as filterByEnabled, d as isImageGenModel, f as checkShape, g as CONFIG_DEFAULTS, h as parseTrend, j as pluginError, k as optional, l as rosterWithAvailability, m as parsePools, n as LLM_DISPLAY_NAME, o as drainedPoolsWithoutModels, p as identifyVisionModel, r as LLM_PROVIDER_ID, s as exhaustedModelIds, t as DEFAULT_REASONING_EFFORT, u as summarizeCatalog, v as inject, w as degrade, x as resolveAuthOverrides, y as isAdmitted } from "./llm-models.js";
+import { A as pickDefined, C as resolveSettings, D as numOrNull, E as num, F as str, I as verbatim, M as redactSecrets, N as resolveServiceWithRetry, O as obj, P as retryBounded, S as resolveDrawTimeoutMs, T as errMsg, _ as hostName, b as name, c as filterByEnabled, d as isImageGenModel, f as checkShape, g as CONFIG_DEFAULTS, h as parseTrend, j as pluginError, k as optional, l as rosterWithAvailability, m as parsePools, n as LLM_DISPLAY_NAME, o as drainedPoolsWithoutModels, p as identifyVisionModel, r as LLM_PROVIDER_ID, s as exhaustedModelIds, t as DEFAULT_REASONING_EFFORT, u as summarizeCatalog, v as inject, w as degrade, x as resolveAuthOverrides, y as isAdmitted, z as defaultReasoningEffortFor } from "./llm-models.js";
 import { _ as RACCOON_CODE, b as RACCOON_QR_POLL_INTERVAL_MS, c as fetchRaccoonCatalog, d as issueRaccoonScan, f as pollRaccoonIamQrLogin, g as decodeRaccoonJwtExpMs, h as refreshRaccoonCredential, i as filterRaccoonRows, l as RACCOON_QR_STATUS, m as raccoonQrLoginUrl, n as RACCOON_PROVIDER_ID, o as RACCOON_FALLBACK_MODELS, p as pollRaccoonQrLogin, s as fetchRaccoonBalance, t as RACCOON_DISPLAY_NAME, u as generateRaccoonQrCode, v as isDeadRaccoonSession, y as RACCOON_LOGIN_TIMEOUT_MS } from "./raccoon-models.js";
 import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -920,6 +920,7 @@ function rejectionCode(body) {
 */
 async function httpGet(url, init = {}, cfg) {
 	const { timeoutMs = cfg.requestTimeoutMs, ...rest } = init;
+	if (!allowedAuthHost(url, cfg)) throw new Error("refusing to visit a URL outside the SenseNova hosts");
 	return fetch(url, {
 		...rest,
 		redirect: "manual",
@@ -974,6 +975,21 @@ function nextFromBody(body, wanted) {
 	}
 	return "";
 }
+
+/** Only platform suffixes and this instance's explicitly configured endpoints may be visited. */
+function allowedAuthHost(value, cfg) {
+	let url;
+	try { url = new URL(value); } catch { return false; }
+	const sameOrigin = endpoint => {
+		try { const target = new URL(endpoint); return target.host === url.host && target.protocol === url.protocol; } catch { return false; }
+	};
+	if ([cfg.consoleOrigin, cfg.iamOrigin, cfg.tokenEndpoint, cfg.jwksEndpoint, cfg.authEndpoint, cfg.redirectUri].some(sameOrigin)) return true;
+	return url.protocol === "https:" && [/(^|\.)sensenova\.cn$/, /(^|\.)sensecore\.cn$/, /(^|\.)sensecoreapi\.cn$/].some((re) => re.test(url.hostname.toLowerCase()));
+}
+
+function resolveAuthUrl(value, base) {
+	try { return new URL(value, base).href; } catch { return String(value ?? ""); }
+}
 /**
 * Walk a redirect chain by hand until `wanted` appears in a URL.
 * @param {string} start - the first URL.
@@ -989,9 +1005,10 @@ async function followUntil(start, wanted, jar, cfg, trace) {
 	const budget = cfg.maxHops;
 	let location = start;
 	for (let hop = 0; hop < budget && location !== ""; hop += 1) {
+		if (!allowedAuthHost(location, cfg)) throw new Error("the sign-in walk left the SenseNova hosts");
 		if (wanted.test(location)) return location;
-		const response = await httpGet(location, { headers: { cookie: cookieHeader(jar) } }, cfg);
-		collectCookies(response, jar);
+		const response = await httpGet(location, { headers: { cookie: cookieHeader(jar, location) } }, cfg);
+		collectCookies(response, jar, location);
 		const next = str(response.headers.get("location"), "");
 		if (trace !== void 0) {
 			const bodyText = next !== "" ? "" : await response.text();
@@ -1002,23 +1019,63 @@ async function followUntil(start, wanted, jar, cfg, trace) {
 				note: next !== "" ? "followed Location" : "no Location; scanned body for the next hop",
 				body: bodyText
 			});
-			location = next !== "" ? next : nextFromBody(bodyText, wanted);
-		} else location = next !== "" ? next : nextFromBody(await response.text(), wanted);
+			const candidate = next !== "" ? next : nextFromBody(bodyText, wanted);
+			location = candidate === "" ? "" : resolveAuthUrl(candidate, location);
+		} else {
+			const candidate = next !== "" ? next : nextFromBody(await response.text(), wanted);
+			location = candidate === "" ? "" : resolveAuthUrl(candidate, location);
+		}
 	}
-	return wanted.test(location) ? location : "";
+	return location !== "" && allowedAuthHost(location, cfg) && wanted.test(location) ? location : "";
 }
 /** Render a cookie jar as a request `cookie` header. */
-function cookieHeader(jar) {
-	return [...jar.entries()].map(([name, value]) => `${name}=${value}`).join("; ");
+function cookieHeader(jar, url) {
+	let target;
+	try { target = new URL(url); } catch { return ""; }
+	const host = target.hostname.toLowerCase();
+	const path = target.pathname || "/";
+	const now = Date.now();
+	const out = [];
+	for (const [key, cookie] of jar) {
+		if (cookie.expires <= now) { jar.delete(key); continue; }
+		const domainOk = host === cookie.domain || !cookie.hostOnly && host.endsWith(`.${cookie.domain}`);
+		const pathOk = path === cookie.path || path.startsWith(cookie.path.endsWith("/") ? cookie.path : `${cookie.path}/`);
+		if (domainOk && pathOk) out.push(`${cookie.name}=${cookie.value}`);
+	}
+	return out.join("; ");
 }
 /** Absorb `set-cookie` headers into the jar, name/value only. */
-function collectCookies(response, jar) {
+function collectCookies(response, jar, url) {
 	const raw = typeof response.headers.getSetCookie === "function" ? response.headers.getSetCookie() : [];
+	let host = "";
+	try { host = new URL(url).hostname.toLowerCase(); } catch {}
+	if (host === "") return;
 	for (const line of raw) {
-		const [pair = ""] = line.split(";");
+		const parts = String(line).split(";");
+		const pair = parts[0] ?? "";
 		const index = pair.indexOf("=");
-		if (index > 0) jar.set(pair.slice(0, index).trim(), pair.slice(index + 1).trim());
+		if (index <= 0) continue;
+		const name = pair.slice(0, index).trim();
+		const value = pair.slice(index + 1).trim();
+		let domain = host, path = "/", expires = Infinity, hostOnly = true, maxAge = null;
+		for (const attr of parts.slice(1)) {
+			const eq = attr.indexOf("=");
+			const key = (eq < 0 ? attr : attr.slice(0, eq)).trim().toLowerCase();
+			const rawValue = eq < 0 ? "" : attr.slice(eq + 1).trim();
+			if (key === "domain" && rawValue) { domain = rawValue.replace(/^\./, "").toLowerCase(); hostOnly = false; }
+			else if (key === "path" && rawValue) path = rawValue;
+			else if (key === "max-age" && /^-?\d+$/.test(rawValue)) maxAge = Number(rawValue);
+			else if (key === "expires" && rawValue) { const parsed = Date.parse(rawValue); if (Number.isFinite(parsed)) expires = parsed; }
+		}
+		if (maxAge !== null) expires = maxAge <= 0 ? 0 : Date.now() + maxAge * 1000;
+		const key = `${domain}|${path}|${name}`;
+		if (expires <= Date.now()) jar.delete(key);
+		else jar.set(key, { name, value, domain, path, expires, hostOnly });
 	}
+}
+
+function rejectRedirectReplay(response) {
+	if (response.status === 307 || response.status === 308) throw pluginError(CODE.TOKEN_REJECTED, `token endpoint refused redirect replay (HTTP ${response.status})`);
 }
 
 //#endregion
@@ -1110,6 +1167,7 @@ async function readTokenResponse(response, cfg) {
 		const detail = str(body.error_description, str(body.error, `HTTP ${status}`));
 		throw pluginError(CODE.TOKEN_REJECTED, `token endpoint did not return an access token: ${detail}`);
 	}
+	if (verbatim(body.refresh_token, "") === "") throw pluginError(CODE.TOKEN_REJECTED, "token endpoint did not return a refresh_token; this console session cannot renew itself");
 	return {
 		accessToken,
 		refreshToken: verbatim(body.refresh_token, ""),
@@ -1134,6 +1192,7 @@ async function refreshWith(cfg, refreshToken, options = {}) {
 	if (token === "") throw pluginError(CODE.NO_REFRESH_TOKEN, "no refresh token is stored");
 	const response = await fetch(cfg.tokenEndpoint, {
 		method: "POST",
+		redirect: "manual",
 		headers: {
 			"content-type": "application/x-www-form-urlencoded",
 			"user-agent": cfg.userAgent,
@@ -1147,6 +1206,7 @@ async function refreshWith(cfg, refreshToken, options = {}) {
 		}).toString(),
 		signal: AbortSignal.timeout(options.timeoutMs ?? cfg.requestTimeoutMs)
 	});
+	rejectRedirectReplay(response);
 	if (!response.ok) {
 		const body = obj(await response.json().catch(() => ({})));
 		const dead = response.status === 400 && str(body.error, "") === "invalid_grant";
@@ -1222,7 +1282,7 @@ async function obtainLoginChallenge(cfg, jar, trace, challenge, nonce) {
 		state: nonce
 	}).toString();
 	const first = await httpGet(authUrl.href, {}, cfg);
-	collectCookies(first, jar);
+	collectCookies(first, jar, authUrl.href);
 	trace.step("authorize", {
 		url: authUrl.href,
 		status: first.status,
@@ -1253,13 +1313,14 @@ async function postIamLogin(cfg, jar, trace, loginChallenge, user, secret, fail,
 	const iamUrl = `${cfg.iamOrigin}/iam/authn/v1/auth/nova/login`;
 	const iamResponse = await fetch(iamUrl, {
 		method: "POST",
+		redirect: "manual",
 		headers: {
 			"content-type": "application/json",
 			"user-agent": cfg.userAgent,
 			accept: "application/json",
 			origin: cfg.consoleOrigin,
 			referer: `${cfg.consoleOrigin}/`,
-			cookie: cookieHeader(jar)
+			cookie: cookieHeader(jar, iamUrl)
 		},
 		body: JSON.stringify({
 			username: user,
@@ -1269,6 +1330,7 @@ async function postIamLogin(cfg, jar, trace, loginChallenge, user, secret, fail,
 		}),
 		signal: AbortSignal.timeout(deadline ?? cfg.requestTimeoutMs)
 	});
+	rejectRedirectReplay(iamResponse);
 	const iamText = await iamResponse.text();
 	const iamBody = obj((() => {
 		try {
@@ -1341,6 +1403,7 @@ async function obtainAuthCode(cfg, jar, trace, redirect, expectedState, fail) {
 async function exchangeCodeForToken(cfg, trace, code, verifier, fail, deadline) {
 	const tokenResponse = await fetch(cfg.tokenEndpoint, {
 		method: "POST",
+		redirect: "manual",
 		headers: {
 			"content-type": "application/x-www-form-urlencoded",
 			"user-agent": cfg.userAgent,
@@ -1356,6 +1419,7 @@ async function exchangeCodeForToken(cfg, trace, code, verifier, fail, deadline) 
 		}).toString(),
 		signal: AbortSignal.timeout(deadline ?? cfg.requestTimeoutMs)
 	});
+	rejectRedirectReplay(tokenResponse);
 	const tokenText = await tokenResponse.text();
 	trace.step("token-exchange", {
 		url: cfg.tokenEndpoint,
@@ -5895,11 +5959,13 @@ async function fetchModelCatalog(settings, cacheMs, cache, inflight, apiKey) {
 		if (!Array.isArray(body?.data)) throw new Error("Invalid /v1/models response");
 		return body.data.map((entry) => {
 			const source = obj(entry);
+			const businesses = Array.isArray(source.businesses) ? source.businesses : [];
+			if (businesses.length > 0 && !businesses.includes("tokenplan")) return null;
 			return {
 				id: str(source.id, ""),
 				...source
 			};
-		}).filter((entry) => entry.id !== "");
+		}).filter((entry) => entry !== null && entry.id !== "");
 	};
 	return coalesced.read(key, run, cacheMs);
 }
@@ -6570,7 +6636,7 @@ async function buildSnapshotBody({ settings, cache, inflight, tokenStore, apiKey
 		models: rosterWithAvailability(offered, pools, settings.maxTokensOverrides).map((row) => {
 			const quotaExhausted = blockedForOffer.has(row.id);
 			const multiplier = matchMultiplier(row.id, settings.trendMultipliers);
-			return { ...row, quotaExhausted, available: !quotaExhausted, ...(multiplier === void 0 ? {} : { multiplier }) };
+			return { ...row, defaultEffort: defaultReasoningEffortFor(row), quotaExhausted, available: !quotaExhausted, ...(multiplier === void 0 ? {} : { multiplier }) };
 		}),
 		enabledModelIds: enabledIds,
 		quotaBlockedModelIds: effectiveUnavailable,
@@ -9544,4 +9610,5 @@ function apply(ctx, config = {}, deps = {}) {
 }
 
 //#endregion
-export { CONFIG_DEFAULTS, apply, fetchModelCatalog, catalogSignature, credentialKey, hostName, inject, isAdmitted, name, resolveAuthOverrides, resolveSettings, createAuth, createTokenStore, createFileThrottleStore, createApiKeyStore, createFileCatalogStore, createFileProviderStore, createProviderPublisher, seedPublisherFromCatalog, buildSnapshotBody, profileSegment, clearCoalescedFetch, syncSignaturesAfterPublish };
+const authWalkInternals = Object.freeze({ allowedAuthHost, cookieHeader, collectCookies, followUntil, readTokenResponse });
+export { CONFIG_DEFAULTS, apply, fetchModelCatalog, catalogSignature, credentialKey, hostName, inject, isAdmitted, name, resolveAuthOverrides, resolveSettings, createAuth, createTokenStore, createFileThrottleStore, createApiKeyStore, createFileCatalogStore, createFileProviderStore, createProviderPublisher, seedPublisherFromCatalog, buildSnapshotBody, profileSegment, clearCoalescedFetch, syncSignaturesAfterPublish, authWalkInternals };

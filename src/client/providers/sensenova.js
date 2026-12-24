@@ -6,8 +6,18 @@ function senseNovaQuotaPools(quota, model) {
   if (quota?.status !== 'ready' || !Array.isArray(quota.pools)) return []
   if (!model) return quota.pools
   const matches = quota.pools.filter(pool => Array.isArray(pool?.modelIds) && pool.modelIds.includes(model))
-  const dedicated = matches.filter(pool => ['dedicated', 'flash'].includes(String(pool.poolType ?? '').toLowerCase()))
-  return dedicated.length ? dedicated : matches
+  const hasCredit = pool => {
+    const windows = [pool?.window5h, pool?.window7d].filter(Boolean)
+    const unknown = windows.some(row => !Number.isFinite(row.remaining))
+    const positive = windows.some(row => Number.isFinite(row.remaining) && row.remaining > 0)
+    const drained = windows.some(row => Number.isFinite(row.limit) && row.limit > 0 && row.remaining === 0)
+    const grantActive = Number.isFinite(pool?.grantBalance) && pool.grantBalance > 0 &&
+      (!Number.isFinite(pool?.nearestGrantExpiry) || pool.nearestGrantExpiry * 1000 > Date.now())
+    return !drained && (unknown || positive || grantActive)
+  }
+  const rank = pool => (hasCredit(pool) ? 0 : 1) * 2 + (['dedicated', 'flash'].includes(String(pool.poolType ?? '').toLowerCase()) ? 0 : 1)
+  // 专属池优先，但耗尽后必须让仍有余额的通用池成为摘要；两者都保留展示。
+  return [...matches].sort((a, b) => rank(a) - rank(b))
 }
 
 function senseNovaQuotaDetails(pool) {
@@ -17,9 +27,12 @@ function senseNovaQuotaDetails(pool) {
     reset: row.resetAt ? row.resetAt * 1000 : null,
   }])
   // 赠送积分为 0 时不占一行：既没有余额也没有到期时间，它只是「没有赠送额度」这句废话。
-  if (Number.isFinite(pool.grantBalance) && pool.grantBalance > 0) windows.push({ label: '赠送积分', value: `${displayNumber(pool.grantBalance)} 积分`,
-    expires: pool.nearestGrantExpiry && pool.grantBalance > 0 ? pool.nearestGrantExpiry * 1000 : null,
-    expiringAmount: pool.nearestGrantExpiringBalance > 0 ? `${displayNumber(pool.nearestGrantExpiringBalance)} 积分` : '' })
+  if (Number.isFinite(pool.grantBalance) && pool.grantBalance > 0) {
+    const expired = Number.isFinite(pool.nearestGrantExpiry) && pool.nearestGrantExpiry * 1000 <= Date.now()
+    windows.push({ label: '赠送积分', value: expired ? '已失效' : `${displayNumber(pool.grantBalance)} 积分`,
+      expires: !expired && pool.nearestGrantExpiry ? pool.nearestGrantExpiry * 1000 : null,
+      expiringAmount: !expired && pool.nearestGrantExpiringBalance > 0 ? `${displayNumber(pool.nearestGrantExpiringBalance)} 积分` : '' })
+  }
   return windows
 }
 

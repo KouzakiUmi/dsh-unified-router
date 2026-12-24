@@ -140,6 +140,17 @@ test('单账号直接显示额度，多账号纯余额只显示账号数', () =>
   assert.equal(data('unisound', { value: { quota: { status: 'ready', windows: [{ id: 'weekly-points', used: 39.5, limit: 100 }] } } }).rows[0].details[0].value, '60.5 / 100')
 })
 
+test('WorkBuddy 客户端保留冷却原因与重新登录标记，不混成免费额度', () => {
+  const until = Date.now() + 60_000
+  const row = workbuddyAccountFrom({ id: 'fixture', signedIn: true, windows: [], cooldownUntil: until,
+    cooldownKind: 'restricted', cooldownReason: '账号受限', reloginRequired: true, restricted: true })
+  assert.equal(row.cooldownUntil, until)
+  assert.equal(row.cooldownKind, 'restricted')
+  assert.equal(row.reloginRequired, true)
+  assert.equal(row.restricted, true)
+  assert.equal(row.freeTierExhausted, false)
+})
+
 test('同账号池共用轮询，仅请求已有宿主快照，失败保留上次数据', async () => {
   const document = Object.assign(new EventTarget(), { hidden: true })
   const focus = new EventTarget()
@@ -312,7 +323,7 @@ test('CodeArts 使用当前模型积分池，重置与到期字段不混用', ()
   assert.deepEqual(Array.from(unclassified.viewed.details, d => d.label), ['免费日额度', '总积分包'])
 })
 
-test('商汤当前模型优先展示专属池，重置、赠送到期与采集时间独立', () => {
+test('商汤当前模型专属优先但保留通用回退，重置、赠送到期与采集时间独立', () => {
   const id = 'sensenova-token-plan', updatedAt = Date.now() - 1000
   const snapshot = { value: publicResult('plan.snapshot', { quota: { status: 'ready', updatedAt, pools: [
     { poolType: 'default', name: '通用池', modelIds: ['chat', 'flash-lite'], window5h: { remaining: 0, limit: 100 } },
@@ -320,13 +331,28 @@ test('商汤当前模型优先展示专属池，重置、赠送到期与采集�
       grantBalance: 12, nearestGrantExpiry: 1900000100 },
   ] } }) }
   const chosen = modelData(id, 'flash-lite', snapshot)
-  assert.equal(chosen.viewed.label, '专属池')
+  assert.equal(chosen.viewed.label, '积分池')
   assert.equal(chosen.summary, '75%')
+  assert.ok(chosen.viewed.details.some(row => row.label.includes('通用池')))
   assert.equal(chosen.at, updatedAt)
   assert.equal(chosen.viewed.details[0].reset, 1900000000000)
   assert.equal(chosen.viewed.details[1].expires, 1900000100000)
   assert.equal(modelData(id, 'chat', snapshot).summary, '0%')
   assert.match(modelData(id, 'other', snapshot).empty, /没有匹配的积分池/)
+
+  const fallback = { value: publicResult('plan.snapshot', { quota: { status: 'ready', pools: [
+    { poolType: 'dedicated', name: '专属池', modelIds: ['flash-lite'], window5h: { remaining: 0, limit: 100 }, window7d: { remaining: 50, limit: 100 } },
+    { poolType: 'default', name: '通用池', modelIds: ['flash-lite'], window5h: { remaining: 40, limit: 100 } },
+  ] } }) }
+  assert.equal(modelData(id, 'flash-lite', fallback).summary, '40%', '专属耗尽后摘要取通用余量')
+
+  const expired = { value: publicResult('plan.snapshot', { quota: { status: 'ready', pools: [{
+    poolType: 'dedicated', name: '专属池', modelIds: ['flash-lite'], window5h: { remaining: 75, limit: 100 },
+    grantBalance: 12, nearestGrantExpiry: Math.floor(Date.now() / 1000) - 60,
+  }] } }) }
+  const grant = modelData(id, 'flash-lite', expired).viewed.details.find(row => row.label === '赠送积分')
+  assert.equal(grant.value, '已失效')
+  assert.equal(grant.expires, null)
 })
 
 test('云知声倒计时与更新时间分开，过时倒计时停止显示', () => {

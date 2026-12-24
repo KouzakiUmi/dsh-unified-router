@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import vm from 'node:vm'
 import { createSenseNovaManager } from '../lib/sensenova.js'
 import { guardedRpc } from '../lib/rpc.js'
 import { apply, publicResult } from '../lib/web-host.js'
@@ -39,7 +40,7 @@ function fixture(entries = [row('a'), row('b')], enabledModelIds = [], options =
   const create = (config, deps) => { const m = createSenseNovaManager(ctx, config, deps); managers.push(m); return m }
   const catalog = () => JSON.parse(fs.readFileSync(file, 'utf8'))
   globalThis.fetch = async () => { throw new Error('offline: fixture blocks network') }
-  return { create, catalog, file, foreign, root, ctx, cleanup() {
+  return { create, catalog, file, foreign, root, ctx, values, cleanup() {
     managers.forEach(manager => manager.dispose())
     globalThis.fetch = previousFetch
     if (previousHome === undefined) delete process.env.DSH_HOME
@@ -133,15 +134,109 @@ test('覆盖输出上限可读写、重启恢复、清除、真实进入 descrip
     for (const params of [{ contextWindow: -1 }, { reasoningEffort: 'bad' }, { compat: { hidden: true } }, {}, null]) {
       await assert.rejects(call(restarted, 'plan.setModelParams', { modelId: 'a', params }))
     }
+    await assert.rejects(call(restarted, 'plan.setModelParams', { modelId: 'a', params: { contextWindow: 4096 } }), /输出上限/)
   } finally { f.cleanup() }
 })
 
-test('商汤未列入 probe 表的聊天模型仍发布平台通用的 low/medium/high', () => {
+test('商汤按官方分模型发布思考档：GLM-5.3 恒思考且默认 max', () => {
   const descriptor = buildDescriptors([row('glm-5.3')])[0]
-  assert.equal(descriptor.thinkingLevelMap.off, 'none')
-  assert.equal(descriptor.thinkingLevelMap.low, 'low')
-  assert.equal(descriptor.thinkingLevelMap.medium, 'medium')
-  assert.equal(descriptor.thinkingLevelMap.high, 'high')
+  assert.deepEqual(Object.entries(descriptor.thinkingLevelMap).filter(([, value]) => value !== null),
+    [['low', 'low'], ['high', 'high'], ['max', 'max']])
+  assert.equal(descriptor.thinkingLevelMap.off, null)
+  assert.equal(descriptor.thinkingLevelMap.medium, null)
+  const expected = {
+    'sensenova-6.9-flash': ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    'sensenova-6.8-flash-lite': ['off', 'low', 'medium', 'high', 'max'],
+    'deepseek-flash': ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  }
+  for (const [id, levels] of Object.entries(expected)) {
+    assert.deepEqual(Object.keys(buildDescriptors([row(id)])[0].thinkingLevelMap).filter(level => buildDescriptors([row(id)])[0].thinkingLevelMap[level] !== null), levels)
+  }
+  assert.equal(buildDescriptors([row('sensenova-6.9-flash')])[0].thinkingLevelMap.minimal, 'low')
+  assert.equal(buildDescriptors([row('deepseek-flash')])[0].thinkingLevelMap.xhigh, 'high')
+})
+
+test('商汤输出上限保留声明值，默认预算另算', () => {
+  const descriptor = buildDescriptors([{ ...row('deepseek-flash'), context_length: 1_048_576, max_output_length: 393_216 }])[0]
+  assert.equal(descriptor.maxTokens, 393_216)
+  assert.ok(descriptor.defaultMaxTokens < descriptor.maxTokens)
+})
+
+test('商汤适配器把默认预算与声明上限分别交给宿主', () => {
+  const source = fs.readFileSync(new URL('../vendor/sensenova-token-plan/llm-adapter.js', import.meta.url), 'utf8')
+    .replace(/^import .*$/gm, '').replace('export { createSensenovaAdapter };', 'this.create = createSensenovaAdapter;')
+  let assembled
+  const context = {
+    buildDescriptors: () => [{ id: 'deepseek-flash', maxTokens: 393_216, defaultMaxTokens: 131_072, thinkingLevelMap: { high: 'high' } }],
+    LLM_DISPLAY_NAME: 'SenseNova', LLM_PROVIDER_ID: provider, defaultReasoningEffortFor: () => 'high',
+    defaultModelEffort: () => 'high', effectiveModelEffort: () => 'high',
+    assemblePiAiAdapter: options => { assembled = options; return { adapter: {}, providerIds: [provider] } },
+  }
+  vm.runInNewContext(source, context)
+  context.create({ entries: [] })
+  assert.equal(assembled.models[0].maxTokens, 393_216)
+  assert.equal(assembled.configuredMaxTokens.get('deepseek-flash'), 131_072)
+})
+
+test('商汤快照默认思考档跟随模型，GLM-5.3 为 max', async () => {
+  const f = fixture([row('glm-5.3'), row('sensenova-6.9-flash')])
+  try {
+    const snapshot = await call(f.create(), 'plan.snapshot')
+    assert.equal(snapshot.models.find(model => model.id === 'glm-5.3').defaultEffort, 'max')
+    assert.equal(snapshot.models.find(model => model.id === 'sensenova-6.9-flash').defaultEffort, 'high')
+  } finally { f.cleanup() }
+})
+
+test('商汤目录过滤非 tokenplan businesses，读取失败不清空固定模型', async () => {
+  const f = fixture([row('a'), row('b')], ['a'])
+  try {
+    const m = f.create()
+    globalThis.fetch = async () => Response.json({ data: [row('a'), { ...row('b'), businesses: ['metered'] }, row('new')] })
+    const snapshot = await call(m, 'plan.snapshot')
+    assert.deepEqual(snapshot.models.map(model => model.id), ['a', 'new'])
+    assert.equal(snapshot.models.find(model => model.id === 'a').enabled, true)
+    globalThis.fetch = async () => { throw new Error('offline') }
+    const cached = await call(f.create(), 'plan.snapshot')
+    assert.deepEqual(cached.models.map(model => model.id), ['a', 'new'])
+    assert.equal(cached.models.find(model => model.id === 'a').enabled, true)
+  } finally { f.cleanup() }
+})
+
+test('商汤发布接入 exhaustedModelIds：所有覆盖池耗尽才下架，未知读数保留上次集', async () => {
+  const f = fixture([row('a'), row('b')])
+  const builds = []
+  let readable = true
+  let empty = false
+  f.ctx.llm = { registerAdapter() { return () => {} } }
+  f.values.set('UNIFIED_ROUTER_SENSENOVA_CONSOLE_TOKEN', JSON.stringify({
+    accessToken: 'console-fixture', refreshToken: 'refresh-fixture', expiresAt: Date.now() + 3_600_000,
+  }))
+  const deps = {
+    fetchQuota: async () => empty ? Response.json({ pools: [] }) : readable ? Response.json({ pools: [
+      { name: '通用', pool_type: 'default', model_ids: ['a', 'b'], window_5h: { limit: 100, remaining: 0 }, window_7d: { limit: 200, remaining: 50 } },
+      { name: '专属', pool_type: 'dedicated', model_ids: ['a'], window_5h: { limit: 100, remaining: 50 }, window_7d: { limit: 200, remaining: 60 } },
+    ] }) : Response.json({ message: 'unknown' }),
+    loadAdapterModule: async () => ({ createSensenovaAdapter: options => {
+      const descriptors = buildDescriptors(options.entries, options)
+      builds.push({ descriptors, unavailableModelIds: options.unavailableModelIds })
+      return { adapter: { descriptors }, providerIds: [provider] }
+    } }),
+  }
+  try {
+    const m = f.create({ registerProvider: true }, deps)
+    await call(m, 'plan.snapshot')
+    assert.deepEqual(builds.at(-1).unavailableModelIds, ['b'])
+    assert.deepEqual(builds.at(-1).descriptors.map(model => model.id), ['a'])
+    readable = false
+    await call(m, 'plan.snapshot')
+    assert.deepEqual(builds.at(-1).unavailableModelIds, ['b'], '未知读数不能复活已耗尽模型')
+    empty = true
+    await call(m, 'plan.snapshot')
+    assert.deepEqual(builds.at(-1).unavailableModelIds, ['b'], '空池列表同样不能证明额度恢复')
+    const restarted = f.create({ registerProvider: true }, deps)
+    await call(restarted, 'plan.snapshot')
+    assert.deepEqual(builds.at(-1).unavailableModelIds, ['b'], '重启播种沿用上次耗尽集')
+  } finally { f.cleanup() }
 })
 
 test('真实 publisher 构建 descriptor：即时发布、重启恢复、清除覆盖', async () => {

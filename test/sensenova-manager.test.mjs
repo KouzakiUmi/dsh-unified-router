@@ -122,6 +122,30 @@ test('商汤账号密码登录免浏览器：grant 落盘、密码不落盘、�
   } finally { session.dispose() }
 })
 
+test('商汤拒绝没有 refresh_token 的登录结果，不保存三小时会话', async () => {
+  const creds = credentialsFixture()
+  const session = createSenseNovaConsole(() => creds, {
+    authLogin: async () => ({ accessToken: 'short-lived', expiresIn: 10800 }),
+    fetchQuota: () => assert.fail('不可续期的登录不应继续读取额度'),
+  })
+  try {
+    await assert.rejects(session.loginWithPassword({ username: 'u', password: 'p' }), /可续期令牌/)
+    assert.equal(creds.values.has(SENSENOVA_CONSOLE_REF), false)
+  } finally { session.dispose() }
+})
+
+test('商汤浏览器授权同样拒绝没有 refresh_token 的 token 响应', async () => {
+  const creds = credentialsFixture()
+  const session = createSenseNovaConsole(() => creds, {
+    browserLogin: async ({ url, matchRedirect }) => matchRedirect(`https://platform.sensenova.cn/?code=fixture&state=${new URL(url).searchParams.get('state')}`),
+    fetchOAuth: async () => Response.json({ access_token: 'short-lived', expires_in: 10800 }),
+  })
+  try {
+    await assert.rejects(session.login(), /可续期令牌/)
+    assert.equal(creds.values.has(SENSENOVA_CONSOLE_REF), false)
+  } finally { session.dispose() }
+})
+
 test('商汤密码登录失败不写凭据，登录中拒绝并发', async () => {
   const creds = credentialsFixture()
   const session = createSenseNovaConsole(() => creds, {
@@ -232,11 +256,14 @@ test('商汤 API Key 只写凭据服务，RPC 返回不含 Key', async () => {
   const creds = credentialsFixture()
   const manager = createSenseNovaManager(context(creds))
   try {
-    const result = await manager.call('plan.setKey', { provider: 'sensenova-token-plan', apiKey: 'sk-SECRET_NEVER_DISPLAY' })
+    const result = await manager.call('plan.setKey', { provider: 'sensenova-token-plan', apiKey: '  " Bearer sk-SECRET_NEVER_DISPLAY "  ' })
     assert.deepEqual(result, { hasApiKey: true })
     assert.equal(creds.values.get('UNIFIED_ROUTER_SENSENOVA_API_KEY'), 'sk-SECRET_NEVER_DISPLAY')
     assert.equal(creds.values.has('SENSENOVA_API_KEY'), false, '不得覆盖参考插件的 Key')
     assert.doesNotMatch(JSON.stringify(result), /SECRET_NEVER_DISPLAY/)
+    await manager.call('plan.setKey', { provider: 'sensenova-token-plan', apiKey: 'Bearer "sk-SECRET_NEVER_DISPLAY"' })
+    assert.equal(creds.values.get('UNIFIED_ROUTER_SENSENOVA_API_KEY'), 'sk-SECRET_NEVER_DISPLAY')
+    await assert.rejects(manager.call('plan.setKey', { provider: 'sensenova-token-plan', apiKey: 'Bearer ""' }), /API Key 无效/)
   } finally {
     manager.dispose()
     if (originalHome === undefined) delete process.env.DSH_HOME

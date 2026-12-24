@@ -301,7 +301,27 @@ function merge(a, got) {
   else if (got.expiresIn > 0) out.expires = now + got.expiresIn * 1000
   if (got.refreshExpiresAt > 0) out.refreshExpiresAt = got.refreshExpiresAt
   else if (got.refreshExpiresIn > 0) out.refreshExpiresAt = now + got.refreshExpiresIn * 1000
+  else if (got.refreshToken) {
+    const exp = claimsOf(got.refreshToken)?.exp
+    if (exp > 0) out.refreshExpiresAt = exp * 1000
+    else delete out.refreshExpiresAt
+  }
   return out
+}
+
+function claimsOf(token) {
+  const segment = String(token ?? "").split(".")[1]
+  if (!segment) return null
+  try {
+    const claims = JSON.parse(Buffer.from(segment, "base64url").toString("utf8"))
+    return claims && typeof claims === "object" ? claims : null
+  } catch { return null }
+}
+
+function rememberRejected(scope, key, error) {
+  const rejected = rotations(scope).rejected
+  rejected.set(key, { error, at: Date.now() })
+  if (rejected.size > 64) rejected.delete(rejected.keys().next().value)
 }
 
 function stale(a) {
@@ -311,7 +331,7 @@ function stale(a) {
 // DSH supplies one scope per Profile/account/credential generation. A replacement
 // manager joins that scope, but another account or a fresh login never does.
 const rotationScopes = new WeakMap()
-const newRotations = () => ({ renewing: new Map(), renewed: new Map(), pending: new Map() })
+const newRotations = () => ({ renewing: new Map(), renewed: new Map(), pending: new Map(), rejected: new Map() })
 const unbound = newRotations() // desktop/import: no store to write back to
 const { renewing, renewed } = unbound
 function rotations(client) {
@@ -336,19 +356,26 @@ function refreshable(a) {
 // within KEEP_RENEWED_MS of it, get what it gave. Saving belongs to the
 // caller: a follower may be a newly injected manager with a different client.
 function renew(site, a, client) {
-  const { renewed, renewing } = rotations(client)
+  const { renewed, renewing, rejected } = rotations(client)
   const key = rotationKey(site, a)
+  if (rejected.has(key)) throw Object.assign(new Error("this WorkBuddy account is signed out; sign in again"), { signIn: "expired" })
   const done = renewed.get(key)
   if (done && Date.now() - done.at < KEEP_RENEWED_MS) return Promise.resolve(merged(a, done.next))
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
-      const got = await call(at(site, a), "POST", "/v2/plugin/auth/token/refresh", {
-        "X-Refresh-Token": a.refresh,
-        "X-Auth-Refresh-Source": "plugin",
-        "X-Domain": domainOf(site, a),
-        ...enterpriseHeaders(a),
-      }, {})
+      let got
+      try {
+        got = await call(at(site, a), "POST", "/v2/plugin/auth/token/refresh", {
+          "X-Refresh-Token": a.refresh,
+          "X-Auth-Refresh-Source": "plugin",
+          "X-Domain": domainOf(site, a),
+          ...enterpriseHeaders(a),
+        }, {})
+      } catch (error) {
+        if (refreshRefused(error)) rememberRejected(client, key, error)
+        throw error
+      }
       if (!got?.accessToken) throw Object.assign(new Error("WorkBuddy gave no refreshed token"), { bare: true })
       const next = merge(a, got)
       remember(renewed, key, { next, at: Date.now() })
@@ -394,12 +421,18 @@ async function saveRenewed(site, client, previous, next) {
 // are worded as the built-in's (wbFresh), "WorkBuddy" on both sites.
 async function fresh(site, client, a) {
   const previous = a
+  if (a?.refresh && rotations(client).rejected.has(rotationKey(site, a))) {
+    throw Object.assign(new Error("this WorkBuddy account is signed out; sign in again"), { signIn: "expired" })
+  }
   const pending = client && rotations(client).pending.get(baselineKey(site, a))
   if (pending) a = merged(a, pending)
   if (stale(a) && refreshable(a)) {
     try {
       a = await renew(site, a, client)
     } catch (e) {
+      if (refreshRefused(e) || e?.signIn === "expired") {
+        throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired" })
+      }
       if (!a.access) {
         if (e?.bare) throw e
         throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
@@ -427,6 +460,9 @@ async function refreshed(site, client, auth) {
       next = await renew(site, a, client)
       remember(pending, key, next)
     } catch (e) {
+      if (refreshRefused(e) || e?.signIn === "expired") {
+        throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired" })
+      }
       if (e?.bare) throw e
       throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
     }
@@ -2618,7 +2654,7 @@ const invalidToken = (res) => res?.status === 401 && /invalid_token/i.test(res.h
 // invalid_grant: Invalid refresh token" for a spent or unknown one, or
 // "10000:token format error" (measured 2026-10-23). Anything else (a 5xx,
 // a timeout) says nothing of the sign-in.
-const refreshRefused = (e) => e instanceof WBError && (e.status === 401 || /invalid_grant/i.test(e.message))
+const refreshRefused = (e) => e instanceof WBError && (e.status === 401 || /invalid_grant/i.test(e.message) || Number(e.code) === 12153)
 
 // reissued is the sign-in to send a request WorkBuddy refused a's access
 // token for (401) once more with, before that token's time: WorkBuddy can
@@ -2762,7 +2798,7 @@ async function meter(site, a, path, body = {}) {
 // upstream failures are asked again twice (the bounded retry quota-hub
 // observed on the billing endpoint; callers may shorten the waits for a
 // test).
-async function checkinOf(site, a, { waits = [0, 0], statusOnly = false, dispatchRequest = send => send() } = {}) {
+async function checkinOf(site, a, { waits = [0, 0], statusOnly = false, dispatchRequest = send => send(), onSubmit } = {}) {
   // The host calls meter synchronously after its final permission check. Only
   // classify errors that came from the meter, never a gate/cancellation error
   // (DOMException can have a numeric code too).
@@ -2790,7 +2826,7 @@ async function checkinOf(site, a, { waits = [0, 0], statusOnly = false, dispatch
       let sent = false
       try {
         const path = paths[i++]
-        const got = await dispatchRequest(() => { sent = true; return meter(site, a, path) })
+        const got = await dispatchRequest(() => { sent = true; onSubmit?.(); return meter(site, a, path) })
         // the claim's own answer, as the built-in hands it on: the credit
         // and streak it granted and what it said, for the card
         const credit = Number(got?.credit)
@@ -4392,17 +4428,18 @@ async function liveModels(site, a) {
       if (typeof d?.id === "string" && d.id.startsWith("custom:") && !seen.has(d.id)) add(d.id, d)
     }
   }
-  // tell apart models the config names alike: deepseek-v4.1-flash and
-  // deepseek-v4.1-flash-sg are both "Deepseek-V4.1-Flash"
-  const first = new Map()
-  for (const m of out) {
-    const id = first.get(m.name)
-    if (id === undefined) {
-      first.set(m.name, m.id)
-      continue
+  // The bare name belongs to the id that prefixes every variant, regardless
+  // of catalog order; variants keep only their distinguishing suffix.
+  const alike = new Map()
+  for (const m of out) alike.set(m.name, [...(alike.get(m.name) ?? []), m])
+  for (const [name, rows] of alike) {
+    if (rows.length < 2) continue
+    const base = rows.find(candidate => rows.every(row => row === candidate || row.id.startsWith(candidate.id + "-"))) ?? rows[0]
+    for (const row of rows) {
+      if (row === base) continue
+      const rest = row.id.startsWith(base.id + "-") ? row.id.slice(base.id.length + 1) : ""
+      row.name = `${name} (${rest ? rest.toUpperCase() : row.id})`
     }
-    const rest = m.id.startsWith(id + "-") ? m.id.slice(id.length + 1) : ""
-    m.name = `${m.name} (${rest ? rest.toUpperCase() : m.id})`
   }
   return out
 }
@@ -4689,13 +4726,13 @@ function makePlugin(site) {
       // full 30 minutes (magpie-community/plugins#149). checkinOf returns
       // an outcome only for answers it read and classified.
       ...(site.ai ? {} : {
-        async checkin(getAuth, { waits = [2000, 4000], statusOnly = false, dispatchRequest } = {}) {
+        async checkin(getAuth, { waits = [2000, 4000], statusOnly = false, dispatchRequest, onSubmit } = {}) {
           const auth = await getAuth()
           // an API key reads no credits (see usage), so it has no day to claim
           if (auth?.type === "api") return { outcome: "ineligible", message: "check-in needs a signed-in account, not an API key" }
           if (auth?.type !== "oauth" || !(auth.access || auth.source)) return { outcome: "failed", message: "not signed in" }
           const a = await current(site, client, auth)
-          return await checkinOf(site, a, { waits, statusOnly, dispatchRequest })
+          return await checkinOf(site, a, { waits, statusOnly, dispatchRequest, onSubmit })
         },
       }),
       options: [
@@ -5149,6 +5186,31 @@ const EXHAUSTED_HINT =
 // another error, and insufficient_quota would rest the account as out of credit.
 const EXHAUSTED_TEXT = /credits exhausted|额度已用尽|["']code["']\s*:\s*["']?14018(?![\d.])/i
 
+const OFFLINE_CODE = 11166
+const OFFLINE_TEXT = /model \[([^\]\s]{1,200})\] is offline since ([^\s()]{1,40})(?:\s*\(replacement:\s*([^\s()]{1,200})\))?/i
+function offlineSaid(text, model) {
+  let value
+  try { value = JSON.parse(text) } catch {}
+  const at = value?.error && typeof value.error === "object" ? value.error : value && typeof value === "object" ? value : null
+  const codes = [at?.internal_code, at?.data?.code, at?.code, value?.code, value?.data?.code].filter(code => code != null).map(Number)
+  const said = [at?.message, at?.msg, at?.data?.msg, value?.msg, value?.data?.msg, typeof value?.error === "string" ? value.error : undefined]
+    .find(message => typeof message === "string" && OFFLINE_TEXT.test(message))
+  const match = (said ?? text).match(OFFLINE_TEXT)
+  if (!match && !codes.includes(OFFLINE_CODE)) return null
+  const id = match?.[1] || model
+  return id ? { id, since: match?.[2] ?? "", replacement: match?.[3] ?? "" } : null
+}
+function offlineAnswer(response, offline) {
+  const headers = new Headers(response.headers)
+  headers.set("content-type", "application/json")
+  headers.delete("content-length")
+  headers.delete("content-encoding")
+  return new Response(JSON.stringify({ error: {
+    message: `model [${offline.id}] is offline; WorkBuddy serves it no more`,
+    type: "invalid_request_error", code: "model_not_found",
+  } }), { status: response.status >= 400 && response.status < 500 ? response.status : 400, headers })
+}
+
 // kept is an answer that went through, saying the sign-in is kept (the
 // built-in never cleared a WorkBuddy account's mark, as it never set one),
 // or "renewed" when it went through on a sign-in renewed for a 401, which
@@ -5214,4 +5276,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, SIGN_IN, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, MODEL_BUSY_PATH, WORKBUDDY_BUSY_LEVELS, normalizeBusyLevel, parseBusyLevels, batchModelIds, attachBusyLevels, freeWindowOf, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, SIGN_IN, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, merge, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, MODEL_BUSY_PATH, WORKBUDDY_BUSY_LEVELS, normalizeBusyLevel, parseBusyLevels, batchModelIds, attachBusyLevels, freeWindowOf, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, offlineSaid, offlineAnswer, OFFLINE_CODE, OFFLINE_TEXT, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
