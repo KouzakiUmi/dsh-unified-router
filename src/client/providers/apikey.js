@@ -74,7 +74,7 @@ function apiQuotaRows(quota, consoleUrl, capabilities, balance, hasConsoleSessio
       const hasUsage = cap.remaining != null || cap.used != null
       const remaining = cap.remaining != null ? cap.remaining : cap.used != null ? Math.max(0, cap.limit - cap.used) : null
       const meta = hasUsage
-        ? [`剩余 ${fmt(remaining)} / 上限 ${fmt(cap.limit)} Credits`, apiQuotaResetHint(cap, quota.updatedAt)].filter(Boolean).join(' · ')
+        ? [`剩余 ${fmt(remaining)} / 上限 ${fmt(cap.limit)} Credits`, apiQuotaResetHint(cap, cap.observedAt ?? quota.updatedAt), cap.stale === true ? '显示上次读取' : ''].filter(Boolean).join(' · ')
         : `上限 ${fmt(cap.limit)} Credits${cap.sharePercent ? ` · 月度总额度的 ${cap.sharePercent}%` : ''}`
       return {
         id: `cap-${cap.id}`, name: cap.label || `${cap.modelId} 月度上限`,

@@ -160,22 +160,38 @@ test('Step Plan：有控制台会话时补读 DeepSeek 专属池，真值覆盖�
   assert.deepEqual(quota.windows.map(row => row.id), ['monthly-credits', 'window-percent', 'weekly-percent'])
 })
 
-test('Step Plan：控制台失败只损失专属池明细，Key 主路径照常出数', async () => {
+test('Step Plan：控制台两次失败只损失专属池明细，Key 主路径照常出数', async () => {
   for (const failure of [
     () => { throw Object.assign(new Error('console expired'), { status: 401 }) },
     () => ({ code: 'permission_denied', message: 'api key not permitted for this method' }),
   ]) {
+    let consoleCalls = 0
     const quota = await readApiKeyQuota(spec, async request => {
+      if (request.url === RATE_LIMIT_URL) consoleCalls++
       if (request.url === RATE_LIMIT_URL) return failure()
       return usage
     }, undefined, {}, 'Oasis-Token=fixture-token', 'sk-FAKESTEPKEY')
+    assert.equal(consoleCalls, 2, '控制台补读失败后有界重试一次')
     assert.equal(quota.status, 'ready')
+    assert.equal(quota.consoleFallback, true)
     assert.deepEqual(quota.caps, [{
       id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek 月度上限',
       limit: 800000000, sharePercent: 10,
     }])
     assert.deepEqual(quota.windows.map(row => row.id), ['monthly-credits'])
   }
+})
+
+test('Step Plan：控制台首次瞬时失败后重试成功，不标记回退', async () => {
+  let consoleCalls = 0
+  const quota = await readApiKeyQuota(spec, async request => {
+    if (request.url !== RATE_LIMIT_URL) return usage
+    if (++consoleCalls === 1) throw Object.assign(new Error('temporary'), { status: 503 })
+    return poolResponse()
+  }, undefined, {}, 'Oasis-Token=fixture-token', 'sk-FAKESTEPKEY')
+  assert.equal(consoleCalls, 2)
+  assert.equal(quota.consoleFallback, undefined)
+  assert.equal(quota.caps[0].remaining, 700000000)
 })
 
 test('Step Plan：专属池缺绝对余量时按 left_rate 推剩余；坏池行丢弃', async () => {
@@ -212,6 +228,14 @@ test('Step Plan：专属池投影保留 used/remaining/resetInMs 并钳到上限
     { id: 'only-used', modelId: 'm', limit: 100, used: 30, remaining: 70 },
     { id: 'too-far', modelId: 'm', limit: 100, used: 50, remaining: 50 },
   ])
+})
+
+test('Step Plan：沿用上次实测池时保留陈旧标记', () => {
+  const projected = projectApiKeyQuota({
+    status: 'ready', windows: [], updatedAt: 1,
+    caps: [{ id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', limit: 800, remaining: 200, stale: true }],
+  })
+  assert.equal(projected.caps[0].stale, true)
 })
 
 test('Step Plan：粘贴会话的有效性判据走控制台 RPC', async () => {

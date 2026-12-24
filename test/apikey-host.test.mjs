@@ -417,6 +417,48 @@ for (const [method, configured] of [['setConsoleSession', true], ['clearConsoleS
   })
 }
 
+test('Step Plan 重启后控制台补读失败：同身份沿用实测池并标注陈旧，换身份不沿用', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'stepfun-quota-restart-')), file = join(dir, 'settings.json')
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const key = 'stepfun/apikey.snapshot'
+  const measured = { id: 'deepseek-month', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash 专属额度', limit: 800, used: 100, remaining: 700 }
+  const inferred = { id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek 月度上限', limit: 800, sharePercent: 10 }
+  let raw = { provider: 'stepfun', hasKey: true, hasConsoleSession: true, models: [], quotaScope: 'key-hash:session-hash',
+    quota: { status: 'ready', windows: [], caps: [measured], updatedAt: 1 } }
+  const resources = settingsResources(async () => raw, publicResult)
+  let snapshots = createSettingsSnapshots(file, resources)
+  try {
+    await snapshots.refresh([key]); await snapshots.flushed()
+    assert.equal((await snapshots.read(key)).value.quota.caps[0].remaining, 700)
+    snapshots.dispose()
+
+    raw = { ...raw, quota: { status: 'ready', windows: [], caps: [inferred], consoleFallback: true, updatedAt: 2 } }
+    snapshots = createSettingsSnapshots(file, resources)
+    assert.equal((await snapshots.read(key)).value.quota.caps[0].remaining, 700, '重启先恢复磁盘实测值')
+    await snapshots.refresh([key]); await snapshots.flushed()
+    const retained = await snapshots.read(key)
+    assert.equal(retained.value.quota.caps[0].remaining, 700)
+    assert.equal(retained.value.quota.caps[0].stale, true)
+    assert.equal(retained.value.quota.caps[0].observedAt, 1, '重置时间仍锚定上次实测时刻')
+    assert.equal(retained.value.quota.caps[0].id, 'deepseek-monthly', '沿用读数但采用当前推测池 id')
+    assert.equal('scope' in retained, false, '内部身份范围不随公开快照下发')
+    const saved = JSON.parse(await readFile(file, 'utf8')).entries[key]
+    assert.equal(saved.scope, 'key-hash:session-hash', '身份范围随快照落盘供重启核对')
+
+    raw = { ...raw, quotaScope: 'key-hash:other-session' }
+    await snapshots.refresh([key]); await snapshots.flushed()
+    const changed = (await snapshots.read(key)).value.quota.caps[0]
+    assert.equal(changed.remaining, undefined, '换会话不沿用旧实测池')
+    assert.equal(changed.sharePercent, 10)
+
+    raw = { ...raw, quotaScope: 'key-hash:session-hash', quota: { status: 'ready', windows: [], caps: [measured], updatedAt: 3 } }
+    await snapshots.refresh([key]); await snapshots.flushed()
+    raw = { ...raw, quotaScope: 'key-hash:unreadable', quota: { status: 'ready', windows: [], caps: [inferred], consoleFallback: true, updatedAt: 4 } }
+    await snapshots.refresh([key]); await snapshots.flushed()
+    assert.equal((await snapshots.read(key)).value.quota.caps[0].remaining, 700, '凭据服务暂时不可读仍可按 Key 身份沿用')
+  } finally { snapshots.dispose() }
+})
+
 test('dispose 释放全部 apikey 管理器，仅一次', async () => {
   const f = fixture()
   await f.call('apikey.snapshot', { provider: 'agnes' })

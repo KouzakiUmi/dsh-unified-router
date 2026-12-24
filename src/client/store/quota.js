@@ -199,7 +199,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
             const row = { remaining: cap.remaining ?? null, used: cap.used ?? null, limit: cap.limit }
             return measured
               ? { label: cap.label || '模型专属额度', fraction: remainingFraction(row.remaining, row.limit), primary: true,
-                note: apiQuotaResetHint(cap, quota.updatedAt),
+                note: [apiQuotaResetHint(cap, cap.observedAt ?? quota.updatedAt), cap.stale === true ? '显示上次读取' : ''].filter(Boolean).join(' · '),
                 value: apiQuotaValueText(row, false, caps?.creditMillions ? { ...caps, creditDetail: true } : caps) }
               : { label: cap.label || '模型月度上限', primary: false, meter: false, fraction: null,
                 value: `上限 ${displayNumber(cap.limit)}${cap.sharePercent ? ` · 月度总额度的 ${cap.sharePercent}%` : ''}` }
