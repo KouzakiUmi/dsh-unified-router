@@ -152,11 +152,11 @@
 | 思考 | Step 5 支持 `low/medium/high/xhigh/max`；Step 3.7 Flash 支持 `low/medium/high`（默认 `medium`）；DeepSeek V4.1 Flash 支持 `none/low/high/max`（默认 `high`，`none` 关闭思考；上游目录不下发档位表，由 `STEPFUN_SPECS` 补齐并映射 DSH `off → none`）；`step-router-v1` 不下发 | [推理模型](https://platform.stepfun.com/docs/zh/guides/developer/reasoning) 与 [Chat Completions API](https://platform.stepfun.com/docs/zh/api-reference/chat/chat-completion-create) |
 | 套餐额度 | 推理 API Key Bearer 调 `GET /step_plan/v1/usage`，不需要控制台 Cookie；`credit_buckets` 的 `total` / `remaining` 优先投影为 `monthly-credits` / `pack-credits`，界面按 M Credits 显示真实余量与总额度，只有缺绝对额度时才回退 `monthly-percent`。**DeepSeek V4.1 Flash 月度上限为套餐月度总额度的 10%**：用量接口只返回总额度与剩余额度、不含分模型调用明细，Key 路径只报告推算上限（`caps`，`deepseek-monthly`，带 `sharePercent: 10`），不推算 DeepSeek 已用或剩余 | 2026-12-23 真拉响应、[查询套餐用量](https://platform.stepfun.com/docs/zh/step-plan/usage) 与 [套餐与计费](https://platform.stepfun.com/docs/zh/step-plan/pricing) |
 | DeepSeek 专属池 | **真实已用/剩余只在控制台 RPC**：`POST https://platform.stepfun.com/api/step.openapi.devcenter.Dashboard/QueryStepPlanRateLimit` 的响应字段 `model_pool_rate_limits[]`（`pool_key`（如 `deepseek`）/ `models[]` / `limit` / `used` / `remaining` / `reset_time` / `window` / `left_rate`，int64 为十进制字符串，`left_rate` 是 0..1 剩余比例）。该 RPC **拒绝 API Key**（403 `api key not permitted for this method`），必须用控制台会话（Oasis-Token）。有会话时 `keyQuota.fetch` 在 Key 主路径后补读：真池覆盖同模型推算上限（`caps` 带 `used/remaining/resetInMs`），控制台 5 小时/周百分比窗口只补缺口；控制台失败不影响 Key 主路径。无会话时一切照旧 | 2026-12-24 真实 Key 实测 403 + 控制台前端生成 proto 字段表（`StepPlanUsageRecord` / `ModelPoolRateLimit`）核实 |
-| 控制台会话 | 可选增强，独立凭据 `UNIFIED_ROUTER_STEPFUN_CONSOLE`。登录页在 `account.stepfun.com/login?redirect=…`（**跨子域 SSO**，2026-12-24 实测 307 链路）：桌面走独立浏览器 CDP 收割，手机走本机转接画面（`consoleRelayLogin`，与蚂蚁数科同模式；跨域不接单源反代），粘贴 Cookie / cURL / 裸 Oasis-Token 仍保留。`cookieUrls` 必须同时覆盖 `platform` 与 `account` 两个子域、域白名单含父域 `stepfun.com`（历史教训：2026-12-02 只开 platform 页收割不到 Oasis-Token）。`requiredCookie: Oasis-Token`，`verify` 用上述 RPC 复验（错误信封 `code` 不算成功）。手机转接按钮/等待文案用共享层通用措辞（「官方页登录」），蚂蚁的支付宝扫码文案改由其渠道视图显式声明 | 2026-12-02 实测 + 2026-12-24 登录链路探测与规格复核 |
+| 控制台会话 | 可选增强，独立凭据 `UNIFIED_ROUTER_STEPFUN_CONSOLE`。**入口必须是平台页** `platform.stepfun.com/step-plan`：平台会话只经平台自己的 SSO 建立（未登录 → `account.stepfun.com/authorize?source_app&redirect_uri=<platform>/auth/callback&state` → 平台回调写会话，2026-12-24 控制台前端代码核实）。直开账号中心 `/login` 只登录账号中心，平台域没有会话，收割永远等不到（0.10.8 回归，表现为登录后不读 Cookie、不关闭）。`cookieUrls` 只取 `https://platform.stepfun.com/`（`Network.getCookies` 按 URL 过滤，含父域），不做 Cookie 名白名单（会话可能落在 HttpOnly 的其他名字上，以 verify 为准）；账号中心自己的 token 对平台 RPC 是 `token is illegal`，不进候选。统计 Cookie（`Hm_*` / `_ga` 等）由规格 `ignoreCookies` 排除，否则每轮换值会让「连续两次一致」复验永远不收口。请求头与官方前端拦截器一致带 `oasis-appid: 10300`、`oasis-platform: web`。桌面独立浏览器收割，手机本机转接（`consoleRelayLogin`），粘贴 Cookie / cURL / 裸 Oasis-Token 保留 | 2026-12-02 实测 + 2026-12-24 平台前端 SSO / Connect 拦截器代码核实 |
 
 ### 蚂蚁数科 Token Plan（`antmaas`）
 
-**订阅套餐，不是按量付费。** 额度按 **Prompt（模型调用次数）** 扣减，分 5 小时 / 每周 / 每月三个窗口；套餐专属 Key 与通用按量 Key 是两种凭证。
+**订阅套餐，不是按量付费。** 官方当前口径（[Token Plan for Agent](https://maas.antdigital.com/dt-maas-docs/en-US/token-plan-agent)，2026-12-24 抓取）以 **Credits** 统一计量，扣减量取决于模型、输入输出、思考模式、工具调用等；套餐专属 Key 与通用按量 Key 是两种凭证。
 
 | 项 | 值 | 来源 |
 |---|---|---|
@@ -165,26 +165,18 @@
 | 目录 | `GET /v1/models` 返回 **81 条**，字段实测为 `id`、`display_name`、`max_input_tokens`（上下文）、`max_tokens`（输出上限）、`type`（恒为 `model`）、`capabilities`（当前恒为 `null`）、`created_at`。**默认只返回 20 条且 `has_more: true`**；`after` / `starting_after` / `page` / `offset` 都不翻页（都返回同一页），**只有 `?limit=100` 能一次拉全**，故规格固定请求 `?limit=100` | 2026-12-19 实测 |
 | 模型过滤 | 三条判据（`/v1/models` 的 `type` 恒为 `model`、`capabilities` 恒为 `null`，只能按 id 判定；实测 78 条中 36 条非对话）：① 媒体生成系列前缀 `happywan*` / `happyhorse*` / `wan2,3*` / `minimax-h3*` / `qwen-image*` / `agentar_*` / `qwen3-tts*` / `qwen3-asr*` / `qwen-audio*`（视频、图像、语音模型没有 `max_input_tokens` / `max_tokens`）；② 词元排除 embedding / rerank / tts / asr / speech / voice / audio / video / image / ocr / moderation / realtime（用词元而非子串，避免 `qwen3.5-image2text`、`qwen3-vl-plus` 这类图像理解模型被误伤）；③ 实测打不通 chat 的 `lingdt-decision-*`（400 `Protocol conversion is not supported`）。多媒体模型只从 LLM 目录排除，尚未作为媒体工具接入 | 2026-12-23 真实 Key 拉取 78 条核对 + 逐模型实测 |
 | 旧版标记 | 复用 `lib/model-catalog.js` 的 `modelRecommendationExclusions`：同族版本比较（含 `ling` / `lingsante` 品牌）、未带日期的 `deepseek-flash` 别名归一为 `deepseek-v4-1-flash-1017`；`qwen-coder-turbo`、`qwen3-coder-plus`、`qwen3-coder-flash`、`qwen3.5-27b`、`qwen3-vl-plus`、`ling-3.0-flash-fin`、`ling-3.0-flash-sante` 列入过时表。旧版默认移出推荐但保留在目录中，可手动启用 | 2026-12-23 真实目录核对 + `test/antmaas-catalog.test.mjs` |
-| 上下文/输出 | 直接取上游 `max_input_tokens` / `max_tokens`（与 OpenAI 字段名不同），缺失记 0；不设兜底清单，也不按 pi-ai 猜值 | 实测 + 规格 |
+| 上下文/输出 | 先取 `/v1/models` 的 `max_input_tokens` / `max_tokens`（与 OpenAI 字段名不同）；缺失时用官网公开列表的 `contextLength` / `maxCompletionTokens` 补，再缺才交给 pi-ai。不设兜底清单 | 实测 + [获取模型列表](https://maas.antdigital.com/dt-maas-docs/get-model-list) |
+| 图片输入 | `/v1/models` 的 `capabilities` 恒为 null（官方文档：「该值不表示模型不支持某项能力」）。改用官网公开模型服务列表 `GET https://maas.antdigital.com/api/v1/model-service/public/page-list?page=N&pageSize=100`（无需鉴权，137 条）的 `tagList` 中 `INPUT_TYPE`：含 `IMAGE` 即 `attachment: true`，只有 `TEXT` 即 `false`（pi-ai 不得改回）。规格经通用 `catalog.supplement` 取一次，失败不影响主目录。它的 `enable_thinking` / `reasoning_effort` 声明与实测不符，思考档位不用它 | 2026-12-24 官网接口 + 41 个对话模型核对 |
+| 思考档位 | 网关把 `reasoning_effort` 透传给原厂，允许值逐模型不同，`effortBody` 发规范名、`off` 译为 `none`。分模型表 `ANTMAAS_EFFORT_RULES`：DeepSeek（除 `deepseek-v4-pro`）/ `qwen4-max` / Qwen 3.8 / `kimi-k3` / `glm-5.2` / Ling 系列为 `off…max`；Qwen 3.5–3.7 与 VL、`glm-5.1`、`kimi-k2.6` 为 `off…xhigh`；`kimi-k3.1-pro`（`minimal…max`）与 `kimi-k2.7-code`（`minimal…xhigh`）接受 `none` 但照常思考，不发布 `off`；MiniMax M 系列「requires adaptive thinking」拒收 `none`，为 `low…max`（M2.5 为 `low…xhigh`）；`glm-5.3/5.4` 只收 `low/high/max`；`deepseek-v4-pro` 为 `low…max`。`step-3.7-flash`、`qwen3-coder-*` 非法值也返回 200（参数被忽略），不发布档位。默认档只在官方写明时声明：DeepSeek 与 `qwen4-max` 为 `high`。表外新模型不发布档位 | 2026-12-24 本人套餐 Key：非法值探测 41 个模型的校验报错 + 逐档与 `none` 实测 `reasoning_tokens` |
+| 参考倍率 | 官方「Credits 消耗参考倍率」（以 `qwen3.7-plus` 短上下文为 1x）挂「参考」徽标：`qwen3.8-flash` 0.4、`kimi-k2.6` / `kimi-k2.7-code` 3、`glm-5.3` 4、`qwen3.8-max` 5、`kimi-k3` 12；峰谷或长短上下文两档写区间：`deepseek-v4-flash-0731` 0.6–1.2、`qwen3.6-flash` 0.8–3.4、`qwen3.7-plus` 1–3、`minimax-m3` 1–2.1、`deepseek-v4-pro-0813` 2–4。参考倍率不带 `multiplier`，不参与推荐比较 | [Token Plan for Agent §4.1](https://maas.antdigital.com/dt-maas-docs/en-US/token-plan-agent) |
+| 限流 | 实测 429 `{"error":{"type":"rpm_limit_exceeded","code":"rpm_limit_exceeded","message":"rpm rate limit exceeded"}}`，`rateLimit.codes` 映射为 `rpm` | 2026-12-24 实测 |
 | 额度 | **走控制台会话（Cookie）**：`GET /api/v1/tenants/me/credit/plan/overview` 与 `.../credit/plan/packages`，`success:true` + `data`；`tenants/me` 无需租户 ID。overview 给 `totalCredit` / `totalRemainingCredit` / `totalConsumedCredit` / `monthlyConsumedCredit` / `activePackages[]` / `nearestExpireDays`，packages 给逐套餐 `usedCredit` / `totalCredit` / `expireTime` / `status:'ACTIVE'`。归一化成一条 `monthly-credits` 窗口（used/limit/remaining + 最近到期 `resetInMs`），能力位 `quota: true` + `consoleSession: true`。推理 Key 无余额接口（`balance: null`），`/v1/usage`、`/v1/quota`、`/v1/billing/*` 全部落到文档 SPA，不是 API | 2026-12-19 登录控制台实测 |
 | 控制台登录 | 设置页「控制台会话」复用通用登录器：桌面独立浏览器收割；手机通过本机转接画面展示支付宝官方二维码，由用户本人使用**支付宝账号**扫码并完成官方实名 / MFA。转接使用桌面视口（窄屏会隐藏二维码），默认完整适配、可手动放大平移，不读取或保存二维码令牌。只接收 host 域或 `antdigital.com` 父域的 `ALIPAYJSESSIONID` 与 `authorization`，用 overview 接口复验后写入宿主凭据。跨域 SSO 不接单源反代；粘贴 Cookie / cURL 仍保留 | 2026-12-23 官方登录页、真实转接出码与通用登录链路回归 |
 | 凭证 | 套餐专属 Key 在控制台 Token Plan 页面查看/复制；**配置通用 `sk-xxxxx`（如按量 Key）会被识别为按量付费**，套餐额度不抵扣且照常出账单（客户端 `keyGuide` 已明示） | 官方文档 §4 |
 
-**套餐档位（官方文档，2026-12-19 渲染核对）**
+**旧版 Prompt 次数档位已作废**：2026-12-19 抓取的「5 小时 / 每周 / 每月 Prompt 次数」档位表与当前官方文档不符，已删除；控制台 API 也只按 Credit 计量，界面显示 Credit 余额。
 
-| 套餐 | 5 小时额度 | 每周上限 | 每月上限 | 价格 |
-|---|---|---|---|---|
-| 免费版 | 100 次 Prompt | 1,000 | —（文档未列） | 0 元/月 |
-| 尝鲜版 | 100 次 Prompt | 1,000 | 2,000 | 9.9 元/月 |
-| 基础版 | 500 次 Prompt | 5,000 | 10,000 | 39.9 元/月 |
-| 进阶版 | 1,500 次 Prompt | 15,000 | 30,000 | 99.9 元/月 |
-| 高级版 | 4,000 次 Prompt | 40,000 | 80,000 | 199.9 元/月 |
-
-- 5 小时额度自动恢复；每周额度每周一 00:00:00（UTC+08:00）重置；每月额度在下一个订阅日 00:00:00（UTC+08:00）重置。
-- 每账号同时只能订阅一个 Token Plan；只能升级不能降级，购买后不支持退订退款。
-- 档位模型范围见官方文档 §1；**实现不硬编码白名单**——档位由用户实际订阅决定，越档报错由上游返回。
-
-**未验证项（补齐条件）**：① 套餐专属 Key 的前缀与 apiKey 页面约定的 Base URL（当前按 `maas-api.antdigital.com/v1` 实现，实测可用）；② 思考控制参数（响应有 `reasoning_content`，但 `reasoning_effort` / `enable_thinking` 等入参未实测，故不发布档位）；③ 控制台会话失效时上游的具体错误码（`pick` 现在只认 `success:true`，失效会落到 unavailable；`expiredCodes` 暂按 401/403，`expiredPattern` 按「未登录 / 登录失效 / session 超时」匹配，未实测）；④ 文档里的 Prompt 次数窗口（5 小时 / 周 / 月）在控制台 API 没有对应字段——控制台只按 Credit 计量，因此界面显示的是 Credit 余额，不是 Prompt 次数。
+**仍待核实**：控制台会话失效的错误信封。2026-12-24 本机保存的会话（只含 `ALIPAYJSESSIONID`）对 `credit/plan/overview` 返回 `{"success":false,"errorMsg":"Forbidden"}`，已按此判过期；登录收割要求 `ALIPAYJSESSIONID`，缺 `authorization` 时是否仍可用需用户重新登录后复核。
 
 ### 普通 API（按量）
 

@@ -240,6 +240,7 @@ export function apiKeyChannel({
           tags: [
             model.free && ['免费', 'success'],
             model.paidOnly && ['需付费', 'info', '仅付费余额或 Agent Plan 订阅可用，免费账号不可调用。'],
+            !model.free && model.rate && [model.rate.label, model.rate.tone === 'warning' ? 'warn' : model.rate.tone],
           ],
           editor: { kind: 'numeric', call: [id + 'SetModelParams', model.id] },
         })),

@@ -2,6 +2,7 @@
 
 > **界面/交互/数据加载/文案/目录命名的规则，以 [docs/DESIGN-STANDARDS.md](docs/DESIGN-STANDARDS.md) 为唯一来源。**
 > 加渠道或改界面前先读设计规范。尤其遵守 §4.1：不确定先查证并实现，不能把开发缺口写成产品限制、免责声明或测试要求。
+> **新增或补全任何渠道，必须逐项完成 [docs/CHANNEL-ONBOARDING.md](docs/CHANNEL-ONBOARDING.md)**：全平台登录（桌面收割 + 手机代理/转接 + 粘贴）、每条模型的上下文 / 输出 / 图片 / 思考档位（逐模型实测）、额度与倍率、限流码。`test/channel-onboarding.test.mjs` 守护，`KNOWN_GAPS` 只减不增。
 > 本文只保留工程实现约定（模块布局、RPC、账号池、构建与发布流程）。
 
 ## 项目目的与验收

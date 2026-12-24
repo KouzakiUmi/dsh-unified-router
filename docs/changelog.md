@@ -2,6 +2,14 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.10.9（2026-12-24）
+
+- **Step Plan 控制台登录修复（0.10.8 回归）**：登录后不读 Cookie、不关闭。根因是入口被改成账号中心 `/login`，而平台会话只经平台自己的 SSO 回调（`/auth/callback`）写入，平台域永远没有会话。入口改回 `platform.stepfun.com/step-plan`；`cookieUrls` 只取平台（`Network.getCookies` 按 URL 过滤，含父域），不再用 Cookie 名白名单，账号中心 token 不进候选；统计类 Cookie（`Hm_*` / `_ga` 等）由新的通用规格字段 `ignoreCookies` 排除，否则「两次收割一致」的复验永远不收口；请求头与官方前端拦截器一致补 `oasis-appid: 10300` / `oasis-platform: web`；单条任意名 Cookie 不再被误当成裸 token。
+- **蚂蚁数科 Token Plan 补全**：思考档位按 41 个对话模型逐模型实测发布（非法值探测拿上游允许清单 + 逐档与 `none` 实测 `reasoning_tokens`），`effortBody` 发 `reasoning_effort`、`off` 译为 `none`；只在实测能关思考的模型发布「关」（Kimi K3.1 Pro / K2.7 Code 接受 `none` 但照常思考，MiniMax 拒收 `none`）；忽略该参数的 Step 3.7 Flash、Qwen3 Coder 不发布档位；默认档只在官方写明时声明（DeepSeek、qwen4-max 为 high）。图片能力改用官网公开模型服务列表的 `INPUT_TYPE`（`/v1/models` 的 `capabilities` 恒为 null）。官方 Credits 参考倍率挂「参考」徽标，峰谷 / 长短上下文显示区间。429 `rpm_limit_exceeded` 识别为 RPM 限流；控制台会话失效（`success:false` + `Forbidden`）判过期。文档改为官方当前的 Credit 计量口径，删除作废的 Prompt 次数档位表。
+- **通用管线**：API Key 渠道新增 `catalog.supplement`（公开结构化补充数据，失败不影响主目录）与 `referenceRate`（参考倍率徽标，设置页与会话选择器同源，不参与推荐比较）；倍率区间支持「参考」前缀。
+- **渠道接入清单**：新增 [CHANNEL-ONBOARDING.md](CHANNEL-ONBOARDING.md)，把登录（桌面收割 + 手机代理 / 转接 + 粘贴）、每条模型的上下文 / 输出 / 图片 / 思考档位落实步骤、额度倍率与限流码写成强制清单，AGENTS.md 与设计规范 §6 引用。`test/channel-onboarding.test.mjs` 守护 API Key 渠道的限流、思考方言与全平台控制台登录，存量缺口登记在 `KNOWN_GAPS`（只减不增）。
+- **回归**：`npm test` **2000/2000** 通过，`check:residue`、`check:redistribution`、入口语法检查与打包校验通过。
+
 ## 0.10.8（2026-12-24）
 
 - **Step Plan DeepSeek 专属额度池（可选控制台增强）**：官方用量接口只回总池；DeepSeek V4.1 Flash 专属池的真实已用/剩余只在控制台 RPC `QueryStepPlanRateLimit` 的 `model_pool_rate_limits` 下发（2026-12-24 实测该 RPC 拒绝 API Key：403 `api key not permitted for this method`，字段表经控制台前端 proto 生成代码核实）。Step Plan 新增可选控制台会话（`UNIFIED_ROUTER_STEPFUN_CONSOLE`）：有会话时在 Key 直读总池后补读专属池，真实 `limit/used/remaining/reset` 覆盖推算的 10% 上限，控制台 5 小时/周百分比窗口只补缺口；控制台失败不影响 Key 主路径。设置页专属池显示「剩余 / 上限」+ 进度与重置倒计时，无会话时维持原「上限」报告。

@@ -958,11 +958,13 @@ test('Step Plan：静态字段、非聊天模型过滤与三档 reasoning_effort
   // 套餐总额度用推理 Key 查（keyQuota）；控制台会话是可选增强（DeepSeek 专属池）。
   assert.equal(stepfun.consoleCredentialRef, 'UNIFIED_ROUTER_STEPFUN_CONSOLE')
   assert.equal(typeof stepfun.consoleLogin.verify, 'function')
-  // 登录在 account.stepfun.com（跨子域 SSO）：收割必须覆盖两个子域，域白名单含父域。
-  assert.match(stepfun.consoleLogin.url, /^https:\/\/account\.stepfun\.com\/login\?redirect=/)
-  assert.deepEqual(stepfun.consoleLogin.cookieUrls, ['https://platform.stepfun.com', 'https://account.stepfun.com'])
-  assert.deepEqual(stepfun.consoleLogin.cookieDomains, ['platform.stepfun.com', 'account.stepfun.com', 'stepfun.com'])
-  assert.equal(stepfun.consoleLogin.requiredCookie, 'Oasis-Token')
+  // 平台会话只经平台自己的 SSO 回调建立：入口必须是平台页，不能直开账号中心 /login（0.10.8 回归）。
+  assert.equal(stepfun.consoleLogin.url, 'https://platform.stepfun.com/step-plan')
+  assert.deepEqual(stepfun.consoleLogin.cookieUrls, ['https://platform.stepfun.com/'])
+  assert.deepEqual(stepfun.consoleLogin.cookieDomains, ['platform.stepfun.com', 'stepfun.com'])
+  // 不按 Cookie 名白名单筛：平台会话名字以 verify 为准。
+  assert.equal(stepfun.consoleLogin.cookieNames, undefined)
+  assert.equal(stepfun.consoleLogin.requiredCookie, undefined)
   assert.equal(stepfun.keyQuota.credential, 'apiKey')
   const parsed = stepfun.catalog.parse({
     data: [

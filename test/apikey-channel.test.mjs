@@ -17,19 +17,42 @@ const KEY_A = 'sk-test-key-aaaa-SECRET'
 const KEY_B = 'sk-test-key-bbbb-SECRET'
 const scopeOf = key => createHash('sha256').update(key).digest('hex').slice(0, 12)
 
-test('Step Plan 控制台 Cookie 选择器：host 域优先，父域兜底', async () => {
+test('Step Plan 控制台 Cookie 选择器：平台优先、收全部会话 Cookie、忽略统计 Cookie', async () => {
   const spec = apikeyProvider('stepfun')
-  const list = [
-    { domain: '.platform.stepfun.com', name: 'Oasis-Token', value: 'verified-fixture==' },
-    { domain: '.stepfun.com', name: 'Oasis-Token', value: 'anonymous-fixture' },
-    { domain: 'account.stepfun.com', name: 'Oasis-Token', value: 'account-fixture' },
-  ]
-  // 直接用规格声明的登录配置：收割与粘贴共用同一套域判据。
-  // cookieNames 开启后按精确域匹配：account 子域在白名单内，单独出现也接受。
   const select = cookies => selectConsoleCookies(cookies, spec.consoleLogin.cookieDomains, spec.consoleLogin)
-  assert.equal(select(list), 'Oasis-Token=verified-fixture==')
-  assert.equal(select(list.slice(2)), 'Oasis-Token=account-fixture')
+  // 平台域同名优先于父域；会话 Cookie 不在旧白名单里也要收（以 verify 为准）。
+  assert.equal(select([
+    { domain: '.platform.stepfun.com', name: 'Oasis-Token', value: 'verified-fixture==' },
+    { domain: '.stepfun.com', name: 'Oasis-Token', value: 'parent-fixture' },
+    { domain: 'platform.stepfun.com', name: 'platform_session', value: 's1' },
+  ]), 'Oasis-Token=verified-fixture==; platform_session=s1')
+  // 统计 Cookie 每次访问换值：留着会让「连续两次一致」的复验永远不收口（登录后不关闭）。
+  const harvest = stamp => select([
+    { domain: 'platform.stepfun.com', name: 'platform_session', value: 's1' },
+    { domain: '.stepfun.com', name: 'Hm_lpvt_abcdef', value: String(stamp) },
+    { domain: '.stepfun.com', name: '_ga', value: 'GA1.' + stamp },
+  ])
+  assert.equal(harvest(1), harvest(2))
+  assert.equal(harvest(1), 'platform_session=s1')
   assert.equal(select([{ domain: 'evil-stepfun.com', name: 'Oasis-Token', value: 'x' }]), null)
+})
+
+test('Step Plan 控制台请求头：与官方前端一致带 appID / 平台，单条任意名 Cookie 不被当成裸 token', async () => {
+  const spec = apikeyProvider('stepfun')
+  const requests = []
+  const fetchJson = async request => { requests.push(request); return {} }
+  await spec.consoleLogin.verify('platform_session=s1', fetchJson)
+  await spec.consoleLogin.verify('raw-token==', fetchJson)
+  await spec.consoleLogin.verify('Oasis-Token=tok%3D; Oasis-Webid=w1', fetchJson)
+  for (const { headers } of requests) {
+    assert.equal(headers['oasis-appid'], '10300')
+    assert.equal(headers['oasis-platform'], 'web')
+  }
+  assert.equal(requests[0].headers.cookie, 'platform_session=s1')
+  assert.equal('oasis-token' in requests[0].headers, false)
+  assert.equal(requests[1].headers['oasis-token'], 'raw-token==')
+  assert.equal(requests[2].headers['oasis-token'], 'tok=')
+  assert.equal(requests[2].headers['oasis-webid'], 'w1')
 })
 
 test('Step Plan 快照：套餐额度用推理 Key 读，未配控制台会话时不打控制台', async () => {
@@ -1235,4 +1258,91 @@ test('白鹿不接转接兜底：relay 模式一律拒绝（cap PoW 过不了合
   t.after(() => manager.dispose())
   await assert.rejects(manager.call('apikey.consoleLogin', { provider: 'bailu', method: 'relay', relaySession: 'a'.repeat(32) }), /不支持此操作/)
   await assert.rejects(manager.call('apikey.consoleLogin', { provider: 'bailu', method: 'whatever' }), /不支持此操作/)
+})
+
+// 0.10.8 用户报障「Step 登录之后不读 Cookie、不关闭」的三个成因一起锁死：
+// ① 入口必须是平台页（平台 SSO 回调才写平台会话）；② 账号中心 token 不进候选；
+// ③ 统计 Cookie 每轮换值时复验仍能收口、落盘并释放转接会话。
+test('Step Plan relay：平台入口、统计 Cookie 换值仍收口，验证后落盘并释放会话', async t => {
+  const spec = apikeyProvider('stepfun')
+  const creds = credentialsFixture()
+  let clock = 1000, round = 0, disposedRelay = false
+  const verified = []
+  const manager = createApiKeyManager(context(creds), spec, {
+    ...await tempPaths(t), consoleClock: () => clock,
+    fetch: async (url, init) => {
+      assert.equal(String(url), 'https://platform.stepfun.com/api/step.openapi.devcenter.Dashboard/QueryStepPlanRateLimit')
+      assert.equal(init.method, 'POST')
+      assert.equal(init.headers['oasis-appid'], '10300')
+      verified.push(init.headers.cookie)
+      return init.headers.cookie.includes('platform_session=s1')
+        ? Response.json({ weekly_usage_left_rate: 0.9 })
+        : Response.json({ code: 'unauthenticated', message: 'auth failed: token is illegal' }, { status: 401 })
+    },
+    consoleRelayLogin: async options => {
+      assert.equal(options.url, 'https://platform.stepfun.com/step-plan')
+      assert.deepEqual(options.cookieUrls, ['https://platform.stepfun.com/'])
+      const harvest = () => {
+        round += 1
+        return [
+          { domain: 'platform.stepfun.com', name: 'platform_session', value: 's1' },
+          { domain: '.stepfun.com', name: 'Hm_lpvt_fixture', value: String(round) },
+        ]
+      }
+      return {
+        result: (async () => {
+          // 登录前：只有统计 Cookie → 验证失败，不落盘。
+          assert.equal(await options.matchCookies([{ domain: '.stepfun.com', name: 'Hm_lpvt_fixture', value: '0' }]), null)
+          assert.equal(await options.matchCookies(harvest()), null)
+          clock += 1500
+          return options.matchCookies(harvest())
+        })(),
+        dispose() { disposedRelay = true },
+      }
+    },
+  })
+  t.after(() => manager.dispose())
+  assert.deepEqual(await manager.call('apikey.consoleLogin', { provider: 'stepfun', method: 'relay' }),
+    { signedIn: true, hasConsoleSession: true })
+  assert.equal(creds.values.get(spec.consoleCredentialRef), 'platform_session=s1')
+  assert.equal(disposedRelay, true)
+  assert.equal(verified.some(cookie => /Hm_lpvt/.test(cookie)), false, '统计 Cookie 不参与验证与落盘')
+})
+
+test('蚂蚁快照：官网补充接口失败不影响主目录；成功时图片能力、档位与参考倍率进投影', async t => {
+  const { publicResult } = await import('../lib/web-host.js')
+  const spec = apikeyProvider('antmaas')
+  let supplementUp = false
+  const manager = createApiKeyManager(context(credentialsFixture()), spec, {
+    ...await tempPaths(t), env: {},
+    fetch: async url => {
+      const { hostname, pathname } = new URL(url)
+      if (hostname === 'maas.antdigital.com' && pathname === '/api/v1/model-service/public/page-list') {
+        if (!supplementUp) return new Response('down', { status: 503 })
+        return Response.json({ success: true, data: { total: 1, items: [
+          { name: 'kimi-k3', contextLength: '1000000', tagList: [{ type: 'INPUT_TYPE', key: 'IMAGE' }] },
+        ] } })
+      }
+      if (pathname === '/v1/models') return Response.json({ data: [{ id: 'kimi-k3', display_name: 'Kimi-K3', max_input_tokens: 1000000, max_tokens: 1000000 }] })
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+    },
+  })
+  t.after(() => manager.dispose())
+  await manager.call('apikey.setKey', { provider: 'antmaas', apiKey: KEY_A })
+  let snapshot = await manager.call('apikey.snapshot', { provider: 'antmaas' })
+  assert.equal(snapshot.catalogSource, 'remote', '补充接口 503 时主目录照常')
+  assert.deepEqual(snapshot.models.map(row => row.id), ['kimi-k3'])
+  supplementUp = true
+  manager.invalidate()
+  snapshot = await manager.collectSnapshot()
+  const row = snapshot.models[0]
+  assert.equal(row.attachment, true)
+  assert.equal(row.defaultVision, true)
+  assert.deepEqual(row.efforts, ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  const projected = publicResult('apikey.snapshot', { provider: 'antmaas', ...snapshot }).models[0]
+  // 参考倍率不带 multiplier：它不是本账号实价，不参与推荐比较。
+  assert.deepEqual(projected.rate, { label: '参考 x12.00', tone: 'neutral' })
+  assert.deepEqual(projected.thinkingLevels, ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  // 二次投影幂等（快照恢复、乐观补丁）。
+  assert.deepEqual(publicResult('apikey.snapshot', { provider: 'antmaas', models: [{ ...projected, enabled: true }] }).models[0].rate, projected.rate)
 })

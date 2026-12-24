@@ -389,6 +389,7 @@ export function apikeySnapshotFrom(value) {
         id: model.id, name: text(model.name), enabled: model.enabled !== false,
         ...(model.free === true ? { free: true } : {}),
         ...(model.paidOnly === true ? { paidOnly: true } : {}),
+        ...(viewRate(model.rate) ? { rate: viewRate(model.rate) } : {}),
         ...planModelFields(model),
       })),
     balance: apikeyBalanceFrom(source.balance),

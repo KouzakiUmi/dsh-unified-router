@@ -1,6 +1,6 @@
-// 蚂蚁数科 Token Plan（`antmaas`）渠道规格回归：断言的是**用真实套餐 Key 实测过**的网关
-// 事实与目录解析规则（2026-12-19），不把未验证的额度/思考能力写成契约。
-// 核实来源见 docs/APIKEY-CHANNELS.md §「蚂蚁数科 Token Plan」。
+// 蚂蚁数科 Token Plan（`antmaas`）渠道规格回归：断言的是用真实套餐 Key 实测过的网关事实
+// 与官方文档 / 官网公开接口给出的结构化数据（2026-12-19 首测，2026-12-24 补思考档位、
+// 图片能力、参考倍率与限流）。核实来源见 docs/APIKEY-CHANNELS.md §「蚂蚁数科 Token Plan」。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { apikeyProvider, APIKEY_PROVIDER_IDS } from '../lib/apikey-providers.js'
@@ -159,10 +159,12 @@ test('蚂蚁数科 Token Plan：目录字段按实测映射（display_name / max
   assert.equal(rows[0].name, 'Ling-3.1-Flash')
   assert.equal(rows[0].context, 1000000)
   assert.equal(rows[0].output, 256000)
-  // `max_tokens` 缺失记 0，不编造；思考档位不发布。
+  // `max_tokens` 缺失记 0，不编造。
   assert.equal(rows[1].context, 1024000)
   assert.equal(rows[1].output, 0)
-  for (const row of rows) assert.deepEqual(row.efforts, [])
+  // 思考档位按逐模型实测表发布；同家族新 id 沿用家族规则（Qwen 3.5 家族实测均为 off…xhigh）。
+  assert.deepEqual(rows[2].efforts, ['low', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual(rows.find(row => row.id === 'qwen3.5-image2text').efforts, ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
 })
 
 test('蚂蚁数科 Token Plan：多媒体模型不进 LLM 列表，老旧模型按同渠道规则打「旧版」', () => {
@@ -213,10 +215,110 @@ test('蚂蚁数科 Token Plan：多媒体模型不进 LLM 列表，老旧模型�
   assert.equal(spec.catalog.restore({ id: 'happyhorse-1.1-r2v' }), null)
   assert.equal(spec.catalog.restore({ id: 'minimax-h3' }), null)
   assert.equal(spec.catalog.restore({ id: 'wan2.7-t2v' }), null)
-  assert.deepEqual(spec.catalog.restore({ id: 'qwen4-max', name: 'Qwen4-Max' }), { id: 'qwen4-max', name: 'Qwen4-Max' })
+  // LLM 行保留原字段，档位按当前实测表重算（旧缓存写于规则加入前也能离线显示档位）。
+  assert.deepEqual(spec.catalog.restore({ id: 'qwen4-max', name: 'Qwen4-Max', efforts: [] }), {
+    id: 'qwen4-max', name: 'Qwen4-Max', reasoning: true, defaultEffort: 'high',
+    efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  })
 })
 
 test('蚂蚁数科 Token Plan：目录形状非法时抛错，与其它 OpenAI 兼容渠道一致', () => {
   assert.throws(() => spec.catalog.parse({}), /目录格式无效/)
   assert.throws(() => spec.catalog.parse(null), /目录格式无效/)
+})
+
+/* ---------- 2026-12-24 补全：思考档位、图片能力、参考倍率、限流 ---------- */
+// 证据：本人套餐 Key 对 41 个对话模型做非法值探测（上游校验报错的允许清单）+ 逐档与
+// `none` 实测（reasoning_tokens / reasoning_content），官网公开模型服务列表的 INPUT_TYPE，
+// Token Plan for Agent 文档 §4.1 的 Credits 参考倍率表。
+
+test('蚂蚁：思考档位逐模型按实测发布，off 只给实测能关的模型', () => {
+  const effortsOf = id => spec.catalog.parse({ data: [{ id }] })[0].efforts
+  const full = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+  assert.deepEqual(effortsOf('deepseek-v4.1-flash-1214'), full)
+  assert.deepEqual(effortsOf('qwen4-max'), full)
+  assert.deepEqual(effortsOf('ling-3.2-flash'), full)
+  // Qwen 3.5–3.7 / VL 上游不收 max。
+  assert.deepEqual(effortsOf('qwen3.7-plus'), ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
+  // 接受 none 却照常思考：不发布 off。
+  assert.deepEqual(effortsOf('kimi-k3.1-pro'), ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual(effortsOf('kimi-k2.7-code'), ['minimal', 'low', 'medium', 'high', 'xhigh'])
+  // MiniMax「requires adaptive thinking」拒收 none；GLM 5.3/5.4 只收 low/high/max。
+  assert.deepEqual(effortsOf('minimax-m4'), ['low', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual(effortsOf('glm-5.4'), ['low', 'high', 'max'])
+  assert.deepEqual(effortsOf('deepseek-v4-pro'), ['low', 'medium', 'high', 'xhigh', 'max'])
+  // 非法值也 200 = 参数被忽略：不发布档位，也不标会思考的档位开关。
+  assert.deepEqual(effortsOf('step-3.7-flash'), [])
+  assert.deepEqual(effortsOf('qwen3-coder-flash'), [])
+  // 表外新模型不猜。
+  assert.deepEqual(effortsOf('brand-new-model'), [])
+  // 默认档只在官方文档写明时声明。
+  assert.equal(spec.catalog.parse({ data: [{ id: 'deepseek-flash' }] })[0].defaultEffort, 'high')
+  assert.equal('defaultEffort' in spec.catalog.parse({ data: [{ id: 'minimax-m4' }] })[0], false)
+})
+
+test('蚂蚁：effortBody 发 reasoning_effort，off 翻译成上游 none，未发布的档位不发', () => {
+  const [row] = spec.catalog.parse({ data: [{ id: 'deepseek-flash' }] })
+  assert.deepEqual(spec.effortBody('off', row), { reasoning_effort: 'none' })
+  assert.deepEqual(spec.effortBody('xhigh', row), { reasoning_effort: 'xhigh' })
+  const [glm] = spec.catalog.parse({ data: [{ id: 'glm-5.4' }] })
+  assert.equal(spec.effortBody('medium', glm), undefined)
+  assert.equal(spec.effortBody('off', glm), undefined)
+})
+
+test('蚂蚁：官网公开列表补图片能力与缺失的上下文/输出，不覆盖 /v1/models 的值', () => {
+  const pub = { success: true, data: { total: 3, items: [
+    { name: 'glm-5.3-flash', contextLength: '1000000', maxCompletionTokens: 131072,
+      tagList: [{ type: 'INPUT_TYPE', key: 'TEXT' }, { type: 'INPUT_TYPE', key: 'IMAGE' }, { type: 'MODEL_TYPE', key: 'TEXT_GENERATE' }] },
+    { name: 'deepseek-v4-pro-0813', contextLength: '1000000', maxCompletionTokens: 384000, tagList: [{ type: 'INPUT_TYPE', key: 'TEXT' }] },
+    { name: 'no-tags', contextLength: '64000', tagList: [] },
+  ] } }
+  const supplement = new Map(spec.catalog.supplement.parse(pub))
+  const rows = spec.catalog.parse({ data: [
+    { id: 'glm-5.3-flash', max_input_tokens: 1000000 },
+    { id: 'deepseek-v4-pro-0813', max_input_tokens: 500000, max_tokens: 1000 },
+    { id: 'no-tags' },
+  ] }, { supplement })
+  const byId = Object.fromEntries(rows.map(row => [row.id, row]))
+  assert.equal(byId['glm-5.3-flash'].attachment, true)
+  assert.equal(byId['glm-5.3-flash'].output, 131072, '目录缺输出时用官网值补')
+  // 官网明确只收文本 → false，pi-ai 不得改回 true；目录自带的值不被官网覆盖。
+  assert.equal(byId['deepseek-v4-pro-0813'].attachment, false)
+  assert.equal(byId['deepseek-v4-pro-0813'].context, 500000)
+  assert.equal(byId['deepseek-v4-pro-0813'].output, 1000)
+  // 官网没给输入模态：不写 attachment（交给 pi-ai 或保守判定）。
+  assert.equal('attachment' in byId['no-tags'], false)
+  assert.equal(byId['no-tags'].context, 64000)
+  // 分页：按 total 翻页，非成功信封不产出条目。
+  assert.equal(spec.catalog.supplement.next(pub, 1), undefined)
+  assert.equal(spec.catalog.supplement.next({ data: { total: 137 } }, 1), 2)
+  assert.equal(spec.catalog.supplement.next({ data: { total: 137 } }, 2), undefined)
+  assert.deepEqual(spec.catalog.supplement.parse({ success: false }), [])
+  assert.match(spec.catalog.supplement.request('sk', 2).url, /page=2&pageSize=100$/)
+  assert.equal('authorization' in spec.catalog.supplement.request('sk', 1).headers, false, '公开接口不带推理 Key')
+})
+
+test('蚂蚁：官方参考倍率挂「参考」徽标，峰谷/长短上下文两档显示区间', async () => {
+  const { apiKeyRowBadge } = await import('../lib/apikey-llm.js')
+  const rows = spec.catalog.parse({ data: [{ id: 'kimi-k3' }, { id: 'deepseek-v4-flash-0731' }, { id: 'ling-3.2-flash' }] })
+  const byId = Object.fromEntries(rows.map(row => [row.id, row]))
+  assert.equal(apiKeyRowBadge(byId['kimi-k3']).text.zh, '参考 x12.00')
+  assert.equal(apiKeyRowBadge(byId['deepseek-v4-flash-0731']).text.zh, '参考 x0.60–x1.20')
+  assert.equal(apiKeyRowBadge(byId['ling-3.2-flash']), undefined, '表外模型不挂倍率')
+})
+
+test('蚂蚁：429 rpm_limit_exceeded 识别为 RPM 限流', async () => {
+  const { detectApiKeyRateLimit } = await import('../lib/apikey-quota.js')
+  const response = new Response(JSON.stringify({ error: { message: 'rpm rate limit exceeded', type: 'rpm_limit_exceeded', code: 'rpm_limit_exceeded' } }),
+    { status: 429, headers: { 'content-type': 'application/json' } })
+  const hit = await detectApiKeyRateLimit(spec, response, 1_000)
+  assert.equal(hit.reason, 'rpm')
+  assert.equal(hit.until, 61_000)
+})
+
+test('蚂蚁：控制台会话失效（success:false + Forbidden）判过期，不显示成暂无数据', async () => {
+  const { readApiKeyQuota } = await import('../lib/apikey-quota.js')
+  const quota = await readApiKeyQuota(spec, async () => ({ success: false, data: null, errorMsg: 'Forbidden' }),
+    undefined, {}, 'ALIPAYJSESSIONID=stale', 'sk-test')
+  assert.deepEqual(quota, { status: 'expired' })
 })
