@@ -712,6 +712,69 @@ test('Step Plan 真实 Credit 额度按 M 显示，百分比窗口仍按百分�
   } finally { react.dispose() }
 })
 
+test('Step Plan 专属池真值渲染「剩余 / 上限」，控制台会话只给粘贴入口', async () => {
+  const { module, react } = loadClient(); const host = hostFixture(); let Settings
+  const now = Date.now()
+  host.state.stepfun = snapshotOf('stepfun', {
+    hasConsoleSession: false,
+    consoleQuotaUrl: 'https://platform.stepfun.com/step-plan',
+    quota: { status: 'ready', plan: 'Token-Pro-季付', windows: [
+      { id: 'monthly-credits', used: 1063823847, limit: 8000000000, remaining: 6936176153, resetInMs: 7 * 86_400_000 },
+    ], caps: [{ id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash 专属额度', limit: 800000000, used: 100000000, remaining: 700000000, resetInMs: 7 * 86_400_000 }],
+    balance: null, updatedAt: now },
+  })
+  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } },
+    connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  try {
+    render(); await tick()
+    treeNodes(render()).find(n => n.props['aria-label'] === '切换到 Step Plan').props.onClick(); await tick()
+    treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+    const tree = render()
+    const text = JSON.stringify(tree)
+    assert.match(text, /DeepSeek V4\.1 Flash 专属额度/)
+    assert.match(text, /剩余 700M \/ 上限 800M Credits/)
+    assert.match(text, /专属池/)
+    // 控制台会话行存在：桌面给浏览器登录，保留粘贴与打开控制台。
+    assert.match(text, /控制台会话/)
+    assert.ok(buttons(tree).some(n => (n.children || []).includes('浏览器登录')))
+    assert.ok(treeNodes(tree).some(n => n.type === 'a' && n.props?.href === 'https://platform.stepfun.com/step-plan'))
+  } finally { react.dispose() }
+})
+
+test('Step Plan 手机转接登录：跨子域 SSO 走 relay，按钮是通用官方页登录', async t => {
+  const { module, react, run } = mobileConsoleFixture()
+  t.after(() => react.dispose())
+  const host = hostFixture()
+  host.state.stepfun = snapshotOf('stepfun', { hasConsoleSession: false })
+  const login = Promise.withResolvers()
+  host.overrides.set('apikey.consoleLogin', () => login.promise)
+  host.overrides.set('apikey.snapshot', payload => payload.localOnly
+    ? { ok: true, value: { consoleLoginUrl: 'http://127.0.0.1:39996' } }
+    : { ok: true, value: host.state.stepfun })
+  let Settings
+  const ctx = { slots: { inject(_slot, fn) { fn() }, register(_spec, view) { Settings = view } },
+    connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
+  module.apply(ctx)
+  const nodes = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return treeNodes(tree) }
+  nodes()
+  nodes().find(node => node.props?.['aria-label'] === '切换到 Step Plan').props.onClick()
+  await tick(); await tick(); await tick()
+  nodes().find(node => node.props?.id === 'eac-tab-advanced').props.onClick()
+  await tick()
+  // 阶跃登录是短信/密码，不是支付宝扫码：共享层默认通用措辞。
+  const button = nodes().find(node => node.type === 'button' && node.children.includes('官方页登录'))
+  assert.ok(button, '手机 Step Plan 入口显示通用官方页登录')
+  assert.equal(nodes().some(node => node.type === 'button' && node.children.includes('扫码登录')), false)
+  const pending = button.props.onClick()
+  await run(800)
+  assert.equal(host.calls.find(call => call.method === 'apikey.consoleLogin')?.payload.method, 'relay')
+  assert.equal(nodes().find(node => node.type === 'iframe')?.props.src, 'http://127.0.0.1:39996')
+  login.resolve({ ok: true, value: { signedIn: false } })
+  await pending
+})
+
 test('千帆与阿里云百炼卡片：控制台会话行、月度额度与百分比窗口正常渲染', async () => {
   const { module, react } = loadClient(); const host = hostFixture(); let Settings
   const now = Date.now()

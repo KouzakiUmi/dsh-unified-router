@@ -95,8 +95,11 @@ test('能力声明与实际配方逐条一致（额度来源 / 控制台会话 /
     assert.equal(caps.tools === true, Boolean(recipe.tools), `${spec.id} tools`)
     assert.equal(caps.keyBilling === true, Boolean(recipe.balance), `${spec.id} keyBilling`)
   }
-  // Step Plan 用推理 Key 查额度：不再声明控制台会话。
-  assert.equal(channelSpec('stepfun').capabilities.consoleSession, undefined)
+  // Step Plan 用推理 Key 查总额度；控制台会话是可选增强（DeepSeek 专属池），
+  // 跨子域 SSO 走转接（与蚂蚁同模式），不接单源反代。
+  assert.equal(channelSpec('stepfun').capabilities.consoleSession, true)
+  assert.equal(channelSpec('stepfun').capabilities.consoleRelayLogin, true)
+  assert.equal(channelSpec('stepfun').capabilities.consoleProxyLogin, undefined)
   assert.equal(channelSpec('stepfun').capabilities.quota, true)
   assert.equal(channelSpec('bailu').capabilities.consoleSession, true)
   assert.equal(channelSpec('bailian').capabilities.tools, true)

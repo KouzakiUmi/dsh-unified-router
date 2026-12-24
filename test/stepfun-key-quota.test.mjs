@@ -33,6 +33,7 @@ test('Step Plan：keyQuota 用推理 Key 读，不需要控制台会话', async 
     calls.push(request)
     return usage
   }, undefined, {}, null, 'sk-FAKESTEPKEY')
+  assert.equal(calls.length, 1, '没有控制台会话时只打 Key 主路径')
   assert.equal(calls[0].url, 'https://api.stepfun.com/step_plan/v1/usage')
   assert.equal(calls[0].headers.authorization, 'Bearer sk-FAKESTEPKEY')
   assert.equal(quota.status, 'ready')
@@ -104,4 +105,124 @@ test('Step Plan：401/403 判过期', async () => {
     throw Object.assign(new Error('upstream'), { status: 401 })
   }, undefined, {}, null, 'sk-FAKESTEPKEY')
   assert.deepEqual(quota, { status: 'expired' })
+})
+
+/* ---------- 控制台增强：DeepSeek 专属额度池（model_pool_rate_limits） ----------
+ *
+ * 2026-12-24 实测：`GET /step_plan/v1/usage` 只回总池；控制台 RPC
+ * `QueryStepPlanRateLimit` 的响应才有 `model_pool_rate_limits`
+ * （pool_key/models/limit/used/remaining/reset_time/window/left_rate，
+ * 字段表取自控制台前端生成的 proto 代码），且该 RPC 拒绝 API Key
+ * （403 "api key not permitted for this method"），必须用控制台会话。 */
+
+const RATE_LIMIT_URL = 'https://platform.stepfun.com/api/step.openapi.devcenter.Dashboard/QueryStepPlanRateLimit'
+const poolResponse = (now = Date.now()) => ({
+  five_hour_usage_left_rate: 0.5,
+  five_hour_usage_reset_time: Math.floor(now / 1000) + 3600,
+  weekly_usage_left_rate: 0.8,
+  weekly_usage_reset_time: Math.floor(now / 1000) + 3 * 86400,
+  model_pool_rate_limits: [{
+    pool_key: 'deepseek',
+    models: ['deepseek-v4.1-flash'],
+    limit: '800000000',
+    used: '100000000',
+    remaining: '700000000',
+    reset_time: Math.floor(now / 1000) + 7 * 86400,
+    window: 'monthly',
+    left_rate: 0.875,
+  }],
+})
+
+test('Step Plan：有控制台会话时补读 DeepSeek 专属池，真值覆盖推算上限', async () => {
+  const calls = []
+  const quota = await readApiKeyQuota(spec, async request => {
+    calls.push(request)
+    if (request.url === RATE_LIMIT_URL) return poolResponse()
+    return usage
+  }, undefined, {}, 'Oasis-Token=fixture-token', 'sk-FAKESTEPKEY')
+  assert.equal(calls.length, 2)
+  const consoleCall = calls.find(call => call.url === RATE_LIMIT_URL)
+  assert.equal(consoleCall.method, 'POST')
+  assert.equal(consoleCall.headers['oasis-token'], 'fixture-token')
+  assert.equal(quota.status, 'ready')
+  // 推算的 10% 上限被上游真池覆盖：带 used/remaining/resetInMs，不再带 sharePercent。
+  assert.equal(quota.caps.length, 1)
+  const cap = quota.caps[0]
+  assert.equal(cap.id, 'deepseek-monthly')
+  assert.equal(cap.modelId, 'deepseek-v4.1-flash')
+  assert.equal(cap.label, 'DeepSeek V4.1 Flash 专属额度')
+  assert.equal(cap.limit, 800000000)
+  assert.equal(cap.used, 100000000)
+  assert.equal(cap.remaining, 700000000)
+  assert.ok(cap.resetInMs > 6 * 86400000 && cap.resetInMs <= 7 * 86400000)
+  assert.equal('sharePercent' in cap, false)
+  // Key 直读的月度绝对额度保留；控制台 5 小时 / 周百分比窗口补缺口。
+  assert.deepEqual(quota.windows.map(row => row.id), ['monthly-credits', 'window-percent', 'weekly-percent'])
+})
+
+test('Step Plan：控制台失败只损失专属池明细，Key 主路径照常出数', async () => {
+  for (const failure of [
+    () => { throw Object.assign(new Error('console expired'), { status: 401 }) },
+    () => ({ code: 'permission_denied', message: 'api key not permitted for this method' }),
+  ]) {
+    const quota = await readApiKeyQuota(spec, async request => {
+      if (request.url === RATE_LIMIT_URL) return failure()
+      return usage
+    }, undefined, {}, 'Oasis-Token=fixture-token', 'sk-FAKESTEPKEY')
+    assert.equal(quota.status, 'ready')
+    assert.deepEqual(quota.caps, [{
+      id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek 月度上限',
+      limit: 800000000, sharePercent: 10,
+    }])
+    assert.deepEqual(quota.windows.map(row => row.id), ['monthly-credits'])
+  }
+})
+
+test('Step Plan：专属池缺绝对余量时按 left_rate 推剩余；坏池行丢弃', async () => {
+  const now = Date.now()
+  const quota = await readApiKeyQuota(spec, async request => {
+    if (request.url !== RATE_LIMIT_URL) return usage
+    return {
+      model_pool_rate_limits: [
+        { pool_key: 'deepseek', models: ['deepseek-v4.1-flash'], limit: '800000000', left_rate: 0.5, reset_time: 0 },
+        { pool_key: 'bad pool!', models: ['m'], limit: '100' },
+        { pool_key: 'nomodel', models: [], limit: '100' },
+        { pool_key: 'zero', models: ['m'], limit: '0' },
+      ],
+    }
+  }, undefined, {}, 'Oasis-Token=fixture-token', 'sk-FAKESTEPKEY')
+  assert.equal(quota.caps.length, 1)
+  const cap = quota.caps[0]
+  assert.equal(cap.remaining, 400000000)
+  assert.equal(cap.used, 400000000)
+  assert.equal('resetInMs' in cap, false, 'reset_time=0 不编造重置时间')
+})
+
+test('Step Plan：专属池投影保留 used/remaining/resetInMs 并钳到上限', () => {
+  const projected = projectApiKeyQuota({
+    status: 'ready', windows: [], updatedAt: 1,
+    caps: [
+      { id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash 专属额度', limit: 800, used: 900, remaining: 100, resetInMs: 7 * 86400000 },
+      { id: 'only-used', modelId: 'm', limit: 100, used: 30 },
+      { id: 'too-far', modelId: 'm', limit: 100, remaining: 50, resetInMs: 60 * 86400000 },
+    ],
+  })
+  assert.deepEqual(projected.caps, [
+    { id: 'deepseek-monthly', modelId: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash 专属额度', limit: 800, used: 800, remaining: 100, resetInMs: 7 * 86400000 },
+    { id: 'only-used', modelId: 'm', limit: 100, used: 30, remaining: 70 },
+    { id: 'too-far', modelId: 'm', limit: 100, used: 50, remaining: 50 },
+  ])
+})
+
+test('Step Plan：粘贴会话的有效性判据走控制台 RPC', async () => {
+  const requests = []
+  const fetchJson = async request => {
+    requests.push(request)
+    return requests.length === 1 ? {} : { code: 'unauthenticated' }
+  }
+  assert.equal(await spec.consoleLogin.verify('Oasis-Token=tok', fetchJson), true)
+  assert.equal(await spec.consoleLogin.verify('Oasis-Token=bad', fetchJson), false)
+  assert.equal(requests[0].url, RATE_LIMIT_URL)
+  assert.equal(requests[0].method, 'POST')
+  assert.equal(requests[0].headers['oasis-token'], 'tok')
 })

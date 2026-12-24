@@ -955,9 +955,14 @@ test('Step Plan：静态字段、非聊天模型过滤与三档 reasoning_effort
   assert.equal(stepfun.baseUrl, 'https://api.stepfun.com/step_plan/v1')
   assert.equal(stepfun.chatPath, '/step_plan/v1/chat/completions')
   assert.equal(stepfun.credentialRef, 'UNIFIED_ROUTER_STEPFUN_API_KEY')
-  // 套餐额度改用推理 Key 查（keyQuota），不再需要控制台会话。
-  assert.equal(stepfun.consoleCredentialRef, undefined)
-  assert.equal(stepfun.consoleLogin, undefined)
+  // 套餐总额度用推理 Key 查（keyQuota）；控制台会话是可选增强（DeepSeek 专属池）。
+  assert.equal(stepfun.consoleCredentialRef, 'UNIFIED_ROUTER_STEPFUN_CONSOLE')
+  assert.equal(typeof stepfun.consoleLogin.verify, 'function')
+  // 登录在 account.stepfun.com（跨子域 SSO）：收割必须覆盖两个子域，域白名单含父域。
+  assert.match(stepfun.consoleLogin.url, /^https:\/\/account\.stepfun\.com\/login\?redirect=/)
+  assert.deepEqual(stepfun.consoleLogin.cookieUrls, ['https://platform.stepfun.com', 'https://account.stepfun.com'])
+  assert.deepEqual(stepfun.consoleLogin.cookieDomains, ['platform.stepfun.com', 'account.stepfun.com', 'stepfun.com'])
+  assert.equal(stepfun.consoleLogin.requiredCookie, 'Oasis-Token')
   assert.equal(stepfun.keyQuota.credential, 'apiKey')
   const parsed = stepfun.catalog.parse({
     data: [

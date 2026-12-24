@@ -41,6 +41,7 @@ function apiQuotaResetHint(row, at, now = Date.now()) {
   if (minutes <= 0) return ''
   const days = Math.floor(minutes / 1440), hours = Math.floor(minutes / 60) % 24
   const coarse = row.id === 'weekly-points' || row.id === 'weekly-percent' || row.id?.startsWith('monthly-')
+    || row.id?.endsWith('-monthly')
   if (coarse && minutes <= 60) return '约 1 小时内重置'
   if (minutes === 1) return '约 1 分钟内重置'
   const duration = [days && `${days} 天`, hours && `${hours} 小时`, !coarse && minutes % 60 && `${minutes % 60} 分钟`].filter(Boolean).join(' ')
@@ -67,11 +68,21 @@ function apiQuotaRows(quota, consoleUrl, capabilities, balance, hasConsoleSessio
     ...quota.windows.map(row => ({ id: row.id, name: apiQuotaLabels[row.id],
       meta: [apiQuotaValueText(row, true, capabilities), apiQuotaResetHint(row, quota.updatedAt)].filter(Boolean).join(' · '),
       metric: percentMetric(remainingFraction(row.remaining, row.limit)) })),
-    ...(Array.isArray(quota.caps) ? quota.caps.map(cap => ({
-      id: `cap-${cap.id}`, name: cap.label || `${cap.modelId} 月度上限`,
-      meta: `上限 ${capabilities.creditMillions ? apiQuotaMillions(cap.limit) : displayNumber(cap.limit)} Credits${cap.sharePercent ? ` · 月度总额度的 ${cap.sharePercent}%` : ''}`,
-      tags: [['上限', 'info']],
-    })) : []),
+    ...(Array.isArray(quota.caps) ? quota.caps.map(cap => {
+      const fmt = value => capabilities.creditMillions ? apiQuotaMillions(value) : displayNumber(value)
+      // 控制台真池带 used/remaining 时展示「剩余 / 上限」与进度；只有上限时维持原样。
+      const hasUsage = cap.remaining != null || cap.used != null
+      const remaining = cap.remaining != null ? cap.remaining : cap.used != null ? Math.max(0, cap.limit - cap.used) : null
+      const meta = hasUsage
+        ? [`剩余 ${fmt(remaining)} / 上限 ${fmt(cap.limit)} Credits`, apiQuotaResetHint(cap, quota.updatedAt)].filter(Boolean).join(' · ')
+        : `上限 ${fmt(cap.limit)} Credits${cap.sharePercent ? ` · 月度总额度的 ${cap.sharePercent}%` : ''}`
+      return {
+        id: `cap-${cap.id}`, name: cap.label || `${cap.modelId} 月度上限`,
+        meta,
+        ...(hasUsage ? { metric: percentMetric(remainingFraction(remaining, cap.limit)) } : {}),
+        tags: [[hasUsage ? '专属池' : '上限', 'info']],
+      }
+    }) : []),
     ...(Array.isArray(quota.gifts) ? quota.gifts.map(row => ({ id: `gift-${row.modelId}`, name: `${row.modelId} 赠送额度`,
       meta: `${row.remaining === null ? `已用 ${displayNumber(row.used)}` : `剩余 ${displayNumber(row.remaining)}`}${row.limit === null ? '' : ` / ${displayNumber(row.limit)}`}${row.unit ? ` ${row.unit}` : ''}`,
       metric: percentMetric(remainingFraction(row.remaining, row.limit)) })) : []),
@@ -138,6 +149,10 @@ export function apiKeyChannel({
   consoleMeta = '用于读取控制台额度',
   consoleFormHint = '',
   consoleFormGuide = '',
+  // 手机转接登录的按钮与等待文案（能力驱动，默认通用）：转接画面里是官方登录页，
+  // 登录方式（短信 / 扫码 / 密码）由官方页决定，共享层不假设具体方式。
+  consoleRelayLabel = '官方页登录',
+  consoleRelayMeta = '在画面中完成官方登录（短信 / 扫码等方式由官方页提供），验证后自动保存。',
   freeTier = channelSpec(id)?.capabilities.freeTier === true,
   preferCreditsWindows = channelSpec(id)?.capabilities.preferCreditsWindows === true,
   creditMillions = channelSpec(id)?.capabilities.creditMillions === true,
@@ -262,7 +277,7 @@ export function apiKeyChannel({
         // 控制台会话：额度读取的凭据。桌面端支持浏览器自动收割；手机或无头环境可直接打开控制台并粘贴 Cookie / cURL / AK:SK。
         ...(current && 'hasConsoleSession' in current ? [{
           id: 'console', name: '控制台会话',
-          meta: signingIn ? mobileRelay ? '用支付宝扫描画面中的官方二维码完成登录，二维码太小可点「放大」，验证后自动保存。'
+          meta: signingIn ? mobileRelay ? consoleRelayMeta
             : '正在等待浏览器登录并验证额度。请停留在登录页面，验证完成后会自动保存。' : consoleMeta,
           tags: [[current.hasConsoleSession ? '已配置' : '待配置', current.hasConsoleSession ? 'success' : undefined]],
           actions: signingIn ? [
@@ -270,7 +285,7 @@ export function apiKeyChannel({
             ...(current.consoleLoginUrl ? [{ label: '打开登录页', href: current.consoleLoginUrl }] : []),
             ...(current.consoleLoginUrl ? [{ label: '复制登录地址', call: [id + 'CopyConsoleLoginUrl'] }] : []),
           ] : [
-            { label: current.hasConsoleSession ? '重新登录' : mobileRelay ? '扫码登录' : '浏览器登录', call: [id + 'ConsoleLogin'], primary: !current.hasConsoleSession },
+            { label: current.hasConsoleSession ? '重新登录' : mobileRelay ? consoleRelayLabel : '浏览器登录', call: [id + 'ConsoleLogin'], primary: !current.hasConsoleSession },
             ...(current.consoleQuotaUrl ? [{ label: '打开控制台', href: current.consoleQuotaUrl }] : []),
             ...(current.hasConsoleSession ? [{ label: '清除会话', call: [id + 'ClearConsole'], danger: true }] : []),
           ],

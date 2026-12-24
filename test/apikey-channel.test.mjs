@@ -17,26 +17,22 @@ const KEY_A = 'sk-test-key-aaaa-SECRET'
 const KEY_B = 'sk-test-key-bbbb-SECRET'
 const scopeOf = key => createHash('sha256').update(key).digest('hex').slice(0, 12)
 
-test('Step Plan 控制台 Cookie 选择器仍可用（粘贴兜底路径保留）', async () => {
+test('Step Plan 控制台 Cookie 选择器：host 域优先，父域兜底', async () => {
   const spec = apikeyProvider('stepfun')
   const list = [
     { domain: '.platform.stepfun.com', name: 'Oasis-Token', value: 'verified-fixture==' },
     { domain: '.stepfun.com', name: 'Oasis-Token', value: 'anonymous-fixture' },
     { domain: 'account.stepfun.com', name: 'Oasis-Token', value: 'account-fixture' },
   ]
-  // consoleLogin 已移除，选择器作为纯函数仍可验证域优先级。
-  const login = {
-    cookieDomains: ['platform.stepfun.com', 'stepfun.com'],
-    cookieNames: ['Oasis-Token', 'Oasis-Webid', 'INGRESSCOOKIE'],
-    preferCookieHost: 'platform.stepfun.com',
-    requiredCookie: 'Oasis-Token',
-  }
-  const select = cookies => selectConsoleCookies(cookies, login.cookieDomains, login)
+  // 直接用规格声明的登录配置：收割与粘贴共用同一套域判据。
+  // cookieNames 开启后按精确域匹配：account 子域在白名单内，单独出现也接受。
+  const select = cookies => selectConsoleCookies(cookies, spec.consoleLogin.cookieDomains, spec.consoleLogin)
   assert.equal(select(list), 'Oasis-Token=verified-fixture==')
-  assert.equal(select(list.slice(2)), null)
+  assert.equal(select(list.slice(2)), 'Oasis-Token=account-fixture')
+  assert.equal(select([{ domain: 'evil-stepfun.com', name: 'Oasis-Token', value: 'x' }]), null)
 })
 
-test('Step Plan 快照：套餐额度用推理 Key 读，控制台登录已移除', async () => {
+test('Step Plan 快照：套餐额度用推理 Key 读，未配控制台会话时不打控制台', async () => {
   const spec = apikeyProvider('stepfun')
   const service = credentialsFixture()
   const manager = createApiKeyManager(context(service), spec, {
@@ -57,9 +53,10 @@ test('Step Plan 快照：套餐额度用推理 Key 读，控制台登录已移�
     assert.equal(snapshot.quota.status, 'ready')
     assert.deepEqual(snapshot.quota.windows.map(row => [row.id, row.used, row.limit, row.remaining]),
       [['monthly-credits', 2000000000, 8000000000, 6000000000]])
-    // 控制台会话相关字段不再出现。
-    assert.equal('hasConsoleSession' in snapshot, false)
-    assert.equal(spec.consoleLogin, undefined)
+    // 控制台会话是可选增强：未配置时 hasConsoleSession=false，额度照常出数。
+    assert.equal(snapshot.hasConsoleSession, false)
+    assert.equal(snapshot.consoleQuotaUrl, 'https://platform.stepfun.com/step-plan')
+    assert.equal(typeof spec.consoleLogin.verify, 'function')
   } finally { manager.dispose() }
 })
 

@@ -2,6 +2,13 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.10.8（2026-12-24）
+
+- **Step Plan DeepSeek 专属额度池（可选控制台增强）**：官方用量接口只回总池；DeepSeek V4.1 Flash 专属池的真实已用/剩余只在控制台 RPC `QueryStepPlanRateLimit` 的 `model_pool_rate_limits` 下发（2026-12-24 实测该 RPC 拒绝 API Key：403 `api key not permitted for this method`，字段表经控制台前端 proto 生成代码核实）。Step Plan 新增可选控制台会话（`UNIFIED_ROUTER_STEPFUN_CONSOLE`）：有会话时在 Key 直读总池后补读专属池，真实 `limit/used/remaining/reset` 覆盖推算的 10% 上限，控制台 5 小时/周百分比窗口只补缺口；控制台失败不影响 Key 主路径。设置页专属池显示「剩余 / 上限」+ 进度与重置倒计时，无会话时维持原「上限」报告。
+- **Step Plan 控制台登录全路径**：登录在 `account.stepfun.com`（跨子域 SSO，307 链路实测）：桌面独立浏览器 CDP 收割，手机本机转接画面（`consoleRelayLogin`，与蚂蚁数科同模式，跨域不接单源反代），粘贴 Cookie / cURL / 裸 Oasis-Token 保留。`cookieUrls` 同时覆盖 platform 与 account 两个子域、域白名单含父域（修复 2026-12-02 只开 platform 页收割不到 Oasis-Token 的问题）；`requiredCookie: Oasis-Token`，会话有效性用额度 RPC 复验。
+- **转接文案通用化**：手机转接按钮与等待文案默认通用（「官方页登录」），蚂蚁的支付宝扫码文案改由其渠道视图显式声明；共享层不再假设具体登录方式。`keyQuota` 渠道的 `consoleUrl` 也透出「打开控制台」链接。
+- **回归**：新增 Step Plan 专属池合并、控制台失败容忍、`left_rate` 兜底、投影钳制、会话 verify 与手机转接、客户端渲染用例；`npm test` **1988/1988** 通过，`check:residue`、`check:redistribution`、入口语法检查与打包校验通过。
+
 ## 0.10.7（2026-12-24）
 
 - **推理失败重试与换号**：自管渠道共享层（`lib/managed-retry.js`）对网络抛错/超时、5xx、401/403、402 与明确额度/积分耗尽文案、provider 级 429，在未产出且可重放时冷却当前账号并换号；取消、不可重放请求、本地/最终拒绝不重试。QuWork 普通 429 改为冷却当前账号×模型并换号；QuWork 与 CodeArts 流内错误在未产出前可换号，已产出后绝不重放。WorkBuddy 的 5xx/网络/401/403 也换号，并在每次换号时重新按当前余额快照与限流记账选号。低余额失败兜底补上 `quotaStateForModel`（MiniMax 套餐窗口、CodeArts 免费日 Token 耗尽即低）。停用渠道 Loomy 通过规格开关保留既有离线研究契约。
