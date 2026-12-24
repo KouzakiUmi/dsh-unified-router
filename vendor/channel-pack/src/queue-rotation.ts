@@ -51,6 +51,9 @@ export function notePossibleInferenceOutput(): void {
 
 /** 单请求内兜底强制换号的上限，防止在所有坏号之间无限循环。 */
 const FALLBACK_MAX_ROTATIONS = 3
+/** 瞬时失败（5xx / 网络 / 超时）冷却当前账号的短窗口。 */
+const TRANSIENT_COOLDOWN_MS = 60_000
+const TRANSIENT_CODES = new Set(['SERVER', 'TRANSPORT', 'TIMEOUT'])
 
 /** 已有重放决策的错误只由适配器处理；余额与累计次数均不能推翻决定或续加预算。 */
 export function allowsInferenceFallback(error: unknown): boolean {
@@ -245,6 +248,15 @@ export function withQueueAccountRotation<O extends QueueOptions, A extends objec
       // 全低时仍可以在请求内尝试下一个号，但不要依次锁死整个池。
       if (!options.lowBalanceAccount(provider, request.account!.entry.id)) {
         await pool.updateModelRateLimit(entry.id, wireModel, Date.now() + FALLBACK_COOLDOWN_MS, expectedGeneration)
+      }
+      return true
+    }
+    // 5xx / 网络 / 超时：尚未产出且有备号时立即冷却当前账号并换号，不等连续 5 次。
+    if (error instanceof LlmError && TRANSIENT_CODES.has(error.code) && !pool.isFreeInference?.(provider, request.model)) {
+      if (!await acquireAlternative()) return false
+      const low = !pool.isFreeInference?.(provider, request.model) && options.lowBalanceAccount?.(provider, entry.id) === true
+      if (!low) {
+        await pool.updateModelRateLimit(entry.id, wireModel, Date.now() + TRANSIENT_COOLDOWN_MS, expectedGeneration)
       }
       return true
     }

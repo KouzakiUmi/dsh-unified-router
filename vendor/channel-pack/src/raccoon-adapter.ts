@@ -921,16 +921,24 @@ export class RaccoonAdapter extends LlmAdapter {
           throw new ModelQueuedError('raccoon: 模型排队中', { queueInfo: {}, retryAfterMs: error.retryAfterMs })
         }
         if (options.signal?.aborted || outputPossible || !(error instanceof LlmError)) throw error
-        // 额度耗尽与频率限制都表示「该账号暂时不可用」，共用换号路径；账号风控
-        // 是 PERMISSION_DENIED，不会进入这里，也不会被换号/重试掩盖。
-        if (error.code !== 'RATE_LIMIT' && error.code !== 'QUOTA_EXCEEDED') throw error
+        // 额度耗尽、频率限制与鉴权失效都表示「该账号暂时不可用」，共用换号路径；
+        // 账号风控是 PERMISSION_DENIED，不会进入这里，也不会被换号/重试掩盖。
+        if (error.code !== 'RATE_LIMIT' && error.code !== 'QUOTA_EXCEEDED' && error.code !== 'AUTH') throw error
         if (lease === undefined || lease.accountId !== accountId) throw error
         const { limitScope, rateLimitResetAtMs } = error as RaccoonRateLimitError
-        if (limitScope !== 'account' && limitScope !== 'model') throw error // IP/共享/不明范围不能换号或误记账号。
-        if (error.code === 'RATE_LIMIT') {
+        if (error.code === 'AUTH') {
+          // 同账号续期已失败一次：冷却当前账号×模型 5 分钟并换下一个候选。
+          await this.options.accountPool?.updateModelRateLimit?.(lease.accountId, wireModel, Date.now() + 5 * 60_000, lease.generation)
+        } else if (error.code === 'RATE_LIMIT') {
           const resetAt = rateLimitResetAtMs ?? Date.now() + RATE_LIMIT_FALLBACK_MS
-          if (limitScope === 'account') await this.options.accountPool?.updateAccountRateLimit(lease, resetAt)
-          else await this.options.accountPool?.updateModelRateLimit(lease.accountId, wireModel, resetAt, lease.generation)
+          if (limitScope === 'account') {
+            await this.options.accountPool?.updateAccountRateLimit(lease, resetAt)
+          } else if (limitScope === 'model') {
+            await this.options.accountPool?.updateModelRateLimit(lease.accountId, wireModel, resetAt, lease.generation)
+          } else {
+            // 范围不明/共享的 429 只短冷却当前账号×模型并换号，不锁整个账号或全池。
+            await this.options.accountPool?.updateModelRateLimit(lease.accountId, wireModel, Math.min(resetAt, Date.now() + 60_000), lease.generation)
+          }
         } else {
           await this.options.accountPool?.updateModelRateLimit(lease.accountId, wireModel, nextUtc8DayStartMs(), lease.generation)
         }

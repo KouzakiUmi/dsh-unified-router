@@ -39,3 +39,26 @@ test('CodeArts：旧版与标准帧交替时共用同一段已发正文；落后
       { message: { content: '周报：晴' }, finish_reason: 'stop' })] }])
   assert.equal(frames.flatMap(p => p.choices ?? []).map(c => c.delta.content ?? '').join(''), '周报：晴')
 })
+
+test('CodeArts：流内错误在未产出前可换号，已产出后不重放', async () => {
+  const ok = 'data: {"choices":[{"index":0,"delta":{"content":"来自第二个账号"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+  let retried = 0
+  const early = new Response('event: error\ndata: {"error":{"message":"boom"}}\n\n', { headers: { 'content-type': 'text/event-stream' } })
+  const text = await normalizeCodeArtsStream(early, {
+    model: 'fixture',
+    onRetryableFailure: async () => { retried++; return new Response(ok, { headers: { 'content-type': 'text/event-stream' } }) },
+  }).text()
+  assert.equal(retried, 1)
+  assert.match(text, /来自第二个账号/)
+  assert.doesNotMatch(text, /流式请求错误/)
+
+  let lateRetried = 0
+  const late = new Response('data: {"choices":[{"index":0,"delta":{"content":"已经输出"}}]}\n\nevent: error\ndata: {}\n\n', { headers: { 'content-type': 'text/event-stream' } })
+  const lateText = await normalizeCodeArtsStream(late, {
+    model: 'fixture',
+    onRetryableFailure: async () => { lateRetried++; return new Response(ok, { headers: { 'content-type': 'text/event-stream' } }) },
+  }).text()
+  assert.equal(lateRetried, 0)
+  assert.match(lateText, /已经输出/)
+  assert.match(lateText, /流式请求错误/)
+})

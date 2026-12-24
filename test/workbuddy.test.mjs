@@ -2240,14 +2240,26 @@ test('凭据缺失的账号不挡住可用原号；全部候选都不可用才�
     // 全部候选都不可用：抛第一个账号级错误（与单账号时的行为一致）。
     fixture.deps.plugin.auth.loader = async () => ({})
     await assert.rejects(fixture.send('hy4std'), /请重新登录 WorkBuddy/)
-    // 网络/上游错误不换号（那会变成重发）：原样抛出。
+    // 网络错误在未收到响应且可重放时换号重试；全部账号都网络失败才抛出错误。
+    fixture.deps.plugin.auth.loader = async getAuth => {
+      const auth = await getAuth()
+      return { fetch: async () => {
+        fixture.hits.push(auth.accountId)
+        if (auth.accountId === a.uid) throw new TypeError('fetch failed')
+        return new Response('{"ok":true}', { status: 200 })
+      } }
+    }
+    fixture.hits.length = 0
+    const recovered = await fixture.send('hy4std')
+    assert.equal(recovered.status, 200, '网络错误后应换到备号')
+    assert.deepEqual(fixture.hits, [a.uid, b.uid])
     fixture.deps.plugin.auth.loader = async getAuth => {
       const auth = await getAuth()
       return { fetch: async () => { fixture.hits.push(auth.accountId); throw new TypeError('fetch failed') } }
     }
     fixture.hits.length = 0
     await assert.rejects(fixture.send('hy4std'), /fetch failed/)
-    assert.deepEqual(fixture.hits, [a.uid], '网络错误只试首选账号，不重发到备号')
+    assert.equal(fixture.hits.length, 3, '全部账号网络失败后才抛出')
   } finally { await fixture.stop() }
 })
 
@@ -2452,4 +2464,25 @@ test('WorkBuddy 负载按本次目录和账号刷新，失败/漏报不沿用，
     assert.deepEqual(busyCalls, [['u-1', ids], ['u-1', ids], ['u-1', ids], ['u-2', idsB], ['u-2', idsB]], '按实际展示的目录取数，缓存不是兜底模型表')
     assert.doesNotMatch(await readFile(config.catalogFile, 'utf8'), /busyLevel/)
   } finally { releaseA.resolve(); manager.dispose(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('WorkBuddy 换号时重新选号：按当前余额快照重排剩余候选', async () => {
+  const calls = []
+  const f = await inferenceFixture(uid => uid === f.accounts[0].uid
+    ? new Response('err', { status: 500 })
+    : new Response('{"ok":true}', { status: 200 }), {
+    quotaAccountOrder(provider, ids) {
+      calls.push([...ids])
+      return calls.length === 1
+        ? [f.accounts[0].id, f.accounts[1].id, f.accounts[2].id]
+        : [f.accounts[2].id, f.accounts[1].id]
+    },
+  })
+  try {
+    const response = await f.send('hy4std')
+    assert.equal(response.status, 200)
+    assert.deepEqual(f.hits, [f.accounts[0].uid, f.accounts[2].uid])
+    assert.equal(calls.length, 2, '每次换号都重新调用排序方')
+    assert.deepEqual(calls[1], [f.accounts[1].id, f.accounts[2].id], '已试账号不再进入候选')
+  } finally { await f.stop() }
 })

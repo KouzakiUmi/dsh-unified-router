@@ -49,19 +49,21 @@ function safeRejection(code) {
   }
 }
 
-test('TRAE 限流只认结构化业务码；鉴权、全局/不明频控和网关失败不换号', () => {
+test('TRAE 限流与瞬时失败可换号；共享范围额度与权限/风控拒绝不换号', () => {
   assert.equal(classifyTraeError(200, JSON.stringify({ code: 4008, message: '4011 quota' })), 'quota-exceeded')
   for (const n of [3004, 4017]) {
     assert.equal(classifyTraeError(500, JSON.stringify({ trace: `123${n}45` })), 'server')
     assert.equal(classifyTraeError(400, JSON.stringify({ trace: n, message: `code=${n}` })), 'client')
     assert.equal(traeFailure(200, { code: n }).kind, 'soft-rate')
-    assert.equal(shouldRotateTraeAccount(traeFailure(200, { code: n })), false)
+    assert.equal(shouldRotateTraeAccount(traeFailure(200, { code: n })), true, '普通 429 换号')
     assert.equal(shouldRotateTraeAccount(traeFailure(200, { error: { code: String(n), scope: 'account_model' } })), true)
-    for (const status of [401, 403, 404, 503]) assert.equal(shouldRotateTraeAccount(traeFailure(status, { code: n, scope: 'account' })), false)
+    for (const [status, expected] of [[401, true], [403, false], [404, false], [503, true]]) {
+      assert.equal(shouldRotateTraeAccount(traeFailure(status, { code: n, scope: 'account' })), expected, `${status} ${n}`)
+    }
   }
   assert.equal(traeFailure(200, { code: 4011, scope: 'account' }).kind, 'restricted')
-  assert.equal(shouldRotateTraeAccount(traeFailure(200, { code: 4011, scope: 'account_model' })), false)
-  assert.equal(shouldRotateTraeAccount(traeFailure(429, { scope: 'model' })), false)
+  assert.equal(shouldRotateTraeAccount(traeFailure(200, { code: 4011, scope: 'account_model' })), true, '需重新授权的受限账号换号')
+  assert.equal(shouldRotateTraeAccount(traeFailure(429, { scope: 'model' })), true, '普通 429 换号')
 })
 
 test('TRAE 凭据/身份类错误码标记需要重新登录，额度与频控不标记', () => {
@@ -71,8 +73,8 @@ test('TRAE 凭据/身份类错误码标记需要重新登录，额度与频控�
     const failure = traeFailure(200, { code })
     assert.equal(failure.code, code, `code ${code} 须保留`)
     assert.equal(failure.reloginRequired, true, `code ${code} 须提示重新登录`)
-    // 重新登录前重发没有意义，也不占用其它账号。
-    assert.equal(shouldRotateTraeAccount(failure), false)
+    // 失效/受限账号换到其它候选，当前账号冷却后再由用户重新授权。
+    assert.equal(shouldRotateTraeAccount(failure), true)
   }
   // HTTP 401 同样属于需要重新登录；服务端错误、额度、频控不是。
   assert.equal(traeFailure(401, {}).reloginRequired, true)
@@ -81,23 +83,19 @@ test('TRAE 凭据/身份类错误码标记需要重新登录，额度与频控�
   }
 })
 
-test('TRAE 状态码与业务码矛盾时以「需要重新登录」为准：不换号、不写冷却', async () => {
-  // HTTP 429 携带凭据类业务码时，429 会先把 kind 判成 soft-rate。
-  // 若不加守卫就会「既要求重新登录、又换号并写冷却」，两者语义冲突。
+test('TRAE 状态码与业务码矛盾时按「需要重新登录」处理：换号并写冷却', async () => {
+  // HTTP 429 携带凭据类业务码时，429 会先把 kind 判成 soft-rate；
+  // 但 reloginRequired 仍优先决定换号语义。
   for (const code of [1001, 1002, 1003, 4010]) {
     const failure = traeFailure(429, { code, scope: 'account' })
     assert.equal(failure.reloginRequired, true, `code ${code}`)
-    assert.equal(shouldRotateTraeAccount(failure), false, `code ${code} 不得换号`)
+    assert.equal(shouldRotateTraeAccount(failure), true, `code ${code} 换号`)
 
     const reply = () => Response.json({ code, scope: 'account' }, { status: 429, headers: { 'Retry-After': '1' } })
     const t = fixture([reply, ok])
-    await assert.rejects(t.run(), error => {
-      // 文案必须指向现实中存在的操作：设置页没有原位重登，只有「移除账号」与「添加账号」。
-      assert.match(error.message, /移除该账号.*重新授权/, '错误文案须给出可执行的恢复动作')
-      return true
-    })
-    assert.deepEqual(t.users, ['a'], '不得换号重发')
-    assert.deepEqual(t.rates, [], '不得写账号×模型冷却')
+    assert.equal((await t.run()).at(-1).reason.kind, 'stop')
+    assert.deepEqual(t.users, ['a', 'b'], '换号重发')
+    assert.equal(t.rates.length, 1, '冷却当前账号')
   }
 })
 
@@ -184,31 +182,44 @@ test('TRAE 每个选中账号均可先续过期票、再对 401 按本租约有�
     else assert.equal((await run()).at(-1).reason.kind, 'stop')
     const expected = { '过期': ['fresh-b'], '401': ['old-b', 'renewed-b'], '过期后401': ['fresh-b', 'renewed-b'], '第二次401': ['old-b', 'renewed-b'] }
     assert.deepEqual(sends, ['old-a', ...(expected[mode] ?? [])], mode)
-    assert.deepEqual(picks, [['a']], mode)
+    assert.deepEqual(picks, mode === '第二次401' ? [['a'], ['a', 'b']] : [['a']], mode)
     const reasons = mode === '过期后401' ? [undefined, 'auth'] : [mode === '401' || mode === '第二次401' ? 'auth' : undefined]
     assert.deepEqual(renewals.map(([id, ref, generation, reason]) => [id, ref, generation, reason]), reasons.map(r => ['b', 'REF_b', 2, r]), mode)
   }
 })
 
 test('TRAE 风控、权限和任意上游/传输信息不透传，不从错误文案推断重放', async () => {
+  // 仍不换号的分类：权限/风控拒绝、已产出后的额度错误。
   for (const [reply, type] of [
     [() => Response.json({ code: 4017, scope: 'account', message: marker }, { status: 403 }), 'PERMISSION_DENIED'],
     [() => Response.json({ code: 4017, type: 'risk_control', scope: 'account', message: marker }, { status: 429 }), 'PERMISSION_DENIED'],
-    [() => Response.json({ code: 4017, message: marker }, { status: 429 }), 'RATE_LIMIT'],
-    [() => Response.json({ trace: '100530044017', message: `${marker} plan quota` }, { status: 502 }), 'SERVER'],
-    [() => new Response(frame('error', { code: 4001, message: marker })), 'SERVER'],
-    [() => new Response(frame('error', { code: 4017, scope: 'global', message: marker })), 'RATE_LIMIT'],
-    [() => new Response(frame('error', { code: 4017 })), 'RATE_LIMIT'],
     [() => new Response(frame('output', { response: 'text' }) + frame('error', { code: 1005, message: marker })), 'QUOTA_EXCEEDED'],
-    [() => { throw new Error(marker) }, 'TRANSPORT'],
-    [() => new Response(new ReadableStream({ start(c) { c.error(new Error(marker)) } })), 'TRANSPORT'],
   ]) {
     const t = fixture([reply]); await assert.rejects(t.run(), safeRejection(type))
     assert.deepEqual(t.users, ['a']); assert.deepEqual(t.chosen, []); assert.deepEqual(t.rates, [])
   }
-  const t = fixture([() => new Response(marker, { status: 401 }), () => new Response(marker, { status: 401 })])
-  await assert.rejects(t.run(), safeRejection('AUTH'))
-  assert.deepEqual(t.users, ['a', 'a']); assert.deepEqual(t.chosen, [])
+  // 可换号的瞬时失败：换到备号成功，且任何输出都不含上游原文。
+  const retryCases = [
+    () => Response.json({ code: 4017, message: marker }, { status: 429 }),
+    () => Response.json({ trace: '100530044017', message: `${marker} plan quota` }, { status: 502 }),
+    () => new Response(frame('error', { code: 4017, scope: 'global', message: marker })),
+    () => new Response(frame('error', { code: 4017 })),
+    () => { throw new Error(marker) },
+    () => new Response(new ReadableStream({ start(c) { c.error(new Error(marker)) } })),
+  ]
+  for (const [index, reply] of retryCases.entries()) {
+    const t = fixture([reply, ok], { registered: true })
+    let out
+    try { out = await t.run() } catch (error) { assert.fail(`case ${index}: ${error?.code ?? error?.name}`) }
+    assert.equal(out.at(-1).reason.kind, 'stop', `case ${index}`)
+    assert.deepEqual(t.users, ['a', 'b'], `case ${index}`)
+    assert.doesNotMatch(JSON.stringify(out), /private-fixture-detail/)
+  }
+  const t = fixture([() => new Response(marker, { status: 401 }), () => new Response(marker, { status: 401 }), ok], { registered: true })
+  const out = await t.run()
+  assert.equal(out.at(-1).reason.kind, 'stop')
+  assert.deepEqual(t.users, ['a', 'a', 'b'], '刷新一次后换号')
+  assert.equal(t.rates.length, 1)
 })
 
 test('TRAE 明确排队只等原租约：三次后仍不换号，消失或重建即停', async () => {
@@ -228,25 +239,38 @@ test('TRAE 明确排队只等原租约：三次后仍不换号，消失或重建
   assert.deepEqual(partial.users, ['a'])
 })
 
-test('TRAE 429 明示排队留在原账号，普通 429 不重发', async () => {
+test('TRAE 429 明示排队留在原账号，普通/风控 429 换号', async () => {
   const queue = () => Response.json({ type: 'model_queued', retryAfterMs: 1 }, { status: 429 })
   const queued = fixture([queue, ok], { registered: true })
   assert.equal((await queued.run()).at(-1).reason.kind, 'stop')
   assert.deepEqual(queued.users, ['a', 'a'])
   assert.deepEqual(queued.rates, [])
-  for (const body of [{}, { isQueued: true, error: { type: 'risk_control' } }]) {
-    const rejected = fixture([() => Response.json(body, { status: 429, headers: { 'Retry-After': '1' } })], { registered: true })
-    await assert.rejects(rejected.run(), safeRejection(body.error ? 'PERMISSION_DENIED' : 'RATE_LIMIT'))
-    assert.deepEqual(rejected.users, ['a'])
-    assert.deepEqual(rejected.rates, [])
-  }
+  const plain = fixture([() => Response.json({}, { status: 429, headers: { 'Retry-After': '1' } }), ok], { registered: true })
+  assert.equal((await plain.run()).at(-1).reason.kind, 'stop')
+  assert.deepEqual(plain.users, ['a', 'b'])
+  assert.equal(plain.rates.length, 1)
+  const risk = fixture([() => Response.json({ isQueued: true, error: { type: 'risk_control' } }, { status: 429, headers: { 'Retry-After': '1' } })], { registered: true })
+  await assert.rejects(risk.run(), safeRejection('PERMISSION_DENIED'))
+  assert.deepEqual(risk.users, ['a'])
+  assert.deepEqual(risk.rates, [])
 })
 
-test('TRAE 已分类拒绝和缓冲中的输出不进入低余额或五次失败兜底', async () => {
+test('TRAE 已分类拒绝按分类换号；已产出或畸形响应不进入低余额或五次失败兜底', async () => {
+  // 可换号：普通 429、需重登的受限账号。
+  for (const low of [false, true]) for (const reply of [
+    () => Response.json({}, { status: 429 }),
+    () => Response.json({ code: 4011 }, { status: 429 }),
+  ]) {
+    let checked = 0
+    const t = fixture([reply, ok], { registered: true, lowBalanceAccount: () => { checked++; return low } })
+    assert.equal((await t.run()).at(-1).reason.kind, 'stop')
+    assert.deepEqual(t.users, ['a', 'b'])
+    assert.equal(t.rates.length, 1)
+    assert.equal(checked, 0)
+  }
+  // 不换号：风控拒绝、流内客户端错误、已产出后的错误、畸形工具参数。
   for (const low of [false, true]) for (const [reply, code] of [
-    [() => Response.json({}, { status: 429 }), 'RATE_LIMIT'],
     [() => Response.json({ type: 'risk_control' }, { status: 403 }), 'PERMISSION_DENIED'],
-    [() => Response.json({ code: 4011 }, { status: 429 }), 'PERMISSION_DENIED'],
     [() => new Response(frame('error', { code: 4001 })), 'SERVER'],
     [() => new Response(frame('token_usage', { prompt_tokens: 2 }) + frame('error', { code: 4017 })), 'TRAE_STREAM_INTERRUPTED'],
     [() => new Response(frame('output', { tool_calls: [{ index: -1, function: { partial_arguments: '{' } }] })), 'MALFORMED_RESPONSE'],
@@ -258,15 +282,14 @@ test('TRAE 已分类拒绝和缓冲中的输出不进入低余额或五次失败
   }
 })
 
-test('TRAE 首块前未分类传输失败只有低余额开启才立即换号', async () => {
+test('TRAE 首块前未分类传输失败立即换号并冷却', async () => {
   for (const low of [false, true]) {
     const t = fixture([() => { throw new Error(marker) }, ok], {
       registered: true, threshold: false, lowBalanceAccount: (_provider, id) => low && id === 'a',
     })
-    if (low) await t.run()
-    else await assert.rejects(t.run(), safeRejection('TRANSPORT'))
-    assert.deepEqual(t.users, low ? ['a', 'b'] : ['a'])
-    assert.equal(t.rates.length, Number(low))
+    assert.equal((await t.run()).at(-1).reason.kind, 'stop')
+    assert.deepEqual(t.users, ['a', 'b'])
+    assert.equal(t.rates.length, 1)
   }
 })
 

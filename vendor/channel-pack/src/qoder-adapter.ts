@@ -1190,7 +1190,25 @@ export class QoderAdapter extends LlmAdapter {
         || this.options.accountPool.findAccount?.(activeLease.accountId)?.enabled === false)) {
         throw new LlmError('qoder: 当前请求的账号已移除或停用', 'MISSING_CREDENTIAL')
       }
-      response = await this.sendEncrypted(request, options)
+      try {
+        response = await this.sendEncrypted(request, options)
+      } catch (error) {
+        if (options.signal?.aborted) throw error
+        if (this.isFreeInference(options.model)) throw error
+        // 发送阶段网络/超时：尚未收到响应且未产出，冷却当前账号并换下一个候选。
+        const switched = await this.rotateAfterTransient(options, triedAccounts, activeAccountId, 60_000, activeLease?.generation)
+        if (switched !== undefined) {
+          credential = switched.credential
+          activeAccountId = switched.accountId
+          activeLease = accountCredentialContextOf(switched.credential)
+          authRefreshed = false
+          accountQueueAttempts = 0
+          accountQueueStartedAt = undefined
+          accountQueueLastCheckAt = undefined
+          continue
+        }
+        throw error
+      }
 
       if (!response.ok && (response.status === 401 || response.status === 403)) {
         // ⚠️ 必须**先读体再判断**，且 body 只能读一次 —— 排队信息就藏在
@@ -1228,10 +1246,32 @@ export class QoderAdapter extends LlmAdapter {
           authRefreshed = true
           const refreshed = await this.refreshCredential(options.model, activeAccountId, activeLease)
           if (refreshed === undefined || refreshed.access_token.length === 0) {
+            const switched = await this.rotateAfterTransient(options, triedAccounts, activeAccountId, 5 * 60_000, activeLease?.generation, true)
+            if (switched !== undefined) {
+              credential = switched.credential
+              activeAccountId = switched.accountId
+              activeLease = accountCredentialContextOf(switched.credential)
+              authRefreshed = false
+              accountQueueAttempts = 0
+              accountQueueStartedAt = undefined
+              accountQueueLastCheckAt = undefined
+              continue
+            }
             throw new LlmError('qoder: credential expired and refresh failed', 'AUTH', { status: response.status })
           }
           credential = await this.ensureUid(refreshed)
           activeLease = accountCredentialContextOf(credential) ?? activeLease
+          continue
+        }
+        const switched = await this.rotateAfterTransient(options, triedAccounts, activeAccountId, 5 * 60_000, activeLease?.generation, true)
+        if (switched !== undefined) {
+          credential = switched.credential
+          activeAccountId = switched.accountId
+          activeLease = accountCredentialContextOf(switched.credential)
+          authRefreshed = false
+          accountQueueAttempts = 0
+          accountQueueStartedAt = undefined
+          accountQueueLastCheckAt = undefined
           continue
         }
         throw new LlmError(`qoder: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
@@ -1246,7 +1286,49 @@ export class QoderAdapter extends LlmAdapter {
       if (!response.ok) {
         const errorText = await response.text().catch(() => '')
         if (isRateLimited(errorText, response.status)) {
-          throw rateLimitedFailure(errorText, options.model, response.status)
+          // HTTP 429 与 SSE 频控走同一条换号路径：冷却当前账号并切下一个。
+          const failure = rateLimitedFailure(errorText, options.model, response.status)
+          const switched = await this.switchAccountOnRateLimit(options, triedAccounts, activeAccountId, failure, activeLease?.generation)
+          if (switched !== undefined) {
+            credential = switched.credential
+            activeAccountId = switched.accountId
+            activeLease = accountCredentialContextOf(switched.credential)
+            authRefreshed = false
+            accountQueueAttempts = 0
+            accountQueueStartedAt = undefined
+            accountQueueLastCheckAt = undefined
+            continue
+          }
+          throw failure
+        }
+        // 额度/积分耗尽（402 或正文明确 billing 文案）：账号级冷却到日界并换号。
+        if (response.status === 402 || looksLikeBillingError(errorText)) {
+          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, activeLease?.generation)
+          if (switched !== undefined) {
+            credential = switched.credential
+            activeAccountId = switched.accountId
+            activeLease = accountCredentialContextOf(switched.credential)
+            authRefreshed = false
+            accountQueueAttempts = 0
+            accountQueueStartedAt = undefined
+            accountQueueLastCheckAt = undefined
+            continue
+          }
+          throw new LlmError('qoder: 当前账号积分不足或额度受限', 'QUOTA_EXCEEDED', { status: response.status })
+        }
+        if (response.status >= 500 && !this.isFreeInference(options.model)) {
+          // 上游 5xx：未产出时冷却当前账号 60 秒并换下一个候选。
+          const switched = await this.rotateAfterTransient(options, triedAccounts, activeAccountId, 60_000, activeLease?.generation)
+          if (switched !== undefined) {
+            credential = switched.credential
+            activeAccountId = switched.accountId
+            activeLease = accountCredentialContextOf(switched.credential)
+            authRefreshed = false
+            accountQueueAttempts = 0
+            accountQueueStartedAt = undefined
+            accountQueueLastCheckAt = undefined
+            continue
+          }
         }
         const httpFailure = new LlmError(`qoder: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
         const fbHttp = await this.fallbackRotate(options, triedAccounts, activeAccountId, httpFailure, emittedAnyChunk, activeLease?.generation)
@@ -1394,7 +1476,8 @@ export class QoderAdapter extends LlmAdapter {
     // ⚠️ 必须传 `tried`：池按「限流重置时间最早到期」排序，**刚失败的账号可能
     // 仍排第一**，不排除就会拿回同一个、命中下面的检查而立即放弃切换。
 
-    const next = await pool.getAvailableAccount(this.product.id, options.model, tried)
+    let next
+    try { next = await pool.getAvailableAccount(this.product.id, options.model, tried) } catch { return undefined }
     if (next === null || tried.has(next.entry.id)) return undefined
     tried.add(next.entry.id)
 
@@ -1427,7 +1510,8 @@ export class QoderAdapter extends LlmAdapter {
     let selected: { credential: QoderCredential; accountId: string } | undefined
     const acquireAlternative = async () => {
       tried.add(activeAccountId)
-      const next = await pool.getAvailableAccount(this.product.id, options.model, tried)
+      let next
+      try { next = await pool.getAvailableAccount(this.product.id, options.model, tried) } catch { return false }
       options.signal?.throwIfAborted()
       if (!next || tried.has(next.entry.id)) return false
       const credential = await this.bindAccountCredential(next.credential as QoderCredential, next.entry)
@@ -1444,6 +1528,38 @@ export class QoderAdapter extends LlmAdapter {
       await pool.updateModelRateLimit(activeAccountId, options.model, Date.now() + FALLBACK_COOLDOWN_MS, expectedGeneration)
     }
     return selected
+  }
+
+  /**
+   * 瞬时失败（网络/超时/5xx/鉴权失效）后：冷却当前账号×模型并换下一个候选。
+   * 不依赖连续失败计数，避免坏号一直挡在队首；无备号时返回 undefined 由调用方原样抛出。
+   */
+  private async rotateAfterTransient(
+    options: GenerateOptions,
+    tried: Set<string>,
+    activeAccountId: string | undefined,
+    cooldownMs: number,
+    expectedGeneration?: number,
+    forceCooldown = false,
+  ): Promise<{ credential: QoderCredential; accountId: string } | undefined> {
+    const pool = this.options.accountPool
+    if (pool === undefined || options.signal?.aborted) return undefined
+    const excluded = new Set(tried)
+    if (activeAccountId !== undefined && activeAccountId.length > 0) excluded.add(activeAccountId)
+    let next
+    try { next = await pool.getAvailableAccount(this.product.id, options.model, excluded) } catch { return undefined }
+    if (next === null || excluded.has(next.entry.id)) return undefined
+    // 找到备号后才冷却当前账号；低余额账号与全低池不冷却（避免锁死唯一可用号）。
+    const low = activeAccountId !== undefined && this.options.lowBalanceAccount?.(this.product.id, activeAccountId) === true
+    const nextLow = this.options.lowBalanceAccount?.(this.product.id, next.entry.id) === true
+    if (activeAccountId !== undefined && activeAccountId.length > 0) {
+      // 全低池不连锁冷却；旧号低但备号可用（不低）时仍冷却旧号。
+      if (!low || !nextLow || forceCooldown) await pool.updateModelRateLimit(activeAccountId, options.model, Date.now() + cooldownMs, expectedGeneration)
+      tried.add(activeAccountId)
+    }
+    tried.add(next.entry.id)
+    const credential = next.credential as QoderCredential
+    return { credential: await this.bindAccountCredential(credential, next.entry), accountId: next.entry.id }
   }
 
   private async bindAccountCredential(

@@ -628,7 +628,7 @@ test('千问办公未知码或一般上限不当作额度，政策明确拒绝�
     if (kind === 'P') assert.match(body, /数据使用政策/)
     if (kind === 'O') assert.match(body, /已经输出/)
     assert.deepEqual(f.sent, ['A'])
-    assert.deepEqual(f.marked, kind === 'O' ? [['A', 'account']] : kind === 'R' ? [['A', 'provider']] : [])
+    assert.deepEqual(f.marked, kind === 'O' ? [['A', 'account']] : kind === 'R' ? [['A', 'account-model']] : [])
   }
 })
 

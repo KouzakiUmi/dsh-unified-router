@@ -416,15 +416,17 @@ test('真实首发只送合格备号：没有低号试错、不写冷却；切�
   assert.equal(f.pool.findAccount('free-a').modelRateLimits, undefined)
   assert.equal(f.calls.lastFor('raccoon', 'sn-free'), 'free-b')
   f.enabled = false
-  await assert.rejects(f.run('raccoon', 'sn-free'), { code: 'SERVER' })
-  assert.equal(f.seen.length, 3)
-  assert.equal(f.seen.at(-1)[0], 'free-a')
-  f.enabled = true
-  f.reject = () => null
-  f.values.set('REF_3', { value: JSON.stringify({ access_token: 'free-b', expires_at: '1' }) })
+  // 低余额层关闭后 5xx 仍立即冷却当前账号并换到备号。
   await f.run('raccoon', 'sn-free')
-  assert.equal(f.seen.at(-1)[0], 'free-a', '高余额备号已过期且不可续，首发回到仍可用的原号')
+  assert.equal(f.seen.at(-1)[0], 'free-b')
+  // 新请求：高余额备号凭据已过期且不可续，首发回到仍可用的原号。
+  const g = await raccoonFixture({ preselect: true })
+  g.reject = () => null
+  g.values.set('REF_3', { value: JSON.stringify({ access_token: 'free-b', expires_at: '1' }) })
+  await g.run('raccoon', 'sn-free')
+  assert.equal(g.seen.at(-1)[0], 'free-a', '高余额备号已过期且不可续，首发回到仍可用的原号')
 })
+
 
 test('仅统一目录中两面都可用且订阅号余额确实充足时才提前跨面，按真实出站键检查冷却', async () => {
   const f = await raccoonFixture({ low: ['free-a', 'free-b'], preselect: true, unified: true, overlap: true })
@@ -437,12 +439,13 @@ test('仅统一目录中两面都可用且订阅号余额确实充足时才提�
   assert.deepEqual(f.seen.at(-1), ['free-a', 'sn-free'])
 })
 
-test('统一模式下体验侧明确零倍率：不因积分少绕到订阅号或换号重发', async () => {
+test('统一模式下体验侧明确零倍率：不因积分少绕到订阅号，5xx 也不立即跨面换号', async () => {
   const f = await raccoonFixture({ low: ['free-a'], preselect: true, unified: true, overlap: true, rate: 0 })
   await assert.rejects(f.run('raccoon', 'sn-free'), { code: 'SERVER' })
   assert.deepEqual(f.seen, [['free-a', 'sn-free']])
   assert.equal(f.pool.findAccount('free-a').modelRateLimits, undefined)
 })
+
 
 test('独立订阅面：低余额首次失败按主卡片快照换到下一个订阅号', async () => {
   const { run, seen, pool, calls } = await raccoonFixture({ low: ['pro-a'] })
@@ -452,14 +455,13 @@ test('独立订阅面：低余额首次失败按主卡片快照换到下一个�
   assert.equal(calls.lastFor('raccoon-pro', 'sn-paid-p'), 'pro-b')
 })
 
-test('独立订阅面：余额充足，连续第五次未识别失败才冷却换号', async () => {
+test('独立订阅面：余额充足，5xx 首次冷却换号并切到下一个订阅号', async () => {
   const { run, seen, pool } = await raccoonFixture()
-  for (let i = 0; i < 4; i++) await assert.rejects(run('raccoon-pro', 'sn-paid-p'), { code: 'SERVER' })
-  assert.equal(pool.findAccount('pro-a').modelRateLimits, undefined)
   await run('raccoon-pro', 'sn-paid-p')
-  assert.deepEqual(seen.map(([id]) => id), ['pro-a', 'pro-a', 'pro-a', 'pro-a', 'pro-a', 'pro-b'])
+  assert.deepEqual(seen.map(([id]) => id), ['pro-a', 'pro-b'])
   assert.ok(pool.findAccount('pro-a').modelRateLimits['sn-paid-p'] > Date.now())
 })
+
 
 test('独立免费面：低余额跳过排在前面的订阅号，不把免费备号排除后误报 QUEUE', async () => {
   const { run, seen } = await raccoonFixture({ low: ['free-a'] })
@@ -486,34 +488,32 @@ test('统一模式：另有免费号、订阅备号实际型号受限，第五�
   assert.deepEqual(seen.map(([id]) => id), Array(5).fill('pro-a'))
 })
 
-test('统一模式：订阅号的成功清零与连续失败均按实际出站 ID 跨面累计', async () => {
-  const f = await raccoonFixture()
-  const failFour = async () => {
-    f.unified = false
-    for (let i = 0; i < 4; i++) await assert.rejects(f.run('raccoon-pro', 'sn-paid-p'), { code: 'SERVER' })
-    f.unified = true
-  }
-  await failFour()
-  const refuse = f.reject
-  f.reject = () => null
+test('统一模式：5xx 冷却与换号按实际出站 ID（含 -p）记录', async () => {
+  const f = await raccoonFixture({ unified: true })
   await f.run('raccoon', 'sn-paid')
-  f.reject = refuse
-  await failFour()
-  await f.run('raccoon', 'sn-paid')
-  assert.deepEqual(f.seen.slice(-2), [['pro-a', 'sn-paid-p'], ['pro-b', 'sn-paid-p']])
+  assert.deepEqual(f.seen, [['pro-a', 'sn-paid-p'], ['pro-b', 'sn-paid-p']])
   assert.ok(f.pool.findAccount('pro-a').modelRateLimits['sn-paid-p'] > Date.now())
+  assert.equal(f.pool.findAccount('pro-a').modelRateLimits['sn-paid'], undefined)
 })
 
-test('Raccoon 低余额不能重放风控、权限拒绝或范围不明的频控与额度错误', async () => {
-  for (const [status, code, expected] of [[429, 200109, 'PERMISSION_DENIED'], [403, 403, 'PERMISSION_DENIED'],
-    [429, 429, 'RATE_LIMIT'], [402, 402, 'QUOTA_EXCEEDED']]) {
+
+test('Raccoon 风控与权限拒绝不换号；普通 429 与额度耗尽冷却换号', async () => {
+  for (const [status, code, expected] of [[429, 200109, 'PERMISSION_DENIED'], [403, 403, 'PERMISSION_DENIED']]) {
     const f = await raccoonFixture({ low: ['free-a'] })
     f.reject = () => Response.json({ error: { code } }, { status })
     await assert.rejects(f.run('raccoon', 'sn-free'), { code: expected })
     assert.deepEqual(f.seen, [['free-a', 'sn-free']])
     assert.equal(f.pool.findAccount('free-a').modelRateLimits, undefined)
   }
+  for (const [status, code] of [[429, 429], [402, 402]]) {
+    const f = await raccoonFixture({ low: ['free-a'] })
+    f.reject = () => Response.json({ error: { code } }, { status })
+    await f.run('raccoon', 'sn-free')
+    assert.deepEqual(f.seen, [['free-a', 'sn-free'], ['free-b', 'sn-free']])
+    assert.ok(f.pool.findAccount('free-a').modelRateLimits['sn-free'] > Date.now())
+  }
 })
+
 
 test('Raccoon 低余额排队只能续原租约，原号不可用时停止，不换到备号', async () => {
   const f = await raccoonFixture({ low: ['free-a'] })
@@ -532,4 +532,32 @@ test('Raccoon 低余额不得重放有输出证据的拒单，即使尚未向宿
   await assert.rejects(f.run('raccoon-pro', 'sn-paid-p'), { code: 'SERVER' })
   assert.deepEqual(f.seen, [['pro-a', 'sn-paid-p']])
   assert.equal(f.pool.findAccount('pro-a').modelRateLimits, undefined)
+})
+
+test('窗口型额度参与失败兜底：适用窗口耗尽即低，ready 不按总积分误判', () => {
+  const now = Date.now()
+  const codeartsAccounts = [
+    { id: 'A', signedIn: true, updatedAt: now, balance: 1, windows: [{ name: '免费日额度', unit: 'Tokens', balance: 0 }] },
+    { id: 'B', signedIn: true, updatedAt: now, balance: 90, windows: [{ name: '免费日额度', unit: 'Tokens', balance: 23 }] },
+  ]
+  const codearts = createBalanceRouting({ read: () => ({ at: now, value: { accounts: codeartsAccounts } }) })
+  const lowCodeArts = id => codearts.lowBalanceAccount('codearts', id, {
+    model: { free: true, meta: { maasType: 'benefit' } },
+    balanceForModel: codeartsSpec.balanceForModel, quotaStateForModel: codeartsSpec.quotaStateForModel,
+  })
+  assert.equal(lowCodeArts('A'), true, '免费日 Token 窗口为 0 即低')
+  assert.equal(lowCodeArts('B'), false, '窗口仍有余量时不按普通积分误判')
+
+  const minimaxAccounts = [
+    { id: 'M1', signedIn: true, updatedAt: now, plan: 'M Plan Build', balance: null,
+      windows: [{ name: '5 小时额度', unit: '%', balance: 0 }, { name: '每周额度', unit: '%', balance: 90 }] },
+    { id: 'M2', signedIn: true, updatedAt: now, plan: 'M Plan Build', balance: null,
+      windows: [{ name: '5 小时额度', unit: '%', balance: 30 }, { name: '每周额度', unit: '%', balance: 90 }] },
+  ]
+  const minimax = createBalanceRouting({ read: () => ({ at: now, value: { accounts: minimaxAccounts } }) })
+  const lowMiniMax = (id, model) => minimax.lowBalanceAccount('minimax-code', id, {
+    model, balanceForModel: minimaxCodeSpec.balanceForModel, quotaStateForModel: minimaxCodeSpec.quotaStateForModel,
+  })
+  assert.equal(lowMiniMax('M1', { id: 'MiniMax-M3.1-Flash' }), true, '适用套餐窗口为 0 即低')
+  assert.equal(lowMiniMax('M2', { id: 'MiniMax-M3.1-Flash' }), false, '窗口 ready 时总积分未知不判低')
 })

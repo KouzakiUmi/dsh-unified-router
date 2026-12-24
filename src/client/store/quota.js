@@ -157,7 +157,9 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
           plan: unified ? '' : (account.planLabel || (account.plan === 'free' ? '体验版' : account.plan === 'pro' ? '订阅' : '')),
           amount: bal?.total ?? null, unit: '积分', summaryMode: 'amount', packages, details: shownPackages.map(pkg => ({
             label: pkg.name || '额度包', value: pkg.remaining === null ? '' : quotaValue(pkg.remaining, pkg.unit),
-            expires: pkg.active === false ? null : pkg.expiresAt, note: pkg.active === false ? '已失效' : '',
+            // 已失效或已用完的包不显示到期时间。
+            expires: pkg.active === false || pkg.exhausted ? null : pkg.expiresAt,
+            note: pkg.active === false ? '已失效' : pkg.exhausted ? '已用完' : '',
           })) }
       })
   } else if (type === 'plan') {

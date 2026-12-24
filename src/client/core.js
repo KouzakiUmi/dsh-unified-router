@@ -189,6 +189,9 @@ export function quotaWindow(window, caps = {}, showStandalone = false) {
   const note = isNoteWindow(window)
   const fraction = style.noFraction || note ? null : (remainingFraction(remaining, limit) ?? (used === null ? null : Math.min(1, Math.max(0, 1 - used / 100))))
   const expiry = window.expiresAt || (style.noFraction ? window.resetsAt : '') || window.runsOutAt
+  // 已用完的额度不再带「到期 / 预计用尽」：剩余为 0 时到期时刻没有意义。
+  // 周期重置时间（resetsAt）仍照常显示，它说明下一次额度何时恢复。
+  const exhausted = remaining === 0 || (percent && fraction === 0)
   // 说明性窗口的文本里已经写了日期时不再重复一遍「到期 …」。
   const noteDated = note && /\d{4}-\d{2}-\d{2}/.test(window.display)
   const resetKind = style.resetKind ?? 'reset'
@@ -219,7 +222,7 @@ export function quotaWindow(window, caps = {}, showStandalone = false) {
     value,
     note: window.estimate ? '估算' : '',
     reset: resetKind === 'reset' ? window.resetsAt : '',
-    cycleEnd: resetKind === 'cycleEnd' ? window.resetsAt : '', expires: noteDated ? '' : expiry,
+    cycleEnd: resetKind === 'cycleEnd' ? window.resetsAt : '', expires: noteDated || exhausted ? '' : expiry,
     expiringAmount: expiry === window.runsOutAt && window.runsOut > 0 ? quotaValue(window.runsOut, unitText) : '',
   }
 }
@@ -227,12 +230,15 @@ export function quotaWindowItem(window, caps = {}, showStandalone = false) {
   const detail = quotaWindow(window, caps, showStandalone)
   const style = caps.quotaWindow ?? caps
   const unitText = (style.creditUnit ? displayCreditUnit(window.unit) : window.unit) || (style.noFraction ? '积分' : '')
+  // 已用完的额度不再显示「到期 / 预计用尽」：剩余为 0 时到期时刻没有意义。
+  // 周期重置时间（resetsAt）仍照常显示，它说明下一次额度何时恢复。
+  const exhausted = windowRemainingAmount(window) === 0 || (isPercentWindow(window) && detail.fraction === 0)
   const notes = [
     window.estimate ? '估算' : '',
     Number.isFinite(window.amount) && !(showStandalone && detail.value.startsWith('已用 ')) ? `已用 ${displayNumber(Math.round(window.amount * 100) / 100)}${unitText ? ` ${unitText}` : ''}` : '',
     detail.reset ? `重置 ${displayTime(detail.reset)}` : '',
     detail.cycleEnd ? `周期结束 ${displayTime(detail.cycleEnd)}` : '',
-    detail.expires ? `${(caps.quotaWindow ?? caps)?.expiryKind === 'runsOut' ? '预计用尽' : '到期'} ${displayTime(detail.expires)}${detail.expiringAmount ? ` · ${detail.expiringAmount}` : ''}` : '',
+    detail.expires && !exhausted ? `${(caps.quotaWindow ?? caps)?.expiryKind === 'runsOut' ? '预计用尽' : '到期'} ${displayTime(detail.expires)}${detail.expiringAmount ? ` · ${detail.expiringAmount}` : ''}` : '',
   ].filter(Boolean)
   return { label: detail.label, fraction: detail.fraction, value: detail.value, notes }
 }
@@ -272,11 +278,17 @@ export function displayCreditPackages(packages) {
       entry.expiresAt = entry.expiresAt === null ? pkg.expiresAt : Math.min(entry.expiresAt, pkg.expiresAt)
     }
   }
-  return ordered.map(({ base, count, knownRemaining, remaining, expiresAt }) => count === 1 ? base : {
-    ...base,
-    name: `${base.name || '额度包'}（${count} 笔）`,
-    remaining: knownRemaining ? Math.round(remaining * 100) / 100 : null,
-    expiresAt,
+  return ordered.map(({ base, count, knownRemaining, remaining, expiresAt }) => {
+    const total = knownRemaining ? Math.round(remaining * 100) / 100 : null
+    // 已用完的包不显示到期时间；剩余未知（null）不当作零。
+    const exhausted = total !== null && total <= 0
+    return count === 1 ? { ...base, exhausted } : {
+      ...base,
+      name: `${base.name || '额度包'}（${count} 笔）`,
+      remaining: total,
+      expiresAt,
+      exhausted,
+    }
   })
 }
 // 渠道运行状态按注册表逐渠道收编（channel-pack 渠道才有；商汤由 plan 快照推导）。

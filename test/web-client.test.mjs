@@ -2802,6 +2802,7 @@ test('各渠道设置页统一展示积分单位、同名包聚合、总计汇�
           packages: [
             { name: '签到奖励', remaining: 100, unit: 'credits', active: true, expiresAt: 2000 },
             { name: '签到奖励', remaining: 150, unit: 'credits', active: true, expiresAt: 1000 },
+            { name: '已用完积分包', remaining: 0, unit: 'credits', active: true, expiresAt: 259_200_000 },
           ],
         },
       }],
@@ -2853,6 +2854,13 @@ test('各渠道设置页统一展示积分单位、同名包聚合、总计汇�
     const traeMore = treeNodes(t).find(n => n.props.className === 'eac-more')
     if (traeMore) { traeMore.props.onClick(); t = render() }
     assert.match(allText(t), /签到奖励（2 笔）/)
+    // 已用完的积分包显示「已用完」，不再显示它的到期时间。
+    assert.match(allText(t), /已用完积分包/)
+    assert.match(allText(t), /已用完/)
+    const expiredLabel = new Date(259_200_000).toLocaleString('zh-CN', {
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    })
+    assert.equal(allText(t).includes(`到期 ${expiredLabel}`), false)
 
     // 2. CodeArts：顶部展示总计与临时/永久分项，展开展示剩余 / 上限
     treeNodes(render()).find(n => n.props['aria-label'] === '切换到 CodeArts').props.onClick()

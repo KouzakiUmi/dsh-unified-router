@@ -151,7 +151,7 @@ test('QuWork SDK 停止消费时释放等待中的上游流', { timeout: 2000 },
   assert.ok(cancelled)
 })
 
-test('QuWork 429 仍只冷却，SDK、宿主与账号池均不自动重放', async () => {
+test('QuWork 429 频控冷却当前账号并换号，SDK 与宿主不重放', async () => {
   const spec = quWorkSpec
   const marked = []
   let attempts = 0, sent = 0
@@ -179,9 +179,9 @@ test('QuWork 429 仍只冷却，SDK、宿主与账号池均不自动重放', asy
   assert.equal(sdk.maxRetries, 0)
   const response = await sdk.fetch(endpoint, init)
   assert.equal(response.status, 429)
-  assert.deepEqual(marked, [[5000, 'provider']])
-  assert.equal(attempts, 1)
-  assert.equal(sent, 1)
+  assert.deepEqual(marked, [[5000, 'account-model'], [5000, 'account-model'], [5000, 'account-model']])
+  assert.equal(attempts, 3)
+  assert.equal(sent, 3)
 })
 
 test('QuWork 502 在输出前按账号切换重试，第二个账号成功', async () => {
@@ -220,7 +220,6 @@ test('QuWork 502 在输出前按账号切换重试，第二个账号成功', asy
 test('QuWork 合成 502 与本地 503 不换号重发', async () => {
   const cases = [
     { name: '200 完整 JSON', factory: () => Response.json({ choices: [{ message: { content: '已有正文' } }], usage: { total_tokens: 1 } }), status: 502 },
-    { name: '网络抛错', factory: () => { throw new Error('private') }, status: 502 },
     { name: '跳转', factory: () => new Response('private', { status: 307 }), status: 502 },
     { name: '本地路由拒绝', factory: () => Response.json({ choices: [] }), status: 503, route: () => { throw new Error('private') } },
   ]
@@ -248,4 +247,119 @@ test('QuWork 合成 502 与本地 503 不换号重发', async () => {
     assert.equal(attempts, 1, item.name + ' 不得换号')
     assert.deepEqual(marked, [], item.name + ' 不得冷却后重放')
   }
+})
+
+test('QuWork 网络抛错在未输出时换号重试，第二账号成功', async () => {
+  const marked = []
+  let attempts = 0, sent = 0
+  const { adapter } = await createManagedAdapter({
+    spec: quWorkSpec, providerId: 'unified-router-quwork', rows: [{ id: modelId, name: 'Test', enabled: true }],
+    async selectTransport() {
+      attempts++
+      const first = attempts === 1
+      return {
+        accountId: 'test-' + attempts,
+        markRateLimited: (...args) => marked.push(args),
+        ...fixture({ fetch: () => {
+          sent++
+          if (first) throw new Error('private')
+          return sse('data: {"choices":[{"index":0,"delta":{"content":"来自第二个账号"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+        } }),
+      }
+    },
+  }, {
+    assemblePiAiAdapter: options => ({ adapter: options }),
+    openAICompletionsApi: () => ({ stream: (_model, _ctx, options) => options }),
+    anthropicMessagesApi: () => ({}),
+  })
+  const sdk = adapter.api.stream(adapter.models[0], {}, {})
+  const response = await sdk.fetch(endpoint, init)
+  assert.equal(response.status, 200)
+  assert.match(await response.text(), /来自第二个账号/)
+  assert.equal(attempts, 2)
+  assert.equal(sent, 2)
+  assert.deepEqual(marked, [[60_000, 'account']])
+})
+
+test('QuWork 流内错误在未产出时换号重试，已产出后不重放', async () => {
+  const ok = 'data: {"choices":[{"index":0,"delta":{"content":"来自第二个账号"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+  const run = async firstFrame => {
+    const marked = []
+    let attempts = 0, sent = 0
+    const { adapter } = await createManagedAdapter({
+      spec: quWorkSpec, providerId: 'unified-router-quwork', rows: [{ id: modelId, name: 'Test', enabled: true }],
+      async selectTransport() {
+        attempts++
+        return {
+          accountId: 'test-' + attempts,
+          markRateLimited: (...args) => marked.push(args),
+          ...fixture({ fetch: () => {
+            sent++
+            return attempts === 1 ? sse(firstFrame) : sse(ok)
+          } }),
+        }
+      },
+    }, {
+      assemblePiAiAdapter: options => ({ adapter: options }),
+      openAICompletionsApi: () => ({ stream: (_model, _ctx, options) => options }),
+      anthropicMessagesApi: () => ({}),
+    })
+    const sdk = adapter.api.stream(adapter.models[0], {}, {})
+    const response = await sdk.fetch(endpoint, init)
+    return { text: await response.text(), attempts, sent, marked }
+  }
+  // 未产出：event:error 立即换号。
+  const early = await run('event: error\ndata: {"message":"private"}\n\n')
+  assert.match(early.text, /来自第二个账号/)
+  assert.equal(early.attempts, 2)
+  assert.equal(early.sent, 2)
+  assert.deepEqual(early.marked, [[60_000, 'account']])
+  // 已产出后中断：绝不重放。
+  const late = await run('data: {"choices":[{"index":0,"delta":{"content":"已经输出"}}]}\n\nevent: error\ndata: {}\n\n')
+  assert.match(late.text, /已经输出/)
+  assert.match(late.text, /模型回复异常或提前中断/)
+  assert.equal(late.attempts, 1)
+  assert.equal(late.sent, 1)
+  assert.deepEqual(late.marked, [])
+})
+
+test('QuWork 明确额度耗尽正文与 401/403/402 在未输出时换号', async () => {
+  const ok = 'data: {"choices":[{"index":0,"delta":{"content":"来自第二个账号"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+  const run = async make => {
+    const marked = []
+    let attempts = 0
+    const { adapter } = await createManagedAdapter({
+      spec: quWorkSpec, providerId: 'unified-router-quwork', rows: [{ id: modelId, name: 'Test', enabled: true }],
+      async selectTransport() {
+        attempts++
+        return {
+          accountId: 'test-' + attempts,
+          markRateLimited: (...args) => marked.push(args),
+          ...fixture({ fetch: () => attempts === 1 ? make() : sse(ok) }),
+        }
+      },
+    }, {
+      assemblePiAiAdapter: options => ({ adapter: options }),
+      openAICompletionsApi: () => ({ stream: (_model, _ctx, options) => options }),
+      anthropicMessagesApi: () => ({}),
+    })
+    const sdk = adapter.api.stream(adapter.models[0], {}, {})
+    const response = await sdk.fetch(endpoint, init)
+    return { status: response.status, text: await response.text(), attempts, marked }
+  }
+  const quota = await run(() => Response.json({ error: { message: '积分不足' } }, { status: 403 }))
+  assert.equal(quota.status, 200)
+  assert.match(quota.text, /来自第二个账号/)
+  assert.equal(quota.attempts, 2)
+  assert.equal(quota.marked[0][1], 'account')
+  assert.ok(quota.marked[0][0] > 60_000, '额度冷却到日界')
+  for (const status of [401, 403]) {
+    const f = await run(() => new Response('denied', { status }))
+    assert.equal(f.status, 200, String(status))
+    assert.equal(f.attempts, 2, String(status))
+    assert.deepEqual(f.marked[0], [5 * 60_000, 'account'], String(status))
+  }
+  const pay = await run(() => new Response('pay', { status: 402 }))
+  assert.equal(pay.status, 200)
+  assert.equal(pay.attempts, 2)
 })

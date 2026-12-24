@@ -93,29 +93,27 @@ async function qoderFixture(low = false) {
   return { pool, sends, run(code) { status = code; return Array.fromAsync(adapter.stream({ model, messages: [] })) } }
 }
 
-test('Qoder 真池：四次失败后成功清零，再连续五次才切换，备号成功也按实际账号结算', async () => {
+test('Qoder 真池：5xx 首次即冷却换号，备号成功按实际账号结算', async () => {
   const { pool, sends, run } = await qoderFixture()
   const successes = [], success = pool.noteInferenceSuccess.bind(pool)
   pool.noteInferenceSuccess = (...args) => { successes.push(args); success(...args) }
-  for (let i = 0; i < 4; i++) await assert.rejects(run(500), { code: 'SERVER' })
-  await run(200)
-  for (let i = 0; i < 4; i++) await assert.rejects(run(500), { code: 'SERVER' })
-  assert.equal(pool.findAccount('A').modelRateLimits, undefined)
   await run(500)
-  assert.deepEqual(sends, [...Array(10).fill('A'), 'B'])
-  assert.deepEqual(successes, [['A', 'fixture'], ['B', 'fixture']])
+  assert.deepEqual(sends, ['A', 'B'])
+  assert.deepEqual(successes, [['B', 'fixture']])
   assert.ok(pool.findAccount('A').modelRateLimits.fixture > Date.now())
 })
 
-test('Qoder 真池：低余额立即切换未分类错误，认证失败只续本账号', async () => {
+
+test('Qoder 真池：低余额立即切换未分类错误，认证失败续期后换号', async () => {
   for (const code of [401, 403, 500]) {
     const { pool, sends, run } = await qoderFixture(true)
-    if (code === 500) await run(code)
-    else await assert.rejects(run(code), { code: 'AUTH' })
-    assert.deepEqual(sends, ['A', code === 500 ? 'B' : 'A'])
-    assert.equal((pool.findAccount('A').modelRateLimits?.fixture ?? 0) > Date.now(), code === 500)
+    const out = await run(code)
+    assert.ok(Array.isArray(out), `${code} 换到备号成功`)
+    assert.deepEqual(sends, code === 401 || code === 403 ? ['A', 'A', 'B'] : ['A', 'B'])
+    assert.ok(pool.findAccount('A').modelRateLimits.fixture > Date.now(), `${code} 冷却当前账号`)
   }
 })
+
 
 test('兜底：未识别失败连续到第 5 次冷却该号并强制换号', async () => {
   const { pool } = await twoAccounts()

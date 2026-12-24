@@ -472,7 +472,6 @@ export function classifyRaccoonErrorData(data: unknown, status?: number): Raccoo
     || /账号存在异常调用|异常调用|风控|模型调用功能已暂时受限|账号(?:已被|遭到|触发).{0,4}限制/u.test(lower)) {
     return { kind: 'account-risk', scope: 'account' }
   }
-  if (status === 403 || codes.includes('403')) return { kind: 'forbidden' }
   if (codes.some(value => RACCOON_AUTH_CODES.has(value))) return { kind: 'auth' }
   const modelScope = scopes.some(scope => ['account_model', 'user_model', 'account:model', 'user:model'].includes(scope))
   const accountScope = scopes.some(scope => ['account', 'user', 'personal'].includes(scope))
@@ -487,6 +486,8 @@ export function classifyRaccoonErrorData(data: unknown, status?: number): Raccoo
     // 含明确余额/积分不足的独立账号才按当前出站模型标记；仅凭 402 的语义不能证明归属。
     return { kind: 'quota', scope: explicitlyShared ? 'shared' : !ambiguous && accountWallet ? 'model' : 'unknown' }
   }
+  // 普通 403 仍是权限/风控拒绝；带明确额度或鉴权业务码的 403 已在上面优先分类。
+  if (status === 403 || codes.includes('403')) return { kind: 'forbidden' }
   const modelScoped = codes.some(value => /^(?:account|user)_model_rate_limited$/u.test(value))
     || /(?:当前账号(?:的|该)?|该账号(?:的|该)?|您的)模型(?:请求)?频率(?:限制|超限)/u.test(lower)
   const accountScoped = codes.some(value => RACCOON_ACCOUNT_RATE_CODES.has(value)) || /全号限流|账号级限流|账号请求频率/u.test(lower)

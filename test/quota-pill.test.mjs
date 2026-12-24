@@ -6,7 +6,7 @@ import { createQuotaCallAccounts } from '../lib/quota-call-account.js'
 import { publicResult } from '../lib/web-host.js'
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  .replace('return { name: \'dsh-unified-router\'', 'return { quotaPillData, quotaRoute, quotaWindow, minimaxCode, managedSnapshotFrom, createQuotaSnapshotStore, displayCreditPackages, balancesFrom, workbuddyAccountFrom, name: \'dsh-unified-router\'')
+  .replace('return { name: \'dsh-unified-router\'', 'return { quotaPillData, quotaRoute, quotaWindow, quotaWindowItem, minimaxCode, managedSnapshotFrom, createQuotaSnapshotStore, displayCreditPackages, balancesFrom, workbuddyAccountFrom, name: \'dsh-unified-router\'')
 let plugin
 const React = { createElement: (type, props, ...children) => ({ type, props, children }),
   useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useCallback: fn => fn,
@@ -695,4 +695,33 @@ test('额度提示枚举全部窗口，迷你条最多三根', () => {
   assert.equal(usage.metrics.length, 3)
   assert.match(usage.windowSummary, /窗口4/)
   assert.match(usage.windowSummary, /窗口5/)
+})
+
+test('已用完的积分包/窗口不显示到期时间，剩余未知仍保留', () => {
+  const trae = quotaPillData('trae', 'pack', {
+    entries: [
+      { value: { accounts: [{ id: 't1', provider: 'trae', nickname: 'Trae 号', enabled: true }] } },
+      { value: { accounts: [{ accountId: 't1', balance: { total: 50, packages: [
+        { name: '签到奖励', remaining: 0, unit: 'credits', expiresAt: 2000, active: true },
+        { name: '活动积分', remaining: 50, unit: 'credits', expiresAt: 3000, active: true },
+        { name: '未知积分', remaining: null, unit: 'credits', expiresAt: 4000, active: true },
+      ] } }] } },
+    ],
+  }, { accountId: 't1', live: true })
+  assert.deepEqual(Array.from(trae.viewed.details, d => ({ label: d.label, expires: d.expires, note: d.note })), [
+    { label: '签到奖励', expires: null, note: '已用完' },
+    { label: '活动积分', expires: 3000, note: '' },
+    { label: '未知积分', expires: 4000, note: '' },
+  ])
+  // 窗口型额度（quotaWindowItem / quotaWindow）：剩余 0 时不再给出到期说明，未用完仍显示。
+  const item = plugin.quotaWindowItem({ name: '赠送积分', balance: 0, limit: 100, unit: '积分', expiresAt: '2026-12-31T00:00:00Z' }, {})
+  assert.equal(item.notes.some(note => /到期/.test(note)), false)
+  const window = plugin.quotaWindow({ name: '赠送积分', balance: 0, limit: 100, unit: '积分', expiresAt: '2026-12-31T00:00:00Z' }, {})
+  assert.equal(window.expires, '')
+  const active = plugin.quotaWindowItem({ name: '赠送积分', balance: 20, limit: 100, unit: '积分', expiresAt: '2026-12-31T00:00:00Z' }, {})
+  assert.equal(active.notes.some(note => /到期/.test(note)), true)
+  // 周期重置窗口仍显示重置时间，不受已用完影响。
+  const reset = plugin.quotaWindowItem({ name: '每周额度', balance: 0, limit: 100, unit: '%', resetsAt: '2026-12-31T00:00:00Z' }, {})
+  assert.equal(reset.notes.some(note => /重置/.test(note)), true)
+  assert.equal(reset.notes.some(note => /到期/.test(note)), false)
 })

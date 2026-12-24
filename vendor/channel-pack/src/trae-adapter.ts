@@ -1440,7 +1440,10 @@ export class TraeAdapter extends LlmAdapter {
       if (!pool || !lease) throw refusal
       const now = Date.now()
       const delay = refusal.failure.kind === 'soft-rate'
-        ? Math.min(retryAfterMsFromResponse(response.headers, now) ?? 60_000, TRAE_MAX_RETRY_AFTER_MS)
+        ? Math.min(retryAfterMsFromResponse(response?.headers, now) ?? 60_000, TRAE_MAX_RETRY_AFTER_MS)
+        : refusal.failure.kind === 'server' ? 60_000
+        : refusal.failure.kind === 'restricted' || refusal.failure.reloginRequired || refusal.failure.kind === 'session-dead'
+          ? 5 * 60_000
         : TRAE_RATE_LIMIT_FALLBACK_MS
       await pool.updateModelRateLimit(lease.accountId, options.model, now + delay, lease.generation)
       if (rotateBudget-- <= 0) throw refusal

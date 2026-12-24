@@ -86,8 +86,11 @@ export function classifyTraeError(status: number, body: string): TraeErrorKind {
  * 「HTTP 429 但业务码是 INVALID_TOKEN」这类状态码与业务码矛盾的组合）。
  */
 export function shouldRotateTraeAccount(failure: TraeFailure): boolean {
-  if (failure.reloginRequired) return false
-  return failure.accountScoped && ['hard-plan', 'quota-exceeded', 'soft-rate'].includes(failure.kind)
+  // 5xx、权限/受限、普通 429 与需重新授权的账号都先换下一个候选；
+  // 共享范围的额度/套餐拒绝仍不换号（不能把全站额度耗尽当成单账号问题）。
+  if (failure.kind === 'server' || failure.kind === 'soft-rate') return true
+  if (failure.reloginRequired) return true
+  return failure.accountScoped && ['hard-plan', 'quota-exceeded'].includes(failure.kind)
 }
 
 export function isTraeTerminalError(kind: TraeErrorKind): boolean { return kind === 'session-dead' }
