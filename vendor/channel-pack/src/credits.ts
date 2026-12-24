@@ -160,6 +160,8 @@ export interface CreditPackage {
    * 否则用户会以为那些额度还能用。
    */
   active: boolean
+  /** `credits_limit:-1` 的无限包；remaining/total 不冒充有限数值。 */
+  unlimited?: boolean
   /** 计量周期开始时间（服务端本地时间字符串，可能为空） */
   cycleStartTime: string
   /** 计量周期结束时间（服务端本地时间字符串，可能为空） */

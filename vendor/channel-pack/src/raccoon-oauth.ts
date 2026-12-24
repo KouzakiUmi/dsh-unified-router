@@ -305,7 +305,7 @@ export async function refreshRaccoonCredential(
     { refresh_token: credential.refresh_token },
     fetcher,
   )
-  if (status === 401 || envelope.code === 200003) {
+  if (status >= 400 && status < 500 || envelope.code === 200003) {
     throw new Error('raccoon: 登录态已过期，请重新登录')
   }
   if (envelope.code !== 0) throw envelopeError(envelope, '续期失败')
@@ -319,6 +319,9 @@ export async function refreshRaccoonCredential(
     ? data.refresh_token
     : credential.refresh_token
   const expMs = decodeJwtExpMs(accessToken)
+  if (accessToken === credential.access_token || expMs !== undefined && expMs <= Date.now()) {
+    throw new Error('raccoon: 未签发新的有效 Token，请重新登录')
+  }
   return {
     ...credential,
     access_token: accessToken,

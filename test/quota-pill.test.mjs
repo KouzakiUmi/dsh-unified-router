@@ -13,10 +13,25 @@ const React = { createElement: (type, props, ...children) => ({ type, props, chi
   useId: () => 'fixture', useState: initial => [initial, () => {}], useEffect() {} }
 vm.runInNewContext(source, { AbortController, setTimeout, clearTimeout, setInterval, clearInterval, URL,
   window: { __ModuleLoader__: { load: module => { plugin = module.factory(() => React) } } } })
-const { quotaPillData, quotaRoute, createQuotaSnapshotStore, workbuddyAccountFrom } = plugin
+const { quotaPillData, quotaRoute, createQuotaSnapshotStore, workbuddyAccountFrom, displayCreditPackages, balancesFrom } = plugin
 const data = (id, ...entries) => quotaPillData(id, quotaRoute(id).type, { entries, failed: false, loading: false })
 const modelData = (id, model, ...entries) => quotaPillData(id, quotaRoute(id).type, { entries }, null, '', model)
 const tick = () => new Promise(resolve => setImmediate(resolve))
+
+test('TRAE 无限积分包保留标记，宿主投影与客户端详情显示「无限」', () => {
+  const projected = publicResult('credits.balances', { accounts: [{ accountId: 'trae-a', balance: {
+    total: 0, packages: [{ name: '无限包', remaining: 0, unit: 'credits', active: true, unlimited: true }],
+  } }] })
+  assert.equal(projected.accounts[0].balance.packages[0].unlimited, true)
+  const balance = balancesFrom(projected)[0]
+  assert.equal(balance.packages[0].unlimited, true)
+  const pkg = displayCreditPackages(balance.packages)[0]
+  assert.deepEqual([pkg.unlimited, pkg.remaining, pkg.exhausted], [true, null, false])
+  const pill = quotaPillData('trae', 'pack', { entries: [
+    { value: { accounts: [{ id: 'trae-a', provider: 'trae', nickname: 'A', enabled: true }] } }, { value: projected },
+  ] })
+  assert.equal(pill.rows[0].details[0].value, '无限')
+})
 
 test('请求账号按会话和模型隔离，实际重试覆盖初选，关闭转为最近调用', async () => {
   const accounts = createQuotaCallAccounts(new Set(['raccoon']))

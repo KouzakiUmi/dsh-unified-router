@@ -74,6 +74,9 @@ export class RefreshTokenExpiredError extends Error {
 
 type QoderLoginTarget = { refName?: string; accountId?: string; pool?: AccountPool; expectedGeneration?: number }
 
+// 同一账号的按需续期必须只有一份在飞；键含产品，避免国际版与中国版串票。
+const refreshFlights = new Map<string, Promise<unknown>>()
+
 /** 登录结果只能写给发起流程时的那一代占位账号。 */
 function bindQoderLoginTarget(target: QoderLoginTarget, defaultRef: string): QoderLoginTarget {
   if (target.accountId === undefined && target.pool === undefined) return target
@@ -307,6 +310,19 @@ export class QoderAuth extends Service {
    * - 其余错误（网络抖动、5xx、429）→ 抛普通 Error，走调度器的可重试路径。
    */
   async refresh(): Promise<void> {
+    return this.singleFlight(this.credentialRefName, undefined, () => this.refreshLocked())
+  }
+
+  private async singleFlight<T>(refName: string, accountId: string | undefined, work: () => Promise<T>): Promise<T> {
+    const key = `${this.product.id}:${accountId ?? ''}:${refName}`
+    const pending = refreshFlights.get(key)
+    if (pending !== undefined) return pending as Promise<T>
+    const request = work().finally(() => { if (refreshFlights.get(key) === request) refreshFlights.delete(key) })
+    refreshFlights.set(key, request)
+    return request
+  }
+
+  private async refreshLocked(): Promise<void> {
     const ref = credentialRef(this.credentialRefName)
     const resolved = await this.ctx.credentials.resolve(ref)
     if (!resolved) throw new Error('未配置凭据，请先登录')
@@ -352,6 +368,15 @@ export class QoderAuth extends Service {
     accountId?: string,
     expectedGeneration?: number,
   ): Promise<QoderCredential> {
+    return this.singleFlight(refName, accountId, () => this.refreshAccountCredentialLocked(refName, pool, accountId, expectedGeneration))
+  }
+
+  private async refreshAccountCredentialLocked(
+    refName: string,
+    pool?: AccountPool,
+    accountId?: string,
+    expectedGeneration?: number,
+  ): Promise<QoderCredential> {
     const ref = credentialRef(refName)
     const canGuard = pool !== undefined && accountId !== undefined
       && typeof pool.credentialLeaseForAccount === 'function'
@@ -368,7 +393,26 @@ export class QoderAuth extends Service {
     if (!isQoderRefreshable(credential)) {
       throw new RefreshTokenExpiredError('无 refresh_token，请重新登录')
     }
-    const refreshed = await this.refreshCredential(credential)
+    let refreshed: QoderCredential
+    try {
+      refreshed = await this.refreshCredential(credential)
+    } catch (error) {
+      if (error instanceof RefreshTokenExpiredError) {
+        // 另一个请求可能已用同一 refresh_token 换到新票并保存。锁内重读，
+        // 采纳同账号更新后的有效票，而不是把整账号误标为需要重新授权。
+        const latestResolved = await this.ctx.credentials.resolve(ref)
+        const latest = latestResolved ? parseCredential(latestResolved.value) : undefined
+        if (latest !== undefined && !isQoderExpired(latest)
+          && (latest.refresh_token !== credential.refresh_token || latest.access_token !== credential.access_token)) {
+          this.ctx.logger?.warn?.(`[${this.product.id}] 账号 ${accountId ?? refName} 的旧凭据续期被拒绝，已采纳其他请求保存的新票`)
+          await syncAccountExpiry({ pool, provider: this.product.id, credential: latest,
+            accessors: QODER_EXPIRY_ACCESSORS, accountId, tag: `[${this.product.id}]`,
+            warn: message => this.ctx.logger?.warn?.(message) })
+          return latest
+        }
+      }
+      throw error
+    }
     if (lease !== undefined && pool !== undefined) {
       const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed), resolved.value)
       if (!written) throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
@@ -483,13 +527,7 @@ export class QoderAuth extends Service {
           }, resolved.value)
           continue
         }
-        const refreshed = await this.refreshCredential(credential)
-        const written = await pool.writeAccountCredential(lease, JSON.stringify(refreshed), resolved.value)
-        if (!written) throw new Error('账号已删除或凭据引用已变化，放弃续期写回')
-        await pool.updateAccountCredentialMetadata(lease, {
-          expiresAt: qoderCredentialExpiresAtMs(refreshed),
-          refreshable: isQoderRefreshable(refreshed),
-        }, JSON.stringify(refreshed))
+        await this.refreshAccountCredential(entry.credentialRef, pool, entry.id, lease.generation)
       } catch (error) {
         if (error instanceof RefreshTokenExpiredError) {
           if (lease !== undefined && observed !== undefined) {

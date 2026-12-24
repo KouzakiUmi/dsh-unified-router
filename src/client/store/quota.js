@@ -156,7 +156,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
           // 订阅类型文案优先（TRAE 的 Free/Pro/…）；Raccoon 家族回落到 plan 枚举映射。
           plan: unified ? '' : (account.planLabel || (account.plan === 'free' ? '体验版' : account.plan === 'pro' ? '订阅' : '')),
           amount: bal?.total ?? null, unit: '积分', summaryMode: 'amount', packages, details: shownPackages.map(pkg => ({
-            label: pkg.name || '额度包', value: pkg.remaining === null ? '' : quotaValue(pkg.remaining, pkg.unit),
+            label: pkg.name || '额度包', value: pkg.unlimited ? '无限' : pkg.remaining === null ? '' : quotaValue(pkg.remaining, pkg.unit),
             // 已失效或已用完的包不显示到期时间。
             expires: pkg.active === false || pkg.exhausted ? null : pkg.expiresAt,
             note: pkg.active === false ? '已失效' : pkg.exhausted ? '已用完' : '',

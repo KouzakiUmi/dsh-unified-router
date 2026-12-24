@@ -96,6 +96,12 @@ function readString(source: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
+function readTimestamp(source: Record<string, unknown>, key: string): number {
+  const value = source[key]
+  const numeric = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : value
+  return typeof numeric === 'number' && Number.isFinite(numeric) ? numeric : 0
+}
+
 /**
  * 读取业务码，兼容数字与字符串形态。
  *
@@ -292,7 +298,8 @@ export async function fetchTraeCreditBalance(
     const quota = base.quota as Record<string, unknown> | undefined
     if (typeof quota !== 'object' || quota === null) continue
     const creditsLimit = readNumber(quota, 'credits_limit')
-    if (creditsLimit <= 0) continue
+    if (creditsLimit === 0 || creditsLimit < -1) continue
+    const unlimited = creditsLimit === -1
 
     const usage = entry.usage as Record<string, unknown> | undefined
     const used = typeof usage === 'object' && usage !== null
@@ -306,25 +313,30 @@ export async function fetchTraeCreditBalance(
     // ⚠️ 秒 → 毫秒必须 ×1000；不乘会让显示落在 1970 年。
     // `base_info.end_time` 与它同值（备用来源），`yearly_expire_time` 实测恒 0
     // 不取。拿不到（0/缺失）就不设置 deductionEndTime（前端显示"永久"）。
-    const expireSec = readNumber(entry, 'expire_time')
-    const deductionEndMs = expireSec > 0 ? expireSec * 1000 : undefined
+    const expireTime = readTimestamp(base, 'end_time') || readTimestamp(base, 'expire_time')
+      || readTimestamp(entry, 'end_time') || readTimestamp(entry, 'expire_time')
+    const deductionEndMs = expireTime > 0 ? expireTime < 1e12 ? expireTime * 1000 : expireTime : undefined
+    const active = deductionEndMs === undefined || deductionEndMs > Date.now()
+    const remaining = unlimited ? 0 : Math.max(0, creditsLimit - used)
 
     const pkg: CreditPackage = {
       // ⚠️ 包名用 `display_desc`（实测"每月登录赠送"/"签到奖励"/"免费"），
       // 不是 `base.name` —— 后者实测为 undefined，旧代码全部回退成了"资源包"。
       name: readString(base, 'display_desc') || readString(entry, 'display_desc') || '资源包',
       unit: 'credits',
-      remaining: creditsLimit - used,
-      total: creditsLimit,
+      remaining,
+      total: unlimited ? 0 : creditsLimit,
       used,
-      active: true,
+      active,
+      ...(unlimited ? { unlimited: true } : {}),
       cycleStartTime: '',
       cycleEndTime: '',
       expiredTime: '',
       ...(deductionEndMs !== undefined ? { deductionEndTime: deductionEndMs } : {}),
     }
     packages.push(pkg)
-    total += pkg.remaining
+    if (!active) expiredTotal += remaining
+    else total += remaining
   }
 
   return { total, packages, expiredTotal }

@@ -47,6 +47,8 @@ interface QoderModelListRow {
   is_vl?: unknown
   is_reasoning?: unknown
   max_input_tokens?: unknown
+  max_output_tokens?: unknown
+  maxOutputTokens?: unknown
   context_config?: unknown
   contextConfig?: unknown
   available_context_windows?: unknown
@@ -120,13 +122,15 @@ export function toQoderModelRow(entry: unknown): QoderFallbackModel | null {
     ?? contextOptions[0] ?? Number(row.max_input_tokens)
   const priceFactor = factor(row.price_factor)
   const originalPriceFactor = factor(row.original_price_factor)
-  const promotion = priceFactor ? timedPromotion(row.promotion, originalPriceFactor) : undefined
+  const promotion = priceFactor !== undefined ? timedPromotion(row.promotion, originalPriceFactor) : undefined
+  const maxTokens = windowSize(row.max_output_tokens ?? row.maxOutputTokens)
   return {
     id: row.key,
     name: nonEmptyString(row.display_name) ? row.display_name : row.key,
     // `0` 是「未知窗口」哨兵（宿主投影按 `> 0` 过滤），不编造。
     contextWindow: Number.isSafeInteger(contextWindow) && contextWindow > 0 && contextWindow <= 10_000_000 ? contextWindow : 0,
     ...(contextOptions.length ? { contextOptions } : {}),
+    ...(maxTokens > 0 ? { maxTokens } : {}),
     ...(typeof row.is_vl === 'boolean' ? { supportsImage: row.is_vl } : {}),
     // ⚠️ 上游 `is_reasoning` 与「是否产出 reasoning_content」不完全一致：
     // `dfmodel` 报 `is_reasoning:false` 但实测 50/57 帧有思考，且目录给了
@@ -142,8 +146,38 @@ export function toQoderModelRow(entry: unknown): QoderFallbackModel | null {
   }
 }
 
+/** 上游把非本人账号回复成「付费模型全关、免费模型全开」的临时视图。 */
+export function isQoderFreeView(entries: readonly unknown[]): boolean {
+  let paidOff = false
+  let freeOn = false
+  const enabled = (value: unknown): boolean => value === true || value === 1 || value === '1'
+  for (const entry of entries) {
+    if (!object(entry)) continue
+    const key = typeof entry.key === 'string' ? entry.key.trim() : ''
+    if (key === '' || key === 'auto' || key === 'default') continue
+    const price = factor(entry.price_factor ?? (entry as Record<string, unknown>).priceFactor)
+    const rawPromotion = entry.promotion ?? entry.prommotion
+    const promotion = object(rawPromotion) ? rawPromotion : undefined
+    const before = factor(promotion?.before_promotion_price_factor ?? promotion?.beforePromotionPriceFactor)
+    const free = price === 0
+      ? !(promotion?.active === true && before !== undefined && before > 0)
+      : price === undefined && (entry.is_free === true || (entry as Record<string, unknown>).isFree === true)
+    if (free && enabled(entry.enable)) freeOn = true
+    if (!free) {
+      if (enabled(entry.enable)) return false
+      paidOff = true
+    }
+  }
+  return paidOff && freeOn
+}
+
 /** 解析目录响应；形状不认识时返回 `null`（调用方据此判为失败，不猜）。 */
 export function parseQoderModelList(json: unknown): QoderFallbackModel[] | null {
+  return parseQoderModelCatalog(json)?.models ?? null
+}
+
+/** 同时保留免费视图判据，避免过滤 enable:false 后丢失该证据。 */
+export function parseQoderModelCatalog(json: unknown): { models: QoderFallbackModel[]; freeView: boolean } | null {
   if (!object(json)) return null
   let rows: unknown[] | null = null
   for (const group of QODER_MODEL_GROUPS) {
@@ -151,6 +185,7 @@ export function parseQoderModelList(json: unknown): QoderFallbackModel[] | null 
     if (Array.isArray(candidate) && candidate.length > 0) { rows = candidate; break }
   }
   if (rows === null) return null
+  const freeView = isQoderFreeView(rows)
   const out: QoderFallbackModel[] = []
   const seen = new Set<string>()
   for (const entry of rows) {
@@ -159,5 +194,5 @@ export function parseQoderModelList(json: unknown): QoderFallbackModel[] | null 
     seen.add(row.id)
     out.push(row)
   }
-  return out.length > 0 ? out : null
+  return out.length > 0 ? { models: out, freeView } : null
 }

@@ -22,6 +22,7 @@ export const qodercn = {
       'no-model-key': '本次目录没有可确认的模型 ID。',
       'partial-model-keys': '部分模型 ID 未确认；原有模型开关已保留。',
       'invalid-format': '未识别 Qoder CLI 目录格式，未覆盖原有目录。',
+      'partial-free-view': '当前仅获取到免费模型视图，已保留完整目录缓存。',
     }),
     // 每日额度要在官方客户端里开通：领取结果里带 actionRequired 时给这句话。
     claimActionHint: '每日额度开通入口：Qoder 中国版官方客户端。',

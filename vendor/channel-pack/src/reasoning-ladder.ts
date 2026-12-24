@@ -121,11 +121,22 @@ export function uniqueCanonicalEfforts(available: readonly string[]): { id: stri
 export function privateEffortFor(
   canonical: string | undefined,
   available: readonly string[] | undefined,
+  clampHighest = false,
 ): string | undefined {
   if (canonical === undefined || canonical.length === 0) return undefined
-  if (available === undefined) return canonical
-  if (available.includes(canonical)) return canonical
-  return available.find(option => canonicalEffortId(option) === canonical)
+  const wanted = canonicalEffortId(canonical)
+  if (available === undefined) return wanted
+  if (available.includes(wanted)) return wanted
+  const exact = available.find(option => canonicalEffortId(option) === wanted)
+  if (exact !== undefined) return exact
+  if (clampHighest && (wanted === 'max' || wanted === 'xhigh')) {
+    return available.reduce<(string | undefined)>((best, option) => {
+      const rank = reasoningRankOf(canonicalEffortId(option))
+      const bestRank = best === undefined ? undefined : reasoningRankOf(canonicalEffortId(best))
+      return rank !== undefined && (bestRank === undefined || rank > bestRank) ? option : best
+    }, undefined)
+  }
+  return undefined
 }
 
 export const CANONICAL_REASONING_EFFORTS: readonly string[] = Object.freeze([

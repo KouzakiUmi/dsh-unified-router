@@ -317,7 +317,7 @@ export function buildQoderInferPayload(
       display_name: ask.displayName ?? '',
       model: '',
       format: ask.format ?? 'openai',
-      is_vl: ask.isVl ?? true,
+      is_vl: ask.isVl === true,
       is_reasoning: isReasoning,
       api_key: '',
       url: '',

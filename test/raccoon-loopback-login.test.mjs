@@ -258,6 +258,17 @@ test('兑换失败（200035）→ 502 且错误如实上报', async () => {
   await flow.close()
 })
 
+test('授权页回调 error 且 state 匹配时立即失败，不等超时', async () => {
+  const { fetcher, calls } = exchangeOkFetcher()
+  const flow = await startRaccoonLoopbackLogin({ product: RACCOON, fetcher, timeoutMs: 60_000 })
+  const { state, redirect } = partsOf(flow.loginUrl)
+  const hit = await hitCallback(redirect, `error=access_denied&state=${state}`)
+  assert.equal(hit.status, 400)
+  await assert.rejects(flow.result, /授权被拒绝/)
+  assert.equal(calls.length, 0)
+  await flow.close()
+})
+
 test('超时收尾：result 拒绝且服务器关闭', async () => {
   const flow = await startRaccoonLoopbackLogin({
     product: RACCOON,

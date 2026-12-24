@@ -408,7 +408,7 @@ export const RACCOON_RISK_COOLDOWN_MS = 3 * 3_600_000
 
 export const RACCOON_ACCOUNT_RISK_CODES = new Set(['200108', '200109'])
 const RACCOON_AUTH_CODES = new Set(['401', '200003', '200822'])
-const RACCOON_QUOTA_CODES = new Set(['402', '200402', '200429', '100402'])
+const RACCOON_QUOTA_CODES = new Set(['402', '200402', '200429', '100402', '1000007'])
 // 只把明确点名「账号」的限流码视为全号；account_model_rate_limited 这类
 // 带 model 的码仍按账号×模型处理，避免一次模型限流冷却整个账号。
 const RACCOON_ACCOUNT_RATE_CODES = new Set(['user_rate_limited', 'account_rate_limited'])

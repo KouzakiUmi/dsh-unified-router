@@ -71,7 +71,7 @@ export function packSettings(provider) {
           const shownPackages = displayCreditPackages(balance?.packages)
           const groups = [
             ...(shownPackages.length ? [{ title: '额度包', items: shownPackages.map(pkg => ({
-              label: pkg.name || '额度包', value: pkg.remaining, unit: pkg.unit || undefined,
+              label: pkg.name || '额度包', value: pkg.unlimited ? '无限' : pkg.remaining, unit: pkg.unit || undefined,
               // 已失效或已用完的包不再显示到期时间。
               notes: [!pkg.active && '已失效', pkg.exhausted && '已用完',
                 pkg.active && !pkg.exhausted && pkg.expiresAt > 0 && `到期 ${displayTime(pkg.expiresAt)}`],

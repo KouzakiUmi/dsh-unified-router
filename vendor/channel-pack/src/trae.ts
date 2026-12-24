@@ -1268,8 +1268,8 @@ function declaresReasoningOptions(model: TraeRemoteModel): boolean {
 }
 
 /**
- * 条目声明上下文规模的完整度：2 = 有具体窗口数值，1 = 只有 Max 能力位，
- * 0 = 什么都没声明。
+ * 条目声明上下文规模的完整度：4 = 有 Max 窗口数值，3 = 只有 Max 能力位，
+ * 2 = 只有具体常规窗口，0 = 什么都没声明。
  *
  * 上游各通道对同一模型的声明完整度不同：`solo_work_lite` 常只给
  * `context_window_tokens: {dev}`，`solo_agent` 会给 `{dev, max:1000000}` 且
@@ -1278,10 +1278,12 @@ function declaresReasoningOptions(model: TraeRemoteModel): boolean {
  * 能力整条抹掉，或让只有能力位、没有数值的条目顶掉真正带窗口的条目
  *（见 `parseTraeBatchModelList` 规则 3）。
  */
-function contextCompleteness(model: TraeRemoteModel | undefined): 0 | 1 | 2 {
+function contextCompleteness(model: TraeRemoteModel | undefined): 0 | 2 | 3 | 4 {
   if (model === undefined) return 0
-  if (model.contextWindow !== undefined || model.maxContextWindow !== undefined) return 2
-  return model.maxMode === true ? 1 : 0
+  // 明确声明 Max 档的条目严格优先；只有 dev 的空 Max 声明不得覆盖它。
+  if (model.maxContextWindow !== undefined) return 4
+  if (model.maxMode === true) return 3
+  return model.contextWindow !== undefined ? 2 : 0
 }
 
 // ── 身份 ID 与随机值生成 ──

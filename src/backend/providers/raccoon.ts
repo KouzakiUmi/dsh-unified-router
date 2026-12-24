@@ -265,11 +265,14 @@ export function mountRaccoon(
    * 故必须用本侧账号的凭据去拉；没有本侧账号时返回 `undefined`（调用方返回空
    * 目录，由适配器回退兜底表 —— 绝不借用另一侧的凭据，那会拿到另一侧的目录）。
    */
-  const raccoonSideCredential = async (side: RaccoonSide): Promise<RaccoonCredential | undefined> => {
+  const raccoonSideCredential = async (side: RaccoonSide): Promise<{
+    credential: RaccoonCredential
+    account: { id: string; credentialRef: string }
+  } | undefined> => {
     try {
       const available = await pool.getAvailableAccount(RACCOON.id, '', raccoonOtherSideIds(side))
       if (!available || raccoonSideOf(available.entry) !== side) return undefined
-      return available.credential as unknown as RaccoonCredential
+      return { credential: available.credential as unknown as RaccoonCredential, account: available.entry }
     } catch {
       return undefined
     }
@@ -288,8 +291,10 @@ export function mountRaccoon(
     /** 本适配器服务的那一侧（决定按 plan 圈定候选）。 */
     side: RaccoonSide,
     /** 另一侧（订阅面）的远端目录拉取；统一模式合并目录用。仅免费面注入。 */
-    proRemoteFetch?: () => Promise<RaccoonRemoteModel[]>,
-  ): ReturnType<typeof registerRaccoonLlm> => registerRaccoonLlm(ctx, {
+    proRemoteFetch?: () => Promise<{ models: RaccoonRemoteModel[]; credential?: RaccoonCredential }>,
+  ): ReturnType<typeof registerRaccoonLlm> => {
+    let adapter!: ReturnType<typeof registerRaccoonLlm>
+    adapter = registerRaccoonLlm(ctx, {
     catalogFile: catalogFile(product.id),
     // 预选之后，余额刚变化时仍保留未分类失败的有界兜底。
     ...(lowBalanceAccount ? { lowBalanceAccount } : {}),
@@ -393,11 +398,17 @@ export function mountRaccoon(
     // 远端返回空（无本侧账号 / 失败）时，适配器回退到本产品自己的兜底表；
     // 两侧目录的独立性来自「用不同账号拉」，而不是来自过滤。
     fetchRemoteModels: async previous => {
-      const credential = await raccoonSideCredential(side)
-      const own = credential === undefined ? [] : await auth.fetchModelsWithCredential(credential)
+      const selected = await raccoonSideCredential(side)
+      const own = selected === undefined ? [] : await auth.fetchModelsWithCredential(selected.credential)
+      if (selected !== undefined && own.length > 0) adapter.rememberAccountCatalog(selected.credential, own)
       if (side !== 'free' || !unified() || proRemoteFetch === undefined) return { models: own, complete: own.length > 0 }
-      let proModels: RaccoonRemoteModel[] = []
-      try { proModels = await proRemoteFetch() } catch { proModels = [] }
+      let proModels: RaccoonRemoteModel[] = [], proCredential: RaccoonCredential | undefined
+      try {
+        const pro = await proRemoteFetch()
+        proModels = pro.models
+        proCredential = pro.credential
+      } catch { /* 本侧目录不可读，不构成下架证据 */ }
+      if (proCredential !== undefined && proModels.length > 0) adapter.rememberAccountCatalog(proCredential, proModels)
       if (!own.length && !proModels.length) return { models: [], complete: false }
       return { models: mergeUnifiedRaccoonCatalogs(own, proModels, previous), complete: own.length > 0 && proModels.length > 0 }
     },
@@ -422,6 +433,8 @@ export function mountRaccoon(
     } : {}),
     product,
   })
+    return adapter
+  }
 
   /** 免费版：目录 = 免费账号在上游看到的那一份（不按倍率过滤）。 */
   const raccoon = new RaccoonAuth(ctx, relayLogin ? { relayLogin } : {})
@@ -429,9 +442,11 @@ export function mountRaccoon(
   const raccoonPro = new RaccoonAuth(ctx, { product: RACCOON_PRO, serviceName: 'raccoonProAuth', ...relayLogin ? { relayLogin } : {} })
   /** 订阅侧远端目录（统一模式给免费面合并用；独立模式下无人调用）。 */
   const proRemoteFetch = async () => {
-    const credential = await raccoonSideCredential('pro')
-    if (credential === undefined) return []
-    return await raccoonPro.fetchModelsWithCredential(credential)
+    const selected = await raccoonSideCredential('pro')
+    if (selected === undefined) return { models: [] }
+    const models = await raccoonPro.fetchModelsWithCredential(selected.credential)
+    if (models.length > 0) raccoonProAdapter.rememberAccountCatalog(selected.credential, models)
+    return { models, credential: selected.credential }
   }
   /** 合并后不显示「体验版」后缀，直接显示 `Raccoon`；未合并时显示 `Raccoon 体验版`。 */
   const raccoonProduct: RaccoonProduct = {

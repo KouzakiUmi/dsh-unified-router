@@ -1,4 +1,5 @@
 /** 渠道共用的限流识别、重置时刻解析与等待时间格式化。 */
+import { retryAfterMsFromResponse } from './retry-after.js'
 export function formatResetIn(resetAtMs: number, nowMs: number = Date.now()): string {
   const diff = resetAtMs - nowMs
   if (diff <= 0) return '即将重置'
@@ -25,6 +26,7 @@ export function parseRateLimitError(
   body: string,
   currentModel: string,
   status?: number,
+  headers?: { get(name: string): string | null } | null,
 ): { modelId: string; resetTimeMs: number } | null {
   const fallback = (): { modelId: string; resetTimeMs: number } => ({
     modelId: currentModel,
@@ -32,7 +34,14 @@ export function parseRateLimitError(
   })
   try {
     const data = JSON.parse(body) as Record<string, unknown>
-    const msg = typeof data.msg === 'string' ? data.msg : ''
+    const detail = (value: unknown): string => {
+      if (typeof value === 'string') return value
+      if (typeof value === 'number') return String(value)
+      if (Array.isArray(value)) return value.map(detail).join(' ')
+      if (typeof value === 'object' && value !== null) return Object.values(value).map(detail).join(' ')
+      return ''
+    }
+    const msg = [data.msg, data.message, data.details].map(detail).filter(Boolean).join(' ')
     const resetMatch = RESET_TIME_PATTERN.exec(msg)
     if (resetMatch) {
       // 用捕获到的真实时区拼接（不再写死 UTC+8），Date.parse 能正确解析该写法。
@@ -43,7 +52,9 @@ export function parseRateLimitError(
     }
     // 标准 OpenAI 429 格式，或带业务码但文案无法解析出时间
     if (isRateLimited(body, status)) {
-      return fallback()
+      const retryAfterMs = retryAfterMsFromResponse(headers)
+      return retryAfterMs === undefined ? fallback()
+        : { modelId: currentModel, resetTimeMs: Date.now() + retryAfterMs }
     }
     return null
   } catch {

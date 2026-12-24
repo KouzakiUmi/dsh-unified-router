@@ -164,9 +164,10 @@ test('工具参数分片合并与 run_mcp 解包', () => {
   assert.deepEqual(unwrapTraeAgentToolCall('Get-Weather', '{"city":"北京"}', declared), { name: 'get_weather', arguments: '{"city":"北京"}' })
 })
 
-function fixture(replies) {
+function fixture(replies, options = {}) {
   const requests = []
   const adapter = new TraeAdapter({
+    ...options,
     resolveCredential: async () => CREDENTIAL,
     refresh: async () => CREDENTIAL,
     fetchImpl: async (url, init) => {
@@ -250,6 +251,52 @@ test('Agent 任务拒绝本次请求时保留它的错误码，而不是旧的 4
     return true
   })
   assert.equal(t.requests.length, 2)
+})
+
+test('Agent 任务多帧 usage 只发累计值：首帧 prompt，后续 completion/reasoning 求和', async () => {
+  const taskText = frame('thought', { thought: 'thinking' })
+    + frame('token_usage', { prompt_tokens: 10, completion_tokens: 3, reasoning_tokens: 1 })
+    + frame('token_usage', { prompt_tokens: 14, completion_tokens: 5, completion_tokens_details: { reasoning_tokens: 2 } })
+    + frame('token_usage', { prompt_tokens: 14, completion_tokens: 5, completion_tokens_details: { reasoning_tokens: 2 } })
+    + frame('turn_completion', { task_completion: true })
+  const t = fixture([
+    () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
+    () => taskResponse(taskText),
+  ])
+  const rows = await t.run({ model: 'fixture-model', messages: [userMessage('hi')] })
+  const usages = rows.filter(row => row.type === 'usage')
+  assert.equal(usages.length, 1, '不能逐帧覆盖，也不能重复计数同一调用')
+  assert.deepEqual(usages[0].usage, { inputTokens: 10, outputTokens: 8, reasoningTokens: 3 })
+})
+
+test('已优先任务通道的账号带图请求收到 4011 时明确拒绝，不重放也不冷却账号', async () => {
+  const taskText = frame('thought', { thought: 'ok' }) + frame('turn_completion', { task_completion: true })
+  let cooldowns = 0
+  const t = fixture([
+    () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
+    () => taskResponse(taskText),
+    () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
+  ], {
+    readImage: async () => ({ data: Uint8Array.of(1, 2, 3), mediaType: 'image/png' }),
+    accountPool: {
+      findAccountIdByCredential: async () => 'fixture-account',
+      credentialLeaseForAccount: () => ({ accountId: 'fixture-account', credentialRef: 'FIXTURE', generation: 1 }),
+      isAccountCredentialLeaseCurrent: () => true,
+      findAccount: () => ({ enabled: true }),
+      updateModelRateLimit: async () => { cooldowns++ },
+    },
+  })
+  await t.run({ model: 'deepseek-v4.1-flash', messages: [userMessage('hi')] })
+  await assert.rejects(t.run({ model: 'deepseek-v4.1-flash', messages: [{
+    role: 'user', content: [{ type: 'image', attachment: { attachmentId: 'image-1' } }],
+  }] }), error => {
+    assert.equal(error.code, 'UNSUPPORTED_CONTENT')
+    assert.match(error.message, /暂不支持图片输入，请换账号或去掉图片/)
+    return true
+  })
+  assert.equal(t.requests.length, 3, '带图请求只试旧通道，不再尝试任务通道或重放')
+  assert.match(t.requests[2].url, /llm_utils_chat$/)
+  assert.equal(cooldowns, 0)
 })
 
 test.after(() => hooks.deregister())
