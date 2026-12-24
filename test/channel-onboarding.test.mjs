@@ -17,11 +17,8 @@ const KNOWN_GAPS = Object.freeze({
   qianfan: ['mobileConsoleLogin'],
   bailian: ['mobileConsoleLogin'],
   // 按量渠道尚未采集 429 错误码。
-  'stepfun-api': ['rateLimit'],
   'qianfan-api': ['rateLimit'],
   'bailian-api': ['rateLimit', 'effortBody'],
-  bailu: ['rateLimit'],
-  teleai: ['rateLimit'],
 })
 
 function gapsOf(channel) {

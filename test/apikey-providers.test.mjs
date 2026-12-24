@@ -170,8 +170,11 @@ test('白鹿 OpenAPI：目录按上游真值解析并发布思考档位，端点
   assert.equal(row.context, 1000000, '上游给的 context_length 原样采用')
   assert.equal(row.output, 128000)
   assert.equal(row.attachment, true, 'multimodal.vision=true → attachment')
-  // 思考档位按上游 supported_efforts 发布（规范名），off 恒可选，默认尊重上游声明。
-  assert.deepEqual(row.efforts, ['off', 'low', 'high', 'max'])
+  // 只给 multimodal.vision 或什么都没给的行：vision 为布尔时照写，缺席不写。
+  assert.equal('attachment' in rows.find(r => r.id === 'bailu-2.7-lite'), false)
+  // 思考档位按上游 supported_efforts 发布（规范名），默认尊重上游声明；
+  // bailu-2.8 发 none 实测照常思考，不发布 off。
+  assert.deepEqual(row.efforts, ['low', 'high', 'max'])
   assert.equal(row.reasoning, true)
   assert.equal(row.defaultEffort, 'max')
   // reasoning 为 null → 不发布档位，思考交服务端。
@@ -182,7 +185,7 @@ test('白鹿 OpenAPI：目录按上游真值解析并发布思考档位，端点
   assert.deepEqual(lite.efforts, []); assert.equal(lite.reasoning, false)
   // apex-2.8 默认 xhigh。
   const apex = rows.find(r => r.id === 'bailu-apex-2.8')
-  assert.deepEqual(apex.efforts, ['off', 'low', 'medium', 'xhigh']); assert.equal(apex.defaultEffort, 'xhigh')
+  assert.deepEqual(apex.efforts, ['low', 'medium', 'xhigh']); assert.equal(apex.defaultEffort, 'xhigh')
   // restore 只过滤非聊天；原 messages-unavailable 不再下架。
   assert.equal(bailu.catalog.restore({ id: 'bailu-ocr' }), null)
   assert.deepEqual(bailu.catalog.restore({ id: 'bailu-2.8-free', context: 8 }), { id: 'bailu-2.8-free', context: 8 })
@@ -972,15 +975,17 @@ test('Step Plan：静态字段、非聊天模型过滤与三档 reasoning_effort
       { id: 'stepaudio-2.5-asr' }, { id: 'step-tts-mini' }, { id: 'step-1x-medium' },
     ],
   })
-  assert.deepEqual(parsed.map(r => r.id), ['step-5-preview', 'step-3.7-flash', 'step-router-v1'])
+  // step-5-preview（2026-12-18）与 step-router-v1（2026-12-22）已在 Step Plan 停服：
+  // 目录、兜底表与旧缓存恢复都不发布。
+  assert.deepEqual(parsed.map(r => r.id), ['step-3.7-flash'])
   assert.equal(parsed[0].attachment, true)
-  assert.equal(parsed[1].attachment, true)
-  assert.equal(parsed[2].attachment, false)
-  // 思考方言：low / medium / high 直发 reasoning_effort，无 off 档；step-router-v1 不发。
-  assert.deepEqual(stepfun.effortBody('medium', parsed[0]), { reasoning_effort: 'medium' })
-  assert.deepEqual(stepfun.effortBody('high', parsed[1]), { reasoning_effort: 'high' })
+  assert.equal(stepfun.fallback.some(row => ['step-5-preview', 'step-router-v1'].includes(row.id)), false)
+  assert.equal(stepfun.catalog.restore({ id: 'step-5-preview' }), null)
+  assert.equal(stepfun.catalog.restore({ id: 'step-router-v1' }), null)
+  assert.deepEqual(stepfun.catalog.restore({ id: 'step-5' }), { id: 'step-5' })
+  // 思考方言：low / medium / high 直发 reasoning_effort；未声明的档位不发。
+  assert.deepEqual(stepfun.effortBody('high', parsed[0]), { reasoning_effort: 'high' })
   assert.equal(stepfun.effortBody('off', parsed[0]), undefined)
-  assert.equal(stepfun.effortBody('high', parsed[2]), undefined)
 })
 
 test('Step Plan 套餐额度：用推理 Key 查 /step_plan/v1/usage（不再需要控制台会话）', async () => {
@@ -1169,17 +1174,32 @@ test('天翼 AI：目录缺上下文/输出时按官方值补齐，上游给值�
   assert.equal(byId.get('xing4.0-29b-a4b').output, 64000)
   assert.equal(byId.get('xing4.0-29b-intent').context, 256000)
   assert.equal(byId.get('xing4.0-29b-intent').output, 64000)
-  // 官方未给 xing-vl2.0 的上下文/输出，记 0 不编造。
+  // xing-vl2.0：官方未给上下文（记 0）；输出官方 ≤6144，实测 6144 即拒 → 6143。
   assert.equal(byId.get('xing-vl2.0').context, 0)
-  assert.equal(byId.get('xing-vl2.0').output, 0)
+  assert.equal(byId.get('xing-vl2.0').output, 6143)
+  assert.equal(byId.get('xing-vl2.0').name, 'Xing-VL2.0')
   // 上游真给值时原样采用，不被策展值覆盖。
   const [override] = spec.catalog.parse({ data: [
     { id: 'xing4.1-preview', protocols: ['openai'], context_length: 500000, max_tokens: 64000 },
   ] })
   assert.equal(override.context, 500000)
   assert.equal(override.output, 64000)
-  // 兜底表与真拉目录同源：拉不到目录时数值一致。
-  assert.equal(spec.fallback.find(row => row.id === 'Xing4.1-Preview').contextWindow, 1024000)
+  // 兜底表与真拉目录同源，字段名是模型设置真正读取的 context/output（旧表写错导致离线丢上限）。
+  const fallback = spec.fallback.find(row => row.id === 'Xing4.1-Preview')
+  assert.equal(fallback.context, 1024000)
+  assert.equal(fallback.output, 128000)
+  assert.equal(spec.fallback.find(row => row.id === 'Xing-VL2.0').output, 6143)
+})
+
+test('天翼 AI：VL 输出出站夹到 6143；429 按官方码区分限流与余额不足', async () => {
+  const { detectApiKeyRateLimit } = await import('../lib/apikey-quota.js')
+  const spec = apikeyProvider('teleai')
+  assert.deepEqual(spec.requestBody({ model: 'xing-vl2.0', max_tokens: 32000, max_completion_tokens: 8000 }),
+    { model: 'xing-vl2.0', max_tokens: 6143, max_completion_tokens: 6143 })
+  assert.deepEqual(spec.requestBody({ model: 'xing4.1-preview', max_tokens: 32000 }), { model: 'xing4.1-preview', max_tokens: 32000 })
+  const reply = body => new Response(JSON.stringify(body), { status: 429, headers: { 'content-type': 'application/json' } })
+  assert.equal((await detectApiKeyRateLimit(spec, reply({ code: '10011001', message: 'TOO_MANY_REQUESTS' }), 1000)).reason, 'rpm')
+  assert.equal(await detectApiKeyRateLimit(spec, reply({ code: '10011041', message: 'ORDER_NO_BALANCE' }), 1000), null)
 })
 
 test('StepFun 按量：余额用 /v1/accounts 直读 Key（可用余额 + 累计充值/赠送）', () => {
@@ -1226,8 +1246,8 @@ test('白鹿：额度走门户会话 check_session（credits/tokens/定向包）
   assert.equal(byId.get('monthly-credits').remaining, 8000)
   assert.equal(byId.get('pack-credits').remaining, 25500)
   assert.equal(byId.get('monthly-tokens').remaining, 318798843)
-  assert.deepEqual(out.gifts.map(g => [g.modelId, g.remaining, g.unit]),
-    [['openclaw', 0, 'Token'], ['anthropic', 25000000, 'Token']])
+  // 总量 0 的定向方向（openclaw）是「未开通」，不展示成「已用完」。
+  assert.deepEqual(out.gifts.map(g => [g.modelId, g.remaining, g.unit]), [['anthropic', 25000000, 'Token']])
   // 会话有效 / 失效判据。
   assert.equal(await spec.consoleLogin.verify('白鹿通行证=xyz', async () => sample, undefined), true)
   assert.equal(await spec.consoleLogin.verify('x', async () => ({ success: false }), undefined), false)
@@ -1236,4 +1256,77 @@ test('白鹿：额度走门户会话 check_session（credits/tokens/定向包）
   // 403 → 抛错，执行器转 expired。
   await assert.rejects(spec.consoleQuota.fetch('x', async () => { throw Object.assign(new Error('upstream'), { status: 403 }) }, undefined),
     error => error.status === 403)
+})
+
+// 2026-12-24 用户报障「白鹿登录和模型参数」：本机会话过期后门户回 HTTP 400 `not_logged_in`，
+// 旧实现落成「读取失败」继续显示上次额度、不提示重新登录；纯文本模型的图片能力留空导致
+// 设置页没有图片开关；未开通的月度积分（0/0）与定向包显示成「已用完」。
+test('白鹿：会话过期（400 not_logged_in / success:false 同码）判过期，提示重新登录', async () => {
+  const spec = apikeyProvider('bailu')
+  const thrown = async () => { throw Object.assign(new Error('upstream'), { status: 400, upstreamCode: 'not_logged_in' }) }
+  assert.deepEqual(await readApiKeyQuota(spec, thrown, undefined, {}, 'PHPSESSID=stale', 'sk-x'), { status: 'expired' })
+  const enveloped = async () => ({ success: false, code: 'not_logged_in', message: '未登录' })
+  assert.deepEqual(await readApiKeyQuota(spec, enveloped, undefined, {}, 'PHPSESSID=stale', 'sk-x'), { status: 'expired' })
+  assert.equal(await spec.consoleLogin.verify('PHPSESSID=stale', thrown, undefined), false)
+  // 其它 400（非登录态问题）仍按读取失败处理，不冒充过期。
+  const other = async () => { throw Object.assign(new Error('upstream'), { status: 400, upstreamCode: 'bad_request' }) }
+  assert.deepEqual(await readApiKeyQuota(spec, other, undefined, {}, 'PHPSESSID=x', 'sk-x'), { status: 'error' })
+})
+
+test('白鹿：图片能力按 input_modalities 给确定的 true/false，未开通的窗口不显示', async () => {
+  const spec = apikeyProvider('bailu')
+  const rows = spec.catalog.parse({ data: [
+    { id: 'bailu-2.7', input_modalities: ['text'], multimodal: null },
+    { id: 'bailu-2.8-lite', input_modalities: ['text', 'image'], multimodal: { vision: true } },
+    { id: 'bailu-2.8-nvfp8', input_modalities: ['text'], multimodal: { vision: false } },
+    { id: 'legacy', multimodal: { vision: false } },
+    { id: 'unknown' },
+  ] })
+  assert.deepEqual(rows.map(row => [row.id, row.attachment]),
+    [['bailu-2.7', false], ['bailu-2.8-lite', true], ['bailu-2.8-nvfp8', false], ['legacy', false], ['unknown', undefined]])
+  // 真实快照：月度积分 0/0/0（无订阅）与定向包 q=0 都不是「已用完」。
+  const out = await spec.consoleQuota.fetch('PHPSESSID=x', async () => ({ success: true, user: {
+    credits_quota: 0, credits_used: 0, credits_remaining: 0, credits_addon_remaining: 21000,
+    api_tokens_quota: 180000000, api_tokens_used: 0,
+    api_directed_packs: '{"anthropic":{"c":"2026-12-06","q":30000000,"u":227403},"openclaw":{"c":"2026-12-06","q":0,"u":0}}',
+  } }), undefined)
+  assert.deepEqual(out.windows.map(row => [row.id, row.remaining]), [['pack-credits', 21000], ['monthly-tokens', 180000000]])
+  assert.deepEqual(out.gifts.map(row => row.modelId), ['anthropic'])
+  // 有订阅但已用完（总量 > 0、剩余 0）仍如实显示 0。
+  const spent = await spec.consoleQuota.fetch('PHPSESSID=x', async () => ({ success: true, user: { credits_quota: 8000, credits_used: 8000, credits_remaining: 0 } }), undefined)
+  assert.deepEqual(spent.windows.map(row => [row.id, row.remaining]), [['monthly-credits', 0]])
+})
+
+test('白鹿：控制台收割忽略统计 Cookie，复验能收口', async () => {
+  const { selectConsoleCookies } = await import('../lib/apikey-channel.js')
+  const spec = apikeyProvider('bailu')
+  const harvest = stamp => selectConsoleCookies([
+    { domain: 'bailucode.com', name: 'PHPSESSID', value: 'sess' },
+    { domain: '.bailucode.com', name: 'Hm_lpvt_x', value: String(stamp) },
+  ], [spec.consoleLogin.cookieDomain], spec.consoleLogin)
+  assert.equal(harvest(1), 'PHPSESSID=sess')
+  assert.equal(harvest(1), harvest(2))
+})
+
+test('白鹿：off 只给实测能关思考的模型；目录未声明但实测默认不思考的模型开放开关', () => {
+  const spec = apikeyProvider('bailu')
+  const rows = spec.catalog.parse({ data: [
+    { id: 'bailu-apex-openclaw', reasoning: { supported_efforts: ['low', 'medium', 'high'], default_effort: 'medium' } },
+    { id: 'bailu-2.8-nvfp8', reasoning: { supported_efforts: ['low', 'medium', 'high'], default_effort: 'high' } },
+    { id: 'Yuyu-Legend-Preview', reasoning: null },
+    { id: 'bailu-2.7-1m', reasoning: null },
+  ] })
+  const byId = Object.fromEntries(rows.map(row => [row.id, row]))
+  assert.deepEqual(byId['bailu-apex-openclaw'].efforts, ['off', 'low', 'medium', 'high'], 'none 实测归零')
+  assert.deepEqual(byId['bailu-2.8-nvfp8'].efforts, ['low', 'medium', 'high'], 'none 实测照常思考')
+  // 实测默认不思考、发 low…max 才开启：默认 off（出站 none 与不传等价）。
+  assert.deepEqual(byId['Yuyu-Legend-Preview'].efforts, ['off', 'low', 'medium', 'high', 'max'])
+  assert.equal(byId['Yuyu-Legend-Preview'].defaultEffort, 'off')
+  assert.equal(byId['Yuyu-Legend-Preview'].reasoning, true)
+  // 默认就思考、各档位差异不稳定的模型：不发布档位，思考交服务端。
+  assert.deepEqual(byId['bailu-2.7-1m'].efforts, [])
+  // 旧缓存的 off 在恢复时按实测表去掉。
+  assert.deepEqual(spec.catalog.restore({ id: 'bailu-2.8', efforts: ['off', 'low', 'high', 'max'] }).efforts, ['low', 'high', 'max'])
+  assert.deepEqual(spec.catalog.restore({ id: 'bailu-apex-openclaw', efforts: ['off', 'low'] }).efforts, ['off', 'low'])
+  assert.ok(spec.rateLimit, '限流识别已声明')
 })

@@ -60,11 +60,29 @@ test('StepFun 按量：完整发布上游 xhigh/max，并无档位表时保留�
   assert.equal(gui.reasoning, true)
 })
 
-test('Step Plan 兜底沿用已采样的 step-5-preview 真实规格', () => {
+test('Step Plan 兜底不再发布已停服的 step-5-preview；按量仍保留它的真实规格', () => {
   const plan = apikeyProvider('stepfun')
-  const preview = plan.fallback.find(row => row.id === 'step-5-preview')
+  assert.equal(plan.fallback.some(row => row.id === 'step-5-preview'), false)
+  // 停服公告只针对 Step Plan：按量 API 的 preview 照常可用，策展规格仍补缺字段。
+  const [preview] = parse([{ id: 'step-5-preview', model_type: '大语言模型', supported_protocols: ['chat'] }])
   assert.equal(preview.context, 1024000)
   assert.equal(preview.output, 64000)
+})
+
+test('StepFun 按量：DeepSeek 关思考发 none、默认 high；项目额度上限 429 不当限流', async () => {
+  const { detectApiKeyRateLimit } = await import('../lib/apikey-quota.js')
+  const spec = apikeyProvider('stepfun-api')
+  // 上游档位表只列 low/high/max 时，策展表补回 off，默认按官方 high。
+  const [deepseek] = parse([{ id: 'deepseek-v4.1-flash', model_type: '大语言模型', supported_protocols: ['chat'],
+    reasoning_effort_support_list: ['low', 'high', 'max'] }])
+  assert.deepEqual(deepseek.efforts, ['off', 'low', 'high', 'max'])
+  assert.equal(deepseek.defaultEffort, 'high')
+  assert.deepEqual(spec.effortBody('off', deepseek), { reasoning_effort: 'none' })
+  assert.deepEqual(spec.effortBody('max', deepseek), { reasoning_effort: 'max' })
+  assert.equal(spec.catalog.restore({ id: 'step-router-v1' }), null)
+  const reply = code => new Response(JSON.stringify({ error: { code, message: 'limit' } }), { status: 429, headers: { 'content-type': 'application/json' } })
+  assert.equal(await detectApiKeyRateLimit(spec, reply('project_credit_limit_exceeded'), 1000), null)
+  assert.equal((await detectApiKeyRateLimit(spec, reply('rate_limit_exceeded'), 1000)).reason, 'rpm')
 })
 
 test('StepFun 按量：无 model_type 的搜索类条目仍被挡', () => {
