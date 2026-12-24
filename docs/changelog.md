@@ -2,6 +2,24 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.10.11（2026-12-25）
+
+全渠道对照社区最新实现（magpie-community/plugins 4605fbc）、官方文档与本人凭据实测的审计修复。汇总见 `/sdcard/Download/DSH-Go/channel-audit-2026-12-24.md`。
+
+- **白鹿**：控制台会话过期（HTTP 400 `not_logged_in`）判「已过期」提示重新登录，不再显示上次额度；收割忽略统计 Cookie，复验能收口。图片能力按目录 `input_modalities` 给确定值；未开通的月度积分与定向包不再显示成「已用完」。思考档位按逐模型实测：`off` 只给实测能关的 `bailu-apex-openclaw`；`bailu-apex-2.1` / `Yuyu-Legend-Preview` / `bailu-edge` 开放 off…max；补限流识别。
+- **CodeArts**：权益目录优先，免费权益同名模型不再按付费发送；积分包按批次读到期，不再冒用套餐结束日；关思考发 `thinking:{type:'disabled'}`、未选档位发 `enabled`（上游拒绝时去字段重试一次）；大陆网关删除 `stop`；请求体超限按 413，不续期不重放；签名请求禁止重定向；OAuth 回调非 GET 405、缺 code 立即失败；一次性登录礼不当每日签到。
+- **MiniMax Code**：1008 模型级拒单只冷却当前账号×模型；套餐窗口归零但当前模型适用积分还有余量时不判账号空；续期成功但写盘失败时保留新令牌，绝不重发已消费的 refresh token；设备码轮询对临时失败有界重试；只有 `invalid_grant`+400 才算签出；普通 429 不回显上游正文；流式请求 `accept-encoding: identity`；签到最小回执即成功，明确拒绝记 failed。
+- **千问办公 / QuWork**：工具定义按 `{type, function{name, description, parameters}}` 发送，不再多出 id/arguments；长期积分不再显示成临时积分（只显示账号总额）；refresh 到期时间全链保留。QuWork 明确拒绝的签到记 rejected，不混入 pending。
+- **TRAE**：Agent 任务多段 usage 累计发出；过期积分包不计余额，`credits_limit=-1` 显示「无限」；目录合并中明确的 Max 档严格优先；已走任务通道的账号带图请求 4011 时给出明确提示，不冷却、不标重登。
+- **Qoder 中国版**：只含免费模型的目录视图不覆盖完整目录、不剪付费模型开关；专用积分与过期积分不计入通用余额，补 `cap` / 组织共享包 / 订阅到期；额度码 110/112–119/122、付费确认码 145/146 与文案分类，先判额度再判普通 429，读取 Retry-After；同账号续期 single-flight；`is_vl` 默认 false；历史 reasoning_content 回传；读取目录输出上限；活跃促销 0 倍率按折扣而非免费；签到只认 campaign 回执（`checkinBalanceEvidence:false`）。
+- **小浣熊**：发送前核对该账号新鲜目录含此模型，避免上游用默认模型顶替（目录未知时保持宽松）；无参数工具补 `type:"object"`；补 1000007 额度码；续期返回旧/过期 token 判需重新授权；显示名优先 `display_name`；授权回调带 error 立即失败；思考目录缺 `managed` 时按 supported/levels 接受。
+- **商汤 Token Plan**：思考档位按官方逐模型更新（GLM-5.3 恒思考 low/high/max 默认 max，6.9 / 6.8 Flash-Lite / DeepSeek V4.1 Flash 同步）；Flash-Lite 专属池耗尽回退通用池；最大输出保留声明上限（393,216 不再被钳到 128K）；目录按 `businesses` 过滤 tokenplan；额度耗尽模型接入下架；密码登录加主机白名单、按域发送 Cookie、POST 不跟随 307/308；拒绝无 refresh_token 的登录；共享资源池耗尽不原位重试 8 次；生图模型改为当前目录的 `sensenova-u1.6-lite`。
+- **WorkBuddy**：签到只在 daily-checkin 已出站且结果不明时记 pending，续期/状态预检失败可重试；只有免费档模型真实 429 才显示「免费额度已用尽」，鉴权/服务器错误显示冷却原因；下线模型（11166）内存过滤；渠道级 403 不换号、11140 长期限制、14018 按额度耗尽；refresh 缺到期时取新 JWT 的 exp，被拒 refresh token 只花一次；同名模型变体的裸名取公共前缀。
+- **API Key 渠道**：天翼 Xing-VL2.0 输出夹到 6143（实测 6144 即拒）、兜底表字段名修正、补官方限流/余额码；Step Plan 过滤已停服的 step-5-preview / step-router-v1（目录、兜底、旧缓存）、多批加油包合并取最早到期；StepFun 按量 DeepSeek 关思考发 `none`、默认 high、项目额度上限 429 不当限流；Agnes 3.0 Pro 输出 256K、Theta 支持图片、账单按人民币、无限阈值 1 亿、521 不判过期；云知声按官方 reasoning_effort 表逐模型发布（含第三方转售模型）、目录只发 Bearer、会话 verify 走额度接口；百炼按官方表更新档位（Qwen3.8 low/medium/xhigh、DeepSeek low/high/max、GLM-5.4 规格）、qwen4-max 关思考输出夹 131,072、套餐额度用完的 429 不当 TPM 限流；百炼按量补思考方言与限流；千帆按量补 RPM/TPM 码与 GLM-5.2/5.1 开关，Token Plan 思考参数单发并忽略统计 Cookie。
+- **接入清单**：`KNOWN_GAPS` 只剩千帆 / 百炼的手机端控制台登录。
+- **回归**：`npm test` **2090/2090** 通过，`check:residue`、`check:redistribution`、入口语法检查与打包校验通过。
+- **待用户配合**（未在本版完成）：白鹿 / 蚂蚁控制台重新登录后核对额度字段；千帆 / 百炼 / 千问办公手机转接登录；Qoder `business.model_key` 计费归属（需有余额账号）；小浣熊 / WorkBuddy / Qoder / CodeArts / 千问办公客户端版本头（需官方客户端当前请求）；MiniMax `remains_percent` 与输出边界。
+
 ## 0.10.10（2026-12-24）
 
 - **DSH Go 统一额度面板与会话额度药丸显示 DeepSeek 专属池真实余量**：0.10.8 起 Step Plan 快照已带控制台下发的 DeepSeek V4.1 Flash 专属池已用 / 剩余 / 重置，但原生面板仍只显示推算上限，Web 药丸没有接专属池。现在跟随 DeepSeek 模型时两处都列出「剩余 / 总额 / 重置」，摘要取总池与专属池中更紧的比例（专属池用完即不能调用该模型）；跟随 Step 系列模型时不列该池（调用 Step 不占用 DeepSeek 额度）。没有控制台会话、只有按 10% 推算的上限时，仍只报上限，不参与摘要。
