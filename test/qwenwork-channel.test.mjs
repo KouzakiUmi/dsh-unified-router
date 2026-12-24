@@ -43,6 +43,7 @@ test('千问办公凭据规范化、解析与续期保留身份', () => {
   })
   assert.equal(parseTokenPayload({ data: { device_token: 'd' } }).accessToken, 'd')
   assert.equal(parseTokenPayload(null).accessToken, '')
+  assert.equal(parseTokenPayload({ token: 't', refresh_token_expires_at: 1_900_000_000 }).refreshTokenExpiresAt, 1_900_000_000_000)
 
   const credential = sanitizeQwenworkCredential({ device_token: 'd', machine_id: 'm', uid: 'u' })
   assert.equal(credential.deviceToken, 'd')
@@ -58,6 +59,10 @@ test('千问办公凭据规范化、解析与续期保留身份', () => {
   assert.equal(refreshed.uid, CREDENTIAL.uid)
   assert.equal(refreshed.name, CREDENTIAL.name)
   assert.equal(refreshed.machineId, CREDENTIAL.machineId)
+  const expiring = sanitizeQwenworkCredential({ device_token: 'd', refresh_token: 'r', refresh_token_expires_at: 1_900_000_000 })
+  assert.equal(expiring.refreshTokenExpiresAt, 1_900_000_000_000)
+  assert.equal(applyRefresh(expiring, parseTokenPayload({ token: 't2' })).refreshTokenExpiresAt, 1_900_000_000_000,
+    '刷新响应缺 refresh token 到期时不删除旧值')
 })
 
 test('千问办公设备码登录轮询 404 继续等待并在授权后补账号档案', async () => {
@@ -319,7 +324,8 @@ test('千问办公推理请求：OpenAI 请求转换为加密 COSY 请求', asyn
   assert.equal(ask.isReasoning, true)
   assert.equal(ask.contextWindow, 1_000_000)
   assert.equal(ask.tools.length, 1)
-  assert.equal(ask.tools[0].function.name, 'lookup')
+  assert.deepEqual(ask.tools, [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
+    '工具定义不能带历史 tool_call 的 id/arguments')
   assert.equal(ask.history.length, 2)
   assert.equal(ask.history[0].role, 'user')
   assert.ok(Array.isArray(ask.history[0].content))

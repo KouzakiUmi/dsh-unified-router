@@ -7,7 +7,7 @@ import { createManagedChannelManager } from '../lib/managed-channel.js'
 import { createManagedAdapter, toManagedModelDescriptor } from '../lib/managed-llm.js'
 import { astudioSpec, parseAStudioCatalog, sanitizeAStudioCredential } from '../lib/managed-providers/astudio.js'
 import { createHash, createVerify, generateKeyPairSync } from 'node:crypto'
-import { applyCodeArtsThinkingVariants, codeartsSpec, createDpopJwt, signHuaweiRequest, parseCodeArtsBuiltinModels, mergeConsecutiveTurns, sanitizeCodeArtsCredential } from '../lib/managed-providers/codearts.js'
+import { applyCodeArtsThinkingVariants, codeartsSpec, createDpopJwt, signHuaweiRequest, parseCodeArtsBuiltinModels, mergeConsecutiveTurns, sanitizeCodeArtsCredential, __testing as codeartsTesting } from '../lib/managed-providers/codearts.js'
 import { acquireCodeArtsStream, codeArtsStreamGateStats } from '../lib/managed-providers/codearts-gate.js'
 import { nextChinaMidnight } from '../lib/quota-evidence.js'
 
@@ -2240,7 +2240,7 @@ test('CodeArts 出站权益按目录声明，倍率与 free 展示标记不能�
   assert.deepEqual(sent, [null, null, null, 'benefit', 'education'])
 })
 
-test('CodeArts 福利与教育分别查开关、校验业务回执，同名普通模型不升级为权益', async () => {
+test('CodeArts 福利与教育分别查开关、校验业务回执，权益目录同名行优先于普通目录', async () => {
   for (const enabled of [false, true, 'true']) {
     const requests = []
     const models = await codeartsSpec.fetchModels({
@@ -2252,17 +2252,121 @@ test('CodeArts 福利与教育分别查开关、校验业务回执，同名普�
         if (pathname.endsWith('/education-gateway-config')) return Response.json({ result: { enabled: true } })
         if (pathname.endsWith('/gateway/config')) {
           requests.push(search)
-          return Response.json({ error_code: enabled === 'true' ? 'failed' : '0000',
-            result: { models: [{ modelId: search ? 'edu' : 'gift' }, { model_id: 'standard' }] } })
+          return Response.json({ error_code: !search && enabled === 'true' ? 'failed' : '0000',
+            result: { models: search ? [{ modelId: 'edu' }] : [{ modelId: 'gift' }, { model_id: 'standard' }] } })
         }
         return Response.json({ variants: {} })
       },
     }, {})
     assert.deepEqual(requests.sort(), enabled === true ? ['', '?channel=education'] : ['?channel=education'])
-    assert.deepEqual(models.map(row => [row.id, row.meta.maasType]), [
-      ['standard', ''], ...(enabled === true ? [['gift', 'benefit']] : []),
-      ...(enabled !== 'true' ? [['edu', 'education']] : []),
+    assert.deepEqual(models.map(row => [row.id, row.meta.maasType]), enabled === true ? [
+      ['gift', 'benefit'], ['standard', 'benefit'], ['edu', 'education'],
+    ] : [
+      ['edu', 'education'], ['standard', ''],
     ])
+  }
+})
+
+test('CodeArts 额度：月度保留重置日，赠送/按需使用逐批到期且不冒用套餐 end_date', async () => {
+  const now = Date.now(), end = new Date(now + 20 * 86_400_000).toISOString()
+  const bonusExpiry = new Date(now + 3 * 86_400_000).toISOString()
+  const onDemandExpiry = new Date(now + 7 * 86_400_000).toISOString()
+  const grantExpiry = new Date(now + 2 * 86_400_000).toISOString()
+  const requests = []
+  const usage = await codeartsSpec.fetchUsage({
+    getCredential: async () => ({ accessKey: 'a', secretKey: 's', securityToken: 't' }),
+    fetch: async (url, init) => {
+      requests.push([url, init])
+      if (url.endsWith('/statistics/plugin')) return Response.json({ end_date: end, metrics: [
+        { name: 'usageTotalPackageCredit', package_credit_amount: 100, package_credit_remain: 80 },
+        { name: 'usageBasicPackageCredit', package_credit_amount: 60, package_credit_remain: 50 },
+        { name: 'usageOnDemandPackageCredit', package_credit_amount: 20, package_credit_remain: 20 },
+        { name: 'usageBonusPackageCredit', package_credit_amount: 20, package_credit_remain: 10 },
+      ] })
+      if (url.includes('/user/tokens/balance')) return Response.json({ result: { daily_token_limit: 100, daily_tokens_used: 0 } })
+      if (url.endsWith('/package/credit/page')) {
+        const query = JSON.parse(init.body)
+        return Response.json({ data: { list: query.packageTypes.includes('ondemand')
+          ? [{ packageType: 'ondemand', creditAmount: 20, creditUsed: 0, expiredTime: onDemandExpiry }]
+          : [{ packageType: 'bonus', creditAmount: 20, creditUsed: 10, expiredTime: bonusExpiry },
+            { packageType: 'bonus', creditAmount: 5, creditUsed: 0, expiredTime: new Date(now - 86_400_000).toISOString() }] } })
+      }
+      if (url.endsWith('/v1/ops/credit/overview')) return Response.json({ data: { items: [{ campaignId: 'c1', totalClaimed: 10, totalConsumed: 0, totalExpired: 0 }] } })
+      if (url.includes('/v1/ops/credit/campaign/c1')) return Response.json({ data: { benefits: [{ claimedAmount: 10, consumedAmount: 0, expiredAmount: 0, expireAt: grantExpiry }] } })
+      throw new Error('unexpected ' + url)
+    },
+  }, {})
+  const byName = Object.fromEntries(usage.windows.map(row => [row.name, row]))
+  assert.equal(byName['总积分包'].resetsAt, end)
+  assert.equal(byName['基础积分包'].resetsAt, end)
+  assert.equal(byName['赠送积分包'].resetsAt, undefined)
+  assert.equal(byName['按需积分包'].resetsAt, undefined)
+  assert.equal(byName['赠送积分包'].expiresAt, grantExpiry)
+  assert.equal(byName['按需积分包'].expiresAt, onDemandExpiry)
+  assert.equal(byName['总积分包'].expiresAt, grantExpiry)
+  assert.ok(requests.every(([, init]) => init.redirect === 'error'), '所有签名读取都禁止跟随重定向')
+
+  const unavailable = await codeartsSpec.fetchUsage({
+    getCredential: async () => ({ accessKey: 'a', secretKey: 's', securityToken: 't' }),
+    fetch: async url => {
+      if (url.endsWith('/statistics/plugin')) return Response.json({ end_date: end, metrics: [
+        { name: 'usageBonusPackageCredit', package_credit_amount: 20, package_credit_remain: 10 },
+      ] })
+      if (url.includes('/user/tokens/balance')) return Response.json({ result: {} })
+      return new Response('unavailable', { status: 503 })
+    },
+  }, {})
+  assert.equal(unavailable.windows[0].resetsAt, undefined)
+  assert.equal(unavailable.windows[0].expiresAt, undefined, '逐批到期读取失败时缺席，不编造')
+})
+
+test('CodeArts OAuth 回调：非 GET 为 405，缺 code 或 error 立即给出拒绝结果', () => {
+  const decide = codeartsTesting.codeArtsCallbackDecision
+  assert.equal(decide('POST', '/oauth/callback?code=x').status, 405)
+  assert.equal(decide('GET', '/oauth/callback').status, 400)
+  assert.match(decide('GET', '/oauth/callback').error.message, /缺少授权码/)
+  assert.match(decide('GET', '/oauth/callback?error=access_denied').error.message, /授权失败/)
+  assert.deepEqual(decide('GET', '/oauth/callback?code=ok').result, { kind: 'code', code: 'ok' })
+})
+
+test('CodeArts 每日活动不把标题含登录的一次性 USER_LOGIN 礼包当每日签到', async () => {
+  assert.equal(codeartsTesting.codeArtsIsDailyReward({ type: 'USER_LOGIN', title: '新手登录礼' }), false)
+  assert.equal(codeartsTesting.codeArtsIsDailyReward({ type: 'USER_LOGIN', title: '每日登录' }), true)
+  let claims = 0
+  const result = await codeartsSpec.checkin(codeartsHandle(async url => {
+    if (String(url).includes('/v1/ops/delivery')) return Response.json({ code: 0, data: { items: [
+      { type: 'USER_LOGIN', campaignId: 'one-time', title: '登录礼包', claimable: true, status: 'PENDING' },
+    ] } })
+    if (String(url).endsWith('/v1/ops/claim')) claims++
+    return Response.json({ code: 0, data: {} })
+  }), {})
+  assert.deepEqual(result, { outcome: 'inactive', unsubmitted: true })
+  assert.equal(claims, 0)
+})
+
+test('CodeArts 请求体超限伪装成 401/400 时最终返回 413，不续期不重放', async () => {
+  for (const [status, text, content] of [
+    [401, '{"error_code":"APIG.0301","error_msg":"calc ak sk signature fail:body too large"}', 'small'],
+    [400, '{"error_code":"InferHub.001001005.400","error_msg":"The request param is invalid"}', 'x'.repeat(10_000_001)],
+  ]) {
+    let credentialReads = 0, chats = 0
+    const scope = {}
+    const transport = await codeartsSpec.createTransport({
+      entry: { id: 'acc-large' }, transportScope: scope,
+      getCredential: async () => { credentialReads++; return { accessKey: 'a', secretKey: 's', securityToken: 't', refreshToken: 'r' } },
+      fetch: async (url, init) => {
+        if (new URL(url).pathname.includes('/chat-session/heartbeat')) return Response.json({ status: 'ok' })
+        chats++
+        return new Response(text, { status })
+      },
+    })
+    const credentialReadsBefore = credentialReads
+    const response = await codeartsSend(transport, { model: 'GLM-5.2', messages: [{ role: 'user', content }] })
+    assert.equal(response.status, 413)
+    assert.equal(chats, 1)
+    assert.equal(credentialReads, credentialReadsBefore + 1, '仅保留发送前的常规凭据检查，不触发强制续期')
+    assert.equal((await response.json()).error.code, 'BODY_TOO_LARGE')
+    assert.deepEqual(codeArtsStreamGateStats(scope, 'acc-large'), { active: 0, waiting: 0 })
   }
 })
 
@@ -2317,6 +2421,48 @@ function codeartsMockHandle({ account, scope, chat }) {
 const codeartsSend = (transport, body, signal, sessionId = 'fixture-session') => transport.fetch(codeartsInferUrl, {
   method: 'POST', body: JSON.stringify(body), signal,
 }, { row: { id: body.model, efforts: [] }, request: { sessionId, model: body.model } })
+
+test('CodeArts 思考出站：off 用 disabled，未选档位注入 enabled，已选档位只发 reasoning_effort；大陆网关省略 stop', async () => {
+  const cases = [
+    { row: { id: 'GLM-5.2', efforts: ['off', 'high'], meta: { offEffortWire: 'none' } }, request: { reasoningEffort: 'off' },
+      input: { reasoning_effort: 'none', stop: ['###'] }, expected: { thinking: { type: 'disabled' } } },
+    { row: { id: 'GLM-5.2', efforts: ['high'] }, request: {},
+      input: { stop: '###' }, expected: { thinking: { type: 'enabled' } } },
+    { row: { id: 'GLM-5.2', efforts: ['high'] }, request: { reasoningEffort: 'high' },
+      input: { thinking: { type: 'adaptive' }, stop: ['x', 'y'] }, expected: { reasoning_effort: 'high' } },
+    { row: { id: 'GLM-5.2', efforts: [] }, request: {}, input: { stop: 'x' }, expected: {} },
+  ]
+  for (const item of cases) {
+    const sent = []
+    const transport = await codeartsSpec.createTransport(codeartsMockHandle({ account: 'acc-thinking', scope: {},
+      chat: (_url, init) => { sent.push(JSON.parse(init.body)); return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }) } }))
+    const response = await transport.fetch(codeartsInferUrl, { method: 'POST', body: JSON.stringify({ model: 'GLM-5.2', messages: [], ...item.input }) },
+      { row: item.row, request: { sessionId: 'thinking-session', model: 'GLM-5.2', ...item.request } })
+    await response.text()
+    assert.equal(sent.length, 1)
+    assert.deepEqual(sent[0].thinking, item.expected.thinking)
+    assert.equal(sent[0].reasoning_effort, item.expected.reasoning_effort)
+    assert.equal('stop' in sent[0], false)
+  }
+})
+
+test('CodeArts 上游 400 拒绝注入的 thinking 时删除该字段重试一次', async () => {
+  const sent = []
+  const transport = await codeartsSpec.createTransport(codeartsMockHandle({ account: 'thinking-retry', scope: {},
+    chat: (_url, init) => {
+      sent.push(JSON.parse(init.body))
+      return sent.length === 1
+        ? new Response('{"error_msg":"thinking is not supported"}', { status: 400 })
+        : new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    } }))
+  const response = await transport.fetch(codeartsInferUrl, { method: 'POST', body: JSON.stringify({ model: 'GLM-5.2', messages: [] }) },
+    { row: { id: 'GLM-5.2', efforts: ['high'] }, request: { sessionId: 'thinking-retry', model: 'GLM-5.2' } })
+  assert.equal(response.status, 200)
+  await response.text()
+  assert.equal(sent.length, 2)
+  assert.deepEqual(sent[0].thinking, { type: 'enabled' })
+  assert.equal('thinking' in sent[1], false)
+})
 
 // 一条保持打开、可由测试关闭（EOF）的 SSE 响应，用于精确控制在途流的释放时机。
 function codeartsHeldChat(calls, account) {

@@ -134,6 +134,22 @@ test('QuWork 提交不明保留 pending，查询只读，奖励数字、通用�
   }
 })
 
+test('QuWork 明确 4xx/业务拒绝记 rejected，鉴权与限流记 failed，不混入 pending', async () => {
+  for (const [error, outcome] of [
+    [Object.assign(new Error('private upstream detail'), { code: 'request_rejected' }), 'rejected'],
+    [Object.assign(new Error('private upstream detail'), { code: 'auth_expired' }), 'failed'],
+    [Object.assign(new Error('private upstream detail'), { code: 'rate_limited' }), 'failed'],
+    [Object.assign(new Error('private upstream detail'), { code: 'upstream_error' }), 'pending'],
+  ]) {
+    const handle = account({ can_claim: true }, error, { can_claim: true }, error)
+    assert.deepEqual(await quWorkCheckin(handle), outcome === 'pending'
+      ? { outcome, pendingReason: 'no-response' }
+      : { outcome })
+    assert.doesNotMatch(JSON.stringify(await quWorkCheckin(handle)), /private upstream detail/)
+    handle.check([status, claim, status, claim])
+  }
+})
+
 test('QuWork 账号查询取消不吞异常，预检取消不提交', async () => {
   for (const fn of [fetchQuWorkUsage, quWorkCheckin, quWorkCheckinStatus]) {
     const stop = new AbortController()

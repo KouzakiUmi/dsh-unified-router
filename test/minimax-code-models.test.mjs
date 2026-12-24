@@ -88,25 +88,36 @@ test('只认已启用的国内官方模型键，不从 M Plan、BYOK、别名或
   assert.throws(() => miniMaxModelWindow(ds, 512_000), { message: 'MiniMax Code 上下文档位无效' })
 })
 
-test('未公布或已撤回的长窗口不从变体、提示、套餐或已知型号补齐；未审核的新默认不发布', async () => {
+test('未公布的长窗口不补齐；上游新默认仍保留，缺选项列表才是无效目录', async () => {
   const snapshot = fixture(), models = snapshot.providers[0].config.models
   models[m4].context_window_options = [400_000, 2_000_000, '1000000', 512_000]
   models[m4].variants['1m'] = { context: 1_000_000 }
   models[flash].limit.output = 65_536
   models[flash].context_window_options = [512_000]
   const rows = await catalog(snapshot)
-  assert.deepEqual(rows.map(r => [r.id, r.contextOptions, r.output]), [[m4, [400_000], 128_000], [ds, [400_000, 1_000_000], 128_000], [flash, [512_000], 65_536]])
+  assert.deepEqual(rows.map(r => [r.id, r.contextOptions, r.output]), [[m4, [400_000, 512_000, 1_000_000, 2_000_000], 128_000], [ds, [400_000, 1_000_000], 128_000], [flash, [512_000], 65_536]])
   models[m4].limit.context = 1_000_000
-  assert.deepEqual((await catalog(snapshot)).map(r => r.id), [ds, flash])
+  assert.deepEqual((await catalog(snapshot)).map(r => [r.id, r.context]), [[m4, 1_000_000], [ds, 400_000], [flash, 512_000]])
   delete models[flash].context_window_options
-  assert.deepEqual((await catalog(snapshot)).map(r => r.id), [ds])
+  await assert.rejects(catalog(snapshot), safeError)
   delete models[ds].context_window_options
-  assert.deepEqual(await catalog(snapshot), [])
-  models[flash].context_window_options = [1_000_000]
+  await assert.rejects(catalog(snapshot), safeError)
+  models[flash].context_window_options = [512_000]
   models[ds].context_window_options = [400_000, 1_000_000]
-  // ds 的 limit.context 仍是默认 400K；把默认改成未审核的 1M 才应整组撤回。
+  // ds 的默认改成上游仍声明的 1M：保留该档，不按旧硬编码丢掉整条模型。
   models[ds].limit.context = 1_000_000
-  assert.deepEqual(await catalog(snapshot), [])
+  assert.deepEqual((await catalog(snapshot)).map(r => [r.id, r.context]), [[m4, 1_000_000], [ds, 1_000_000], [flash, 512_000]])
+})
+
+test('MiniMax 思考档兼容 thinking.effortOptions / effort_options 两种上游别名', async () => {
+  const snapshot = fixture(), models = snapshot.providers[0].config.models
+  delete models[m4].effort_options
+  models[m4].thinking = { effortOptions: ['low', 'high', 'default'] }
+  delete models[ds].effort_options
+  models[ds].thinking = { effort_options: ['medium', 'max'] }
+  const rows = await catalog(snapshot)
+  assert.deepEqual(rows.find(r => r.id === m4).efforts, ['low', 'high'])
+  assert.deepEqual(rows.find(r => r.id === ds).efforts, ['medium', 'max'])
 })
 
 test('失效来源、鉴权失败、畸形结构或响应过大均不回填型号，不透传上游错误', async () => {

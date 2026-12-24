@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import vm from 'node:vm'
 import { enrichQwenWorkCatalog, parseQwenWorkCatalog, parseQwenWorkPersonalUsage, parseQwenWorkWallets } from '../lib/managed-providers/qwenwork-data.js'
 import { nextChinaMidnight } from '../lib/quota-evidence.js'
 import { createManagedModelSettings } from '../lib/managed-models.js'
@@ -146,4 +148,29 @@ test('千问办公个人剩余积分与钱包分开投影，不推导百分比',
   assert.equal(parseQwenWorkPersonalUsage({ ...account.data, plan: {} }), null)
   assert.equal(parseQwenWorkPersonalUsage({ ...account.data, quota: { remaining: 0 } }).balance, 0)
   assert.equal(parseQwenWorkPersonalUsage({ ...account.data, quota: { remaining: -1 } }).balance, null)
+})
+
+test('千问办公长期积分能力声明正确，汇总不从总额差额推造永久积分', () => {
+  const context = {
+    clientMethodSets: () => ({ plan: [], workbuddy: [], apikey: [], managed: [], automation: [], all: [] }),
+    managedChannel: config => ({ ...config, caps: config.extraCaps }),
+    registeredById: null,
+    displayNumber: value => typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('zh-CN') : '—',
+  }
+  vm.runInNewContext(readFileSync(new URL('../src/client/core.js', import.meta.url), 'utf8').replace(/^export /gm, '') +
+    '\nthis.summarize = summarizePoolCredits; this.isPermanent = isPermanentCreditPackage', context)
+  vm.runInNewContext(readFileSync(new URL('../src/client/providers/qwenwork.js', import.meta.url), 'utf8').replace(/^export /gm, '') +
+    '\nthis.qwenwork = qwenwork', context)
+  context.registeredById = id => id === 'qwenwork' ? context.qwenwork : null
+  const summary = context.summarize([{ amount: 48.5, unit: '积分', packages: [
+    { name: '每日积分', remaining: 0, active: true },
+    { name: '月度积分', remaining: 2.5, active: true },
+    { name: '长期积分', remaining: 45, active: true },
+  ] }], 'qwenwork')
+  assert.equal(summary.total, 48.5)
+  assert.equal(summary.temporary, 0)
+  assert.equal(summary.permanent, 0, '不从总额与钱包差额补造永久积分')
+  assert.equal(summary.hasPackages, false)
+  assert.equal(summary.summary, '48.5 积分', '只显示账号总额，不出现伪临时/永久分项')
+  assert.equal(context.isPermanent({ name: '长期积分' }, 'qwenwork'), true, '长期积分能力声明仍正确')
 })

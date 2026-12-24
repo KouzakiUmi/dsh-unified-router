@@ -193,6 +193,23 @@ test('QuWork 身份不匹配、过时的续期和非白名单请求被拒绝，�
   await assert.rejects(quWorkAccountRequest(racing, self), { code: 'auth_expired' })
 })
 
+test('QuWork 账号请求保留明确拒绝类型，公开层不回显上游原文', async () => {
+  for (const [reply, code] of [
+    [() => new Response('private-detail', { status: 403 }), 'request_rejected'],
+    [() => Response.json({ success: false, message: 'private-detail' }), 'request_rejected'],
+    [() => new Response('private-detail', { status: 429 }), 'rate_limited'],
+    [() => new Response('private-detail', { status: 401 }), 'auth_expired'],
+  ]) {
+    const handle = account(reply)
+    await assert.rejects(quWorkAccountRequest(handle, self), error => {
+      assert.equal(error.code, code)
+      assert.equal(safePublicErrorMessage(error.message), '操作失败。')
+      assert.doesNotMatch(error.message, /private-detail/)
+      return true
+    })
+  }
+})
+
 test('QuWork 普通 DSH 两账号端到端模拟，显式启用、账号和模型隔离、撤回、同名插件及脱敏', async t => {
   const dir = await temporary(t)
   const storage = new Map()
