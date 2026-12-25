@@ -156,6 +156,7 @@ export function apiKeyChannel({
   freeTier = channelSpec(id)?.capabilities.freeTier === true,
   preferCreditsWindows = channelSpec(id)?.capabilities.preferCreditsWindows === true,
   creditMillions = channelSpec(id)?.capabilities.creditMillions === true,
+  showAllQuotaPools = channelSpec(id)?.capabilities.showAllQuotaPools === true,
   // 控制台会话的手机登录路径（能力声明，共享层不认识渠道名）：
   // proxy = 回环反代官方页收割 Set-Cookie（系统浏览器本人登录）。
   // relay = 跨域 SSO 留在本机浏览器，回环页只显示官方画面。
@@ -166,14 +167,14 @@ export function apiKeyChannel({
 }) {
   const entry = state => state.apikeys?.[id]
   // 能力声明打包一次：共享渲染层只看这些布尔，不认识渠道名。
-  const capabilities = Object.freeze({ freeTier, preferCreditsWindows, creditMillions, consoleProxyLogin, consoleRelayLogin })
+  const capabilities = Object.freeze({ freeTier, preferCreditsWindows, creditMillions, showAllQuotaPools, consoleProxyLogin, consoleRelayLogin })
   const withEntry = (state, next) => ({ apikeys: { ...state.apikeys, [id]: next } })
   const provider = {
     id, title,
     // 能力声明统一走 `caps`：共享层（core.js 的 providerCaps / 额度药丸）只读
     // 声明，不必知道具体渠道名。与账号池与自管渠道的形状保持一致。
     caps: {
-      freeTier, preferCreditsWindows, creditMillions,
+      freeTier, preferCreditsWindows, creditMillions, showAllQuotaPools,
       consoleProxyLogin, consoleRelayLogin,
       // 有独立的模型设置文件（`<id>-models.json`）→ 消费「默认输出上限」设置。
       defaultMaxOutput: true,

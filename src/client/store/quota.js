@@ -184,17 +184,19 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
         details: [{ label: '账户类型', value: '免费用户', note: '额度读取为 0', fraction: null, primary: false, meter: false }],
       }]
     } else if (quota?.status === 'ready') {
+      const quotaGifts = caps?.showAllQuotaPools ? quota.gifts ?? [] : (quota.gifts ?? []).filter(row => row.modelId === model)
+      const quotaCaps = caps?.showAllQuotaPools ? quota.caps ?? [] : (quota.caps ?? []).filter(cap => cap.modelId === model)
       rows = [{ id, label: '账户额度', plan: quota.plan, amount: quota.balance, money: true, summaryMode: quota.balance !== null ? 'amount' : 'tightestPercent', at: quota.updatedAt,
         details: [
           ...quota.windows.map(row => ({ label: apiQuotaLabels[row.id], fraction: remainingFraction(row.remaining, row.limit),
               note: apiQuotaResetHint(row, quota.updatedAt),
               primary: !caps?.preferCreditsWindows || !row.id.endsWith('-requests') || !quota.windows.some(item => item.id.endsWith('-credits') && item.limit > 0),
               value: apiQuotaValueText(row, false, caps?.creditMillions ? { ...caps, creditDetail: true } : caps) })),
-          ...(quota.gifts ?? []).filter(row => row.modelId === model).map(row => ({ label: '模型赠送额度', primary: false,
+          ...quotaGifts.map(row => ({ label: '模型赠送额度', primary: false,
             value: row.remaining === null ? `已用 ${quotaValue(row.used, row.unit)}` : quotaValue(row.remaining, row.unit) })),
-          // 当前模型的专属额度池（如 Step Plan 的 DeepSeek 池）：有真实余量时参与摘要（它是该模型的瓶颈），
-          // 只有推算上限时作为非主行展示上限。
-          ...(quota.caps ?? []).filter(cap => cap.modelId === model).map(cap => {
+          // 默认只列当前模型的专属池；声明 showAllQuotaPools 的渠道（Step Plan）
+          // 把全部池平铺，真实余量统一参与摘要，只有推算上限时作为非主行展示。
+          ...quotaCaps.map(cap => {
             const measured = cap.remaining != null || cap.used != null
             const row = { remaining: cap.remaining ?? null, used: cap.used ?? null, limit: cap.limit }
             return measured

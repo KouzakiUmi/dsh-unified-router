@@ -116,6 +116,9 @@ test('Step Plan：401/403 判过期', async () => {
  * （403 "api key not permitted for this method"），必须用控制台会话。 */
 
 const RATE_LIMIT_URL = 'https://platform.stepfun.com/api/step.openapi.devcenter.Dashboard/QueryStepPlanRateLimit'
+const REFRESH_URL = 'https://platform.stepfun.com/passport/proto.api.passport.v1.PassportService/RefreshToken'
+const jwt = exp => Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url') + '.' +
+  Buffer.from(JSON.stringify({ exp })).toString('base64url') + '.signature'
 const poolResponse = (now = Date.now()) => ({
   five_hour_usage_left_rate: 0.5,
   five_hour_usage_reset_time: Math.floor(now / 1000) + 3600,
@@ -249,6 +252,50 @@ test('Step Plan：粘贴会话的有效性判据走控制台 RPC', async () => {
   assert.equal(requests[0].url, RATE_LIMIT_URL)
   assert.equal(requests[0].method, 'POST')
   assert.equal(requests[0].headers['oasis-token'], 'tok')
+})
+
+test('Step Plan：access 过期时用 refresh 半段续期，身份保持稳定', async () => {
+  const oldRefresh = jwt(Math.floor(Date.now() / 1000) + 30 * 86400)
+  const oldAccess = jwt(Math.floor(Date.now() / 1000) - 60)
+  const newAccess = jwt(Math.floor(Date.now() / 1000) + 1800)
+  const session = `Oasis-Token=${oldAccess}...${oldRefresh}; Oasis-Webid=device-1`
+  assert.equal(spec.consoleSessionNeedsRefresh(session), true)
+  assert.equal(spec.consoleSessionIdentity(session), oldRefresh)
+  const requests = []
+  const renewed = await spec.refreshConsoleSession(session, async request => {
+    requests.push(request)
+    return { accessToken: { raw: newAccess }, refreshToken: { raw: oldRefresh } }
+  })
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, REFRESH_URL)
+  assert.equal(requests[0].method, 'POST')
+  assert.equal(requests[0].body, '{}')
+  assert.equal(renewed, `Oasis-Token=${newAccess}...${oldRefresh}; Oasis-Webid=device-1`)
+  assert.equal(spec.consoleSessionIdentity(renewed), oldRefresh)
+  assert.equal(spec.consoleSessionNeedsRefresh(renewed), false)
+})
+
+test('Step Plan：控制台 401 后续期并重试专属池一次', async () => {
+  const oldRefresh = jwt(Math.floor(Date.now() / 1000) + 30 * 86400)
+  const oldAccess = jwt(Math.floor(Date.now() / 1000) + 1800)
+  const newAccess = jwt(Math.floor(Date.now() / 1000) + 1800)
+  const calls = []
+  const quota = await readApiKeyQuota(spec, async request => {
+    calls.push(request.url)
+    if (request.url === REFRESH_URL) return { accessToken: { raw: newAccess }, refreshToken: { raw: oldRefresh } }
+    if (request.url === RATE_LIMIT_URL) {
+      if (calls.filter(url => url === RATE_LIMIT_URL).length === 1) {
+        throw Object.assign(new Error('expired'), { status: 401 })
+      }
+      return poolResponse()
+    }
+    return usage
+  }, undefined, {}, `Oasis-Token=${oldAccess}...${oldRefresh}`, 'sk-FAKESTEPKEY')
+  assert.deepEqual(calls, [
+    'https://api.stepfun.com/step_plan/v1/usage', RATE_LIMIT_URL, REFRESH_URL, RATE_LIMIT_URL,
+  ])
+  assert.equal(quota.caps[0].remaining, 700000000)
+  assert.equal(quota.consoleSession, `Oasis-Token=${newAccess}...${oldRefresh}`)
 })
 
 test('Step Plan：多批加油包合并成一个窗口，到期取最早一批（不再产生重复窗口 id）', () => {

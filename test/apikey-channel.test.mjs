@@ -83,6 +83,39 @@ test('Step Plan 快照：套餐额度用推理 Key 读，未配控制台会话�
   } finally { manager.dispose() }
 })
 
+test('Step Plan 快照：access 过期自动续期并写回控制台凭据', async () => {
+  const spec = { ...apikeyProvider('stepfun'), media: undefined }
+  const service = credentialsFixture()
+  const jwt = exp => Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url') + '.' +
+    Buffer.from(JSON.stringify({ exp })).toString('base64url') + '.signature'
+  const oldRefresh = jwt(Math.floor(Date.now() / 1000) + 30 * 86400)
+  const oldAccess = jwt(Math.floor(Date.now() / 1000) - 60)
+  const newAccess = jwt(Math.floor(Date.now() / 1000) + 1800)
+  service.values.set(spec.credentialRef, KEY_A)
+  service.values.set(spec.consoleCredentialRef, `Oasis-Token=${oldAccess}...${oldRefresh}; Oasis-Webid=device-1`)
+  const manager = createApiKeyManager(context(service), spec, {
+    async fetch(url) {
+      const path = new URL(url).pathname
+      if (path === '/passport/proto.api.passport.v1.PassportService/RefreshToken') {
+        return Response.json({ accessToken: { raw: newAccess }, refreshToken: { raw: oldRefresh } })
+      }
+      if (path.endsWith('/QueryStepPlanRateLimit')) return Response.json({ model_pool_rate_limits: [{
+        pool_key: 'deepseek', models: ['deepseek-v4.1-flash'], limit: '800000000', used: '100000000', remaining: '700000000',
+      }] })
+      if (path === '/step_plan/v1/usage') return Response.json({
+        plan: { name: 'Token-Pro' }, quota: { credit_buckets: [{ type: 'subscription', total: '8000000000', remaining: '7000000000' }] },
+      })
+      return Response.json({ data: [{ id: 'deepseek-v4.1-flash', supported_protocols: ['chat'] }] })
+    },
+  })
+  try {
+    const snapshot = await manager.collectSnapshot()
+    assert.equal(snapshot.quota.caps[0].remaining, 700000000)
+    assert.equal('consoleSession' in snapshot.quota, false, '续期令牌不得进入快照返回值')
+    assert.equal(service.values.get(spec.consoleCredentialRef), `Oasis-Token=${newAccess}...${oldRefresh}; Oasis-Webid=device-1`)
+  } finally { manager.dispose() }
+})
+
 for (const id of ['stepfun', 'stepfun-api']) {
   test(`${id}：真实目录携带 revision 并发布；换 Key 后旧目录、凭据和限流隔离`, async t => {
     const spec = apikeyProvider(id), files = await tempPaths(t), llm = llmStub()
