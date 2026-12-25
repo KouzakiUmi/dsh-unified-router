@@ -58,4 +58,27 @@ test('TRAE 余额：base.end_time 优先且兼容毫秒时间戳', async () => {
   assert.equal(balance.expiredTotal, 100)
 })
 
+test('TRAE 余额：当前契约无 outlasts 落点，保留逐包到期而不合并窗口损失', async () => {
+  const now = Math.floor(Date.now() / 1000)
+  const balance = await balanceOf([
+    pack(100, 20, now + 60),
+    pack(50, 10, now + 120),
+    pack(25, 5, 0),
+    pack(-1, 999, now + 180),
+    pack(40, 10, now - 60),
+  ])
+  assert.deepEqual(Object.keys(balance).sort(), ['expiredTotal', 'packages', 'total'])
+  assert.equal('outlasts' in balance, false)
+  assert.ok(balance.packages.every(pkg => !('outlasts' in pkg)))
+  assert.deepEqual(balance.packages.map(pkg => [pkg.active, pkg.remaining, pkg.deductionEndTime, pkg.unlimited]), [
+    [true, 80, (now + 60) * 1000, undefined],
+    [true, 40, (now + 120) * 1000, undefined],
+    [true, 20, undefined, undefined],
+    [true, 0, (now + 180) * 1000, true],
+    [false, 30, (now - 60) * 1000, undefined],
+  ])
+  assert.equal(balance.total, 140)
+  assert.equal(balance.expiredTotal, 30)
+})
+
 test.after(() => hooks.deregister())
