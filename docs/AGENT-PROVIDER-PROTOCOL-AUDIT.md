@@ -57,6 +57,8 @@
 | 千问办公 2.5.1-26120807 | `resources/app.asar`（`7eb577528dfb9bf1`）里的 `DesktopChatModesV2CatalogProvider` 与办公 CLI 的目录分开。`bin/qoderclicn.exe`（`edd977d3cf7834f1`）中 `models.list` 走模型列表接口，登录处理读取 `data_policy_agreed`。随包旧版 CLI 的 `setDataPolicyFromPoll`、`getUserInfoForAuth` 也读写账号偏好。 | [账号处理](../lib/managed-providers/qwenwork.js)与[目录请求](../lib/managed-providers/qwenwork-cosy.js)使用插件内逐账号勾选值。默认未勾选。只有用户勾选并保存成功后，目录与推理才发送 `agree`。登录、续期、粘贴凭据和上游已有选择均不代勾。取消后恢复 `disagree`。 |
 | Qoder 中国版 | 当前没有可用账号，按用户要求跳过。千问办公随包 CLI 的行为不能证明独立 Qoder 的协议。 | 原目录固定声明仍待核实，未修改、未登录或安装。 |
 
+> **2026-12-27 更新**：TRAE 签到状态与领取请求改按社区实现发送完整客户端头（含按 uid 固定派生的 `X-Market-User-Id` / `Vscode-Sessionid`）。这是用户决定；上表「删除营销与会话字段」是按官方客户端核对的旧结论，不再适用于签到两条请求。
+
 ### 千问办公的同意选项与失败提示
 
 - 「账号与额度」中展开对应账号的「管理」，勾选或取消「我同意千问办公的数据使用政策」即单独保存。选择仅用于本插件该账号后续的目录和对话请求，不改官方账号的全局偏好，不另行提交同意请求。旧账号默认未勾选。保存未获确认时界面保留原值并提示核对。

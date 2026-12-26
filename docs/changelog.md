@@ -6,7 +6,8 @@
 
 - **WorkBuddy 重复签到回执**：国内版实测返回 `10001`「今天已签到，请明天再来」，0.10.17 只认不带后半句的文案，会记成失败。现在按已领处理；`10001` 也用于参数错误，仍不单凭错误码判断。
 - **MiniMax Code 积分总额**：读取 `credit/details`（`page_size=100`，默认只回 20 个积分包），按未过期包的剩余额度汇总；读取失败、列表被截断或形状不认时沿用会员摘要。业务请求签名现在保留路径自带的查询参数。
-- 依据：[dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub) `93df69b` 的实测记录。
+- **TRAE 签到请求头恢复社区形态**：状态与领取请求带 `trae-mate`、`dsh-providers-hub`、`magpie-community` 一致的客户端头。设备号沿用账号已保存的值，`X-Market-User-Id` 与 `Vscode-Sessionid` 按账号固定派生，不轮换。
+- 依据：[dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub) `93df69b` 的实测记录与上述三家实现。
 - **回归**：全量测试 **2127/2127** 通过。
 
 ## 0.10.17（2026-12-27）

@@ -609,7 +609,16 @@ test('TRAE 出站设备号是 15 位数字：存档原样、旧 hex 与缺失按
 
   // 同一账号在推理 / 签到 / 付费状态三处必须同源，否则服务端看到设备漂移。
   assert.equal(traePayStatusDeviceId(legacy), derived)
-  assert.equal(traeCheckinHeaders(legacy, TRAE)['X-Device-Id'], derived)
+  const checkinHeaders = traeCheckinHeaders(legacy, TRAE)
+  assert.equal(checkinHeaders['X-Device-Id'], derived)
+  assert.match(checkinHeaders['X-Market-User-Id'], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  // 与社区实现同一派生口径：sha256("sess:<uid>" + 大端计数器)，同账号跨工具一致。
+  assert.equal(checkinHeaders['Vscode-Sessionid'],
+    createHash('sha256').update(`sess:${legacy.uid}`).update(Buffer.alloc(4)).digest('hex'))
+  assert.equal(checkinHeaders['X-Lscbd-Aid'], '787976')
+  assert.equal(checkinHeaders['Package-Type'], 'stable_cn')
+  assert.ok(checkinHeaders['X-Request-Id'])
+  assert.equal(traeCheckinHeaders(legacy, TRAE)['X-Market-User-Id'], checkinHeaders['X-Market-User-Id'])
 
   // 不同账号互不相同：同一设备号被多账号共用会互相干扰签到与风控。
   const other = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: '', uid: 'uid-other' })
@@ -649,10 +658,10 @@ test('TRAE CN IDE 四个积分接口按主进程区分签到与付费请求，�
   assert.deepEqual(sent.map(r => r.path), ['status', 'claim', 'status', 'ide_user_ent_usage', 'ide_user_pay_status', 'status'])
   for (const { headers } of sent) {
     assert.ok(headers.has('authorization'))
-    assert.equal(headers.has('app-version'), false)
-    assert.equal(headers.has('x-market-user-id'), false)
     assert.ok(![...headers.values()].includes('undefined'))
   }
+  assert.deepEqual(sent.map(r => r.headers.has('app-version')), [true, true, true, false, false, false])
+  assert.deepEqual(sent.map(r => r.headers.has('x-market-user-id')), [true, true, true, false, false, true])
   assert.deepEqual(sent.map(r => r.headers.get('x-app-version')), ['fixture-version', 'fixture-version', 'fixture-version', null, null, null])
   assert.deepEqual(sent.map(r => r.headers.has('x-device-id')), [true, true, true, false, false, true])
   assert.deepEqual(sent.map(r => r.body), [{ req_source: 1 }, { req_source: 1 }, { req_source: 1 },

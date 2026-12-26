@@ -31,7 +31,7 @@ import { traeQueueReceipt } from './trae-errors.js'
  *   大小写不敏感匹配等逻辑。
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { release as osRelease } from 'node:os'
 import { jwtExpiresAtMs } from './credential-expiry.js'
 import { normalizeTraeToolSchema } from './trae-schema.js'
@@ -274,10 +274,35 @@ export function traeCheckinHeaders(
   credential: TraeCredential,
   product: TraeProduct,
 ): Record<string, string> {
+  // 签到头集对齐社区实现（trae-mate、dsh-providers-hub、magpie-community 一致）。
+  // 设备号沿用账号已保存的那一个；Market User ID 与会话号按 uid 固定派生，
+  // 不轮换，上游拒绝后也不换标识重试。
+  const deviceId = traeWireDeviceId(credential)
+  const marketUserId = deriveMarketUserId(credential.uid)
+  const sessionId = deriveSessionId(credential.uid)
+  const traceId = `00-${randomBytes(8).toString('hex')}-01`
   return {
     ...traeCreditHeaders(credential),
-    'X-Device-Id': traeWireDeviceId(credential),
+    Accept: '*/*',
+    'Accept-Encoding': 'gzip, deflate',
+    'Accept-Language': 'zh-CN',
+    'User-Agent': 'VSCode 1.107.1 (TRAE SOLO CN)',
+    'X-Market-Client-Id': 'VSCode 1.107.1',
+    'X-Market-User-Id': marketUserId,
+    'X-User-Region': 'CN',
+    'X-Device-Id': deviceId,
+    'X-Lgw-Req-Sdk-Type': '3',
+    'Package-Type': 'stable_cn',
+    'X-Lscbd-Aid': '787976',
+    'X-Lscbd-Platform': 'windows',
+    ...(product.ideVersion ? { 'App-Version': product.ideVersion } : {}),
     ...(product.ideVersion ? { 'X-App-Version': product.ideVersion } : {}),
+    'X-Tt-Trace-Id': traceId,
+    'Vscode-Sessionid': sessionId,
+    'X-Request-Id': randomUUID(),
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'no-cors',
+    'Sec-Fetch-Site': 'none',
   }
 }
 
@@ -333,6 +358,20 @@ function seededStream(seed: string, salt: string, nbytes: number): number[] {
 function seededDigits(n: number, seed: string, salt: string): string {
   const bs = seededStream(seed, salt, n)
   return bs.map((b) => (b % 10).toString()).join('')
+}
+
+/** 与 trae-mate `device_map.rs` 同源的 Market User ID（UUID v4）。 */
+function deriveMarketUserId(userId: string): string {
+  const bs = seededStream(userId, 'market', 16)
+  bs[6] = (bs[6] & 0x0f) | 0x40
+  bs[8] = (bs[8] & 0x3f) | 0x80
+  const hex = bs.map(b => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+/** 与 trae-mate `device_map.rs` 同源的 VSCode Session ID（64 hex）。 */
+function deriveSessionId(userId: string): string {
+  return seededStream(userId, 'sess', 32).map(b => b.toString(16).padStart(2, '0')).join('')
 }
 
 /**
