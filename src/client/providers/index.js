@@ -32,4 +32,5 @@ export const providerById = id => PROVIDERS.find(provider => provider.id === id)
  * 包装），只适合读身份与 `caps`。
  */
 export const registeredById = id => registeredProviders.find(provider => provider.id === id) ?? null
-export const modelProvidersOf = id => providerById(id)?.family?.map(side => side.id) ?? [id]
+export const modelProvidersOf = id => channelSpec(id)?.capabilities.models === false ? []
+  : providerById(id)?.family?.map(side => side.id) ?? [id]

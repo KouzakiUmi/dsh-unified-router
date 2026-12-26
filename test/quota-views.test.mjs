@@ -41,8 +41,8 @@ test('药丸按资源名而非快照下标消费：额外资源前置不影响�
 
 test('可配置渠道与目录刷新来自同一份规格，关开双向均刷新，不因上报开关重采目录', () => {
   assert.deepEqual(providersWithCapability('unifiedModels'), ['raccoon'])
-  assert.deepEqual(providersWithCapability('maxMode'), ['trae'])
-  assert.deepEqual(catalogsChangedBy({ raccoonUnifiedModels: false, traeMaxMode: true }), ['raccoon', 'raccoon-pro', 'trae'])
+  assert.deepEqual(providersWithCapability('maxMode'), [])
+  assert.deepEqual(catalogsChangedBy({ raccoonUnifiedModels: false }), ['raccoon', 'raccoon-pro'])
   assert.deepEqual(catalogsChangedBy({ quotaIngest: true, lowBalanceRotation: true }), [])
 })
 

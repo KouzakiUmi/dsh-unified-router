@@ -205,7 +205,7 @@ test('TRAE 无模式的旧凭据兼容已知官方 origin，非法 host 不携�
     assert.equal(rotated.api_host, expected)
   }
   for (const api_host of ['http://api.trae.cn', 'https://api.trae.cn:444', 'https://fixture.invalid',
-    TRAE.consoleHost, TRAE.agentHost, TRAE.oauthHost + '/wrong', TRAE.ugHost + '?x=', 'https://fixture:private@api.trae.cn']) {
+    TRAE.consoleHost, 'https://trae-api-cn.mchost.guru', TRAE.oauthHost + '/wrong', TRAE.ugHost + '?x=', 'https://fixture:private@api.trae.cn']) {
     let requests = 0
     const fixture = authFixture(fixtureCredential({ api_host }), async () => { requests++; return tokenResponse() })
     await assert.rejects(rotate(fixture), /认证地址/)
@@ -548,7 +548,7 @@ test('TRAE 缺完整旋转票、不一致的结果或畸形 token 均未确认�
   }
 })
 
-test('TRAE 登录与聊天头使用稳定版客户端号，设备类型跟随宿主，指纹只透传已保存值', async () => {
+test('TRAE 登录链接使用稳定版客户端号，设备类型跟随宿主，指纹只透传已保存值', async () => {
   const login = new URL(buildTraeLoginURL(TRAE, 'saved-machine', 'saved-device', 'http://127.0.0.1:18080/authorize'))
   assert.equal(login.searchParams.get('client_id'), 'ono9krqynydwx5')
   assert.equal(login.searchParams.get('auth_from'), 'trae')
@@ -566,26 +566,10 @@ test('TRAE 登录与聊天头使用稳定版客户端号，设备类型跟随宿
   assert.notEqual(login.searchParams.get('x_os_version'), 'macOS 15.7.4')
   assert.equal(login.searchParams.get('client_id') === 'en1oxy7wnw8j9n', false)
   assert.equal(login.searchParams.get('x_app_version') === '0.1.69', false)
-
-  const { traeSOLOHeaders } = await load('trae.ts')
-  const headers = traeSOLOHeaders(fixtureCredential({ machine_id: 'saved-machine', device_id: '123456789012345' }), TRAE, false)
-  assert.equal(headers['User-Agent'], 'Trae CN/3.4.32')
-  assert.equal(headers['X-App-Version'], '3.4.32')
-  assert.equal(headers['X-Ide-Version'], '3.4.32')
-  assert.equal(headers['X-Ide-Version-Code'], '20261217')
-  assert.equal(headers['X-App-Version-Code'], '20261217')
-  assert.equal(headers['X-Ide-Version-Type'], 'stable')
-  assert.equal(headers['X-Device-Type'], expectedType)
-  assert.equal(headers['X-Device-Brand'], 'PC')
-  assert.equal(headers['X-Machine-Id'], 'saved-machine')
-  // 出站设备号必须是官方形态（15 位数字）；存下来是什么就发什么。
-  assert.equal(headers['X-Device-Id'], '123456789012345')
-  assert.notEqual(headers['X-OS-Version'], 'macOS 15.7.4')
 })
 
 test('TRAE 出站设备号是 15 位数字：存档原样、旧 hex 与缺失按账号派生、每账号互异', async () => {
-  const mod = await load('trae.ts')
-  const { traeSOLOHeaders, traeWireDeviceId, traePayStatusDeviceId, traeCheckinHeaders, generateDeviceId } = mod
+  const { traeWireDeviceId, traeCheckinHeaders, generateDeviceId } = await load('trae.ts')
 
   // 新登录：生成的设备号是 15 位数字且首位非零（官方客户端形态）。
   for (let i = 0; i < 20; i++) {
@@ -594,48 +578,23 @@ test('TRAE 出站设备号是 15 位数字：存档原样、旧 hex 与缺失按
     assert.notEqual(id[0], '0')
   }
 
-  // 存档已是 15 位数字：原样使用，多次请求恒等（设备身份不随请求漂移）。
+  // 存档已是 15 位数字：原样使用。
   const stored = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: '123456789012345', uid: 'uid-fixture' })
-  for (let i = 0; i < 8; i++) {
-    assert.equal(traeSOLOHeaders(stored, TRAE, true)['X-Device-Id'], '123456789012345')
-  }
+  assert.equal(traeCheckinHeaders(stored, TRAE)['X-Device-Id'], '123456789012345')
 
-  // 旧账号存档是 32 hex：按账号派生 15 位（32 hex 形态会被上游判 4011），且稳定。
+  // 旧账号存档是 32 hex：按账号派生 15 位，且稳定。
   const legacy = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: 'b'.repeat(32), uid: 'uid-fixture' })
   const derived = traeWireDeviceId(legacy)
   assert.match(derived, /^\d{15}$/)
-  assert.notEqual(derived, legacy.device_id)
-  assert.equal(traeSOLOHeaders(legacy, TRAE, true)['X-Device-Id'], derived)
+  assert.equal(traeCheckinHeaders(legacy, TRAE)['X-Device-Id'], derived)
+  assert.equal(traeWireDeviceId(legacy), derived)
 
-  // 同一账号在推理 / 签到 / 付费状态三处必须同源，否则服务端看到设备漂移。
-  assert.equal(traePayStatusDeviceId(legacy), derived)
-  const checkinHeaders = traeCheckinHeaders(legacy, TRAE)
-  assert.equal(checkinHeaders['X-Device-Id'], derived)
-  assert.match(checkinHeaders['X-Market-User-Id'], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
-  // 与社区实现同一派生口径：sha256("sess:<uid>" + 大端计数器)，同账号跨工具一致。
-  assert.equal(checkinHeaders['Vscode-Sessionid'],
-    createHash('sha256').update(`sess:${legacy.uid}`).update(Buffer.alloc(4)).digest('hex'))
-  assert.equal(checkinHeaders['X-Lscbd-Aid'], '787976')
-  assert.equal(checkinHeaders['Package-Type'], 'stable_cn')
-  assert.ok(checkinHeaders['X-Request-Id'])
-  assert.equal(traeCheckinHeaders(legacy, TRAE)['X-Market-User-Id'], checkinHeaders['X-Market-User-Id'])
-
-  // 不同账号互不相同：同一设备号被多账号共用会互相干扰签到与风控。
+  // 不同账号互不相同：同一设备号被多账号共用会互相干扰签到。
   const other = fixtureCredential({ machine_id: 'a'.repeat(32), device_id: '', uid: 'uid-other' })
   assert.notEqual(traeWireDeviceId(other), derived)
-
-  // 设备号缺失也要发出合规形态（不发会让上游按异常客户端处理）。
-  assert.match(traeSOLOHeaders(fixtureCredential({ machine_id: '', device_id: '' }), TRAE, true)['X-Device-Id'], /^\d{15}$/)
-  // machine_id 仍然是「有才发」，不做派生。
-  assert.equal('X-Machine-Id' in traeSOLOHeaders(fixtureCredential({ machine_id: '', device_id: '' }), TRAE, true), false)
-
-  // 轮换派生函数与签到设备代次机制仍保持移除状态（含环境变量后门）。
-  assert.equal('deriveRotatingMachineId' in mod, false)
-  assert.equal('deriveCheckinDeviceId' in mod, false)
-  assert.equal('traeUgHeaders' in mod, false)
 })
 
-test('TRAE CN IDE 四个积分接口按主进程区分签到与付费请求，包装函数保留产品版本', async () => {
+test('TRAE 签到与余额请求只带官方客户端核对过的头，不带社区仿造头', async () => {
   const api = await load('trae-credits.ts')
   const credential = fixtureCredential({ uid: 'credits-version-fixture', device_id: '123456789012345' })
   const product = { ...TRAE, ideVersion: 'fixture-version' }
@@ -650,22 +609,18 @@ test('TRAE CN IDE 四个积分接口按主进程区分签到与付费请求，�
     await api.makeTraeCheckinStatusHandler(product)(credential)
     await api.makeTraeClaimHandler(product)(credential)
     await api.makeTraeBalanceHandler(product)(credential)
-    await api.fetchTraePayStatus(credential, product, capture, { force: true })
     await api.fetchTraeCheckinStatus(credential, { ...product, ideVersion: undefined }, capture)
   } finally { globalThis.fetch = original }
   // 2026-12-13：claim 非零回执（9074）后新增一次只读 status 回查账号级 checked_in，
   // 已签报 already-claimed 不冒充本次发放；回查仍用签到头（UG 头 + 设备号）。
-  assert.deepEqual(sent.map(r => r.path), ['status', 'claim', 'status', 'ide_user_ent_usage', 'ide_user_pay_status', 'status'])
-  for (const { headers } of sent) {
-    assert.ok(headers.has('authorization'))
-    assert.ok(![...headers.values()].includes('undefined'))
-  }
-  assert.deepEqual(sent.map(r => r.headers.has('app-version')), [true, true, true, false, false, false])
-  assert.deepEqual(sent.map(r => r.headers.has('x-market-user-id')), [true, true, true, false, false, true])
-  assert.deepEqual(sent.map(r => r.headers.get('x-app-version')), ['fixture-version', 'fixture-version', 'fixture-version', null, null, null])
-  assert.deepEqual(sent.map(r => r.headers.has('x-device-id')), [true, true, true, false, false, true])
+  assert.deepEqual(sent.map(r => r.path), ['status', 'claim', 'status', 'ide_user_ent_usage', 'status'])
+  // 整个头集合逐项断言：多出任何一个仿造头（UA、市场用户号、会话号、网关头等）都会失败。
+  const base = ['authorization', 'content-type']
+  const checkin = [...base, 'x-app-version', 'x-device-id']
+  assert.deepEqual(sent.map(r => [...r.headers.keys()]), [checkin, checkin, checkin, base, [...base, 'x-device-id']])
+  assert.deepEqual(sent.map(r => r.headers.get('x-app-version')), ['fixture-version', 'fixture-version', 'fixture-version', null, null])
   assert.deepEqual(sent.map(r => r.body), [{ req_source: 1 }, { req_source: 1 }, { req_source: 1 },
-    { require_usage: true, req_source: 1 }, { trae_client: 'IDE', device_id: credential.device_id }, { req_source: 1 }])
+    { require_usage: true, req_source: 1 }, { req_source: 1 }])
 })
 
 test('TRAE 旧身份凭据判定：只认设备材料版本差异，32 hex device_id 不算需要重授权', async () => {

@@ -255,13 +255,13 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       },
     })
     // raccoon 家族拆成免费版 / 订阅版两个 provider（各自独立的适配器与账号池）。
-    assert.deepEqual([...adapters.keys()].sort(), ['qodercn', 'raccoon', 'raccoon-pro', 'trae'])
+    assert.deepEqual([...adapters.keys()].sort(), ['qodercn', 'raccoon', 'raccoon-pro'], 'TRAE 只保留账号与签到，不注册模型提供方')
     assert.notEqual(ctx.traeAuth, undefined); assert.equal(ctx.qoderAuth, undefined)
     assert.equal(writes.length, 0); assert.equal(network, 0)
     assert.equal(typeof rpc, 'function')
     await pool.addAccount({ id: 'trae-fixture', provider: 'trae', nickname: '离线测试', credentialRef: 'FIXTURE', enabled: true, refreshable: false, createdAt: 1 })
     const list = await rpc('account.list', { provider: 'trae' }); assert.equal(list.ok, true); assert.equal(list.value.accounts.length, 1)
-    for (const provider of ['qodercn', 'raccoon', 'raccoon-pro', 'trae']) {
+    for (const provider of ['qodercn', 'raccoon', 'raccoon-pro']) {
       const catalog = await rpc('model.list', { provider }); assert.equal(catalog.ok, true)
       assert.ok(catalog.value.models.length > 0, provider)
       const modelId = catalog.value.models[0].id
@@ -284,30 +284,13 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       prioritize = false
     })
     const { publicResult } = await import('../lib/web-host.js')
-    const providers = ['raccoon', 'raccoon-pro', 'qodercn', 'trae']
+    const providers = ['raccoon', 'raccoon-pro', 'qodercn']
     // 恢复推荐只更新开关，目录仍保留所有上游模型。
     const expected = {
       raccoon: { total: 7, off: ['sn-glm-5-3'], legacy: [] },
       'raccoon-pro': { total: 7, off: ['sn-glm-5-3-p'], legacy: [] },
       // 新的 Qwen4 Max/GLM-5.4 与旧路线共存；恢复推荐不删除旧路线。
       qodercn: { total: 13, off: ['dmodel', 'gmodel', 'kmodel', 'qfmodel', 'qmodel_38max'], legacy: ['kmodel'] },
-      // 同族旧版：kimi-k3 / minimax-m3 / Doubao-Seed-Code；其余是全局过时表与同通道旧版。
-      // 2026-12-17 版本码 20261217 重采：39 个在线可调用模型 + 1 个历史保留（Doubao-Seed-Evolving）= 40。
-      // ⚠️ 推荐排除按 `channel` 隔离：跨通道同名/同族模型不算后继。2026-12-17 新目录里
-      // 2.2-turbo / 1214 已落 solo_agent，与 2.1-Turbo / v4.1-flash 同通道，按同族旧版
-      // 正常顶替（跨通道保护逻辑仍由下方合成 fixture 用例锁死）。
-      trae: {
-        total: 40,
-        off: [
-          'DeepSeek-V4-Flash', 'DeepSeek-V4-Pro', 'DeepSeek-V4-Pro-Official',
-          'Doubao-Seed-2.0-Code', 'Doubao-Seed-2.1-Turbo', 'Doubao-Seed-Code',
-          'deepseek-V3', 'deepseek-V3.1', 'deepseek-v4.1-flash',
-          'doubao-2.0-mini', 'glm-4.7', 'glm-5', 'glm-5.1', 'glm-5.3', 'glm-5v-turbo',
-          'kimi-k2.5', 'kimi-k2.6', 'kimi-k3', 'minimax-m2.7', 'minimax-m3',
-          'qwen-3.5', 'qwen-3.6-plus', 'qwen3.8-flash', 'qwen3.8-max',
-        ],
-        legacy: ['Doubao-Seed-Code', 'kimi-k3', 'minimax-m3'],
-      },
     }
     // ⚠️ 每个被断言 `visible()` 的 provider 都必须有账号：适配器的
     // `providerCatalogVisible` 门禁在「无已登录账号」时返回 []（隐藏分组），
@@ -361,7 +344,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
     })
 
     await t.test('关闭提供方阻止旧会话出站，不覆盖账号与模型状态', async () => {
-      const provider = 'trae'
+      const provider = 'qodercn'
       const [modelId] = await visible(provider)
       const adapter = adapters.get(provider)
       const prepared = await adapter.prepareCall(provider, modelId)
@@ -385,7 +368,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
       for (const provider of providers) {
         let models = await catalog(provider)
         assert.equal(models.length, expected[provider].total)
-        // 只允许「同族旧版」这一种标记（trae: kimi-k3 / minimax-m3；qoder: kmodel）；
+        // 只允许「同族旧版」这一种标记（qoder: kmodel）；
         // 它不是主观性价比判断，而是「同目录已有更新一代」这条事实。
         const legacy = models.filter(m => m.stale).map(m => m.id).sort()
         assert.deepEqual(legacy, [...(expected[provider].legacy ?? [])].sort(), `${provider} 的旧版标记`)
@@ -698,7 +681,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
     await t.test('显式启用 false 与模型参数经过真实磁盘加载仍保留', async () => {
       const preferences = new Map()
       for (const provider of providers) {
-        // TRAE 兜底表没有默认关闭（stale）条目，`off` 为空时退回目录首项：
+        // `off` 为空时退回目录首项：
         // 该断言只关心「显式 false」的持久化语义，不挑默认态。
         const models = await catalog(provider)
         const modelId = expected[provider].off[0] ?? models[0].id
@@ -723,120 +706,6 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
         adapter.options.accountPool = restored
         try { assert.ok((await visible(provider)).includes(modelId)) }
         finally { adapter.options.accountPool = originalPool }
-      }
-    })
-
-    await t.test('TRAE only advertises Max with a confirmed wider window', async () => {
-      const adapter = adapters.get('trae')
-      const old = adapter.remoteMeta
-      const originalCredential = credentials.get('FIXTURE')
-      const originalSend = adapter.send
-      const originalReadImage = adapter.options.readImage
-      let capture
-      // 只截获最终发送，不绕过真实选号与账号/ref/代次租约。
-      credentials.set('FIXTURE', { value: JSON.stringify({ access_token: 'fixture' }) })
-      adapter.send = (_credential, body) => { capture = JSON.parse(body); throw new Error('offline capture') }
-      const context = async model => (await adapter.resolveModel('trae', model)).context?.contextWindow
-      const request = async (model, maxTokens) => {
-        await assert.rejects(async () => {
-          for await (const _ of adapter.stream({ provider: 'trae', model, messages: [], maxTokens })) {}
-        }, /offline capture/)
-        return capture
-      }
-      const meta = (id, fields) => [id, { id, name: id, function: 'solo_agent', contextWindow: 256_000, maxOutputTokens: 32_000, maxMode: true, ...fields }]
-      try {
-        adapter.remoteMeta = new Map([
-          meta('trae-confirmed', { maxContextWindow: 1_000_000, maxModeOutputTokens: 64_000 }),
-          meta('trae-missing', {}),
-          meta('trae-equal', { maxContextWindow: 256_000, maxModeOutputTokens: 32_000 }),
-          meta('trae-wider', { maxContextWindow: 400_000, maxModeOutputTokens: 64_000 }),
-          meta('trae-flag-off', { maxMode: false, maxContextWindow: 1_000_000 }),
-          meta('trae-regular-large', { maxOutputTokens: 128_000 }),
-          meta('trae-tool-images', { multimodal: true, toolResponseMultimodal: false }),
-        ])
-        assert.equal(await context('trae-confirmed'), 1_000_000)
-        assert.equal(await context('trae-missing'), 256_000)
-        assert.equal(await context('trae-equal'), 256_000)
-        assert.equal(await context('trae-flag-off'), 256_000)
-        assert.equal((await adapter.resolveModel('trae', 'trae-regular-large')).defaultMaxTokens, 32_768, 'regular 默认预算按 256K 窗口取 32K 档；显式请求仍受 64K 出站安全上限约束')
-        assert.equal((await request('trae-regular-large', 128_000)).max_tokens, 64_000)
-        adapter.options.readImage = async () => ({ data: Uint8Array.of(1, 2, 3), mediaType: 'image/png' })
-        const requestMessages = async (model, messages) => {
-          await assert.rejects(async () => {
-            for await (const _ of adapter.stream({ provider: 'trae', model, messages })) {}
-          }, /offline capture/)
-          return capture
-        }
-        const toolBody = await requestMessages('trae-tool-images', [
-          { role: 'assistant', content: [{ type: 'tool-call', id: 'call_1', name: 'read_image', arguments: '{}' }] },
-          { role: 'user', content: [{ type: 'tool-result', toolCallId: 'call_1', content: [
-            { type: 'image', attachment: { attachmentId: 'tool-img' } },
-          ] }] },
-        ])
-        assert.doesNotMatch(JSON.stringify(toolBody), /data:image/, 'tool_response_multimodal:false 不发工具结果图片')
-        const userBody = await requestMessages('trae-tool-images', [
-          { role: 'user', content: [{ type: 'image', attachment: { attachmentId: 'user-img' } }] },
-        ])
-        assert.match(JSON.stringify(userBody), /data:image/, 'multimodal:true 仍允许用户贴图')
-        assert.equal((await request('trae-equal')).model_auto_selection?.strategy, undefined)
-        assert.equal((await request('trae-missing', 64_000)).max_tokens, 32_000)
-        const wider = await request('trae-wider', 32_000)
-        assert.equal(wider.model_auto_selection.strategy, 'max')
-        assert.equal(wider.context_window_size, 400_000)
-        assert.equal(wider.max_tokens, 32_000)
-        assert.equal(wider.prompt_max_tokens, 368_000)
-        await pool.setModelParams('trae', 'trae-confirmed', { contextWindow: 256_000 })
-        assert.equal(await context('trae-confirmed'), 256_000)
-        const regular = await request('trae-confirmed', 64_000)
-        assert.equal(regular.model_auto_selection?.strategy, undefined)
-        assert.equal(regular.max_tokens, 32_000)
-        await pool.setModelParams('trae', 'trae-confirmed', { contextWindow: 500_000 })
-        assert.equal(await context('trae-confirmed'), 1_000_000, 'ignore stale undeclared tiers')
-        assert.equal((await request('trae-confirmed')).model_auto_selection.strategy, 'max')
-        // 设置页「上下文扩展」关闭：所有模型回到常规档，不发 strategy=max。
-        adapter.options.isMaxModeEnabled = () => false
-        assert.equal(await context('trae-confirmed'), 256_000)
-        assert.equal((await request('trae-confirmed', 64_000)).model_auto_selection?.strategy, undefined)
-        adapter.options.isMaxModeEnabled = () => true
-        assert.equal(await context('trae-confirmed'), 1_000_000)
-        // 单模型开关优先于全局：全局开时单独关、全局关时单独开。
-        await pool.setModelParams('trae', 'trae-confirmed', { maxMode: false })
-        assert.equal(await context('trae-confirmed'), 256_000)
-        assert.equal((await request('trae-confirmed', 64_000)).model_auto_selection?.strategy, undefined)
-        adapter.options.isMaxModeEnabled = () => false
-        await pool.setModelParams('trae', 'trae-confirmed', { maxMode: true })
-        assert.equal(await context('trae-confirmed'), 1_000_000)
-        assert.equal((await request('trae-confirmed')).model_auto_selection.strategy, 'max')
-        await pool.setModelParams('trae', 'trae-flag-off', { maxMode: true })
-        assert.equal(await context('trae-flag-off'), 256_000, '目录未标 max_mode 的模型单独开也不生效')
-        await pool.setModelParams('trae', 'trae-flag-off', undefined)
-        adapter.options.isMaxModeEnabled = () => true
-        // RPC：目录投影 Max 能力；只有支持的模型能写 maxMode。
-        const oldRemote = adapter.remoteModels
-        adapter.remoteModels = [...adapter.remoteMeta.values()].map(m => ({ ...m, usage: 'chat_completion', isEnabled: true, isCustomModel: false }))
-        try {
-          await pool.setModelParams('trae', 'trae-confirmed', undefined)
-          const rows = (await rpc('model.list', { provider: 'trae' })).value.models
-          const confirmed = rows.find(m => m.id === 'trae-confirmed')
-          assert.deepEqual([confirmed.maxModeCapable, confirmed.maxModeContextWindow, confirmed.regularContextWindow, confirmed.contextWindow],
-            [true, 1_000_000, 256_000, 1_000_000])
-          assert.equal(rows.find(m => m.id === 'trae-flag-off')?.maxModeCapable, undefined)
-          const set = (modelId, maxMode) => rpc('model.setParams', { provider: 'trae', modelId, field: 'maxMode', params: { maxMode } })
-          assert.equal((await set('trae-confirmed', false)).ok, true)
-          assert.equal(pool.modelParamsFor('trae', 'trae-confirmed').maxMode, false)
-          assert.equal((await rpc('model.list', { provider: 'trae' })).value.models.find(m => m.id === 'trae-confirmed').contextWindow, 256_000)
-          assert.equal((await set('trae-confirmed', null)).ok, true)
-          assert.equal(pool.modelParamsFor('trae', 'trae-confirmed'), undefined, '清除覆盖回到跟随全局')
-          assert.equal((await set('trae-flag-off', true)).ok, false)
-          assert.equal((await set('trae-confirmed', 'yes')).ok, false)
-        } finally { adapter.remoteModels = oldRemote }
-      } finally {
-        await pool.setModelParams('trae', 'trae-confirmed', undefined)
-        delete adapter.options.isMaxModeEnabled
-        adapter.remoteMeta = old
-        credentials.set('FIXTURE', originalCredential)
-        adapter.send = originalSend
-        adapter.options.readImage = originalReadImage
       }
     })
 
@@ -1071,7 +940,7 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
     })
 
     assert.equal((await rpc('account.create', { provider: 'qoder' })).ok, false)
-    // 白名单之外的 provider 必须被拒绝（trae 已接入后用 devin 代位）。
+    // 白名单之外的 provider 必须被拒绝（用 devin 代位）。
     assert.equal((await rpc('provider.status', { providers: ['devin'] })).ok, false)
     const disk = JSON.parse(fs.readFileSync(path.join(scratch, 'channel-pack/state.json'), 'utf8'))
     assert.equal(disk.accounts[0].id, 'trae-fixture')
@@ -1285,194 +1154,6 @@ test('model.refresh：成功目录跨重启保存，刷新失败保留，免费�
     assert.equal(requests, beforeRestart)
     // 5) 白名单之外的 provider 仍被拒绝。
     assert.equal((await rpc('model.refresh', { provider: 'devin' })).ok, false)
-  } finally {
-    for (const stop of cleanup.reverse()) await stop()
-    hooks.deregister(); globalThis.fetch = originalFetch
-    if (originalHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = originalHome
-    if (stateDir === undefined) delete process.env.DSH_CHANNEL_PACK_STATE_DIR; else process.env.DSH_CHANNEL_PACK_STATE_DIR = stateDir
-    fs.rmSync(scratch, { recursive: true, force: true })
-  }
-})
-
-/**
- * TRAE 远端目录的「内部条目剔除 + 旧版默认关闭」回归（真实 batch_get_detail_param
- * 快照发现的两类缺陷）：
- *
- * 1. `code-review-judge` / `multimodal_image_kimi-k2.5` 以完全正常的标志位
- *    （usage=chat_completion、config_switch=true、非隐藏）开启下发——它们是
- *    官方 Auto Mode 的内部工作流条目，必须**按 id 剔除**且不可被开关复活；
- * 2. `DeepSeek-V3.1` / `Doubao-Seed-Code` / `qwen-3.5` / `minimax-m2.7` /
- *    `kimi-k2.6` 与各自后继同目录共存且上游仍开启——须默认关（exclusion，
- *    用户可手动恢复），其中 `seed-code` 无版本数字、只能靠命名后继规则；
- * 3. 这些 TRAE 专属规则不得影响其他渠道。
- */
-test('TRAE 远端目录：内部模型按 id 剔除、旧版默认关闭可手动恢复', async () => {
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-router-test-'))
-  const kernel = new URL('./kernel.mjs', import.meta.url).href
-  const hooks = registerHooks({ resolve(specifier, context, next) { return specifier.startsWith('@deepseek-ai/') ? { url: kernel, shortCircuit: true } : next(specifier, context) } })
-  const originalHome = process.env.DSH_HOME; const stateDir = process.env.DSH_CHANNEL_PACK_STATE_DIR; const originalFetch = globalThis.fetch
-  process.env.DSH_HOME = scratch; process.env.DSH_CHANNEL_PACK_STATE_DIR = scratch
-  const entry = (name, display) => ({ config_name: name, usage: 'chat_completion', config_switch: true,
-    display_config: { display_name: display ?? name } })
-  const batch = { function_configs: [{ function: 'solo_agent', config_info_list: [
-    // 内部工作流条目：标志位与正常模型完全一致（真实快照即如此）。
-    entry('code-review-judge', 'DeepSeek V3.1 Terminus'),
-    entry('multimodal_image_kimi-k2.5', 'Kimi K2.5'),
-    // 上游仍开启、但有明确后继的同目录旧版（id 取自真实快照）。
-    entry('DeepSeek-V3.1'), entry('Doubao-Seed-Code'), entry('qwen-3.5'),
-    entry('Qwen-3.6-Plus'), entry('minimax-m2.7'), entry('kimi-k2.6'),
-    // 后继与普通在役模型（`mimo-v2.6-pro` 不带参考倍率也无规则命中，恒开；
-    // `qwen3.8-max` 只作 `qwen-3.6-plus` 的后继存在，它自身在世代组里也比
-    // `qwen4-max` 旧，不列为应开）。
-    entry('deepseek-v4.1-flash'), entry('Doubao-Seed-2.0-Code'), entry('Doubao-Seed-2.1-Turbo'),
-    entry('qwen4-max'), entry('qwen3.8-max'), entry('minimax-m3.1-flash'),
-    entry('kimi-k3.1-pro'), entry('mimo-v2.6-pro'),
-  ] }] }
-  const urls = []
-  globalThis.fetch = async url => {
-    urls.push(String(url))
-    return new Response(JSON.stringify(batch), { status: 200, headers: { 'content-type': 'application/json' } })
-  }
-  const cleanup = []; const adapters = new Map(); const credentials = new Map()
-  const services = {
-    profileContext: { home: scratch },
-    credentials: { resolve: async ref => credentials.get(ref), describe: async () => undefined,
-      set: async (ref, value) => { credentials.set(ref, { value }) }, unset: async ref => credentials.delete(ref) },
-    llm: { registerAdapter(ids, adapter) { for (const id of ids) adapters.set(id, adapter) }, listProviders: () => [...adapters.keys()].map(id => ({ id })),
-      listModels: async id => adapters.get(id).listModels(id) },
-    connection: { fetch: { register() { throw new Error('native-only must not mount HTTP RPC') } } },
-  }
-  const ctx = { ...services, logger: { info() {}, warn() {}, error() {}, debug() {} }, get: key => services[key],
-    provide(key, value) { this[key] = services[key] = value },
-    effect(fn) { const stop = fn(); if (typeof stop === 'function') cleanup.push(stop) },
-    inject(deps, fn) { if (deps.every(d => services[d])) fn(this) }, emit() {} }
-  try {
-    let rpc
-    const { mountBackend } = await import('../lib/backend.js')
-    const pool = mountBackend(ctx, call => { rpc = call }, { catalogDir: scratch })
-    credentials.set('TRAE_FIXTURE', { value: JSON.stringify({ access_token: 'tok', uid: '1', machine_id: '', device_id: '' }) })
-    await pool.addAccount({ id: 'trae-remote', provider: 'trae', nickname: '远端测试', credentialRef: 'TRAE_FIXTURE', enabled: true, refreshable: false, createdAt: 1 })
-    await rpc('provider.setEnabled', { provider: 'trae', enabled: true })
-
-    const refreshed = await rpc('model.refresh', { provider: 'trae' })
-    assert.equal(refreshed.ok, true)
-    assert.deepEqual(refreshed.value, { count: 14, source: 'remote' }, '两个内部 id 必须被剔除，不计入目录')
-    assert.ok(urls.some(url => url.includes('batch_get_detail_param')))
-
-    const rows = async () => (await rpc('model.list', { provider: 'trae' })).value.models
-    const listed = await rows()
-    const ids = listed.map(model => model.id)
-    assert.equal(ids.includes('code-review-judge'), false)
-    assert.equal(ids.includes('multimodal_image_kimi-k2.5'), false)
-    for (const legacy of ['DeepSeek-V3.1', 'Doubao-Seed-Code', 'Doubao-Seed-2.0-Code', 'qwen-3.5', 'Qwen-3.6-Plus', 'minimax-m2.7', 'kimi-k2.6']) {
-      assert.equal(listed.find(model => model.id === legacy)?.disabled, true, `${legacy} 应默认关闭`)
-    }
-    for (const current of ['deepseek-v4.1-flash', 'Doubao-Seed-2.1-Turbo', 'qwen4-max', 'minimax-m3.1-flash', 'kimi-k3.1-pro', 'mimo-v2.6-pro']) {
-      assert.equal(listed.find(model => model.id === current)?.disabled, false, `${current} 应保持开启`)
-    }
-
-    // 会话选择器发布面（`adapter.listModels` 套黑名单与默认关闭）：内部 id
-    // 与默认关闭的旧版都不应出现，发布集合恰好是「开启中」的那 6 条
-    // （`qwen3.8-max` 只作 `qwen-3.6-plus` 的后继存在，它自身在世代组里也比
-    // `qwen4-max` 旧，同样默认关）。
-    const publishedIds = async () => (await adapters.get('trae').listModels('trae')).map(model => model.id)
-    assert.equal((await publishedIds()).includes('code-review-judge'), false)
-    assert.equal((await publishedIds()).includes('multimodal_image_kimi-k2.5'), false)
-    assert.deepEqual((await publishedIds()).sort(), [
-      'Doubao-Seed-2.1-Turbo', 'deepseek-v4.1-flash',
-      'kimi-k3.1-pro', 'mimo-v2.6-pro', 'minimax-m3.1-flash', 'qwen4-max',
-    ], '会话选择器应只发布开启中的模型')
-
-    // 显式手动开启必须生效（旧版只是默认关，不是封禁）。
-    assert.equal((await rpc('model.setDisabled', { provider: 'trae', modelId: 'qwen-3.5', disabled: false })).ok, true)
-    assert.equal((await rows()).find(model => model.id === 'qwen-3.5')?.disabled, false)
-    assert.equal((await publishedIds()).includes('qwen-3.5'), true, '手动开启后应进入会话选择器')
-    // 内部条目则不可被开关复活。
-    assert.equal((await rpc('model.setDisabled', { provider: 'trae', modelId: 'code-review-judge', disabled: false })).ok, true)
-    assert.equal((await rows()).find(model => model.id === 'code-review-judge'), undefined)
-    // 恢复推荐后旧版回到默认关闭。
-    assert.equal((await rpc('model.resetDefaults', { provider: 'trae' })).ok, true)
-    assert.equal((await rows()).find(model => model.id === 'qwen-3.5')?.disabled, true)
-    assert.equal((await publishedIds()).includes('qwen-3.5'), false, '恢复默认后应退出会话选择器')
-
-    // 「TRAE 专属规则不外溢」用已装配的其它渠道作对照；
-    // 该对照失去载体，故此处移除。
-  } finally {
-    for (const stop of cleanup.reverse()) await stop()
-    hooks.deregister(); globalThis.fetch = originalFetch
-    if (originalHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = originalHome
-    if (stateDir === undefined) delete process.env.DSH_CHANNEL_PACK_STATE_DIR; else process.env.DSH_CHANNEL_PACK_STATE_DIR = stateDir
-    fs.rmSync(scratch, { recursive: true, force: true })
-  }
-})
-
-/**
- * TRAE 账号订阅类型（`ide_user_pay_status` → `user_pay_identity_str`）：
- *
- * - 每个启用账号在 `account.list` 时附上 `planLabel`（设置页与额度药丸共用）；
- * - 停用账号不查询；
- * - 上游失败时静默跳过，账号列表本身不受影响；
- * - 凭据不可解析时同样静默跳过。
- */
-test('TRAE 账号列表附带订阅类型，失败静默且不影响账号', async () => {
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-router-test-'))
-  const kernel = new URL('./kernel.mjs', import.meta.url).href
-  const hooks = registerHooks({ resolve(specifier, context, next) { return specifier.startsWith('@deepseek-ai/') ? { url: kernel, shortCircuit: true } : next(specifier) } })
-  const originalHome = process.env.DSH_HOME; const stateDir = process.env.DSH_CHANNEL_PACK_STATE_DIR; const originalFetch = globalThis.fetch
-  process.env.DSH_HOME = scratch; process.env.DSH_CHANNEL_PACK_STATE_DIR = scratch
-  const requests = []
-  globalThis.fetch = async (url, options = {}) => {
-    const auth = String(options.headers?.Authorization ?? '')
-    requests.push({ url: String(url), auth })
-    if (String(url).endsWith('/trae/api/v2/pay/ide_user_pay_status')) {
-      if (auth.includes('tok-trae-fail')) return new Response('boom', { status: 500 })
-      return new Response(JSON.stringify({ user_pay_identity_str: 'Pro' }), { status: 200 })
-    }
-    return new Response('{}', { status: 200 })
-  }
-  const cleanup = []; const credentials = new Map()
-  const services = {
-    profileContext: { home: scratch },
-    credentials: {
-      resolve: async ref => credentials.get(ref),
-      set: async (ref, value) => { credentials.set(ref, { value }) },
-      unset: async ref => credentials.delete(ref),
-    },
-    llm: { registerAdapter() {}, listProviders: () => [], listModels: async () => [] },
-    connection: { fetch: { register() { throw new Error('native-only must not mount HTTP RPC') } } },
-  }
-  const ctx = { ...services, logger: { info() {}, warn() {}, error() {}, debug() {} }, get: key => services[key],
-    on() {}, provide(key, value) { this[key] = services[key] = value },
-    effect(fn) { const stop = fn(); if (typeof stop === 'function') cleanup.push(stop) },
-    inject(deps, fn) { if (deps.every(d => services[d])) fn(this) }, emit() {} }
-  try {
-    let rpc
-    const { mountBackend } = await import('../lib/backend.js')
-    const pool = mountBackend(ctx, call => { rpc = call })
-    const add = async (id, uid, enabled = true) => {
-      credentials.set(`REF_${id.toUpperCase()}`, { value: JSON.stringify({ access_token: `tok-${id}`, uid, machine_id: '', device_id: '' }) })
-      await pool.addAccount({ id, provider: 'trae', nickname: id, enabled, credentialRef: `REF_${id.toUpperCase()}`, refreshable: false, createdAt: 1 })
-    }
-    await add('trae-pro', 'pay-ok')
-    await add('trae-fail', 'pay-bad')
-    await add('trae-off', 'pay-off', false)
-    // 凭据损坏的账号：解析失败 → 静默跳过。
-    credentials.set('REF_TRAE_BROKEN', { value: 'not-json' })
-    await pool.addAccount({ id: 'trae-broken', provider: 'trae', nickname: 'broken', enabled: true, credentialRef: 'REF_TRAE_BROKEN', refreshable: false, createdAt: 1 })
-
-    const reply = await rpc('account.list', { provider: 'trae' })
-    assert.equal(reply.ok, true)
-    const byId = new Map(reply.value.accounts.map(account => [account.id, account]))
-    assert.equal(byId.get('trae-pro').planLabel, 'Pro')
-    assert.equal('planLabel' in byId.get('trae-fail'), false, '付费状态失败时不得编造订阅类型')
-    assert.equal('planLabel' in byId.get('trae-off'), false, '停用账号不查询订阅状态')
-    assert.equal('planLabel' in byId.get('trae-broken'), false, '凭据解析失败静默跳过')
-    // 停用账号与凭据损坏账号都不产生 pay_status 请求（只有 pro / fail 各一次）。
-    assert.equal(requests.filter(r => r.url.endsWith('/trae/api/v2/pay/ide_user_pay_status')).length, 2)
-    // 宿主公共投影会带上 planLabel。
-    const projected = (await import('../lib/web-host.js')).publicResult('account.list', { accounts: reply.value.accounts })
-    assert.equal(projected.accounts.find(account => account.id === 'trae-pro').planLabel, 'Pro')
-    assert.equal('planLabel' in projected.accounts.find(account => account.id === 'trae-fail'), false)
   } finally {
     for (const stop of cleanup.reverse()) await stop()
     hooks.deregister(); globalThis.fetch = originalFetch

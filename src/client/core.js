@@ -632,8 +632,6 @@ export function automationFrom(value) {
       preferExpiringQuota: cfg.preferExpiringQuota === true,
       lowBalanceRotation: cfg.readError !== true && cfg.lowBalanceRotation !== false,
       raccoonUnifiedModels: cfg.raccoonUnifiedModels === true,
-      traeMaxMode: cfg.traeMaxMode !== false,
-      traeGatewaySignatureEnabled: cfg.traeGatewaySignatureEnabled === true,
       quotaIngest: cfg.quotaIngest === true,
       imageGeneration: cfg.imageGeneration === true,
       // 付费媒体全局硬闸：默认关；读取失败 / 字段错型一律按关（fail-closed，
@@ -647,8 +645,6 @@ export function automationFrom(value) {
     tasks,
     quotaProviders: (Array.isArray(value.quotaProviders) ? value.quotaProviders : []).filter(id => typeof id === 'string' && providerById(id)),
     unifiedModelProviders: (Array.isArray(value.unifiedModelProviders) ? value.unifiedModelProviders : []).filter(id => typeof id === 'string' && providerById(id)),
-    maxModeProviders: (Array.isArray(value.maxModeProviders) ? value.maxModeProviders : []).filter(id => typeof id === 'string' && providerById(id)),
-    gatewaySignatureProviders: (Array.isArray(value.gatewaySignatureProviders) ? value.gatewaySignatureProviders : []).filter(id => typeof id === 'string' && providerById(id)),
     // 有效媒体 provider 名单（宿主 = 已注册 ∩ 规格能力位，按模态）。只做存在性收编：
     // 不认识的 id 丢弃；来源缺席（旧宿主 / 旧快照）按空 —— 媒体是付费面，宁可隐藏开关。
     mediaProviders: mediaProvidersFrom(value.mediaProviders),

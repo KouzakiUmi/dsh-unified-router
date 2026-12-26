@@ -53,9 +53,9 @@ function setup({ saveParams, model = {}, paged = false, catalog } = {}) {
       return { ok: true, value }
     } } },
   }
-  // 默认渠道用单面渠道（TRAE）：Raccoon 家族是两张模型面，客户端对多组模型不分页，
+  // 默认渠道用单面渠道（Qoder 中国版）：Raccoon 家族是两张模型面，客户端对多组模型不分页，
   // 而本文件验的正是单列表分页。
-  const localStorage = { getItem: key => key === 'eac-unified-router-last-provider' ? 'trae' : null, setItem() {}, removeItem() {} }
+  const localStorage = { getItem: key => key === 'eac-unified-router-last-provider' ? 'qodercn' : null, setItem() {}, removeItem() {} }
   vm.runInNewContext(source, { URL, AbortController, localStorage, window: { __ModuleLoader__: { load(spec) {
     spec.factory(() => react).apply(ctx)
   } } } })
@@ -205,20 +205,20 @@ test('保存模型配置不收起编辑器、不重拉列表，连续修改保�
     await tick(); await tick()
     tree = f.render()
     const initialReads = f.calls.filter(c => c.method === 'model.list').length
-    tier(tree, '256K').props.onClick()
+    tier(tree, '200K').props.onClick()
     tree = f.render()
     assert.ok(paramsNode(tree), '保存期间不能自动收起参数')
-    assert.equal(tier(tree, '500K').props.disabled, true)
+    assert.equal(tier(tree, '400K').props.disabled, true)
     assert.equal(nodes(tree).find(n => n.props.type === 'search').props.value, '第二个')
     resolveSave(); await tick()
     tree = f.render()
-    assert.equal(tier(tree, '256K').props['aria-pressed'], true)
+    assert.equal(tier(tree, '200K').props['aria-pressed'], true)
     assert.equal(f.calls.filter(c => c.method === 'model.list').length, initialReads)
     assert.equal(switchOf(tree, '第二个模型').props['aria-checked'], true)
-    tier(tree, '500K').props.onClick()
+    tier(tree, '400K').props.onClick()
     await tick()
     tree = f.render()
-    assert.equal(tier(tree, '500K').props['aria-pressed'], true)
+    assert.equal(tier(tree, '400K').props['aria-pressed'], true)
     assert.equal(f.calls.filter(c => c.method === 'model.setParams').length, 2)
     assert.equal(nodes(tree).find(n => n.props.id === 'eac-tab-models').props['aria-selected'], true)
   } finally { resolveSave(); f.cleanup() }
@@ -228,13 +228,13 @@ test('保存配置失败仍留在原模型编辑器，并保留原配置供重�
   const f = setup({ saveParams: async () => { throw new Error('fixture failure') } })
   try {
     let tree = await editSecond(f)
-    tier(tree, '500K').props.onClick()
+    tier(tree, '400K').props.onClick()
     await tick()
     tree = f.render()
     assert.ok(paramsNode(tree))
     assert.equal(paramsNode(tree).props.value, undefined)
     assert.equal(nodes(tree).find(n => n.props.type === 'search').props.value, '第二个')
-    assert.equal(tier(tree, '500K').props.disabled, false)
+    assert.equal(tier(tree, '400K').props.disabled, false)
     assert.ok(nodes(tree).some(n => n.children.some(c => typeof c === 'string' && c.includes('操作失败'))))
   } finally { f.cleanup() }
 })
@@ -266,12 +266,12 @@ test('显示真实默认参数，自定义后默认值不被覆盖，点击默�
     assert.equal(tier(tree, '默认（高）'), undefined)
     const defaults = () => nodes(tree).find(n => n.props.className === 'eac-model-defaults').children.join('')
     assert.match(defaults(), /上下文 1M · 输出 64K · 思考 高 · 支持图片/)
-    tier(tree, '256K').props.onClick(); await tick()
+    tier(tree, '200K').props.onClick(); await tick()
     tree = f.render()
-    assert.equal(tier(tree, '256K').props['aria-pressed'], true)
+    assert.equal(tier(tree, '200K').props['aria-pressed'], true)
     assert.equal(tier(tree, '1M').props['aria-pressed'], false)
     assert.match(defaults(), /上下文 1M/)
-    assert.ok(nodes(tree).some(n => n.children.some(c => typeof c === 'string' && c.includes('自定义 上下文 256K'))))
+    assert.ok(nodes(tree).some(n => n.children.some(c => typeof c === 'string' && c.includes('自定义 上下文 200K'))))
     tier(tree, '1M').props.onClick(); await tick()
     tree = f.render()
     assert.equal(tier(tree, '1M').props['aria-pressed'], true)

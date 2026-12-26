@@ -60,7 +60,6 @@ import {
   claimTraeDailyCheckin,
   fetchTraeCheckinStatus,
   fetchTraeCreditBalance,
-  fetchTraePayStatus,
 } from './trae-credits.js'
 import {
   pickTestModel,
@@ -1046,23 +1045,19 @@ function registerChannelPackEndpoints(
           }
           signal?.throwIfAborted()
         }
-        // TRAE：为每个启用中的账号附上订阅类型（`Free` / `Pro` / `Pro+` / `Ultra` /
-        // `Express`）。只读 + 60s 缓存 + 失败静默，绝不让账号列表整体失败。
+        // TRAE：标记需要重新授权的旧身份凭据。只读本地凭据，不发请求。
         if (req.provider === TRAE.id) {
           for (const account of accounts) {
             if (account.enabled === false) continue
             try {
               // `resolveCredentialForAccount` 返回**已解析的凭据对象**（非 { value } 包装）。
-              const resolved = await pool.resolveCredentialForAccount(account.id)
-              const credential = resolved as TraeCredential | undefined
+              const credential = await pool.resolveCredentialForAccount(account.id) as TraeCredential | undefined
               if (credential === undefined || typeof credential.access_token !== 'string' || credential.access_token.length === 0) continue
               // 旧身份凭据（设备材料记录的不是当前客户端版本）续期可能被上游拒绝，
               // 只有重新授权能修；标记出来供设置页提示。32 hex device_id 不算，出站会派生。
               if (traeNeedsRelogin(credential, TRAE.ideVersion)) account.reloginRequired = true
-              const payStatus = await fetchTraePayStatus(credential, TRAE, fetch, { force: req.forcePlanRefresh === true })
-              if (payStatus !== null) account.planLabel = payStatus.identity
             } catch {
-              // 付费状态只是展示信息：拿不到就不显示，不阻塞账号列表。
+              // 只影响提示标记，不阻塞账号列表。
             }
           }
         }
@@ -1904,7 +1899,7 @@ function registerChannelPackEndpoints(
           if (isRaccoonFamily(req.provider) && (field === undefined || field === 'maxTokens') && !raccoonBudget(row, next).valid) {
             return failure('上下文窗口超出目录容量范围或小于等于输出预留')
           }
-          if (['qodercn', 'trae'].includes(req.provider) && (field === undefined || field === 'maxTokens')) {
+          if (req.provider === 'qodercn' && (field === undefined || field === 'maxTokens')) {
             const requestedContext = next?.contextWindow
             const explicitlyWritten = field === undefined && requestedContext !== undefined
             const supported = requestedContext !== undefined && row?.contextOptions?.includes(requestedContext)

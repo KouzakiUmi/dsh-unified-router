@@ -79,7 +79,6 @@ test('共用模式：首屏 settings.snapshot 一次给出自动化配置与渠�
   assert.ok(PACKS.length > 0)
   assert.equal(automation.quotaProviders.some(id => PACKS.includes(id)), false, '共用模式不转发账号池渠道')
   assert.deepEqual(automation.unifiedModelProviders, [], '统一模型开关只在独立模式提供')
-  assert.deepEqual(automation.maxModeProviders, [], '上下文扩展只在独立模式提供')
 
   const unisound = entryOf(first, snapshotOf('unisound'))
   assert.deepEqual(toolsOf(unisound), [true, true, true], '能力工具已注册到宿主工具服务')
@@ -175,7 +174,7 @@ test('旧版快照兼容：自动化配置的媒体许可以当前配置为准�
   // 旧版本写下的快照声称媒体已授权、工具已注册，但当前的配置与渠道状态里并没有这些设置。
   await writeFile(join(dir, 'settings.json'), JSON.stringify({ version: 1, entries: {
     [AUTOMATION]: { at: 1, value: { config: { audioTools: true, videoGeneration: true, autoCheckin: true, autoClaimRewards: true, providers: { unisound: { audioTools: true } } },
-      quotaProviders: PACKS.slice(0, 1), unifiedModelProviders: ['raccoon'], maxModeProviders: ['trae'], tasks: {} } },
+      quotaProviders: PACKS.slice(0, 1), unifiedModelProviders: ['raccoon'], tasks: {} } },
     [snapshotOf('unisound')]: { at: 1, value: { provider: 'unisound', hasApiKey: true, toolsSupported: true, toolsEnabled: true, toolsRegistered: true, models: [] } },
   } }))
   const upgraded = await mediaHost(t, { dir, fetch: unisoundUpstream, credentials: createCredentials({ UNIFIED_ROUTER_UNISOUND_API_KEY: KEYS.unisound }) })

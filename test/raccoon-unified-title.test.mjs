@@ -11,6 +11,8 @@ import { raccoonSettings } from '../src/client/providers/raccoon.js'
 import { packSettings } from '../src/client/providers/pack.js'
 import { channelSpec } from '../lib/channel-specs.js'
 
+// pack.js 在客户端包里与 channel-specs.js 同一作用域；单独导入时由这里提供。
+globalThis.channelSpec = channelSpec
 const spec = channelSpec('raccoon')
 const raccoon = raccoonSettings(spec)
 const provider = packSettings(raccoon)

@@ -21,12 +21,10 @@ const { outputFiles } = await build({
       export { TraeAuth } from './vendor/channel-pack/src/trae-auth.ts'
       export { QoderAuth } from './vendor/channel-pack/src/qoder-auth.ts'
       export { RaccoonAuth } from './vendor/channel-pack/src/raccoon-auth.ts'
-      export { TraeAdapter, registerTraeLlm } from './vendor/channel-pack/src/trae-adapter.ts'
       export { RaccoonAdapter } from './vendor/channel-pack/src/raccoon-adapter.ts'
       export { withQueueAccountRotation } from './vendor/channel-pack/src/queue-rotation.ts'
       export { TRAE } from './vendor/channel-pack/src/trae-product.ts'
-      export { claimTraeDailyCheckin, fetchTraePayStatus, clearTraePayStatusCache } from './vendor/channel-pack/src/trae-credits.ts'
-      export { mountTrae } from './src/backend/providers/trae.ts'
+      export { claimTraeDailyCheckin } from './vendor/channel-pack/src/trae-credits.ts'
       export { mountQoderCN } from './src/backend/providers/qodercn.ts'
       export { pooledCredentials } from './src/backend/providers/pool-credentials.ts'
       export { recordThroughStream } from './vendor/channel-pack/src/llm-register-compat.ts'
@@ -55,10 +53,8 @@ const {
   TraeAuth,
   QoderAuth,
   RaccoonAuth,
-  TraeAdapter,
-  registerTraeLlm,
   claimTraeDailyCheckin,
-  fetchTraePayStatus, clearTraePayStatusCache, mountTrae, mountQoderCN,
+  mountQoderCN,
   RaccoonAdapter,
   withQueueAccountRotation,
   TRAE,
@@ -212,51 +208,22 @@ function mountedPool(provider, records, low = []) {
     orders.push([context.modelId, ids])
     return routing.quotaAccountOrder(provider, ids, context)
   }, (_p, id) => selected.push(id))
-  const mount = provider === 'trae' ? mountTrae : mountQoderCN
-  const mounted = mount(providerContext(pool, ctx, { lowBalanceAccount: routing.lowBalanceAccount }))
+  const mounted = mountQoderCN(providerContext(pool, ctx, { lowBalanceAccount: routing.lowBalanceAccount }))
   const adapter = mounted.adapters[provider]
-  if (provider === 'trae') mounted.auth.fetchModels = async () => []
-  else adapter.options.createEncryptedInfer = async ({ user }) => ({
+  adapter.options.createEncryptedInfer = async ({ user }) => ({
     prepareInfer: () => ({ url: 'https://fixture.invalid', headers: {}, body: user.uid }), dispose() {},
   })
   const fixture = { pool, seen, orders, selected, credentials, adapter,
     run: (model, signal) => Array.fromAsync(adapter.stream({ model, provider, messages: [], signal })) }
   adapter.fetchImpl = async (_url, init) => {
-    seen.push(provider === 'trae' ? init.headers.get('X-Uid') : init.body)
+    seen.push(init.body)
     if (fixture.fail) {
-      if (provider === 'trae') throw new Error('offline fixture')
       return new Response('', { status: 500 })
     }
-    return provider === 'trae' ? sseResponse() : new Response('data: {"body":{"choices":[{"delta":{"content":"ok"}}]}}\n\ndata: {"body":"[DONE]"}\n\n')
+    return new Response('data: {"body":{"choices":[{"delta":{"content":"ok"}}]}}\n\ndata: {"body":"[DONE]"}\n\n')
   }
   return fixture
 }
-
-test('TRAE 真挂载：优先级不能覆盖旧票、过期或确切的订阅门槛；未确认身份仍放行', async () => {
-  clearTraePayStatusCache()
-  const records = {
-    old: { ...traeCredential('old'), device_info: { ClientVersion: 'legacy' } },
-    expired: { ...traeCredential('expired'), expires_at: '1', refresh_token: '' },
-    free: traeCredential('free'), unknown: traeCredential('unknown'),
-  }
-  const f = mountedPool('trae', records, ['unknown'])
-  try {
-    await fetchTraePayStatus(records.free, TRAE, async () => Response.json({ user_pay_identity_str: 'Free' }))
-    await f.run('glm-5.4'); await f.run('other')
-    assert.deepEqual(f.seen, ['unknown-uid', 'free-uid'])
-    assert.deepEqual(f.selected, ['unknown', 'free'])
-    assert.equal(f.orders[0][0], 'glm-5.4')
-    assert.equal((await f.pool.getAvailableAccount('trae', '')).entry.id, 'old')
-    assert.equal(await f.pool.getAvailableAccount('trae', 'glm-5.4', new Set(['unknown'])), null)
-    await f.pool.updateAccount('unknown', { enabled: false })
-    f.credentials.values.set(TRAE.defaultCredentialRef, JSON.stringify(traeCredential('default')))
-    await assert.rejects(f.run('glm-5.4'), { code: 'MISSING_CREDENTIAL' })
-    assert.equal(f.seen.length, 2)
-    await fetchTraePayStatus(records.free, TRAE, async () => new Response('', { status: 500 }), { force: true })
-    await f.run('glm-5.4')
-    assert.equal(f.seen.at(-1), 'free-uid', '失败读数不作为免费证据')
-  } finally { clearTraePayStatusCache() }
-})
 
 test('Qoder 真挂载：发送前跳过无效高余额号；有续期材料的过期号仍可被选中', async () => {
   const expired = { ...qoderCredential('old'), uid: 'old', expire_time: 1 }
@@ -273,34 +240,33 @@ test('Qoder 真挂载：发送前跳过无效高余额号；有续期材料的�
   assert.deepEqual(f.credentials.writes, [])
 })
 
-for (const provider of ['qodercn', 'trae']) {
+for (const provider of ['qodercn']) {
   test(`${provider} 含价目录只对扣积分的模型提前换号，明确零倍率不换`, async () => {
-    const good = id => provider === 'trae' ? traeCredential(id) : { ...qoderCredential(id), uid: id }
+    const good = id => ({ ...qoderCredential(id), uid: id })
     const f = mountedPool(provider, { a: good('a'), b: good('b') }, ['a'])
-    if (provider === 'trae') f.adapter.remoteMeta.set('free', { creditsRate: 0 })
-    else f.adapter.cliCatalog = [{ id: 'free', name: 'Free', priceFactor: 0 }, { id: 'paid', name: 'Paid', priceFactor: 1 }]
+    f.adapter.cliCatalog = [{ id: 'free', name: 'Free', priceFactor: 0 }, { id: 'paid', name: 'Paid', priceFactor: 1 }]
     await f.run('paid')
     await f.run('free')
     f.fail = true
-    await assert.rejects(f.run('free'), { code: provider === 'trae' ? 'TRANSPORT' : 'SERVER' })
+    await assert.rejects(f.run('free'), { code: 'SERVER' })
     assert.deepEqual(f.seen.map(uid => uid.replace(/-uid$/, '')), ['b', 'a', 'a'])
   })
 
   test(`${provider} 无合格备用号不锁死唯一可用号，全低只轮换不连锁冷却`, async () => {
     for (const low of [[], ['a'], ['a', 'b']]) {
-      const good = id => provider === 'trae' ? traeCredential(id) : { ...qoderCredential(id), uid: id }
+      const good = id => ({ ...qoderCredential(id), uid: id })
       const f = mountedPool(provider, { a: good('a'), b: low.length === 2 ? good('b') : {} }, low)
       f.fail = true
-      for (let i = 0; i < (low.length ? 1 : 5); i++) await assert.rejects(f.run('fixture'), { code: provider === 'trae' ? 'TRANSPORT' : 'SERVER' })
+      for (let i = 0; i < (low.length ? 1 : 5); i++) await assert.rejects(f.run('fixture'), { code: 'SERVER' })
       assert.equal(f.pool.findAccount('a').modelRateLimits, undefined)
       assert.equal(f.pool.findAccount('b').modelRateLimits, undefined)
-      const sent = provider === 'trae' ? f.seen.map(uid => uid.replace(/-uid$/, '')) : f.seen
+      const sent = f.seen
       assert.deepEqual(sent, low.length === 2 ? ['a', 'b'] : Array(low.length ? 1 : 5).fill('a'))
     }
   })
 
   test(`${provider} 选号中取消不会触发首发`, async () => {
-    const f = mountedPool(provider, { a: { ...traeCredential('a'), uid: 'a' } })
+    const f = mountedPool(provider, { a: { ...qoderCredential('a'), uid: 'a' } })
     const controller = new AbortController(), resolve = f.credentials.resolve.bind(f.credentials)
     f.credentials.resolve = async ref => { controller.abort(); return resolve(ref) }
     await assert.rejects(f.run('fixture', controller.signal), { name: 'AbortError' })
@@ -581,119 +547,6 @@ test('Qoder 批量续期收到针对旧票的拒绝时，不停用同代新票�
   assert.ok(logs.length && logs.every(line => !line.includes('private-upstream-detail')))
 })
 
-test('TRAE 401 续期显式绑定请求账号/ref，重排后仍写回原账号', async () => {
-  const settings = settingsStore({
-    accounts: [entry('a', 'TRAE_ACCOUNT_A'), entry('b', 'TRAE_ACCOUNT_B')],
-    disabledModels: {},
-  })
-  const credentials = credentialStore({
-    TRAE_ACCOUNT_A: JSON.stringify(traeCredential('a')),
-    TRAE_ACCOUNT_B: JSON.stringify(traeCredential('b')),
-  })
-  const ctx = context(credentials, settings.service)
-  const pool = new AccountPool(ctx)
-  const refreshCalls = []
-  const auth = {
-    refresh: async () => assert.fail('不应回退默认凭据续期'),
-    refreshAccountCredential: async (ref, _pool, id, generation) => {
-      refreshCalls.push([ref, id, generation])
-      return withAccountCredentialContext(traeCredential('a-new'), { accountId: id, credentialRef: ref, generation })
-    },
-  }
-  let fetchCalls = 0
-  const adapter = new TraeAdapter({
-    ...pooledCredentials(providerContext(pool, ctx), TRAE, auth),
-    credentialRef: 'TRAE_ACCESS_TOKEN',
-    accountPool: pool,
-    product: TRAE,
-    fetchImpl: async (_url, init) => {
-      fetchCalls++
-      if (fetchCalls === 1) {
-        await pool.reorderAccounts('trae', ['b', 'a'])
-        return new Response('auth fixture', { status: 401 })
-      }
-      assert.equal(init.headers.get('X-Cloudide-Token'), 'a-new')
-      return sseResponse()
-    },
-  })
-
-  await consume(adapter)
-  assert.equal(fetchCalls, 2)
-  assert.equal(refreshCalls.length, 1)
-  assert.deepEqual(refreshCalls[0].slice(0, 2), ['TRAE_ACCOUNT_A', 'a'])
-  assert.equal(JSON.parse(credentials.values.get('TRAE_ACCOUNT_B')).access_token, 'b')
-})
-
-test('TRAE 401 前账号被停用时失败，不切到默认账号', async () => {
-  const settings = settingsStore({
-    accounts: [entry('a', 'TRAE_ACCOUNT_A'), entry('b', 'TRAE_ACCOUNT_B')],
-    disabledModels: {},
-  })
-  const credentials = credentialStore({
-    TRAE_ACCOUNT_A: JSON.stringify(traeCredential('a')),
-    TRAE_ACCOUNT_B: JSON.stringify(traeCredential('b')),
-  })
-  const ctx = context(credentials, settings.service)
-  const pool = new AccountPool(ctx)
-  let refreshCalls = 0
-  let fetchCalls = 0
-  const auth = {
-    refresh: async () => assert.fail('不应回退默认凭据续期'),
-    refreshAccountCredential: async () => { refreshCalls++; return traeCredential('a-new') },
-  }
-  const adapter = new TraeAdapter({
-    ...pooledCredentials(providerContext(pool, ctx), TRAE, auth),
-    credentialRef: 'TRAE_ACCESS_TOKEN',
-    accountPool: pool,
-    product: TRAE,
-    fetchImpl: async () => {
-      fetchCalls++
-      await pool.updateAccount('a', { enabled: false })
-      return new Response('auth fixture', { status: 401 })
-    },
-  })
-
-  await assert.rejects(consume(adapter), /已停用/)
-  assert.equal(fetchCalls, 1)
-  assert.equal(refreshCalls, 0)
-  assert.equal(JSON.parse(credentials.values.get('TRAE_ACCOUNT_B')).access_token, 'b')
-})
-
-test('TRAE 401 前账号被删除时失败，不切到默认账号', async () => {
-  const settings = settingsStore({
-    accounts: [entry('a', 'TRAE_ACCOUNT_A'), entry('b', 'TRAE_ACCOUNT_B')],
-    disabledModels: {},
-  })
-  const credentials = credentialStore({
-    TRAE_ACCOUNT_A: JSON.stringify(traeCredential('a')),
-    TRAE_ACCOUNT_B: JSON.stringify(traeCredential('b')),
-  })
-  const ctx = context(credentials, settings.service)
-  const pool = new AccountPool(ctx)
-  let refreshCalls = 0
-  let fetchCalls = 0
-  const auth = {
-    refresh: async () => assert.fail('不应回退默认凭据续期'),
-    refreshAccountCredential: async () => { refreshCalls++; return traeCredential('a-new') },
-  }
-  const adapter = new TraeAdapter({
-    ...pooledCredentials(providerContext(pool, ctx), TRAE, auth),
-    credentialRef: 'TRAE_ACCESS_TOKEN',
-    accountPool: pool,
-    product: TRAE,
-    fetchImpl: async () => {
-      fetchCalls++
-      await pool.removeAccount('a')
-      return new Response('auth fixture', { status: 401 })
-    },
-  })
-
-  await assert.rejects(consume(adapter), /账号已移除或凭据引用已变化/)
-  assert.equal(fetchCalls, 1)
-  assert.equal(refreshCalls, 0)
-  assert.equal(JSON.parse(credentials.values.get('TRAE_ACCOUNT_B')).access_token, 'b')
-})
-
 test('AccountPool updateAccountAtomic 并发更新不同字段不丢失', async () => {
   const settings = settingsStore({ accounts: [entry('a', 'TRAE_ACCOUNT_A')], disabledModels: {} })
   const gate = deferred()
@@ -892,52 +745,6 @@ test('Raccoon 使用凭据租约识别请求账号，停用后不反查切号', 
   assert.equal(fetchCalls, 2)
   assert.deepEqual(refreshCalls[0].slice(0, 3), ['a', 'RACCOON_ACCOUNT_A', lease.generation])
   assert.equal(JSON.parse(credentials.values.get('RACCOON_ACCOUNT_B')).access_token, 'b')
-})
-
-test('registerTraeLlm 的 refresh 与 refreshAccount 共用按账号刷新预算', async () => {
-  const settings = settingsStore({
-    accounts: [entry('a', 'TRAE_ACCOUNT_A'), entry('b', 'TRAE_ACCOUNT_B')],
-    disabledModels: {}, providerEnabled: { trae: true },
-  })
-  const credentials = credentialStore({
-    TRAE_ACCOUNT_A: JSON.stringify(traeCredential('a')),
-    TRAE_ACCOUNT_B: JSON.stringify(traeCredential('b')),
-  })
-  const ctx = context(credentials, settings.service)
-  ctx.llm = { registerAdapter() {} }
-  const pool = new AccountPool(ctx)
-  let refreshCalls = 0
-  let fetchCalls = 0
-  const auth = {
-    refresh: async () => assert.fail('不应走通用 refresh'),
-    refreshAccountCredential: async ref => {
-      refreshCalls++
-      const next = traeCredential('a-new')
-      await credentials.set(ref, JSON.stringify(next))
-      return next
-    },
-  }
-  const adapter = registerTraeLlm(ctx, {
-    ...pooledCredentials(providerContext(pool, ctx), TRAE, auth),
-    credentialRef: 'TRAE_ACCESS_TOKEN',
-    accountPool: pool,
-    product: TRAE,
-    fetchImpl: async () => {
-      fetchCalls++
-      if (fetchCalls === 1) return new Response('auth fixture', { status: 401 })
-      if (fetchCalls === 2) {
-        return new Response(JSON.stringify({ isQueued: true, retryAfterMs: 1 }), {
-          status: 403, headers: { 'content-type': 'application/json' },
-        })
-      }
-      if (fetchCalls === 3) return new Response('auth fixture', { status: 401 })
-      return sseResponse()
-    },
-  })
-
-  await assert.rejects(consume(adapter), /停止重复刷新/)
-  assert.equal(refreshCalls, 1)
-  assert.equal(fetchCalls, 3)
 })
 
 test('queue-rotation 放行显式默认单凭据，拒绝裸池号凭据', async () => {

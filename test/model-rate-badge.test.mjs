@@ -62,14 +62,14 @@ test('modelRateBadge：免费→success、计费→neutral、促销→info、未
   assert.deepEqual(modelRateBadge(0.4, { status: 'discount', baseMultiplier: Number.NaN }), rate('0.40'))
 })
 
-test('四个渠道的模型选择器和设置页共享倍率徽标，模型 ID 保持稳定', async () => {
+test('三个渠道的模型选择器和设置页共享倍率徽标，模型 ID 保持稳定', async () => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-router-test-'))
   const kernel = new URL('./kernel.mjs', import.meta.url).href
   const hooks = registerHooks({ resolve(specifier, context, next) { return specifier.startsWith('@deepseek-ai/') ? { url: kernel, shortCircuit: true } : next(specifier, context) } })
   const originalHome = process.env.DSH_HOME; const stateDir = process.env.DSH_CHANNEL_PACK_STATE_DIR; const originalFetch = globalThis.fetch
   process.env.DSH_HOME = scratch; process.env.DSH_CHANNEL_PACK_STATE_DIR = scratch
   // 全程离网（fetch 一律抛错）：qoder 走兜底表；raccoon 在用例中段
-  // 才切成联机（下面的 fetch 桩供它一家的目录），trae 直接用 auth 的目录接口桩。
+  // 才切成联机（下面的 fetch 桩供它一家的目录）。
   let online = false
   const raccoonCatalog = {
     code: 0,
@@ -105,13 +105,13 @@ test('四个渠道的模型选择器和设置页共享倍率徽标，模型 ID �
     let rpc
     const { mountBackend } = await import('../lib/backend.js')
     const pool = mountBackend(ctx, call => { rpc = call })
-    for (const provider of ['qodercn', 'trae', 'raccoon', 'raccoon-pro']) await rpc('provider.setEnabled', { provider, enabled: true })
+    for (const provider of ['qodercn', 'raccoon', 'raccoon-pro']) await rpc('provider.setEnabled', { provider, enabled: true })
     // 每个渠道一个已登录账号（目录门控要求本侧有可用凭据）；
     // raccoon 家族两侧各一个账号（同一单池，按 `plan` 分流）。
     for (const [provider, id, extra] of [
       ['raccoon', 'raccoon-fixture', { plan: 'free' }],
       ['raccoon', 'raccoon-pro-fixture', { plan: 'pro' }],
-      ['trae', 'trae-fixture'], ['qodercn', 'qoder-fixture'],
+      ['qodercn', 'qoder-fixture'],
     ]) {
       const ref = `REF_${id.toUpperCase()}`
       credentials.set(ref, { value: JSON.stringify({ access_token: `token-${id}`, uid: 'fixture', machine_id: '', device_id: '' }) })
@@ -147,55 +147,6 @@ test('四个渠道的模型选择器和设置页共享倍率徽标，模型 ID �
     assert.deepEqual(listed.value.models.find(model => model.id === 'jmodel').rateBadge, reference('0.30'), 'Step-5-Preview 的真实 key 是 jmodel')
     assert.deepEqual(listed.value.models.find(model => model.id === 'qfmodel').rateBadge, reference('0.10'))
 
-    const offlineTrae = await rpc('model.list', { provider: 'trae' })
-    assert.deepEqual(offlineTrae.value.models.find(model => model.id === 'deepseek-v4.1-flash').rateBadge, reference('0.12'))
-    // Seed-Evolving 曾为会员限定，2026-11-26 核实已开放给普通账号。
-    assert.equal(offlineTrae.value.models.find(model => model.id === 'Doubao-Seed-Evolving').subscriptionOnly, undefined)
-    // 订阅限定（付费专用，2026-11-26 核实）：Qwen4 / Kimi-K3.1 系列。独立于倍率徽标。
-    for (const id of ['qwen4-max', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed']) {
-      assert.equal(offlineTrae.value.models.find(model => model.id === id)?.subscriptionOnly, true, `${id} 应标订阅限定`)
-    }
-    // 非订阅限定模型不挂该标志（缺失即不编造 false）。
-    assert.equal(offlineTrae.value.models.find(model => model.id === 'deepseek-v4.1-flash').subscriptionOnly, undefined)
-    assert.equal(offlineTrae.value.models.find(model => model.id === 'Doubao-Seed-2.1-Turbo').subscriptionOnly, undefined)
-    assert.equal(offlineTrae.value.models.find(model => model.id === 'Doubao-Seed-2.1-Pro').subscriptionOnly, undefined)
-    const consumption = rate => ({ enable: true, data: { rate } })
-    const detail = (id, name, contact) => ({ config_name: id, usage: 'chat_completion',
-      display_config: { display_name: name }, ...contact })
-    const fixtureFetch = globalThis.fetch
-    globalThis.fetch = async () => new Response(JSON.stringify({ function_configs: [{
-      function: 'solo_agent',
-      config_info_list: [
-        detail('trae-free', 'Trae Free', { display_contact_config: JSON.stringify({ consumption_rate: consumption(0) }) }),
-        detail('trae-paid', 'Trae Paid', { display_contact_config: { consumption_rate: consumption(0.08) } }),
-        // 不在兜底表里的订阅限定远端模型：必须靠 id 集合标注（glm-5.4）。
-        detail('glm-5.4', 'GLM-5.4'),
-        detail('trae-promo', 'Trae Promo', { display_contact_config: {
-          consumption_rate: consumption(0.8),
-          activity_discount: { enable: true, data: { current: {
-            discount_type: 'off_peak', before_consumption_rate: 0.8, consumption_rate: 0.08,
-          } } },
-        } }),
-        detail('trae-unknown', 'Trae Unknown'),
-      ],
-    }] }))
-    try {
-      assert.equal((await adapters.get('trae').refreshRemoteModels()).source, 'remote')
-    } finally { globalThis.fetch = fixtureFetch }
-    const trae = await badges('trae')
-    assert.deepEqual(trae.badgeOf('trae-free'), FREE)
-    assert.deepEqual(trae.badgeOf('trae-paid'), rate('0.08'))
-    assert.deepEqual(trae.badgeOf('trae-promo'), promo('0.08'))
-    assert.deepEqual((await rpc('model.list', { provider: 'trae' })).value.models.find(model => model.id === 'trae-promo').rateBadge, promo('0.08'))
-    // 远端目录不下发订阅标志：不在兜底表的订阅限定模型也通过 id 集合挂上。
-    const traeListed = (await rpc('model.list', { provider: 'trae' })).value.models
-    assert.equal(traeListed.find(model => model.id === 'glm-5.4')?.subscriptionOnly, true, 'glm-5.4 应标订阅限定')
-    assert.equal(traeListed.find(model => model.id === 'trae-free')?.subscriptionOnly, undefined, '普通远端模型不标订阅限定')
-    assert.equal(trae.badgeOf('trae-unknown'), undefined)
-    // name 仍是 `· 免费` / `· x0.08` / `· x0.8→x0.08`（未因徽标而改）。
-    // trae 的展示名本来就来自上游 name（无倍率文本）；倍率只走 badge。
-    assert.equal(trae.models.find(model => model.id === 'trae-promo').name, 'Trae Promo')
-
     // ===== raccoon：本侧账号在上游拿到的 billing_effective_multiplier =====
     online = true
     const raccoon = await badges('raccoon')
@@ -215,7 +166,7 @@ test('四个渠道的模型选择器和设置页共享倍率徽标，模型 ID �
     assert.equal(raccoonPro.badgeOf('sn-unknown'), undefined)
 
     // ===== 徽标只属于**选择列表**：`resolveModel` 不带（与 name 去倍率同口径） =====
-    for (const [provider, model] of [['qodercn', 'auto'], ['trae', 'trae-paid'], ['raccoon', 'sn-paid']]) {
+    for (const [provider, model] of [['qodercn', 'auto'], ['raccoon', 'sn-paid']]) {
       const resolved = await adapters.get(provider).resolveModel(provider, model)
       assert.equal('badge' in resolved, false, provider)
     }

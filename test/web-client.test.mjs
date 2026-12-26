@@ -873,24 +873,11 @@ test('账号绑定渠道的媒体许可行按有效名单显隐：对应模态�
   } finally { ui.react.dispose() }
 })
 
-test('TRAE / WorkBuddy 的媒体能力位探针前保持关闭：只声明名单闸门，设置页不出现媒体许可行', async () => {
+test('WorkBuddy 的媒体能力位探针前保持关闭：只声明名单闸门，设置页不出现媒体许可行', async () => {
   const { providerById } = loadClient()
-  for (const id of ['trae', 'workbuddy']) {
-    assert.equal(providerById(id).caps.media, undefined, `${id}：未完成真实探针前不声明 caps.media`)
-    assert.equal(providerById(id).caps.mediaMountedGate, true, `${id}：媒体许可行受有效名单闸门约束`)
-  }
-  // 即使宿主名单里出现了这两个渠道，没有能力位也不渲染许可行（不留按了不生效的开关）。
-  const ui = fixtureMediaSettings({ config: {}, automation: { mediaProviders: { image: ['trae', 'workbuddy'], audio: ['trae', 'workbuddy'], video: ['trae', 'workbuddy'] } } })
-  try {
-    ui.render(); await tick()
-    treeNodes(ui.render()).find(n => n.props['aria-label'] === '切换到 TRAE').props.onClick()
-    await tick()
-    treeNodes(ui.render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
-    const body = treeNodes(ui.render()).find(n => n.props.role === 'tabpanel' && n.props.id === 'eac-panel-advanced')
-    const labels = treeNodes(body).filter(n => n.props.className === 'eac-row-name').map(n => n.children[0])
-    assert.ok(!labels.includes('语音能力') && !labels.includes('视频生成'), '能力位关闭时不显示媒体许可行')
-    assert.ok(labels.includes('思考循环保护'), '既有自动化行不受影响')
-  } finally { ui.react.dispose() }
+  assert.equal(providerById('workbuddy').caps.media, undefined, '未完成真实探针前不声明 caps.media')
+  assert.equal(providerById('workbuddy').caps.mediaMountedGate, true, '媒体许可行受有效名单闸门约束')
+  assert.equal(providerById('trae').caps.media, undefined, 'TRAE 只做账号签到')
 })
 
 test('媒体卡样式覆盖变量作用域、亮暗、窄屏、forced-colors 与 reduced-motion', () => {
@@ -1111,8 +1098,8 @@ test('状态灯使用真实配色档；状态未知时渠道开关禁用且文�
   const byText = (tree, text) => treeNodes(tree).filter(n => n.type === 'button' && n.children.includes(text))
   render(); await tick()
   // Raccoon 家族卡的渠道分区是两个「模型提供方」开关；「关闭渠道」开关是单渠道
-  // （TRAE）的形状，先切过去再断言。
-  treeNodes(render()).find(n => n.props['aria-label'] === '切换到 TRAE').props.onClick()
+  // （Qoder 中国版）的形状，先切过去再断言。
+  treeNodes(render()).find(n => n.props['aria-label'] === '切换到 Qoder 中国版').props.onClick()
   await tick()
   let tree = render()
   // 运行中：绿色档（CSS 只定义了 success/warn，旧实现的 is-on 没有配色）。
@@ -2028,7 +2015,7 @@ test('风控提示只关联 Agent 模型提供方开关，覆盖小浣熊两个�
   const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
   render(); await tick()
   try {
-    for (const [title, count] of [['Raccoon', 2], ['Qoder 中国版', 1], ['TRAE', 1], ['WorkBuddy', 1], ['CodeArts', 1], ['千问办公', 1], ['MiniMax Code', 1], ['Agnes', 0]]) {
+    for (const [title, count] of [['Raccoon', 2], ['Qoder 中国版', 1], ['TRAE', 0], ['WorkBuddy', 1], ['CodeArts', 1], ['千问办公', 1], ['MiniMax Code', 1], ['Agnes', 0]]) {
       treeNodes(render()).find(n => n.props['aria-label'] === `切换到 ${title}`).props.onClick()
       render(); await tick()
       treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
@@ -2194,22 +2181,28 @@ test('TRAE 卡账号行显示订阅类型，快照状态携带 planLabel', async
 
 // ===== 模型目录：真正拉取上游（model.refresh）+ 来源标识 =====
 
-test('TRAE 模型分区显示缓存命中率口径（上游未上报，按 0 计）', async () => {
+test('TRAE 只保留账号签到：没有模型分区与提供方开关，账号分区说明原因', async () => {
   const { module, react } = loadClient(reactHarness(), { localStorage: { getItem: () => 'trae' } })
   const host = hostFixture(); let Settings
-  host.overrides.set('provider.status', async () => ({ ok: true, value: { statuses: { trae: { closed: false, accounts: { enabled: 1 }, models: { total: 1 } } } } }))
-  host.overrides.set('account.list', async () => ({ ok: true, value: { accounts: [] } }))
-  host.overrides.set('model.list', async () => ({ ok: true, value: { models: [{ id: 'trae-m1', name: '模型一', disabled: false }] } }))
-  host.overrides.set('model.params', async () => ({ ok: true, value: { provider: 'trae', params: {} } }))
+  host.overrides.set('account.list', async () => ({ ok: true, value: { accounts: [{ id: 'trae-a', provider: 'trae', nickname: '账号 A', enabled: true }] } }))
   const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } }, connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
   module.apply(ctx)
   const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
-  render(); await tick()
-  const tree = render()
-  // 说明是模型分区的一行状态（数据/状态，不是说明性段落）。
-  assert.ok(treeNodes(tree).some(n => n.props.className === 'eac-muted'
-    && typeof n.children?.[0] === 'string' && n.children[0].includes('缓存命中率：上游未上报（按 0 计）')),
-  'TRAE 模型分区应说明缓存命中率口径')
+  render(); await tick(); render(); await tick()
+  let nodes = treeNodes(render())
+  assert.ok(!nodes.some(n => n.props.id === 'eac-tab-models'), '没有模型分区')
+  assert.ok(nodes.some(n => n.props.className === 'eac-muted' && typeof n.children?.[0] === 'string'
+    && /风控和验证步骤.*合法.*只支持账号签到/.test(n.children[0])), '账号分区说明暂时不可用的原因')
+  assert.ok(nodes.some(n => n.type === 'button' && n.children.includes('全部领取')), '签到入口保留')
+  for (const label of ['优先使用', '重置限流', '重测限流']) {
+    assert.ok(!nodes.some(n => n.type === 'button' && n.children.includes(label)), label)
+  }
+  nodes.find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+  nodes = treeNodes(render())
+  assert.ok(!nodes.some(n => n.props['aria-label'] === '模型提供方'), '没有提供方开关')
+  assert.ok(!nodes.some(n => n.children?.includes?.('思考循环保护')), '没有推理设置')
+  assert.ok(nodes.some(n => n.children?.includes?.('自动每日签到')), '自动签到保留')
+  assert.deepEqual(host.calls.filter(c => c.method.startsWith('model.') || c.method === 'provider.setEnabled'), [])
   react.dispose()
 })
 
@@ -2272,9 +2265,9 @@ test('CodeArts 模型列表渲染单倍率和多档区间徽标，不改模型�
 
 test('模型目录真拉上游：进模型分区自动补拉一次，兜底/远端来源与刷新按钮如实反映', async () => {
   // 默认渠道 Raccoon 是家族卡（首屏后会对两侧各补拉一次）；这个用例断言单渠道的
-  // 补拉次数，把首屏直接落在 TRAE 上。
+  // 补拉次数，把首屏直接落在 Qoder 中国版上。
   const { module, react } = loadClient(reactHarness(), {
-    localStorage: { getItem: key => key === 'eac-unified-router-last-provider' ? 'trae' : null },
+    localStorage: { getItem: key => key === 'eac-unified-router-last-provider' ? 'qodercn' : null },
   }); const host = hostFixture(); let Settings
   // 主机回报：先是内置目录（上游拉不到），手动刷新后变成远端目录。
   let source = 'fallback'
@@ -2291,7 +2284,7 @@ test('模型目录真拉上游：进模型分区自动补拉一次，兜底/远�
   let tree = render()
   await tick(); await tick(); await tick()
   assert.equal(host.calls.filter(c => c.method === 'model.refresh').length, 1)
-  assert.equal(host.calls.filter(c => c.method === 'model.refresh').at(-1).payload.provider, 'trae')
+  assert.equal(host.calls.filter(c => c.method === 'model.refresh').at(-1).payload.provider, 'qodercn')
   tree = render()
   assert.equal(hasText(tree, '内置目录'), true)
   assert.equal(hasText(tree, '远端目录'), false)
@@ -2313,7 +2306,7 @@ test('模型目录真拉上游：进模型分区自动补拉一次，兜底/远�
   assert.equal(hasText(tree, '内置目录'), false)
   assert.equal(host.calls.filter(c => c.method === 'model.list').length, readsBefore + 1, '刷新后必须重读一次目录')
   // 目录本身没变（fixture 恒 31 条），来源结论才是这次刷新的产出。
-  assert.equal(host.calls.filter(c => c.method === 'model.list').at(-1).payload.provider, 'trae')
+  assert.equal(host.calls.filter(c => c.method === 'model.list').at(-1).payload.provider, 'qodercn')
   react.dispose()
 })
 
@@ -2605,11 +2598,11 @@ test('设置批量读取宿主快照，切换时恢复额度并静默更新当�
 })
 
 test('并行保存全局设置触发的旧快照不能回滚刚保存的模型设置或推进游标', async t => {
-  const key = 'trae:trae-m0', saved = { 'trae-m0': { contextWindow: 500_000 } }
+  const key = 'qodercn:qodercn-m0', saved = { 'qodercn-m0': { contextWindow: 500_000 } }
   for (const spec of [
-    { id: 'trae', resource: 'model.params', method: 'model.setParams',
+    { id: 'qodercn', resource: 'model.params', method: 'model.setParams',
       before: { params: {} }, response: { params: saved }, expected: 500_000,
-      write: store => store.setModelParams(key, saved['trae-m0']), read: state => state.params[key]?.contextWindow },
+      write: store => store.setModelParams(key, saved['qodercn-m0']), read: state => state.params[key]?.contextWindow },
     { id: 'sensenova-token-plan', resource: 'plan.snapshot', method: 'plan.setModelEnabled',
       before: { models: [{ id: 'm0', enabled: true }] }, response: { modelId: 'm0', enabled: false }, expected: false,
       write: store => store.planSetModelEnabled('m0', false), read: state => state.plan.models[0]?.enabled },
@@ -2905,26 +2898,26 @@ test('账号池目录与参数使用各自快照水位，较新的参数不会�
   let phase = 0
   let base = 0
   const store = module.createRouterStore(async method => {
-    if (method === 'provider.status') return { ok: true, value: { statuses: { trae: { closed: false, accounts: { enabled: 1, total: 1 }, models: { total: 1 } } } } }
-    if (method === 'account.list') return { ok: true, value: { accounts: [{ id: 'trae-a', provider: 'trae', nickname: '账号', enabled: true }] } }
+    if (method === 'provider.status') return { ok: true, value: { statuses: { qodercn: { closed: false, accounts: { enabled: 1, total: 1 }, models: { total: 1 } } } } }
+    if (method === 'account.list') return { ok: true, value: { accounts: [{ id: 'qodercn-a', provider: 'qodercn', nickname: '账号', enabled: true }] } }
     if (method === 'model.list') return { ok: true, value: { source: 'remote', models: [{ id: 'm', name: '模型', disabled: false }] } }
-    if (method === 'model.params') return { ok: true, value: { provider: 'trae', params: {} } }
+    if (method === 'model.params') return { ok: true, value: { provider: 'qodercn', params: {} } }
     if (method === 'credits.balances') return { ok: true, value: { accounts: [] } }
     if (method !== 'settings.snapshot') return { ok: true, value: {} }
     phase += 1
     return { ok: true, value: { cursor: `c${phase}`, entries: {
-      'trae/model.list': { at: base + (phase === 1 ? 30 : 40), value: { source: 'remote', models: [{ id: 'm', name: '模型', disabled: false }] } },
-      'trae/model.params': { at: base + (phase === 1 ? 10 : 20), value: { provider: 'trae', params: { m: { contextWindow: phase === 1 ? 1024 : 4096 } } } },
+      'qodercn/model.list': { at: base + (phase === 1 ? 30 : 40), value: { source: 'remote', models: [{ id: 'm', name: '模型', disabled: false }] } },
+      'qodercn/model.params': { at: base + (phase === 1 ? 10 : 20), value: { provider: 'qodercn', params: { m: { contextWindow: phase === 1 ? 1024 : 4096 } } } },
     } } }
-  }, 'trae')
+  }, 'qodercn')
   try {
-    assert.equal(await store.load('trae'), true)
+    assert.equal(await store.load('qodercn'), true)
     phase = 0
     base = Date.now() + 1_000
     await store.readHostSnapshots()
-    assert.equal(store.getSnapshot().params['trae:m'].contextWindow, 1024)
+    assert.equal(store.getSnapshot().params['qodercn:m'].contextWindow, 1024)
     await store.readHostSnapshots()
-    assert.equal(store.getSnapshot().params['trae:m'].contextWindow, 4096)
+    assert.equal(store.getSnapshot().params['qodercn:m'].contextWindow, 4096)
   } finally { store.dispose() }
 })
 

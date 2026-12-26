@@ -28,11 +28,9 @@ import { isSupportedProvider } from './channel-pack-store.js'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import { QoderAdapter } from './qoder-adapter.js'
-import { TraeAdapter } from './trae-adapter.js'
 import { isRateLimited, parseRateLimitError } from './rate-limit.js'
 import { qoderProductById } from './qoder-product.js'
 import type { QoderCredential } from './qoder.js'
-import type { TraeCredential } from './trae.js'
 import type {
   ProbeAccountResult,
   ProbeModelResult,
@@ -43,23 +41,16 @@ import type {
 } from './types.js'
 
 /**
- * TRAE 的 provider id。
- */
-const TRAE_PROVIDER_ID = 'trae'
-
-/**
  * 探测可能涉及的凭据联合类型。
  *
  * 提为具名别名而非在各处重复多元联合：新增 provider 时只需改这一处，
  * 避免签名与实现漂移（本文件历史上**四次**因「分派表没跟上新增 provider」出缺陷）。
  *
- * 当前只有 qoder 家族（qoder / qodercn）与 trae —— 国际渠道已于 2026-11-25
+ * 当前只有 qoder 家族（qoder / qodercn）—— 国际渠道已于 2026-11-25
  * 随「全部重写」整体移除，它们的凭据类型不再存在，**别再把它们写回联合里**
  * （类型删了还留着名字是 esbuild 查不出来的：它只剥类型、不校验）。
  */
-type ProbeCredential =
-  | QoderCredential
-  | TraeCredential
+type ProbeCredential = QoderCredential
 
 /** 探测请求的提示语（与 e2e 探针保持一致，最大化可比性）。 */
 const PROBE_PROMPT = '只回答两个字：收到'
@@ -165,10 +156,10 @@ async function probeWithAdapter(
   // refresh 设为 no-op：探测不应触发全局续期流程（那会影响其他账号与
   // 其他并发会话），凭据真的过期就让它以 AUTH 失败并如实上报。
   //
-  // **三条产品线各自选适配器**，顺序不能颠倒也不能漏判：
+  // **按产品线选适配器**，顺序不能颠倒也不能漏判：
 
   // - Qoder 系（qoder / qodercn）→ QoderAdapter（WASM 加密体 + 签名头族）；
-  // - TRAE → TraeAdapter（SOLO 格式请求体 + Cloud-IDE-JWT 头族）。
+  // - TRAE 只保留账号签到，不做模型探测。
   //
   // ⚠️ 本仓库**只接这三个 provider**（另加账号池里的 raccoon 家族，它有独立适配器、
   // 不走本分派）。国际渠道（lobsterai / cline / zcode / minimax / gemini / opencode）
@@ -185,9 +176,7 @@ async function probeWithAdapter(
   // 取不到 modelId 时根本不构造适配器）。新增 provider 时务必同步本分支，
   // 并补 `tests/unit/account-probe-adapter.spec.ts` 的对应用例。
   const qoderProduct = qoderProductById(entry.provider)
-  let adapter:
-    | QoderAdapter
-    | TraeAdapter
+  let adapter: QoderAdapter
   if (qoderProduct !== undefined) {
     // Qoder 国际版与中国版**共用同一个适配器类**，差异全在 product 配置里
     // （区域端点、client_id、模型表）。探测只发一次最小纯文本请求，不涉及
@@ -198,14 +187,6 @@ async function probeWithAdapter(
       resolveCredential: async () => credential as QoderCredential,
       refresh: async () => {},
       product: qoderProduct,
-    })
-  } else if (entry.provider === TRAE_PROVIDER_ID) {
-    // TRAE 只有一个产品（`TRAE` 常量），没有 productById 式的查表，
-    // 故直接按 provider id 判定。不传 product → TraeAdapter 内部默认用 TRAE。
-    adapter = new TraeAdapter({
-      credentialRef: ref,
-      resolveCredential: async () => credential as TraeCredential,
-      refresh: async () => {},
     })
   } else {
     throw new Error(`Unsupported probe adapter: ${entry.provider}`)

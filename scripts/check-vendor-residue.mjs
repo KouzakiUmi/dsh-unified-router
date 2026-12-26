@@ -24,7 +24,9 @@ if (!baseRef || baseRef.startsWith('-')) throw new Error('请提供有效的 --b
 //   未来的通用能力位（任一渠道都可声明），属正常引用，不是残留调用点；
 // - 其余 8 个是常见属性名/参数名，正则按词边界匹配时会命中 `.available` 这类属性访问。
 const ALLOWED = new Set(['loomy', 'available', 'describe', 'history', 'inject', 'memory', 'refreshing', 'slot', 'stats', 'zcode',
-  'routeStatus', 'routeObservation', 'checkRoute', 'blockedRoute'])
+  'routeStatus', 'routeObservation', 'checkRoute', 'blockedRoute',
+  // TRAE 模型代码移除后与别处局部变量 / 属性重名的模块级名字，不是残留调用。
+  'dimension', 'httpStatus', 'said'])
 
 const listFiles = () => {
   const out = []

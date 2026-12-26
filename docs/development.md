@@ -47,7 +47,7 @@ node --check lib/web-host.js
 
 | 域 | 文件 | 覆盖内容 |
 |---|---|---|
-| 后端装配 | `backend.test.mjs` | 模型推荐排除规则、独立后端渠道精选列表与启停恢复、Raccoon 两侧模型池独立、`model.refresh` 跨重启持久化、TRAE 订阅类型附带 |
+| 后端装配 | `backend.test.mjs` | 模型推荐排除规则、独立后端渠道精选列表与启停恢复、Raccoon 两侧模型池独立、`model.refresh` 跨重启持久化 |
 | 宿主 RPC | `host.test.mjs` | 安装清单、`account.list` 投影白名单、`plan`/`planLabel` 字段、共享主机 RPC 信封、跨渠道与跨账号拒绝、上游错误不外泄、HTTP 入口校验、后端就绪等待、取消不触发上游、商汤/WorkBuddy 投影、每分钟后台采集与删除竞态、快照重启恢复、自动签到与跨日任务、写操作后快照更新 |
 | 渠道清单 | `channel-method-parity.test.mjs` | 客户端方法集从规格派生、宿主/客户端白名单差恰好等于 `HOST_INTERNAL_METHODS`、每个写方法都有失效归属 |
 | 契约层 | `channel-contract.test.mjs` | `accountWire/accountView/modelWire/modelView` 的缺席不写属性、脏值不冒充合法值、`wireJson` 深度净化、`publicResult` 出口净化 |

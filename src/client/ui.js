@@ -48,9 +48,6 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
   }
   const set = (key, value) => { if (current[key] !== (value ?? undefined)) void save({ ...current, [key]: value ?? undefined }, key) }
   const vision = typeof model.supportsImage === 'boolean' ? model.supportsImage : null
-  // TRAE 支持 Max 的模型：上下文是「常规 / Max」两档（写 maxMode），不走通用
-  // 上下文档位（那会写 contextWindow）；档位直接显示上下文大小，与其他模型一致。
-  const showContextTiers = model.maxModeCapable !== true
   // 自定义输出上限：目录档位之外、在模型能力上限内取任意值（规范 §3）；失焦或回车才提交，
   // 避免每敲一位数字就写一次。
   const outputCeiling = modelOutputCeiling(model, providerId)
@@ -70,7 +67,7 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
     if (await save({ ...current, maxTokens: tokens }, 'maxTokens')) setOutputDraft(null)
   }
   return h('div', { className: 'eac-params' },
-    showContextTiers && (modelTokenValue(model.contextWindow) || modelTokenValue(current.contextWindow))
+    modelTokenValue(model.contextWindow) || modelTokenValue(current.contextWindow)
       ? ContextWindowField({ capacity: model.contextWindow, exact: model.contextOptions,
         override: contextOverride,
         reserve: current.maxTokens ?? model.defaultMaxTokens,
@@ -110,42 +107,13 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
           title: enabled === vision ? '恢复默认图片输入' : undefined,
           onClick: () => set('supportsImage', enabled === vision ? null : enabled),
         }, enabled ? '开' : '关')))) : null,
-    // 上下文两档（TRAE 上下文扩展）：只对目录确认有 Max 档的模型出现。
-    model.maxModeCapable ? MaxModeField({ value: current.maxMode, global: model.globalMaxMode !== false,
-      maxContext: model.maxModeContextWindow, regularContext: model.regularContextWindow,
-      disabled: locked, onChange: value => set('maxMode', value) }) : null,
     pending ? h('p', { className: 'eac-params-note', role: 'status' }, '正在保存…') : null,
     error ? h('p', { className: 'eac-model-reason', role: 'alert' }, error) : null,
     saved && !pending && !error ? h('p', { className: 'eac-params-note', role: 'status' }, '已保存。') : null,
     // 说明性段落一律不渲染：档位与上限本身就是信息，解释它们只会把页面读成说明书。
-    !modelTokenValue(model.contextWindow) && !modelTokenValue(current.contextWindow) && !outputTiers.length && current.maxTokens === undefined && !efforts.length && vision === null && !model.maxModeCapable
+    !modelTokenValue(model.contextWindow) && !modelTokenValue(current.contextWindow) && !outputTiers.length && current.maxTokens === undefined && !efforts.length && vision === null
       ? h('p', { className: 'eac-muted' }, '该模型未上报可调能力')
       : null)
-}
-/**
- * Max 模式两档：常规档与 Max 档，与其他渠道的上下文档位一致，直接写上下文大小。
- * 「跟随全局」不再单列按钮：`value` 缺省时由全局开关决定选中哪一档（继承只作为
- * 默认档位语义存在）；用户点选即写显式 `maxMode`（`false`=常规档 / `true`=Max 档）。
- * 设置页与会话输入栏药丸共用。
- */
-export function maxModeSegments({ value, global, maxContext, regularContext }) {
-  const size = n => modelTokenValue(n) ? formatTokens(n) : ''
-  const on = value === true || (value == null && global !== false)
-  return [
-    { key: 'regular', value: false, label: size(regularContext) || '常规',
-      title: `常规档${size(regularContext) ? ` · ${size(regularContext)}` : ''}` },
-    { key: 'max', value: true, label: size(maxContext) || 'Max',
-      title: `Max 档${size(maxContext) ? ` · ${size(maxContext)}` : ''} · 按 Max 档计费` },
-  ].map(item => ({ ...item, pressed: item.key === 'max' ? on : !on }))
-}
-export function MaxModeField({ value, global, maxContext, regularContext, disabled, onChange }) {
-  return h('div', { className: 'eac-param-group' },
-    h('p', { className: 'eac-group-title' }, '上下文'),
-    h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '上下文窗口' },
-      ...maxModeSegments({ value, global, maxContext, regularContext }).map(item => h('button', {
-        key: item.key, type: 'button', className: 'eac-tier', disabled, 'aria-pressed': item.pressed, title: item.title,
-        onClick: () => { if (!disabled && !item.pressed) onChange(item.value) },
-      }, item.label))))
 }
 export function AccountForm({ account, disabled, save, enabledLabel = '参与自动选号' }) {
   const [nickname, setNickname] = React.useState(account.nickname)

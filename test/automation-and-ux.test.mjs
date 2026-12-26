@@ -9,7 +9,6 @@ import { createAutomationSettings } from '../lib/automation-settings.js'
 import { createDailyCheckin } from '../lib/daily-checkin.js'
 import { createAutoTasks } from '../lib/auto-tasks.js'
 import { officialModelSpec, channelOutputHardCap } from '../lib/model-catalog.js'
-import { TRAE } from '../vendor/channel-pack/src/trae-product.ts'
 
 const clientSource = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 
@@ -63,11 +62,6 @@ test('自动化配置持久化：全局默认（autoCompleteTasks 默认关闭�
   await first.update({ lowBalanceRotation: false })
   assert.equal(first.isLowBalanceRotationEnabled(), false)
   assert.equal(first.isRaccoonUnifiedModels(), false, '统一免费与订阅模型默认关闭')
-  assert.equal(first.isTraeMaxMode(), true, 'TRAE 上下文扩展默认开启')
-  await assert.rejects(first.update({ provider: 'raccoon', traeMaxMode: false }), /自动化设置无效/)
-  await first.update({ traeMaxMode: false })
-  assert.equal(first.isTraeMaxMode(), false)
-  assert.equal(first.snapshot().traeMaxMode, false)
   assert.equal(first.routingMode(), 'manual', '选号模式默认手动顺序')
   await first.update({ preferExpiringQuota: true })
   await assert.rejects(first.update({ provider: 'raccoon', preferExpiringQuota: false }), /全局设置/)
@@ -100,7 +94,6 @@ test('自动化配置持久化：全局默认（autoCompleteTasks 默认关闭�
   assert.equal(reopened.isLowBalanceRotationEnabled(), false, '重启不恢复用户已关闭的低余额避让')
   assert.equal(reopened.snapshot().preferExpiringQuota, false, '旧布尔字段由模式派生')
   assert.equal(reopened.isRaccoonUnifiedModels(), true, '统一模型开关随 automation.json 重启恢复')
-  assert.equal(reopened.isTraeMaxMode(), false, '上下文扩展开关随重启恢复')
   assert.equal(reopened.isQuotaIngestEnabled(), true, '额度上报开关随重启恢复')
   await reopened.update({ quotaIngest: false })
   assert.equal(createAutomationSettings({ file, defaults: { quotaIngest: true } }).isQuotaIngestEnabled(), false)
@@ -594,33 +587,6 @@ test('模型输出规格与渠道硬上限：官方规格表正确，CodeArts �
   // UI 档位交互（原 Kimi 512K / GLM 5.2 快捷档）已随 AStudio 停用移除：
   // 这些模型只存在于 AStudio 目录，而 CodeArts 受 65,536 硬上限约束，
   // 无法承载高上限档位断言。上面的模型规格与渠道硬上限断言保持不变。
-})
-
-test('TRAE 模型参数与思考等级修复：客户端版本对齐本机 TRAE CN，兜底模型带实测思考档位与视觉能力', () => {
-  assert.equal(TRAE.ideVersion, '3.4.32')
-  assert.equal(TRAE.ideVersionCode, '20261217')
-  assert.equal(TRAE.clientId, 'ono9krqynydwx5')
-  assert.equal(TRAE.pluginVersion, '2.3.115364')
-  assert.equal(TRAE.userAgent, 'Trae CN/3.4.32')
-  assert.equal(TRAE.deviceBrand, 'PC')
-  assert.equal(TRAE.osVersion, '')
-  const ds = TRAE.fallbackModels.find(m => m.id === 'deepseek-v4.1-flash')
-  assert.deepEqual(ds?.reasoningConfig?.options, ['light', 'high', 'extra_high'])
-  assert.equal(ds?.reasoningConfig?.defaultLevel, 'high')
-  assert.equal(ds?.multimodal, true)
-  const glm = TRAE.fallbackModels.find(m => m.id === 'glm-5.3')
-  assert.equal(glm?.reasoningConfig?.defaultLevel, 'extra_high')
-  assert.equal(glm?.multimodal, false)
-  assert.match(clientSource, /light:\s*'轻'/)
-  assert.match(clientSource, /extra_high:\s*'极高'/)
-  const adapterSource = readFileSync(new URL('../vendor/channel-pack/src/trae-adapter.ts', import.meta.url), 'utf8')
-  const backendSource = readFileSync(new URL('../lib/backend.js', import.meta.url), 'utf8')
-  assert.match(adapterSource, /套餐权益不足或额度受限/, 'TRAE code=1005 空文案需给出明确可操作提示')
-  // 设置页没有原位重登入口，「刷新凭据」只换原票；文案必须指向移除后重新添加。
-  assert.match(adapterSource, /请移除该账号后用「添加账号」重新授权/, '凭据/身份类错误码须给出可执行的恢复动作')
-  assert.match(backendSource, /fallbackChannels/, 'TRAE code=1005 需具备降级 Max 与备用 function 回退逻辑并已编进 lib/backend.js')
-  assert.match(backendSource, /ono9krqynydwx5/, '构建产物须带 TRAE 客户端号')
-  assert.doesNotMatch(backendSource, /en1oxy7wnw8j9n|macOS 15\.7\.4|SOLO_PC|auth_from:\s*"solo"|ideVersion:\s*"0\.1\.69"/)
 })
 
 test('签到：pending 绝不重放；自动当日一次即停，确定失败与退避票据仅手动可重试', async t => {

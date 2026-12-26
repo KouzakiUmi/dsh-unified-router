@@ -88,10 +88,6 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   /** 智能选号模式（live getter）：manual / free / expiring / sticky。 */
   routingMode?: () => string
   isRaccoonUnifiedModels?: () => boolean
-  /** TRAE「上下文扩展」（Max 模式）实时开关。 */
-  isTraeMaxMode?: () => boolean
-  /** TRAE 网关头（dsh-providers-hub 实现）实时开关：开启后按请求 trace 自动生成两个头。 */
-  traeGatewaySignature?: () => { enabled: boolean }
   noteQuotaAccount?: (provider: string, accountId: string, model?: string) => void
   /** 只读宿主余额证据：统一模型跨套餐前还需证实备号余额充足。 */
   lowBalanceAccount?: (provider: string, accountId: string) => boolean
@@ -107,7 +103,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   media?: PackMedia
 } = {}) {
   const pool = new AccountPool(ctx, options.quotaAccountOrder, (provider, accountId, model) => {
-    if (provider === 'trae' || provider === 'qodercn') options.noteQuotaAccount?.(provider, accountId, model)
+    if (provider === 'qodercn') options.noteQuotaAccount?.(provider, accountId, model)
   })
 
   /**
@@ -237,8 +233,6 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
     result: entry.mount(providerContext, {
       qoderCatalogFile: options.qoderCatalogFile,
       isRaccoonUnifiedModels: options.isRaccoonUnifiedModels,
-      isTraeMaxMode: options.isTraeMaxMode,
-      traeGatewaySignature: options.traeGatewaySignature,
       raccoonRelayLogin: options.raccoonRelayLogin,
       media: options.media,
     }),
@@ -246,7 +240,9 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   const providers = mounted.map(item => item.result)
   const modelAdapters = Object.fromEntries(providers.flatMap(provider => Object.entries(provider.adapters).map(([id, adapter]) =>
     [id, withDeadModelPruning([id], patchAdapterContext(adapter))])))
-  const allowedProviders = Object.keys(modelAdapters)
+  // 只做账号与签到的渠道（不挂适配器，如 TRAE）同样要放行账号类 RPC。
+  const allowedProviders = [...Object.keys(modelAdapters),
+    ...mounted.filter(item => Object.keys(item.result.adapters).length === 0).map(item => item.entry.id)]
   const slots = Object.fromEntries(mounted.map(item => [item.entry.slot, item.result.auth]))
   const subscriptionAuth = mounted.find(item => item.result.subscriptionAuth !== undefined)?.result.subscriptionAuth
   let loginScope: LoginScope | undefined

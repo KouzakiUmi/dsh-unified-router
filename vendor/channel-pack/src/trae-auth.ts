@@ -11,21 +11,17 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import {
-  TRAE_BATCH_MODELS_PATH,
   TRAE_REQUEST_TIMEOUT_MS,
   TRAE_USER_INFO_PATH,
   applyTraeRefresh,
   isTraeExpired,
   isTraeRefreshable,
-  parseTraeBatchModelList,
   parseTraeUserInfoResponse,
   traeCredentialExpiresAtMs,
   traeDisplayNickname,
   traeOAuthHeaders,
-  traeSOLOHeaders,
   withTraePhone,
   type TraeCredential,
-  type TraeRemoteModel,
 } from './trae.js'
 import { TRAE, type TraeProduct } from './trae-product.js'
 import { runTraeLoginFlow, startTraeLoginFlow, type TraeLoginFlowOptions } from './trae-oauth.js'
@@ -147,26 +143,6 @@ export class TraeAuth extends Service {
   private lastRefreshError: string | undefined
   /** 登录会话是否仍处于活跃状态；logout()/stop() 置 false，防止在途刷新回写已登出凭据。 */
   private active = true
-
-  /**
-   * 模型目录缓存（含**空结果**）与拉取时刻。
-   *
-   * ⚠️ 为什么需要它：适配器的 `ensureRemoteModels` 是**只缓存非空结果**的
-   * （全仓库四个适配器同一模式）—— 拉到空数组时 `remoteModels` 保持 undefined，
-   * 于是**下一次** `listModels` / `resolveModel` 会再拉一次。
-   *
-   * 「未登录 TRAE」恰好就是恒空的情形：用户每打开一次模型选择器、每次
-   * 解析模型都发起一次真实 HTTP 请求。用户报障的日志刷屏
-   * （同一行 `fetchModels: calling …` 重复数十次）正是这么来的。
-   *
-   * 故这里**连同空结果一起缓存**，并给一个短 TTL（登录后 30s 内即可自愈，
-   * 不需要用户重启宿主）。缓存的是「这次拉取的结果」，与是否有凭据无关 ——
-   * 无凭据时直接返回空并缓存，避免重复走一遍凭据解析。
-   */
-  private modelsCache: { models: TraeRemoteModel[]; at: number } | undefined
-
-  /** 模型目录缓存有效期（毫秒）。短 TTL：新登录的账号最多 30s 后可见。 */
-  private static readonly MODELS_CACHE_TTL_MS = 30_000
 
   constructor(ctx: Context, private readonly options: TraeAuthOptions = {}) {
     const product = options.product ?? TRAE
@@ -615,94 +591,4 @@ export class TraeAuth extends Service {
     return credential === undefined ? true : isTraeExpired(credential)
   }
 
-  /**
-   * 获取 TRAE 模型列表（`batch_get_detail_param`）。
-   *
-   * ## 日志约定（与其它 provider 对齐）
-   *
-   * **成功路径一律不打印**。早期这里用 `console.warn` 打了「calling / got N
-   * models」，而本方法在冷启动阶段会被调用多次（每次 `listModels` /
-   * `resolveModel` 都可能触发，见 `TraeAdapter.ensureRemoteModels`），
-   * 于是整个日志被同一行刷屏 —— 用户报障「fetch 的 log 似乎太多了」。
-   *
-   * **「没有凭据」不是异常**：未登录 TRAE 的用户每次列模型都会走到这条分支，
-   * 打日志只会制造噪声（用户报障「没有账号不需要显示 no credential
-   * resolved from store」）。真正需要关注的失败（HTTP 非 2xx、网络异常）
-   * 才记录。
-   */
-  async fetchModels(pool?: AccountPool, force = false): Promise<TraeRemoteModel[]> {
-    // 命中缓存直接返回（**含空结果**）—— 见 `modelsCache` 的字段注释：
-    // 适配器不缓存空结果，没有这一层就会在未登录时反复发真实请求。
-    const cached = this.modelsCache
-    if (!force && cached !== undefined && Date.now() - cached.at < TraeAuth.MODELS_CACHE_TTL_MS) {
-      return cached.models
-    }
-    const models = await this.fetchModelsUncached(pool)
-    this.modelsCache = { models, at: Date.now() }
-    return models
   }
-
-  /** 真正发起一次拉取；日志与错误处理见 `fetchModels` 的注释。 */
-  private async fetchModelsUncached(pool?: AccountPool): Promise<TraeRemoteModel[]> {
-    let credential: TraeCredential | undefined
-    if (pool) {
-      const available = await pool.getAvailableAccount(this.product.id, '').catch(() => undefined)
-      if (available) credential = available.credential as TraeCredential
-    }
-    if (credential === undefined) {
-      const resolved = await this.ctx.credentials.resolve(credentialRef(this.credentialRefName))
-      if (!resolved) return []
-      credential = parseCredential(resolved.value)
-      if (credential === undefined) return []
-    }
-    if (credential.access_token.length === 0) return []
-
-    try {
-      // ⚠️ 与 `get_detail_param`（单通道）不同，`batch_get_detail_param`
-      // 的真实用途是**一次拉取全部 function 各自一套模型目录**。
-      // 真实 CN IDE（Trae CN.exe 3.3.94）传的是全部 22 个 function，
-      // 而不是只传几个聊天通道。只传聊天通道会让非聊天通道的条目
-      // 在响应里出现位置错乱，甚至被解析器跳过。
-      // 对齐真实 IDE 的做法：全部传，解析时只消费我们关心的那几条通道。
-      const bodyObj = {
-        functions: [
-          'ui_builder_v2', 'solo_coder', 'chat_v3', 'solo_builder',
-          'builder_v3', 'builder', 'chat', 'inline_chat', 'git_ai',
-          'custom_agent_generation', 'utils', 'code_reviewer',
-          'code_review_summary', 'solo_agent', 'solo_agent_remote',
-          'solo_work_remote', 'solo_agent_lite', 'solo_work_lite',
-          'solo_design_lite', 'solo_design_remote', 'multimodal',
-          'system_diagnosis',
-        ],
-        agent_type: '',
-        current_config_info: { config_name: '', is_custom_model: false },
-        mode_type: 0,
-        access_type: 0,
-        ab_force_vids: '',
-        ab_autotest_advanced_mode: 0,
-        show_custom_model: true,
-      }
-      const url = `${this.product.agentHost}${TRAE_BATCH_MODELS_PATH}`
-      const response = await this.fetchImpl(url, {
-        method: 'POST', redirect: 'error',
-        headers: traeSOLOHeaders(credential, this.product, false),
-        body: JSON.stringify(bodyObj),
-        signal: AbortSignal.timeout(TRAE_REQUEST_TIMEOUT_MS),
-      })
-      if (!response.ok) {
-        // 非 2xx 是真实故障（凭据失效 / 上游异常），如实记录一次。
-        this.warn(`fetchModels: HTTP ${response.status}`)
-        return []
-      }
-      return parseTraeBatchModelList(await response.json() as unknown)
-    } catch {
-      this.warn('fetchModels: 网络失败或响应无法解析')
-      return []
-    }
-  }
-
-  /** 记录一条警告（经 `ctx.logger`，**仅失败路径**调用）。 */
-  private warn(message: string): void {
-    this.ctx.logger?.warn?.(`[trae-auth] ${message}`)
-  }
-}

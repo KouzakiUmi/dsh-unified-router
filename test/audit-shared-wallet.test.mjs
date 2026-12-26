@@ -23,12 +23,12 @@ test('关闭已确认但采集暂不可用：可以立即撤卡；冷启动开�
   await snapshots.refresh([key]); assert.equal((await snapshots.read(key)).stale, true)
   assert.ok(!quotaIngestSourcesToRevoke((await snapshots.readAll()).entries).includes('unified-router-codearts'))
   await updateSettingsSnapshots(snapshots, 'managed.setEnabled', { provider: 'codearts', enabled: false }, { enabled: false })
-  await updateSettingsSnapshots(snapshots, 'provider.setEnabled', { provider: 'trae', enabled: false }, {})
+  await updateSettingsSnapshots(snapshots, 'provider.setEnabled', { provider: 'qodercn', enabled: false }, {})
   await snapshots.refresh([key, packKey]); assert.ok(await snapshots.flushed())
   snapshots.dispose(); snapshots = createSettingsSnapshots(file, resources)
   const entries = (await snapshots.readAll()).entries
-  assert.equal(entries[key].stale, true); assert.equal(entries[packKey].value.statuses.trae.closed, true)
-  assert.ok(['unified-router-codearts', 'unified-router-trae'].every(id => quotaIngestSourcesToRevoke(entries).includes(id)))
+  assert.equal(entries[key].stale, true); assert.equal(entries[packKey].value.statuses.qodercn.closed, true)
+  assert.ok(['unified-router-codearts', 'unified-router-qodercn'].every(id => quotaIngestSourcesToRevoke(entries).includes(id)))
   // 没有明确写操作的旧缓存不能冒充同一份确认。
   const saved = JSON.parse(await readFile(file, 'utf8')); delete saved.entries[key].confirmedSwitches
   await writeFile(file, JSON.stringify(saved)); snapshots.dispose(); snapshots = createSettingsSnapshots(file, resources)
@@ -43,7 +43,7 @@ test('历史快照缺启停字段不伪造已关闭或已启用；真实 false �
     assert.equal(publicResult(method, { [field]: true })[field], true, method)
   }
   assert.equal(publicResult('apikey.snapshot', { enabled: false }).registerProvider, false)
-  const status = closed => publicResult('provider.status', { statuses: { trae: closed } }).statuses.trae
+  const status = closed => publicResult('provider.status', { statuses: { qodercn: closed } }).statuses.qodercn
   assert.equal(Object.hasOwn(status({}), 'closed'), false)
   assert.equal(status({ closed: true }).closed, true)
 })

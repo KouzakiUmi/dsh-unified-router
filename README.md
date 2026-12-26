@@ -33,7 +33,7 @@ dsh plugin --profile <profile> add <路径>
 
 1. **重载插件**：让 Host 与 Client 一起生效。只刷新页面不保证宿主侧代码已升级。
 2. **打开设置页**：进入 **设置 → 能力 → Unified Router**，在渠道卡片网格里选择要配置的渠道。
-3. **账号池渠道**（Raccoon、Qoder 中国版、TRAE）：点「添加账号」。手机上使用小浣熊时，如果出现内嵌画面，直接在画面中登录并确认授权，列表会自动刷新。如果显示「打开登录页」，在浏览器完成授权后回到设置页点「检查登录」。[凭据怎么拿](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md)
+3. **账号池渠道**（Raccoon、Qoder 中国版、TRAE；TRAE 只做账号签到）：点「添加账号」。手机上使用小浣熊时，如果出现内嵌画面，直接在画面中登录并确认授权，列表会自动刷新。如果显示「打开登录页」，在浏览器完成授权后回到设置页点「检查登录」。[凭据怎么拿](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md)
 4. **自管账号渠道**：在「账号与额度」添加账号，到「渠道」打开「模型提供方」。MiniMax Code 国内版默认关闭推理，已有签到账号也不会自动开启；只想签到可保持关闭。[MiniMax Code 配置步骤](docs/credentials.md#minimax-code国内版)
 5. **API Key 渠道**：选择对应的套餐或按量卡片，在「渠道」分区填入 API Key 并保存。保存 Key 时，若模型提供方仍是关闭状态，插件会将其启用。
 6. **核对结果**：有模型的渠道在「模型」分区核对目录与开关；账号状态与支持的用量信息在「账号与额度」查看。MiniMax Code 查看签到记录，余额在官方客户端查看。
@@ -43,9 +43,9 @@ dsh plugin --profile <profile> add <路径>
 - **统一设置页**：账号渠道按实际能力提供「模型」「账号与额度」「渠道」分区，API Key 渠道提供模型和渠道设置。
 - **DSH Go 原生额度面板**：安装后在下拉出的「插件」面板、对话详情与全部功能中提供「统一额度」，聊天中默认显示当前模型的剩余额度；全部功能中按渠道查看，可点进明细或复制带更新时间的摘要。重读失败保留上次结果，只读当前 Profile 的公开快照，不额外请求上游。
 - **千问办公数据使用政策**。在「账号与额度」展开对应账号的「管理」，可勾选或取消「我同意千问办公的数据使用政策」。默认不勾选，修改后自动保存，只影响该账号在插件中的模型目录和对话请求。若服务端明确要求同意，插件会显示受影响的账号与原因。
-- **多账号与每日签到**：Raccoon、Qoder 中国版、TRAE 各自使用账号池，提供方开关、额度与目录分渠道管理。支持签到的渠道见下表；自动签到与手动签到共用同一份记录。
-- **账号订阅类型**：账号行与额度药丸展示每个账号的订阅类型（TRAE 的 `Free` / `Pro` / `Pro+` / `Ultra` / `Express`，WorkBuddy 与自管渠道的上游套餐文案，Raccoon 的体验版/订阅）。无数据源的渠道不显示，不编造。
-- **付费专用模型标注**：仅付费订阅可用的模型挂「订阅限定」徽标，与倍率/免费徽标并存。TRAE 的 Qwen4、GLM-5.4、Kimi-K3.1 系列已核实为付费专用。
+- **多账号与每日签到**：Raccoon、Qoder 中国版、TRAE 各自使用账号池，提供方开关、额度与目录分渠道管理（TRAE 没有提供方开关和模型目录）。支持签到的渠道见下表；自动签到与手动签到共用同一份记录。
+- **账号订阅类型**：账号行与额度药丸展示每个账号的订阅类型（WorkBuddy 与自管渠道的上游套餐文案，Raccoon 的体验版/订阅）。无数据源的渠道不显示，不编造。
+- **付费专用模型标注**：仅付费订阅可用的模型挂「订阅限定」徽标，与倍率/免费徽标并存。
 - **小浣熊统一免费与订阅模型**：开启后默认优先体验账号。两侧都支持当前计费模型且体验号积分不足时，开启低余额自动换号可在发送前优先使用积分充足的订阅号。关闭统一模式后，两侧独立选号、独立显示额度。
 - **智能选号与默认输出上限**：可切换手动顺序、免费额度优先、临期额度优先、缓存优先四种选号方式；支持设置输出上限的渠道，可为缺规格模型选择默认 / 64K / 128K / 256K。
 - **全局设置 → 低余额自动换号**（默认开）：第一次发送前，优先避开已知不足 50 积分或当前模型适用额度已用尽的账号。不额外查余额，不把 50 积分套到金额、百分比或 Token；只有一个可用账号或全部积分都低时保留原顺序。关闭后仍处理上游明确的额度耗尽和限流。详见[选号规则](docs/DESIGN-STANDARDS.md#34-智能选号模式)。
@@ -67,7 +67,7 @@ dsh plugin --profile <profile> add <路径>
 |---|---|---|---|---|---|
 | Raccoon（小浣熊） | 账号池 | 浏览器授权，手机支持内嵌转接（登录后按套餐分流） | 账号积分与额度包 | 每日积分在官方 App 领取（插件不代领） | 上游 `GET /api/web/llm/v2/model_catalog`，免费面与订阅面各用本侧账号凭据 |
 | Qoder 中国版 | 账号池 | 浏览器授权登录；备用的官方 CLI 目录使用 CLI 自己的登录 | 账号积分 | 有（每日 10:00 UTC+8 进入新周期） | 优先账号的结构化目录，其次本机官方 CLI、上次目录或策展表 |
-| TRAE | 账号池 | 浏览器 OAuth 登录（本机回调） | 积分与余额；订阅类型读自付费状态接口 | 有 | 上游 `POST /api/ide/v1/batch_get_detail_param`（`solo_agent` 通道） |
+| TRAE | 账号池（仅签到） | 浏览器 OAuth 登录（本机回调） | 积分与余额 | 有 | 无（模型调用暂时不可用） |
 | WorkBuddy | 自管账号 | 官方浏览器授权（主机轮询授权结果，最长约 5 分钟） | 套餐与积分窗口（Credits / Extra credits） | 有 | 上游 `GET /v3/config` 的 `agents[cli].models` |
 | CodeArts | 自管账号 | 本机导入、浏览器授权或粘贴凭据 | 用量与免费日池 | 有 | 按账号合并内置模型、福利与教育权益目录 |
 | 千问办公 | 自管账号 | 浏览器设备码授权（打开系统浏览器授权后自动完成）；也可粘贴 device token | 个人版三档积分（每日 / 月度 / 长期）与剩余额度 | 无；[每日赠分并非普遍权益](https://docs.qwenwork.cn/benefits/personal) | 上游 `qwork` 模型目录（COSY 签名） |
@@ -85,6 +85,8 @@ dsh plugin --profile <profile> add <路径>
 | 百炼 API（按量） | API Key | 百炼普通 API Key，与百炼 Token Plan 分开 | 不显示套餐额度 | 无 | 百炼工作空间的文本生成模型目录 |
 | 白鹿 OpenAPI | API Key | 平台 API Key（bailucode.com/api_platform 签发）；控制台会话读额度 | 门户会话 Cookie 读 credits / tokens 额度与定向包 | 无 | `GET /openapi/v1/models` 提供模型规格与思考档位；推理走 OpenAI 兼容 chat/completions |
 | 天翼 AI（按量） | API Key | 开放平台 API Key（www.teleai.com.cn 签发） | 不显示套餐额度 | 无 | `GET /v1/models` 逐模型声明支持的协议，发布文本与视觉理解模型；推理走 OpenAI 兼容 chat/completions，思考经 `reasoning_effort` |
+
+TRAE 模型调用暂时不可用：上游收紧了风控和验证步骤，本插件无法在合法的情况下同步官方客户端的实现。本渠道目前只保留账号签到。
 
 只做 CN 版：WorkBuddy AI、Trae Global、Qoder 国际版、Step Plan 海外版不接入。各渠道的目录来源、思考档位方言、模型参数与限制见 [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md)。
 
@@ -147,7 +149,7 @@ dsh plugin --profile <profile> remove dsh-unified-router
 后端模式在安装配置中选择。
 
 - **`shared`（共用）**：复用同宿主中已在运行的 channel-pack 兼容插件的账号池，不重复启动账号池适配器，不另开账号数据库。账号池签到由原后端调度；自管账号的签到仍由 Unified Router 调度。
-- **`standalone`（独立）**：本包独立后端注册 `raccoon` / `raccoon-pro` / `qodercn` / `trae` 四个 channel-pack 提供方。自管账号与 API Key 渠道由各自的管理器提供。检测到原账号池仍在运行时会拒绝启动，避免两个实例覆盖同一状态。
+- **`standalone`（独立）**：本包独立后端注册 `raccoon` / `raccoon-pro` / `qodercn` 三个 channel-pack 提供方，TRAE 只挂载账号与签到。自管账号与 API Key 渠道由各自的管理器提供。检测到原账号池仍在运行时会拒绝启动，避免两个实例覆盖同一状态。
 
 ## 配置
 

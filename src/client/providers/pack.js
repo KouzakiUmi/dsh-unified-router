@@ -6,6 +6,8 @@
 export function packSettings(provider) {
   const { id, caps = {}, family } = provider
   const sides = family ?? [{ id }]
+  // 只保留账号与签到的渠道：没有模型分区、提供方开关和推理限流操作。
+  const hasModels = channelSpec(id)?.capabilities.models !== false
   const rewardLabel = `领${caps.rewardName ?? '新手任务'}`
   // 统一免费与订阅模型（仅小浣熊家族卡）：自动化状态声明本卡可用该开关，
   // 且用户已打开。开着时模型分区只显示一个「统一模型」组（合并目录由后端
@@ -15,11 +17,19 @@ export function packSettings(provider) {
     && state.automation?.config?.raccoonUnifiedModels)
   return {
     ...provider,
+    ...(hasModels ? {} : { panelIds: ['accounts', 'advanced'] }),
     // 卡片标题：统一模型模式下**不带套餐类型后缀**（「Raccoon 体验版」→「Raccoon」）。
     // 合并后是一个模型面，标题里还留着「体验版」会让人以为只服务免费账号。
     titleFor: state => unifiedModelsOn(state) && caps.unifiedTitle
       ? caps.unifiedTitle : provider.title,
     statusFrom(state) {
+      if (!hasModels) {
+        const current = state.statuses[id]
+        if (!current) return null
+        const { accounts, totalAccounts } = current
+        return { accounts, totalAccounts, label: accounts > 0 ? '仅账号签到' : totalAccounts > 0 ? '账号已停用' : '待添加账号',
+          cardMeta: `${totalAccounts ?? accounts ?? '—'} 账号 · 签到`, tone: accounts > 0 ? 'success' : 'warn' }
+      }
       const parts = sides.map(side => state.statuses[side.id]).filter(Boolean)
       if (parts.length === 0) return null
       return {
@@ -47,6 +57,7 @@ export function packSettings(provider) {
         ready: !state.loading || state.accounts.length > 0,
         failed: state.loadFailed,
         relay: frame,
+        ...(caps.unavailableNotice ? { notice: caps.unavailableNotice } : {}),
         poolSummary: pool.known ? `总计 ${pool.summary}` : '',
         autoCheckin: checkinEnabled(state, id),
         actions: [
@@ -81,7 +92,7 @@ export function packSettings(provider) {
             id: accountId, name: nickname, enabled,
             toggle: ['save', accountId, nickname, !enabled],
             tags: [
-              // 订阅类型文案（TRAE 的 Free/Pro/Pro+/Ultra/Express 等）优先展示；
+              // 订阅类型文案（如 Qoder 的套餐名）优先展示；
               // Raccoon 家族没有 planLabel，继续走 plan 枚举映射。
               planLabel && [planLabel, 'info'],
               // 统一模型开关打开后不再区分体验/订阅：合并的意义就是「一个模型面」，
@@ -115,13 +126,17 @@ export function packSettings(provider) {
                 call: ['queryAutomationTask', id, 'checkin', accountId], scope: taskScope(id, 'checkin') },
             ],
             actions: [
+              ...(hasModels ? [
               // 非「手动」选号模式下池内顺序会被额度重排覆盖：按钮必须禁用并说明，否则点了没效果。
               { label: '优先使用', call: ['prioritize', accountId], accessible: `优先使用 ${nickname}`,
                 disabled: routingMode !== 'manual',
                 title: routingMode !== 'manual' ? '智能选号模式按额度自动排序，此处设置不生效。可在「全局设置 → 智能选号模式」改回手动。' : undefined },
+              ] : []),
               { label: '刷新凭据', accessible: `刷新 ${nickname} 的凭据`, call: ['accountAction', 'account.refresh', accountId] },
-              { label: '重置限流', accessible: `重置 ${nickname} 的限流标记`, call: ['accountAction', 'account.reset', accountId] },
-              { label: '重测限流', accessible: `重测 ${nickname} 的限流`, call: ['accountAction', 'account.retest', accountId] },
+              ...(hasModels ? [
+                { label: '重置限流', accessible: `重置 ${nickname} 的限流标记`, call: ['accountAction', 'account.reset', accountId] },
+                { label: '重测限流', accessible: `重测 ${nickname} 的限流`, call: ['accountAction', 'account.retest', accountId] },
+              ] : []),
               { label: '移除账号', accessible: `移除 ${nickname}`, call: ['requestDelete', accountId], danger: true },
             ],
             confirmation: state.pendingDelete?.accountId === accountId ? {
@@ -137,8 +152,6 @@ export function packSettings(provider) {
       return { groups: shown.map(side => {
         const rows = state.models.filter(model => model.provider === side.id).map(model => ({
           ...model,
-          // 单模型 Max 开关的「跟随全局」显示需要全局值。
-          ...(model.maxModeCapable ? { globalMaxMode: state.automation?.config?.traeMaxMode !== false } : {}),
           enabled: !model.disabled && !model.dead,
           toggle: ['toggleModel', model.key],
           defaults: defaultParamSummary(model),
@@ -169,6 +182,7 @@ export function packSettings(provider) {
       }) }
     },
     channel(state) {
+      if (!hasModels) return []
       return [
         ...(unifiedModelsOn(state) ? [{
           id: sides[0].id, name: '模型提供方',
@@ -189,22 +203,6 @@ export function packSettings(provider) {
           enabled: state.automation?.config?.raccoonUnifiedModels === true,
           toggle: ['setAutomationConfig', { raccoonUnifiedModels: !(state.automation?.config?.raccoonUnifiedModels === true) }],
           toggleLabel: '统一体验与订阅模型',
-        }] : []),
-        ...(caps.maxMode && state.automation?.maxModeProviders?.includes(id) ? [{
-          id: 'max-mode', name: '上下文扩展',
-          // 官方 Max 模式：只对目录标了 max_mode 的模型生效，按 max 档计价。
-          meta: '支持的模型路由到 Max 档，上下文切到 1M · 按 Max 档计费',
-          enabled: state.automation?.config?.traeMaxMode !== false,
-          toggle: ['setAutomationConfig', { traeMaxMode: !(state.automation?.config?.traeMaxMode !== false) }],
-          toggleLabel: '上下文扩展',
-        }] : []),
-        ...(caps.gatewaySignature && state.automation?.gatewaySignatureProviders?.includes(id) ? [{
-          id: 'gateway-signature', name: 'TRAE 网关头（dsh-providers-hub 实现）',
-          warning: '采用 dsh-providers-hub 插件的 TRAE 实现：每次请求自动生成 X-Helios / X-Medusa（与请求 trace 同源）。是否使用由你决定；可能触发平台风控、限制调用或封号，后果自负。',
-          meta: '自动生成 X-Helios 与 X-Medusa · 关闭时不发送',
-          enabled: state.automation?.config?.traeGatewaySignatureEnabled === true,
-          toggle: ['setAutomationConfig', { traeGatewaySignatureEnabled: !(state.automation?.config?.traeGatewaySignatureEnabled === true) }],
-          toggleLabel: '启用 dsh-providers-hub TRAE 网关头实现',
         }] : []),
       ]
     },

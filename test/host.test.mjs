@@ -222,7 +222,6 @@ test('启动用当前宿主和实际配置恢复，已挂载管理器首次选�
   const status = (await f.call('settings.snapshot', {})).result.value.entries['automation/automation.status'].value
   assert.equal(status.config.lowBalanceRotation, false)
   assert.deepEqual(status.unifiedModelProviders, [])
-  assert.deepEqual(status.maxModeProviders, [])
   await f.call('managed.snapshot', { provider })
   for (const enabled of [false, true, false]) {
     const result = (await f.call('automation.setConfig', { lowBalanceRotation: enabled })).result

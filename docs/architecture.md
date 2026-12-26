@@ -36,7 +36,7 @@ flowchart TD
 | `src/client/` | 设置页源码。`core.js` 共享常量与方法集（由 `clientMethodSets()` 派生）与 wire 收编，`store/{pending,cache,sync,index}.js` 组成 `createRouterStore`（RPC、状态、请求生命周期、快照同步与写操作），`styles.js` 提供设计令牌与全部组件样式，`ui.js` 是 UI 原语，`kit/index.js` 是唯一允许拼 JSX 的组件层，`panels-core.js` 渲染账号/模型/渠道分区，`settings.js` 是根组件与 `settings.section` 注册，`providers/*.js` 提供各渠道的视图数据、能力与动作 |
 | `src/client/quota-pill.js` | 会话输入栏的额度药丸：读公开快照与调用账号记录，展示账号额度、订阅类型与限流状态 |
 | `src/client/image-tool-view.js` | 生图/编辑工具的会话卡片：状态徽标、规格行、灯箱与详情折叠 |
-| `src/backend/providers/` | 独立推理后端的渠道挂载模块：`context.ts` 定义 `ProviderContext`，`raccoon.ts`、`qodercn.ts`、`trae.ts` 各自返回适配器与账号维护函数 |
+| `src/backend/providers/` | 独立推理后端的渠道挂载模块：`context.ts` 定义 `ProviderContext`，`raccoon.ts`、`qodercn.ts` 各自返回适配器与账号维护函数；`trae.ts` 只返回账号与续期，不挂适配器 |
 | `src/backend.ts` | 独立后端入口 `mountBackend`：装配账号池、注入模型参数、包装图片偏好与模型选择器、注册渠道 RPC、启动后台维护定时器 |
 | `lib/` | 手维护宿主模块与构建产物。`web-host.js`（RPC 接口与公开投影）、`rpc.js`（从规格派生方法白名单与路由守卫）、`channel-specs.js`（渠道清单与方法集，唯一事实源）、`channel-contract.js`（账号行/模型行的 wire 形状）、`retired-channels.js`（退役渠道清扫）、`settings-snapshots.js`、`settings-providers.js`、`sensenova.js`、`workbuddy.js`、`apikey-channel.js`、`apikey-llm.js`、`apikey-models.js`、`apikey-providers.js`、`managed-providers/`、`catalog-cache.js`、`model-catalog.js`、`daily-checkin.js`、`sensenova-params.js`、`quota-priority.js`、`quota-call-account.js`、`unisound-tools.js`、`image-tools.js`、`browser-login.js`、`cot-loop-guard/`；`client.js`、`backend.js` 由构建生成 |
 | `vendor/` | 内置的第三方 MIT 实现。`channel-pack/src/`（账号池、qoder/qodercn/trae/raccoon 四个渠道的适配器与 RPC、目录与签到、Qoder CLI），`sensenova-token-plan/`（商汤认证、用量与适配器核心），`workbuddy/`（登录与用量原语） |
