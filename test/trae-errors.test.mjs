@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
-import { classifyTraeError, shouldRotateTraeAccount, traeFailure } from '../vendor/channel-pack/src/trae-errors.ts'
+import { classifyTraeError, shouldRotateTraeAccount, traeAccessRejectedSubcode, traeFailure } from '../vendor/channel-pack/src/trae-errors.ts'
 
 const kernel = new URL('./kernel.mjs', import.meta.url).href
 const hooks = registerHooks({ resolve(id, context, next) {
@@ -325,3 +325,13 @@ test('TRAE JSON 与 SSE 排队分支不把错误描述当结构化队列，风�
 })
 
 test.after(() => hooks.deregister())
+
+test('traeAccessRejectedSubcode 只认 access_rejected 方括号子码，大小写不敏感，未知值不冒充', () => {
+  assert.equal(traeAccessRejectedSubcode({ code: 4011, message: 'access_rejected [U001]' }), 'U001')
+  assert.equal(traeAccessRejectedSubcode({ code: 4011, message: 'access_rejected [u002]' }), 'U002')
+  assert.equal(traeAccessRejectedSubcode(JSON.stringify({ error: { message: 'access_rejected [U001]' } })), 'U001')
+  assert.equal(traeAccessRejectedSubcode('access_rejected [U001]'), 'U001')
+  assert.equal(traeAccessRejectedSubcode({ code: 4011, message: 'access_rejected [U099]' }), undefined, '未知子码不得归并到已知两类')
+  assert.equal(traeAccessRejectedSubcode({ code: 4011, message: 'ABNORMAL_ACCOUNT_LIMIT' }), undefined)
+  assert.equal(traeAccessRejectedSubcode(undefined), undefined)
+})

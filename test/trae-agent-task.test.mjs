@@ -387,6 +387,45 @@ test('Agent 任务拒绝本次请求时保留它的错误码，而不是旧的 4
   assert.equal(t.requests.length, 2)
 })
 
+test('access_rejected [U001] 且输入接近实测上限时判上下文超限，不当账号受限或需要重新登录', async () => {
+  const huge = userMessage('字'.repeat(500_000))
+  const t = fixture([
+    () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
+    () => Response.json({ code: 4011, message: 'access_rejected [U001]' }, { status: 403 }),
+  ])
+  await assert.rejects(t.run({ model: 'fixture-model', messages: [huge] }), error => {
+    assert.equal(error.code, 'CONTEXT_WINDOW_EXCEEDED')
+    assert.doesNotMatch(error.message, /重新登录|重新授权/)
+    return true
+  })
+  // 不重放、不换号：确认只有这两次请求，没有第三次重试。
+  assert.equal(t.requests.length, 2)
+})
+
+test('access_rejected [U001] 但输入明显没到上限时保持原判（账号受限，按现有分类处理）', async () => {
+  const t = fixture([
+    () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
+    () => Response.json({ code: 4011, message: 'access_rejected [U001]' }, { status: 403 }),
+  ])
+  await assert.rejects(t.run({ model: 'fixture-model', messages: [userMessage('hi')] }), error => {
+    assert.notEqual(error.code, 'CONTEXT_WINDOW_EXCEEDED')
+    assert.equal(error.code, 'PERMISSION_DENIED')
+    return true
+  })
+})
+
+test('access_rejected [U002] 不受上下文超限判据影响（由网关签名头单独处理）', async () => {
+  const huge = userMessage('字'.repeat(500_000))
+  const t = fixture([
+    () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
+    () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
+  ])
+  await assert.rejects(t.run({ model: 'fixture-model', messages: [huge] }), error => {
+    assert.notEqual(error.code, 'CONTEXT_WINDOW_EXCEEDED')
+    return true
+  })
+})
+
 test('Agent 任务多帧 usage 只发累计值：首帧 prompt，后续 completion/reasoning 求和', async () => {
   const taskText = frame('thought', { thought: 'thinking' })
     + frame('token_usage', { prompt_tokens: 10, completion_tokens: 3, reasoning_tokens: 1 })

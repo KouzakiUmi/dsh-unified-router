@@ -79,6 +79,27 @@ export function classifyTraeError(status: number, body: string): TraeErrorKind {
 }
 
 /**
+ * `access_rejected` 消息里网关附带的分类子码：`U001` = 上下文长度闸门（与凭据/权限无关，
+ * dsh-providers-hub #303 2026-12-26 实测该端点约 128k token 上限），`U002` = 缺
+ * `X-Helios` / `X-Medusa` 网关签名头（见 `trae-gateway-signature.ts`，#301 实测）。
+ * 两者都是 `code 4011` 下的网关形状拒绝，不是账号受限或需要重新登录；未命中已知子码
+ * 返回 undefined，不冒充这两类，调用方保留原有的 4011 分类。
+ */
+export function traeAccessRejectedSubcode(body: unknown): 'U001' | 'U002' | undefined {
+  let parsed = body
+  if (typeof body === 'string') {
+    try { parsed = JSON.parse(body) } catch { /* 非 JSON，原始文本仍可能含方括号子码 */ }
+  }
+  const root = object(parsed)
+  const error = object(root?.error)
+  const message = [root?.message, error?.message, typeof body === 'string' ? body : undefined]
+    .find((value): value is string => typeof value === 'string')
+  const match = message ? /access_rejected\s*\[(u\d{3})\]/i.exec(message) : null
+  const code = match ? match[1].toUpperCase() : undefined
+  return code === 'U001' || code === 'U002' ? code : undefined
+}
+
+/**
  * 未知范围的频控、鉴权、风控、网络/服务端失败不通过换身份重发。
  *
  * 需要重新登录的失败一律不换号：换号或重发都不解决凭据/身份问题，

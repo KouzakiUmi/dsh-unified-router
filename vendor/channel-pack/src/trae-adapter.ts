@@ -43,7 +43,7 @@ import {
 } from './trae.js'
 import { traeCacheUsage } from './trae-cache.js'
 import { TRAE, TRAE_REFERENCE_RATES, TRAE_SUBSCRIPTION_ONLY_MODELS, type TraeFallbackModel, type TraeProduct } from './trae-product.js'
-import { traeFailure, traeQueueReceipt, shouldRotateTraeAccount, type TraeFailure } from './trae-errors.js'
+import { traeAccessRejectedSubcode, traeFailure, traeQueueReceipt, shouldRotateTraeAccount, type TraeFailure } from './trae-errors.js'
 import {
   TRAE_AGENT_TASK_PATH,
   buildTraeAgentTaskBody,
@@ -204,6 +204,50 @@ const AGENT_TASK_ACCOUNT_CODES = new Set([1001, 1002, 1003, 1005, 3004, 4007, 40
 
 function shouldFallbackToAgentTask(failure: TraeFailure): boolean {
   return failure.code === 4011 && (failure.status === 403 || failure.status === 200)
+}
+
+/**
+ * `access_rejected [U001]` 实测是该网关的上下文长度闸门（约 128k token，
+ * dsh-providers-hub #303 2026-12-26 真机复现：480KB 文本通过、512KB 起被拒），
+ * 与凭据、权限或设备无关——判成需要重新登录（旧版把 4011 一律当账号受限）会
+ * 误导用户去重新授权，而真实修法是缩短本轮输入。取 110k 留 15% 余量；只在
+ * 已确认是 `[U001]` 时才生效，不凭估算长度单独触发。
+ */
+const TRAE_LIKELY_CONTEXT_LIMIT_TOKENS = 110_000
+
+function traeCharsOf(value: unknown): number {
+  if (typeof value === 'string') return value.length
+  if (Array.isArray(value)) return value.reduce((sum, item) => sum + traeCharsOf(item), 0)
+  if (value !== null && typeof value === 'object') return Object.values(value as Record<string, unknown>).reduce((sum, item) => sum + traeCharsOf(item), 0)
+  return 0
+}
+
+/** 粗估一次请求的输入 token（`chars / 4`），只用于判断是否撞上 `[U001]` 的上下文闸门；不是精确 tokenizer。 */
+function estimateTraeRequestTokens(messages: unknown, tools: unknown): number {
+  return Math.ceil((traeCharsOf(messages) + traeCharsOf(tools)) / 4)
+}
+
+function traeContextOverflowError(tokens: number): LlmError {
+  return new LlmError(
+    `trae: 输入约 ${Math.round(tokens / 1000)}k token，接近或超过该通道实测的上下文上限`
+    + '（约 128k，dsh-providers-hub #303 实测）。这不是凭据或权限问题，已按上下文超限上报；'
+    + '支持压缩的宿主会自动压缩后重试，若无自动重试，请开新会话或减少一次性的长文本/工具结果。',
+    'CONTEXT_WINDOW_EXCEEDED',
+    { status: 413 },
+  )
+}
+
+/**
+ * 命中 `access_rejected [U001]` 且估算输入已接近实测上限时，直接抛上下文超限
+ * （让宿主压缩重试），不落入下面的 4011 账号级分类——那条分类会把它误判成需要
+ * 重新登录，且换号、换通道都不解决「这轮对话本身太长」。未命中 `[U001]` 或长度
+ * 明显不够时不介入，交回调用方原有判据。`tokens` 由各调用点按自己手头的形态估算
+ * （结构化 messages/tools 用 chars/4，只有序列化文本时用 text.length/4）。
+ */
+function traeThrowIfContextOverflow(status: number, data: unknown, tokens: number): void {
+  if (status !== 403 && status !== 200) return
+  if (traeAccessRejectedSubcode(data) !== 'U001') return
+  if (tokens >= TRAE_LIKELY_CONTEXT_LIMIT_TOKENS) throw traeContextOverflowError(tokens)
 }
 
 function isAgentTaskRequestRefusal(failure: TraeFailure): boolean {
@@ -1396,6 +1440,7 @@ export class TraeAdapter extends LlmAdapter {
         if (response.status === 403 || response.status === 429) {
           throwIfModelQueued(traeQueueReceipt(data), response.headers)
         }
+        traeThrowIfContextOverflow(response.status, data, estimateTraeRequestTokens(wireMessages, options.tools))
         refusal = new TraeRefusal(traeFailure(response.status, data))
       } else {
         let streamYielded = false
@@ -1532,6 +1577,7 @@ export class TraeAdapter extends LlmAdapter {
         const parsed: unknown = JSON.parse(text)
         if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed
       } catch { /* 保留原始文本供分类器识别 */ }
+      traeThrowIfContextOverflow(response.status, data, estimateTraeRequestTokens(inputs.messages, inputs.tools))
       return { kind: 'refused', refusal: new TraeRefusal(traeFailure(response.status, data)) }
     }
     const contentType = response.headers.get('content-type') ?? ''
@@ -1539,6 +1585,7 @@ export class TraeAdapter extends LlmAdapter {
       const text = await response.text().catch(() => '')
       let data: unknown = text
       try { data = JSON.parse(text) } catch { /* 保留文本 */ }
+      traeThrowIfContextOverflow(response.status, data, estimateTraeRequestTokens(inputs.messages, inputs.tools))
       return { kind: 'refused', refusal: new TraeRefusal(traeFailure(response.status, data)) }
     }
     let emitted = false
@@ -1599,6 +1646,7 @@ export class TraeAdapter extends LlmAdapter {
         const failure = traeFailure(response.status, value)
         const queue = traeQueueReceipt(value)
         if (queue) throwIfModelQueued(queue, responseHeaders)
+        traeThrowIfContextOverflow(response.status, value, Math.ceil(body.length / 4))
         // 200 + JSON 错误信封不是可重放的空 SSE。
         throw new TraeRefusal(failure)
       }) : response)
