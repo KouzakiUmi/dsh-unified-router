@@ -90,8 +90,8 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
   isRaccoonUnifiedModels?: () => boolean
   /** TRAE「上下文扩展」（Max 模式）实时开关。 */
   isTraeMaxMode?: () => boolean
-  /** TRAE 自定义网关头实时配置；插件只发送用户提供的值。 */
-  traeGatewaySignature?: () => { enabled: boolean; helios: string; medusa: string }
+  /** TRAE 网关头（dsh-providers-hub 实现）实时开关：开启后按请求 trace 自动生成两个头。 */
+  traeGatewaySignature?: () => { enabled: boolean }
   noteQuotaAccount?: (provider: string, accountId: string, model?: string) => void
   /** 只读宿主余额证据：统一模型跨套餐前还需证实备号余额充足。 */
   lowBalanceAccount?: (provider: string, accountId: string) => boolean

@@ -32,7 +32,7 @@ export interface PackMountOptions {
   qoderCatalogFile?: string
   isRaccoonUnifiedModels?: () => boolean
   isTraeMaxMode?: () => boolean
-  traeGatewaySignature?: () => { enabled: boolean; helios: string; medusa: string }
+  traeGatewaySignature?: () => { enabled: boolean }
   /** 手机转接登录工厂（宿主注入，仅 Raccoon 使用）。 */
   raccoonRelayLogin?: import('../../../vendor/channel-pack/src/raccoon-auth.js').RaccoonRelayLoginFactory
   /** 宿主注入的媒体注册接口（可选，仅声明了账号绑定媒体能力的渠道使用）。 */

@@ -2,11 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
 import { build } from 'esbuild'
 import { trae } from '../src/client/providers/trae.js'
 import { packSettings } from '../src/client/providers/pack.js'
@@ -28,7 +26,7 @@ async function loadModule(path) {
   return import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`)
 }
 
-const { traeGatewaySignatureHeaders, TRAE_GATEWAY_SIGNATURE_MAX_LENGTH } = await loadModule('../vendor/channel-pack/src/trae-gateway-signature.ts')
+const { traeGatewaySignatureHeaders } = await loadModule('../vendor/channel-pack/src/trae-gateway-signature.ts')
 const { traeAgentTaskHeaders } = await loadModule('../vendor/channel-pack/src/trae-agent-task.ts')
 const { traeSOLOHeaders } = await loadModule('../vendor/channel-pack/src/trae.ts')
 
@@ -37,85 +35,98 @@ const credential = {
   device_id: '123456789012345', refresh_token: 'fixture-refresh', expires_at: String(Date.now() + 60_000),
 }
 const product = { appId: '6eefa01c-1036-4c7e-9ca5-d891f63bfcd8', deviceBrand: 'PC', userAgent: 'TraeClient/TTNet', ideVersion: '3.4.38', ideVersionCode: '20261124' }
-const enabled = { enabled: true, helios: '  helios-value  ', medusa: ' medusa-value ' }
+const trace = '0123456789abcdef0123456789abcdef'
+const span = '0123456789abcdef'
 
-test('自定义网关头默认关闭，不产生异常字段', () => {
-  assert.deepEqual(traeGatewaySignatureHeaders(), {})
-  assert.deepEqual(traeGatewaySignatureHeaders({ enabled: false, helios: 'h', medusa: 'm' }), {})
-  assert.equal('X-Helios' in traeAgentTaskHeaders(credential, product, null), false)
-  assert.equal('X-Medusa' in traeSOLOHeaders(credential, product, true), false)
+test('默认关闭：不产生 X-Helios / X-Medusa', () => {
+  assert.deepEqual(traeGatewaySignatureHeaders(undefined, trace, span), {})
+  assert.deepEqual(traeGatewaySignatureHeaders({ enabled: false }, trace, span), {})
+  const task = traeAgentTaskHeaders(credential, product, null)
+  assert.equal('X-Helios' in task, false)
+  assert.equal('X-Medusa' in task, false)
+  const solo = traeSOLOHeaders(credential, product, true)
+  assert.equal('X-Helios' in solo, false)
+  assert.equal('X-Medusa' in solo, false)
 })
 
-test('用户显式开启后原样发送两个值，仅清理首尾空白', () => {
-  assert.deepEqual(traeGatewaySignatureHeaders(enabled), { 'X-Helios': 'helios-value', 'X-Medusa': 'medusa-value' })
-  const task = traeAgentTaskHeaders(credential, product, null, enabled)
-  assert.equal(task['X-Helios'], 'helios-value')
-  assert.equal(task['X-Medusa'], 'medusa-value')
-  const chat = traeSOLOHeaders(credential, product, true, enabled)
-  assert.equal(chat['X-Helios'], 'helios-value')
-  assert.equal(chat['X-Medusa'], 'medusa-value')
+test('开启后按 dsh-providers-hub 实现生成与 trace 同源的两个头', () => {
+  assert.deepEqual(traeGatewaySignatureHeaders({ enabled: true }, trace, span), {
+    'X-Helios': `1:${trace}:${span}`,
+    'X-Medusa': `m${trace.slice(0, 16)}`,
+  })
+  const sealed = { pin: '0001020304050607', at: '1700000000' }
+  for (const body of [null, sealed]) {
+    const headers = traeAgentTaskHeaders(credential, product, body, { enabled: true })
+    const traceId = headers['X-Custom-Trace-Id']
+    const traceSpan = headers.Traceparent.split('-')[2]
+    assert.match(traceId, /^[0-9a-f]{32}$/)
+    assert.match(traceSpan, /^[0-9a-f]{16}$/)
+    assert.equal(headers.Traceparent, `00-${traceId}-${traceSpan}-01`)
+    assert.equal(headers['X-Helios'], `1:${traceId}:${traceSpan}`)
+    assert.equal(headers['X-Medusa'], `m${traceId.slice(0, 16)}`)
+    assert.equal(headers['X-Medusa'].length, 17)
+  }
+  const first = traeAgentTaskHeaders(credential, product, null, { enabled: true })
+  const second = traeAgentTaskHeaders(credential, product, null, { enabled: true })
+  assert.notEqual(first['X-Custom-Trace-Id'], second['X-Custom-Trace-Id'])
+  assert.notEqual(first['X-Helios'], second['X-Helios'])
+  // 对齐 dsh-providers-hub：普通 SOLO 对话头不带这两个字段，只在 Agent 任务请求里生成。
+  const solo = traeSOLOHeaders(credential, product, true, { enabled: true })
+  assert.equal('X-Helios' in solo, false)
+  assert.equal('X-Medusa' in solo, false)
 })
 
-test('缺项与超长值 fail-closed，插件不会代为生成', () => {
-  assert.throws(() => traeGatewaySignatureHeaders({ enabled: true, helios: '', medusa: 'm' }), /X-Helios 或 X-Medusa 为空/)
-  assert.throws(() => traeGatewaySignatureHeaders({ enabled: true, helios: 'h', medusa: '' }), /X-Helios 或 X-Medusa 为空/)
-  assert.throws(() => traeGatewaySignatureHeaders({ enabled: true, helios: 'h'.repeat(TRAE_GATEWAY_SIGNATURE_MAX_LENGTH + 1), medusa: 'm' }), /过长/)
-})
-
-test('自动化配置默认关闭、持久化，并拒绝缺项启用', async t => {
+test('自动化配置：开关默认关闭、可直接启用并持久化', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'trae-gateway-settings-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const file = join(dir, 'automation.json')
   const first = createAutomationSettings({ file })
-  assert.deepEqual(first.traeGatewaySignature(), { enabled: false, helios: '', medusa: '' })
-  await assert.rejects(first.update({ traeGatewaySignatureEnabled: true }), /请先填写/)
-  await first.update({ traeGatewayHelios: 'h', traeGatewayMedusa: 'm' })
+  assert.deepEqual(first.traeGatewaySignature(), { enabled: false })
+  const snap = first.snapshot()
+  assert.equal('traeGatewayHelios' in snap, false)
+  assert.equal('traeGatewayMedusa' in snap, false)
   await first.update({ traeGatewaySignatureEnabled: true })
-  assert.deepEqual(first.traeGatewaySignature(), { enabled: true, helios: 'h', medusa: 'm' })
+  assert.deepEqual(first.traeGatewaySignature(), { enabled: true })
   const reopened = createAutomationSettings({ file })
-  assert.deepEqual(reopened.traeGatewaySignature(), { enabled: true, helios: 'h', medusa: 'm' })
-  await assert.rejects(reopened.update({ traeGatewayHelios: '' }), /请先填写/)
-  await reopened.update({ traeGatewaySignatureEnabled: false, traeGatewayHelios: '', traeGatewayMedusa: '' })
-  assert.deepEqual(reopened.traeGatewaySignature(), { enabled: false, helios: '', medusa: '' })
+  assert.deepEqual(reopened.traeGatewaySignature(), { enabled: true })
+  await reopened.update({ traeGatewaySignatureEnabled: false })
+  assert.deepEqual(createAutomationSettings({ file }).traeGatewaySignature(), { enabled: false })
 })
 
-test('渠道行只在独立模式显示，默认关闭且带风险与配置表单', () => {
+test('旧版手动字段升级后沿用开关状态，不再暴露也不再写入', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'trae-gateway-legacy-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'automation.json')
+  await writeFile(file, JSON.stringify({
+    version: 1, autoCheckin: true, traeGatewaySignatureEnabled: true,
+    traeGatewayHelios: 'old-helios', traeGatewayMedusa: 'old-medusa',
+  }))
+  const settings = createAutomationSettings({ file })
+  assert.deepEqual(settings.traeGatewaySignature(), { enabled: true })
+  const snap = settings.snapshot()
+  assert.equal('traeGatewayHelios' in snap, false)
+  assert.equal('traeGatewayMedusa' in snap, false)
+  await settings.update({ traeGatewaySignatureEnabled: false })
+  const saved = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal('traeGatewayHelios' in saved, false)
+  assert.equal('traeGatewayMedusa' in saved, false)
+  assert.equal(saved.traeGatewaySignatureEnabled, false)
+  await assert.rejects(settings.update({ traeGatewayHelios: 'x' }), /自动化设置无效/)
+})
+
+test('渠道行只在独立模式显示，默认关闭，注明 dsh-providers-hub 实现与后果自负', () => {
   const row = state => packSettings(trae).channel(state).find(item => item.id === 'gateway-signature')
   const base = { statuses: {}, automation: { gatewaySignatureProviders: ['trae'], config: {} } }
   const off = row(base)
-  assert.equal(off.enabled, undefined, '未填值时开关不可启用')
+  assert.match(off.name, /dsh-providers-hub/)
+  assert.match(off.warning, /dsh-providers-hub/)
   assert.match(off.warning, /风控.*封号/)
-  assert.equal(off.form.kind, 'traeGatewaySignature')
-  assert.deepEqual(off.form.call, ['setAutomationConfig'])
-  const ready = row({ ...base, automation: { ...base.automation, config: { traeGatewayHelios: 'h', traeGatewayMedusa: 'm' } } })
-  assert.equal(ready.enabled, false)
-  assert.deepEqual(ready.toggle, ['setAutomationConfig', { traeGatewaySignatureEnabled: true }])
-  const on = row({ ...base, automation: { ...base.automation, config: { traeGatewaySignatureEnabled: true, traeGatewayHelios: 'h', traeGatewayMedusa: 'm' } } })
+  assert.match(off.warning, /后果自负/)
+  assert.equal(off.enabled, false)
+  assert.equal('form' in off, false)
+  assert.deepEqual(off.toggle, ['setAutomationConfig', { traeGatewaySignatureEnabled: true }])
+  const on = row({ ...base, automation: { ...base.automation, config: { traeGatewaySignatureEnabled: true } } })
   assert.equal(on.enabled, true)
   assert.deepEqual(on.toggle, ['setAutomationConfig', { traeGatewaySignatureEnabled: false }])
   assert.equal(row({ ...base, automation: { ...base.automation, gatewaySignatureProviders: [] } }), undefined)
-})
-
-test('自定义网关头表单回填并在保存时提交两个字段', () => {
-  let src = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  src = src.replace("return { name: 'dsh-unified-router',", "globalThis.__gatewayForm = TraeGatewaySignatureForm; return { name: 'dsh-unified-router',")
-  const React = {
-    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
-    useState: value => [value, () => {}], useRef: value => ({ current: value }), useEffect() {},
-  }
-  const ctx = { window: { __ModuleLoader__: { load: def => def.factory(() => React) } }, console }
-  ctx.globalThis = ctx
-  vm.runInNewContext(src, ctx)
-  const writes = []
-  const tree = ctx.__gatewayForm({ value: { helios: 'h', medusa: 'm' }, disabled: false, onSave: value => writes.push(value) })
-  const inputs = []
-  const walk = node => {
-    if (!node || typeof node !== 'object') return
-    if (node.type === 'input') inputs.push(node)
-    for (const child of node.children || []) walk(child)
-  }
-  walk(tree)
-  assert.deepEqual(inputs.map(input => input.props.type), ['password', 'password'])
-  tree.props.onSubmit({ preventDefault() {} })
-  assert.equal(JSON.stringify(writes), JSON.stringify([{ traeGatewayHelios: 'h', traeGatewayMedusa: 'm' }]))
 })

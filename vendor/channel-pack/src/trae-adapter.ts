@@ -310,7 +310,7 @@ export interface TraeAdapterOptions {
    * `maxMode`（`DSH_TRAE_MAX_MODE`）。两者都为开时才对远端标了 `max_mode` 的模型生效。
    */
   isMaxModeEnabled?: () => boolean
-  /** 用户显式启用的 TRAE 自定义网关头；插件不生成、不验证。 */
+  /** 用户显式启用的 TRAE 网关头（dsh-providers-hub 实现）；开启后自动生成 X-Helios / X-Medusa。 */
   gatewaySignature?: () => TraeGatewaySignature
 }
 
@@ -1587,7 +1587,7 @@ export class TraeAdapter extends LlmAdapter {
     // 设备指纹每账号固定：machine_id / device_id 原样携带，绝不轮换
     //（官方设备身份稳定；周期性换值制造设备漂移，更容易触发风控）。
     const headers = new Headers(
-      traeSOLOHeaders(credential, this.product, true, this.options.gatewaySignature?.()),
+      traeSOLOHeaders(credential, this.product, true),
     )
     try {
       return await this.fetchImpl(`${this.product.agentHost}/api/agent/v3/llm_utils_chat`, {

@@ -33,7 +33,7 @@ function renderActions(actions = [], ui, scope) {
   })
 }
 
-const SETTINGS_FORMS = { account: AccountForm, key: PlanKeyForm, password: PlanPasswordForm, console: ConsoleCookieForm, cotLoopGuard: CotLoopGuardForm, traeGatewaySignature: TraeGatewaySignatureForm }
+const SETTINGS_FORMS = { account: AccountForm, key: PlanKeyForm, password: PlanPasswordForm, console: ConsoleCookieForm, cotLoopGuard: CotLoopGuardForm }
 function renderForm(form, ui, key, scope) {
   if (!form) return null
   const save = (...args) => ui.invoke(...form.call, ...args)

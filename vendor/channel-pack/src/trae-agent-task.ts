@@ -166,7 +166,7 @@ export function traeAgentTaskHeaders(
     'X-Flow-Traceparent': `04-${trace}-${span}-01`,
     'X-Request-Id': `req_${randomUUID()}`,
     'X-Trae-Request-Id': randomUUID(),
-    ...traeGatewaySignatureHeaders(gatewaySignature),
+    ...traeGatewaySignatureHeaders(gatewaySignature, trace, span),
     ...(sealed ? {
       'X-Request-Pin': sealed.pin,
       'X-Requested-At': sealed.at,

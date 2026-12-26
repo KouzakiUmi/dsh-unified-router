@@ -187,29 +187,6 @@ export function PlanKeyForm({ disabled, guide, onSave }) {
     guide ? h('p', { className: 'eac-params-note' }, guide) : null,
     h('div', { className: 'eac-form-actions' }, primary('保存 API Key', undefined, disabled, { type: 'submit' })))
 }
-// TRAE 自定义网关头：值由用户提供，插件不生成、不验证；默认关闭，见渠道行风险提示。
-export function TraeGatewaySignatureForm({ value, disabled, hint, onSave }) {
-  const current = value && typeof value === 'object' ? value : {}
-  const [helios, setHelios] = React.useState(typeof current.helios === 'string' ? current.helios : '')
-  const [medusa, setMedusa] = React.useState(typeof current.medusa === 'string' ? current.medusa : '')
-  const signature = `${current.helios ?? ''}\u0000${current.medusa ?? ''}`
-  React.useEffect(() => {
-    setHelios(typeof current.helios === 'string' ? current.helios : '')
-    setMedusa(typeof current.medusa === 'string' ? current.medusa : '')
-  }, [signature])
-  return h('form', { className: 'eac-account-form', onSubmit: event => {
-    event.preventDefault()
-    void onSave({ traeGatewayHelios: helios.trim(), traeGatewayMedusa: medusa.trim() })
-  } },
-    h('label', { className: 'eac-field' }, h('span', null, 'X-Helios'),
-      h('input', { className: 'eac-input', type: 'password', autoComplete: 'off', disabled, value: helios,
-        onChange: event => setHelios(event.target.value) })),
-    h('label', { className: 'eac-field' }, h('span', null, 'X-Medusa'),
-      h('input', { className: 'eac-input', type: 'password', autoComplete: 'off', disabled, value: medusa,
-        onChange: event => setMedusa(event.target.value) })),
-    h('p', { className: 'eac-params-note' }, hint || '仅保存在本地设置，不写入日志；关闭开关后不再发送。'),
-    h('div', { className: 'eac-form-actions' }, primary('保存自定义网关头', undefined, disabled, { type: 'submit' })))
-}
 // 控制台账号密码登录表单（免浏览器）：密码仅本次提交，不落盘；宿主换 refresh token 自动续期。
 export function PlanPasswordForm({ disabled, guide, onSave }) {
   const [username, setUsername] = React.useState('')

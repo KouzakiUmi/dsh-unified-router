@@ -634,8 +634,6 @@ export function automationFrom(value) {
       raccoonUnifiedModels: cfg.raccoonUnifiedModels === true,
       traeMaxMode: cfg.traeMaxMode !== false,
       traeGatewaySignatureEnabled: cfg.traeGatewaySignatureEnabled === true,
-      traeGatewayHelios: typeof cfg.traeGatewayHelios === 'string' ? cfg.traeGatewayHelios : '',
-      traeGatewayMedusa: typeof cfg.traeGatewayMedusa === 'string' ? cfg.traeGatewayMedusa : '',
       quotaIngest: cfg.quotaIngest === true,
       imageGeneration: cfg.imageGeneration === true,
       // 付费媒体全局硬闸：默认关；读取失败 / 字段错型一律按关（fail-closed，

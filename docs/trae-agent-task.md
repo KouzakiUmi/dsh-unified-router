@@ -75,19 +75,21 @@ TRAE CN 自 2026-12-21 起对受影响账号的 `llm_utils_chat` 返回 4011，�
 社区issue [#2998](https://github.com/magpie-community/plugins/issues/2998) 报告了相同现象。
 
 上述对照仅记录插件请求的响应差异，无法据此确定官方客户端如何生成这两个字段。
-本项目**不会生成任意非空值冒充签名**，也不会把设备 A 冒充成 B。官方签名 SDK 或平台授权方案
-可用前，默认路径仍按真实协议失败，不重放、不换设备伪装。
+默认路径仍按真实协议失败，不重放、不换设备伪装。
 
-### 用户自定义网关头（默认关闭）
+### TRAE 网关头（dsh-providers-hub 实现，默认关闭）
 
-渠道分区新增「自定义网关头（实验）」开关与 `X-Helios` / `X-Medusa` 两个输入，供用户明确知悉
-风险后自行决定是否使用：
+渠道分区的「TRAE 网关头（dsh-providers-hub 实现）」开关采用
+[dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub) 的 TRAE 实现：开启后按该插件的
+规则，用本次请求的 trace/span 自动生成 `X-Helios`（`1:<trace>:<span>`）与 `X-Medusa`
+（`m<trace 前 16 位>`），与同请求的 `X-Custom-Trace-Id` / `Traceparent` 同源；只合并进
+Agent 任务与非流式 JSON 接口的请求头，普通 SOLO 对话头不带。
 
 - 默认关闭；关闭时不发送这两个头。
-- 只有两项都填写且开关开启时才原样发送，插件不生成、不验证、不补全签名值。
-- 缺项或超长会拒绝请求，避免把半配置状态误当成已启用。
-- 值保存在本地 `automation.json`，不写入日志；共用模式不显示该开关。
-- 界面明确提示：这些值不是官方签名，可能触发平台风控、限制调用或封号，使用后果自负。
+- 这两个值不是官方签名，由 dsh-providers-hub 的实现生成；是否使用由用户决定，后果自负。
+- 界面明确提示：可能触发平台风控、限制调用或封号。
+- 开关状态保存在本地 `automation.json`，不写入日志；共用模式不显示该开关。
+- 旧版手动填写的 `traeGatewayHelios` / `traeGatewayMedusa` 字段不再读入或公开，开关状态原样沿用。
 
 回归见 `test/trae-gateway-signature.test.mjs` 与 `test/trae-agent-task.test.mjs`。
 

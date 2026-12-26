@@ -311,20 +311,24 @@ test('llm_utils_chat 返回 403+4011 时回退 Agent 任务，成功后在 1 小
   assert.match(t.requests[2].url, /create_agent_task$/)
 })
 
-test('自定义网关头开启时，chat 与 Agent 任务都携带用户提供的两个值', async () => {
+test('dsh-providers-hub 网关头实现开启时，仅 Agent 任务自动生成与 trace 同源的两个头', async () => {
   const taskText = frame('thought', { thought: '你好' }) + frame('turn_completion', { task_completion: true })
   const t = fixture([
     () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
     () => taskResponse(taskText),
-  ], { gatewaySignature: () => ({ enabled: true, helios: 'user-helios', medusa: 'user-medusa' }) })
+  ], { gatewaySignature: () => ({ enabled: true }) })
   const rows = await t.run({ model: 'DeepSeek-V4-Flash', messages: [userMessage('hi')] })
   assert.equal(textOf(rows), '你好')
   assert.equal(t.requests.length, 2)
-  for (const request of t.requests) {
-    const headers = new Headers(request.init.headers)
-    assert.equal(headers.get('x-helios'), 'user-helios')
-    assert.equal(headers.get('x-medusa'), 'user-medusa')
-  }
+  const solo = new Headers(t.requests[0].init.headers)
+  assert.equal(solo.get('x-helios'), null)
+  assert.equal(solo.get('x-medusa'), null)
+  const task = new Headers(t.requests[1].init.headers)
+  const trace = task.get('x-custom-trace-id')
+  const traceSpan = task.get('traceparent').split('-')[2]
+  assert.match(trace, /^[0-9a-f]{32}$/)
+  assert.equal(task.get('x-helios'), `1:${trace}:${traceSpan}`)
+  assert.equal(task.get('x-medusa'), `m${trace.slice(0, 16)}`)
 })
 
 test('Agent 任务的 run_mcp 工具调用还原成声明工具与参数对象', async () => {

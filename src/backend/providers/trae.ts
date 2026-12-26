@@ -49,7 +49,7 @@ export function mountTrae(
   context: ProviderContext,
   isMaxModeEnabled?: () => boolean,
   media?: PackMedia,
-  gatewaySignature?: () => { enabled: boolean; helios: string; medusa: string },
+  gatewaySignature?: () => { enabled: boolean },
 ) {
   const { ctx, pool, readImage } = context
   const trae = new TraeAuth(ctx)

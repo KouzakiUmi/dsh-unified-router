@@ -11,7 +11,8 @@ export const trae = {
     modelNotice: '缓存命中率：上游未上报（按 0 计）',
     // 官方「上下文扩展」（Max 模式）开关，渠道分区显示。
     maxMode: true,
-    // 用户自定义 X-Helios / X-Medusa 的实验开关，仅在独立后端显示。
+    // TRAE 网关头开关：采用 dsh-providers-hub 的实现自动生成 X-Helios / X-Medusa，
+    // 由用户决定是否启用（后果自负）；仅在独立后端显示。
     gatewaySignature: true,
     // 媒体许可行的显示闸门：本渠道的媒体 provider 由独立后端装配，共用模式下不会挂载。
     // 声明后，语音 / 视频许可行还要求 automation.status 的有效媒体名单（mediaProviders）

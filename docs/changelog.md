@@ -2,6 +2,11 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.10.16（2026-12-26）
+
+- **TRAE 网关头改为 dsh-providers-hub 实现**：渠道分区的开关替换旧版手动填写 `X-Helios` / `X-Medusa` 的自定义网关头。开启后按 [dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub) 的 TRAE 实现，用同请求的 trace/span 自动生成 `X-Helios`（`1:<trace>:<span>`）与 `X-Medusa`（`m<trace 前 16 位>`），与 `X-Custom-Trace-Id` / `Traceparent` 同源；只合并进 Agent 任务与非流式 JSON 请求头，普通 SOLO 对话头不带。界面注明这是 dsh-providers-hub 的实现，由用户决定是否使用，可能触发风控、限制调用或封号，后果自负。旧版手动字段不再读入或公开，原开关状态沿用。
+- **回归**：重写 TRAE 网关头用例并更新 Agent 任务通道用例；全量测试 **2111/2111** 通过，`check:residue`、`check:redistribution`、入口语法检查与发布包校验通过。
+
 ## 0.10.15（2026-12-26）
 
 - **TRAE 新版 Agent 任务通道补全**：当前轮图片先上传为资源再进入任务 prompt，历史轮图片按占位文本保留；任务结束后按独立 `session_id` 回读商业用量，补齐 SSE 缺失的缓存计数，并完善多段工具参数与 `run_mcp` 工具调用合并。旧聊天通道只在 4011 且尚未产出时回退，已产出内容不重放。
