@@ -1,6 +1,6 @@
 {
   "name": "dsh-unified-router",
-  "version": "0.10.14",
+  "version": "0.10.15",
   "type": "module",
   "main": "lib/web-host.js",
   "license": "MIT",
@@ -56,6 +56,7 @@
     "LICENSE",
     "NOTICE.md",
     "docs/AGENT-PROVIDER-PROTOCOL-AUDIT.md",
+    "docs/trae-agent-task.md",
     "docs/TELEAGENT-PARITY-REVIEW.md",
     "docs/DESIGN-STANDARDS.md",
     "docs/APIKEY-CHANNELS.md",

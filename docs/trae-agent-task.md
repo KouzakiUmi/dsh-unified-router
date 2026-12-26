@@ -47,13 +47,16 @@ TRAE CN 自 2026-12-21 起对受影响账号的 `llm_utils_chat` 返回 4011，�
 
 ## 已知边界
 
-- **当前轮带图**：Agent 任务需要单独上传步骤，本实现不伪造上传；带图请求仍走原
-  `llm_utils_chat` 路径（受影响账号仍可能 4011）。历史轮次图片按占位文本纳入 prompt。
+- **图片输入**：当前轮内联图片先走 `get_resource_upload_url` → 对象存储 PUT →
+  `commit_resource_upload_result`，再把资源 ID 写入 `query` 与 `user_input`；历史轮次
+  图片按占位文本纳入 prompt。上传失败或远程 URL 无法上传时回退 `llm_utils_chat`。
 - **Max 模式与参数**：Agent 任务体按官方实测只发基础模型与 `reasoning_effort_level`；
   Max 窗口字段、`temperature`、`stop`、`max_tokens` 不在任务体里发送。模型目录、
   思考档位展示与旧通道保持不变。
 - 工具循环通过下一次请求把 assistant 工具调用与 tool 结果摊平进 prompt 实现；工具
   名称支持 `client_<name>` 前缀还原与大小写/标点唯一匹配。
+- **缓存回读**：Agent 任务结束后按独立 `task.session_id` 读取商业用量记录，用
+  `cache_read_token` 补齐 SSE 缺失的缓存计数；多模型调用按首帧 prompt 比例分摊。
 
 ## 证据与回归
 
@@ -62,5 +65,75 @@ TRAE CN 自 2026-12-21 起对受影响账号的 `llm_utils_chat` 返回 4011，�
   `llm_utils_chat → 403` 后转 `create_agent_task → 200`。
 - 回归：`test/trae-agent-task.test.mjs`（密封固定向量、请求头/请求体、参数合并、
   run_mcp 解包、403 回退、1 小时直连、任务请求级错误）。
-- 协议参考：magpie-community/opencode-trae-auth 0.2.90（MIT）的 2026-12-16/21 实测实现；
+- 协议参考：magpie-community/opencode-trae-auth 0.2.90–0.2.93（MIT）的实测实现；
   本实现按本项目结构原生重写，不引入外部依赖。
+
+## 2026-12-26 网关变化与实现边界
+
+本机 5 个未过期账号复测：`llm_utils_chat` 与 `create_agent_task` 均返回 HTTP 403 /
+4011；同一请求仅同时添加非空 `X-Helios` 与 `X-Medusa` 后，5/5 恢复 HTTP 200 SSE。
+社区issue [#2998](https://github.com/magpie-community/plugins/issues/2998) 报告了相同现象。
+
+上述对照仅记录插件请求的响应差异，无法据此确定官方客户端如何生成这两个字段。
+本项目**不会生成任意非空值冒充签名**，也不会把设备 A 冒充成 B。官方签名 SDK 或平台授权方案
+可用前，默认路径仍按真实协议失败，不重放、不换设备伪装。
+
+### 用户自定义网关头（默认关闭）
+
+渠道分区新增「自定义网关头（实验）」开关与 `X-Helios` / `X-Medusa` 两个输入，供用户明确知悉
+风险后自行决定是否使用：
+
+- 默认关闭；关闭时不发送这两个头。
+- 只有两项都填写且开关开启时才原样发送，插件不生成、不验证、不补全签名值。
+- 缺项或超长会拒绝请求，避免把半配置状态误当成已启用。
+- 值保存在本地 `automation.json`，不写入日志；共用模式不显示该开关。
+- 界面明确提示：这些值不是官方签名，可能触发平台风控、限制调用或封号，使用后果自负。
+
+回归见 `test/trae-gateway-signature.test.mjs` 与 `test/trae-agent-task.test.mjs`。
+
+官方 3.4.44（build 2.3.124243）静态核查确认：Windows 包通过 Aha DeviceService 注册设备，
+再由 `metasecml.dll`/TTNet 原生层处理请求签名；Linux ARM64 包包含 `libsscronet.so` 的
+`mssdk_dir`/`bypass_mssdk` 接口，但包内没有独立的 `libmetasecml.so` 或 `bdms.node`。
+当前没有找到稳定、可跨平台调用的签名 API，因此不按平台猜测实现；后续只在官方 SDK 提供
+真实可调用接口时接入，无模块环境明确降级。
+
+### Linux ARM64 发行包复核（2026-12-26）
+
+本地归档 `TRAE_CN-linux-arm64-3.4.44.tar.gz` 的 `resources/app/product.json`
+标记为 TRAE_CN stable、Linux ARM64、3.4.44（2.3.124243）。
+[官方桌面端系统要求](https://docs.trae.cn/ide_get-started-with-trae)列出了 Linux x64 和 ARM64。
+本次仅核对 ARM64 桌面包。
+
+直接从归档读取的两份同名网络库内容不同。下表中的摘要为 SHA-256 前 16 位。
+
+| 归档路径 | 字节数 | 摘要 |
+| --- | ---: | --- |
+| `libsscronet.so` | 9,845,816 | `48a37998c7383efc` |
+| `resources/app/modules/ai-agent/libsscronet.so` | 9,835,232 | `42e24204a47e4e34` |
+
+归档目录只能证明两份文件随包分发。本次没有 Linux 桌面端同版本、同端点的运行记录，
+无法确定推理请求实际使用哪份库、是否发送上述字段及其取值来源。Windows 的组件信息、
+社区请求结果和 Linux 包中缺少某个独立文件，都不能证明 Linux 客户端使用随机值或省略签名。
+
+### 官方 CLI 个人版与 ACP 实测（2026-12-26）
+
+本次独立验证官方运行时能否直接接收请求。使用[官方安装程序](https://docs.trae.cn/cli_get-started-with-trae-cli)
+下载 public stable 0.226.0 的 Linux ARM64 离线包，校验发行清单 SHA-256 后在临时目录运行。
+CLI 使用独立的用户目录和空工作区。插件账号池没有参与登录和请求。
+
+| 检查 | 实测结果 |
+| --- | --- |
+| 未登录的 ACP v1 | `initialize` 只列出三种企业登录方式，`session/new` 返回需要认证。 |
+| 官方个人登录 | CLI 的 app-server 支持 `traePersonalBrowser`。用户本人在官网完成授权后，`account/read` 确认个人身份，`account/plan/read` 的账号与登录账号一致。 |
+| 登录后的 ACP | 登录方式清单仍只有企业选项，但 `session/new` 已能复用个人会话。CLI 的 `model/list` 和 ACP 的模型选择器均返回 26 个选项，含 Auto。 |
+| 默认 Auto | 一次最小文本请求，返回通用请求失败，未收到正文。没有足够证据进一步归因。 |
+| 固定模型 | `session/set_config_option` 确认选中 `DeepSeek-V4.1-Flash` 后，另一次最小文本请求被拒，CLI 明确提示需要会员权益。 |
+
+两个请求均由用户单独授权。未自动重试或换号，测试后退出临时登录。未核实实际扣费。
+两次 ACP 错误都没有给出业务码 `4011`。不能据此判断桌面推理接口的签名状态，也不能把 CLI
+的会员限制套用在桌面版上。
+
+[TRAE CLI 概述](https://docs.trae.cn/cli_about-trae-cli)列出的个人版适用套餐为 Lite、Pro、Pro+ 和 Ultra。
+[ACP](https://docs.trae.cn/cli_agent-client-protocol) 允许客户端调用官方 Agent 会话。
+接入评估须分别核实登录身份、CLI 使用权益和实际推理结果。仅凭登录成功或模型出现在目录中，
+无法确认当前账号能通过 CLI 推理。尚未验证有 CLI 权益的账号能否完成推理和 DSH 工具往返。

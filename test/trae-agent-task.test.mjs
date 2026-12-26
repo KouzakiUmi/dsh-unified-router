@@ -25,7 +25,9 @@ const { TraeAdapter } = await loadModule('../vendor/channel-pack/src/trae-adapte
 const {
   buildTraeAgentTaskBody, flattenTraeAgentTaskMessages, mergeTraeAgentArgumentPieces,
   sealTraeAgentTaskBody, traeAgentTaskHeaders, traeAgentTaskModelId, traeAgentTaskToolNote,
-  unsealTraeAgentTaskBody, unwrapTraeAgentToolCall, TRAE_AGENT_TASK_CLIENT, TRAE_AGENT_TASK_PATH,
+  unsealTraeAgentTaskBody, unwrapTraeAgentToolCall, uploadTraeAgentTaskImage,
+  TRAE_AGENT_TASK_CLIENT, TRAE_AGENT_TASK_PATH, TRAE_AGENT_TASK_UPLOAD_PATH,
+  TRAE_AGENT_TASK_UPLOAD_DONE_PATH, TRAE_AGENT_TASK_BILLING_HOST,
 } = agentTask
 
 const frame = (event, data) => `event:${event}\ndata:${JSON.stringify(data)}\n\n`
@@ -71,6 +73,22 @@ test('Agent 任务请求头对齐当前客户端身份与设备', () => {
   assert.equal(headers['X-Machine-Id'], CREDENTIAL.machine_id)
   assert.match(headers.Traceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
   assert.match(headers['X-Flow-Traceparent'], /^04-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+  assert.equal('X-Helios' in headers, false)
+  assert.equal('X-Medusa' in headers, false)
+})
+
+test('旧设备存档在 Agent 任务头与体中使用同一个 15 位设备号', () => {
+  const legacy = { ...CREDENTIAL, device_id: 'b'.repeat(32), machine_id: 'a'.repeat(32) }
+  const sealed = { pin: '0001020304050607', at: '1700000000' }
+  const headers = traeAgentTaskHeaders(legacy, PRODUCT, sealed)
+  const body = buildTraeAgentTaskBody({
+    model: 'DeepSeek-V4-Flash', credential: legacy,
+    messages: [userMessage('hi')], now: new Date('2026-12-26T00:00:00Z'),
+  })
+  assert.ok(body)
+  assert.match(headers['X-Device-Id'], /^\d{15}$/)
+  assert.equal(body.device_id, headers['X-Device-Id'])
+  assert.equal(JSON.parse(body.render_context.variables).unique_user_id, headers['X-Device-Id'])
 })
 
 test('Agent 任务请求体：system 规则、单条 prompt、工具 MCP 映射与推理档位', () => {
@@ -128,14 +146,33 @@ test('Agent 任务请求体：system 规则、单条 prompt、工具 MCP 映射�
   assert.equal(traeAgentTaskModelId('qwen4-max'), 'qwen4-max')
 })
 
-test('当前轮带图无法走 Agent 任务，历史图片记占位', () => {
-  assert.equal(flattenTraeAgentTaskMessages([
-    { role: 'user', content: [{ type: 'text', text: 'hi' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } }] },
-  ]), undefined)
-  assert.equal(buildTraeAgentTaskBody({
+test('当前轮带图进入上传清单，历史图片记占位，远程 URL 无法上传时回退', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgo='
+  const flat = flattenTraeAgentTaskMessages([
+    { role: 'user', content: [{ type: 'text', text: '看图' }, { type: 'image_url', image_url: { url: png } }] },
+  ])
+  assert.ok(flat)
+  assert.equal(flat.images.length, 1)
+  assert.match(flat.prompt, /\[Image #1\]/)
+  const body = buildTraeAgentTaskBody({
     model: 'fixture', credential: CREDENTIAL,
-    messages: [{ role: 'user', content: [{ type: 'text', text: '看图' }, { type: 'image_url', image_url: { url: 'x' } }] }],
-  }), undefined)
+    messages: [{ role: 'user', content: [{ type: 'text', text: '看图' }, { type: 'image_url', image_url: { url: png } }] }],
+    flat, imageIds: ['resource-1'],
+  })
+  assert.ok(body)
+  assert.deepEqual(JSON.parse(body.query), [
+    { type: 'text', data: { content: body.user_input.messages[0].text_content } },
+    { type: 'image', data: { image_id: 'resource-1' } },
+  ])
+  assert.deepEqual(body.user_input.messages[1], { type: 'image', image_id: 'resource-1' })
+  assert.equal(flattenTraeAgentTaskMessages([
+    { role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://example.invalid/a.png' } }] },
+  ]), undefined)
+  const unseen = flattenTraeAgentTaskMessages([
+    { role: 'user', content: [{ type: 'image_url', image_url: { url: png } }] },
+  ], { sees: false })
+  assert.equal(unseen.images.length, 0)
+  assert.match(unseen.prompt, /can't see/)
   const earlier = buildTraeAgentTaskBody({
     model: 'fixture', credential: CREDENTIAL,
     messages: [
@@ -145,6 +182,35 @@ test('当前轮带图无法走 Agent 任务，历史图片记占位', () => {
     ],
   })
   assert.match(earlier.user_input.messages[0].text_content, /\[历史图片/)
+})
+
+test('Agent 任务图片上传请求、CRC32 与资源 ID 回写', async () => {
+  const calls = []
+  const image = { data: Buffer.from('png-bytes'), mime: 'image/png' }
+  const id = await uploadTraeAgentTaskImage(CREDENTIAL, PRODUCT, image, {
+    cache: new Map(),
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), init })
+      if (calls.length === 1) return Response.json({
+        store_infos: [{ store_uri: 'obj/a.png', auth: 'store-key' }],
+        upload_hosts: ['upload.example'], session_key: 'session-1',
+      })
+      if (calls.length === 2) return new Response(null, { status: 200 })
+      return Response.json({ override_resource_id: 'resource-1' })
+    },
+  })
+  assert.equal(id, 'resource-1')
+  assert.equal(calls.length, 3)
+  assert.equal(calls[0].url, TRAE_AGENT_TASK_BILLING_HOST + TRAE_AGENT_TASK_UPLOAD_PATH)
+  assert.equal(calls[1].url, 'https://upload.example/obj/a.png')
+  assert.equal(calls[1].init.method, 'PUT')
+  assert.equal(calls[1].init.headers.Authorization, 'store-key')
+  assert.equal(calls[1].init.headers['Content-CRC32'], '5153b5a2')
+  assert.equal(calls[1].init.headers['Content-Type'], 'image/png')
+  assert.equal(calls[2].url, TRAE_AGENT_TASK_BILLING_HOST + TRAE_AGENT_TASK_UPLOAD_DONE_PATH)
+  assert.deepEqual(JSON.parse(calls[2].init.body), {
+    oids: ['obj/a.png'], success_oids: ['obj/a.png'], session_key: 'session-1', biz_type: 'image',
+  })
 })
 
 test('工具参数分片合并与 run_mcp 解包', () => {
@@ -164,6 +230,29 @@ test('工具参数分片合并与 run_mcp 解包', () => {
   assert.deepEqual(unwrapTraeAgentToolCall('Get-Weather', '{"city":"北京"}', declared), { name: 'get_weather', arguments: '{"city":"北京"}' })
 })
 
+test('上游 Task 还原到唯一的新建 subagent 工具，并保留类型与语言', () => {
+  const offered = [
+    { name: 'subagent_fork', description: 'Fork an existing conversation into another agent.', parameters: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] } },
+    { name: 'subagent', description: 'Start a new agent that knows only its prompt.', parameters: { type: 'object', properties: {
+      prompt: { type: 'string' }, subagent_type: { type: 'string', enum: ['general-purpose'] }, response_language: { type: 'string' },
+    }, required: ['prompt'] } },
+  ]
+  const declared = new Set(offered.map(tool => tool.name))
+  const call = unwrapTraeAgentToolCall('Task', JSON.stringify({ query: '调研', subagent_type: 'general-purpose', response_language: 'zh' }), declared, offered)
+  assert.equal(call.name, 'subagent')
+  assert.deepEqual(JSON.parse(call.arguments), { prompt: '调研', response_language: 'zh', subagent_type: 'general-purpose' })
+})
+
+test('Task 遇到多个新建 agent 工具、fork 语义或参数形状不符时不猜测', () => {
+  const fork = { name: 'subagent_fork', description: 'Fork the current conversation.', parameters: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] } }
+  const fresh = { name: 'subagent', description: 'Start a new agent from a prompt.', parameters: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] } }
+  const args = JSON.stringify({ query: '调研' })
+  assert.equal(unwrapTraeAgentToolCall('Task', args, new Set(['subagent_fork', 'subagent']), [fork, fresh]).name, 'subagent')
+  assert.equal(unwrapTraeAgentToolCall('Task', args, new Set(['subagent_fork']), [fork]).name, 'Task')
+  assert.equal(unwrapTraeAgentToolCall('Task', args, new Set(['subagent', 'spawn_agent']), [fresh, { ...fresh, name: 'spawn_agent' }]).name, 'Task')
+  assert.equal(unwrapTraeAgentToolCall('Task', JSON.stringify({ query: '调研', unknown: true }), new Set(['subagent']), [fresh]).name, 'Task')
+})
+
 function fixture(replies, options = {}) {
   const requests = []
   const adapter = new TraeAdapter({
@@ -171,6 +260,11 @@ function fixture(replies, options = {}) {
     resolveCredential: async () => CREDENTIAL,
     refresh: async () => CREDENTIAL,
     fetchImpl: async (url, init) => {
+      if (String(url).endsWith('/api/v1/commercial/get_session_usage')) {
+        return options.billingReply?.() ?? Response.json({ data: { user_usage_group_by_session: {
+          extra_info: { input_token: 1 },
+        } } })
+      }
       requests.push({ url: String(url), init })
       assert.ok(replies.length > 0, '不应再发起一次请求')
       return replies.shift()()
@@ -217,6 +311,22 @@ test('llm_utils_chat 返回 403+4011 时回退 Agent 任务，成功后在 1 小
   assert.match(t.requests[2].url, /create_agent_task$/)
 })
 
+test('自定义网关头开启时，chat 与 Agent 任务都携带用户提供的两个值', async () => {
+  const taskText = frame('thought', { thought: '你好' }) + frame('turn_completion', { task_completion: true })
+  const t = fixture([
+    () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
+    () => taskResponse(taskText),
+  ], { gatewaySignature: () => ({ enabled: true, helios: 'user-helios', medusa: 'user-medusa' }) })
+  const rows = await t.run({ model: 'DeepSeek-V4-Flash', messages: [userMessage('hi')] })
+  assert.equal(textOf(rows), '你好')
+  assert.equal(t.requests.length, 2)
+  for (const request of t.requests) {
+    const headers = new Headers(request.init.headers)
+    assert.equal(headers.get('x-helios'), 'user-helios')
+    assert.equal(headers.get('x-medusa'), 'user-medusa')
+  }
+})
+
 test('Agent 任务的 run_mcp 工具调用还原成声明工具与参数对象', async () => {
   const toolCall = {
     toolcall_id: 'call_1', tool_name: 'run_mcp',
@@ -237,6 +347,26 @@ test('Agent 任务的 run_mcp 工具调用还原成声明工具与参数对象',
     { id: 'call_1', name: 'get_weather', arguments: '{"city":"北京"}' },
   ])
   assert.equal(rows.at(-1).reason.kind, 'tool-calls')
+})
+
+test('Agent 任务的内置 Task 事件经适配器还原为 subagent', async () => {
+  const taskText = frame('tool_call', {
+    toolcall_id: 'call_task', tool_name: 'Task', arguments: JSON.stringify({ query: '调研' }),
+  }) + frame('turn_completion', { task_completion: false })
+  const t = fixture([
+    () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
+    () => taskResponse(taskText),
+  ])
+  const rows = await t.run({
+    model: 'DeepSeek-V4-Flash', messages: [userMessage('启动子代理')],
+    tools: [
+      { name: 'subagent_fork', description: 'Fork the current conversation.', parameters: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] } },
+      { name: 'subagent', description: 'Start a new agent from a prompt.', parameters: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] } },
+    ],
+  })
+  assert.deepEqual(toolBlocks(rows).map(({ id, name, arguments: args }) => ({ id, name, args: JSON.parse(args) })), [
+    { id: 'call_task', name: 'subagent', args: { prompt: '调研' } },
+  ])
 })
 
 test('Agent 任务拒绝本次请求时保留它的错误码，而不是旧的 4011', async () => {
@@ -262,20 +392,31 @@ test('Agent 任务多帧 usage 只发累计值：首帧 prompt，后续 completi
   const t = fixture([
     () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
     () => taskResponse(taskText),
-  ])
+  ], {
+    billingReply: () => Response.json({ data: { user_usage_group_by_session: {
+      extra_info: { input_token: 14, output_token: 8, cache_read_token: 9 },
+      credits_by_source: { model: 0.04 },
+    } } }),
+  })
   const rows = await t.run({ model: 'fixture-model', messages: [userMessage('hi')] })
   const usages = rows.filter(row => row.type === 'usage')
   assert.equal(usages.length, 1, '不能逐帧覆盖，也不能重复计数同一调用')
-  assert.deepEqual(usages[0].usage, { inputTokens: 10, outputTokens: 8, reasoningTokens: 3 })
+  assert.deepEqual(usages[0].usage, { inputTokens: 4, outputTokens: 8, reasoningTokens: 3, cacheReadTokens: 6 })
 })
 
-test('已优先任务通道的账号带图请求收到 4011 时明确拒绝，不重放也不冷却账号', async () => {
+test('已优先任务通道的账号带图请求先上传再走任务，不重放也不冷却账号', async () => {
   const taskText = frame('thought', { thought: 'ok' }) + frame('turn_completion', { task_completion: true })
   let cooldowns = 0
   const t = fixture([
     () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
     () => taskResponse(taskText),
-    () => Response.json({ code: 4011, message: 'access_rejected [U002]' }, { status: 403 }),
+    () => Response.json({
+      store_infos: [{ store_uri: 'obj/image.png', auth: 'store-key' }],
+      upload_hosts: ['upload.example'], session_key: 'session-1',
+    }),
+    () => new Response(null, { status: 200 }),
+    () => Response.json({ override_resource_id: 'resource-1' }),
+    () => taskResponse(taskText),
   ], {
     readImage: async () => ({ data: Uint8Array.of(1, 2, 3), mediaType: 'image/png' }),
     accountPool: {
@@ -287,15 +428,22 @@ test('已优先任务通道的账号带图请求收到 4011 时明确拒绝，�
     },
   })
   await t.run({ model: 'deepseek-v4.1-flash', messages: [userMessage('hi')] })
-  await assert.rejects(t.run({ model: 'deepseek-v4.1-flash', messages: [{
+  const rows = await t.run({ model: 'deepseek-v4.1-flash', messages: [{
     role: 'user', content: [{ type: 'image', attachment: { attachmentId: 'image-1' } }],
-  }] }), error => {
-    assert.equal(error.code, 'UNSUPPORTED_CONTENT')
-    assert.match(error.message, /暂不支持图片输入，请换账号或去掉图片/)
-    return true
-  })
-  assert.equal(t.requests.length, 3, '带图请求只试旧通道，不再尝试任务通道或重放')
-  assert.match(t.requests[2].url, /llm_utils_chat$/)
+  }] })
+  assert.equal(textOf(rows), 'ok')
+  assert.equal(t.requests.length, 6)
+  assert.match(t.requests[2].url, /get_resource_upload_url$/)
+  assert.match(t.requests[3].url, /^https:\/\/upload\.example\/obj\/image\.png$/)
+  assert.match(t.requests[4].url, /commit_resource_upload_result$/)
+  assert.match(t.requests[5].url, /create_agent_task$/)
+  const taskHeaders = new Headers(t.requests[5].init.headers)
+  const taskBody = JSON.parse(unsealTraeAgentTaskBody(
+    t.requests[5].init.body,
+    taskHeaders.get('x-request-pin'),
+    taskHeaders.get('x-requested-at'),
+  ))
+  assert.deepEqual(taskBody.user_input.messages[1], { type: 'image', image_id: 'resource-1' })
   assert.equal(cooldowns, 0)
 })
 

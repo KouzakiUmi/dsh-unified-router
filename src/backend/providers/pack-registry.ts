@@ -32,6 +32,7 @@ export interface PackMountOptions {
   qoderCatalogFile?: string
   isRaccoonUnifiedModels?: () => boolean
   isTraeMaxMode?: () => boolean
+  traeGatewaySignature?: () => { enabled: boolean; helios: string; medusa: string }
   /** 手机转接登录工厂（宿主注入，仅 Raccoon 使用）。 */
   raccoonRelayLogin?: import('../../../vendor/channel-pack/src/raccoon-auth.js').RaccoonRelayLoginFactory
   /** 宿主注入的媒体注册接口（可选，仅声明了账号绑定媒体能力的渠道使用）。 */
@@ -53,7 +54,7 @@ export interface PackMountEntry {
  */
 const MOUNTS: Record<string, PackMountEntry['mount']> = {
   qodercn: (context, options) => mountQoderCN(context, options.qoderCatalogFile),
-  trae: (context, options) => mountTrae(context, options.isTraeMaxMode, options.media),
+  trae: (context, options) => mountTrae(context, options.isTraeMaxMode, options.media, options.traeGatewaySignature),
   raccoon: (context, options) => mountRaccoon(context, options.isRaccoonUnifiedModels, options.raccoonRelayLogin),
 }
 

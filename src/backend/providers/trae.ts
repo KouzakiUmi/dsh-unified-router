@@ -45,7 +45,12 @@ function mountTraeMedia(context: ProviderContext, trae: TraeAuth, media: PackMed
   }
 }
 
-export function mountTrae(context: ProviderContext, isMaxModeEnabled?: () => boolean, media?: PackMedia) {
+export function mountTrae(
+  context: ProviderContext,
+  isMaxModeEnabled?: () => boolean,
+  media?: PackMedia,
+  gatewaySignature?: () => { enabled: boolean; helios: string; medusa: string },
+) {
   const { ctx, pool, readImage } = context
   const trae = new TraeAuth(ctx)
   pool.setInferenceEligibility(TRAE.id, (stored, model) => {
@@ -63,6 +68,7 @@ export function mountTrae(context: ProviderContext, isMaxModeEnabled?: () => boo
     accountPool: pool,
     product: TRAE,
     ...(isMaxModeEnabled ? { isMaxModeEnabled } : {}),
+    ...(gatewaySignature ? { gatewaySignature } : {}),
     // 首发由账号池排序；仅可重放的未分类错误才走余额兜底。
     ...(context.lowBalanceAccount ? { lowBalanceAccount: context.lowBalanceAccount } : {}),
   })

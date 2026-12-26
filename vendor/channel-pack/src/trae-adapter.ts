@@ -47,15 +47,19 @@ import { traeFailure, traeQueueReceipt, shouldRotateTraeAccount, type TraeFailur
 import {
   TRAE_AGENT_TASK_PATH,
   buildTraeAgentTaskBody,
+  flattenTraeAgentTaskMessages,
   mergeTraeAgentArgumentPieces,
   sealTraeAgentTaskBody,
   traeAgentTaskHeaders,
   unwrapTraeAgentToolCall,
+  uploadTraeAgentTaskImage,
 } from './trae-agent-task.js'
+import type { TraeGatewaySignature } from './trae-gateway-signature.js'
 import { retryAfterMsFromResponse } from './retry-after.js'
 import { normalizeHarnessMessages } from './message-shape.js'
 import { createBlankReasoningSuppressor, createReasoningLoopDetector, hasUsableToolName, isProseTruncatedByStopString, isReasoningLoopGuardEnabled, isTruncatedArguments, normalizeToolArguments, readWithIdleTimeout, reasoningLoopFailure, resolveEmptyResponseReason, resolveToolPairing, splitThinkTaggedContent, stripBareThinkCloseTagIfEnabled, stripCourseLeakFromHistoryContent, stripCourseLeakIfEnabled } from './sse.js'
 import { traeToolArgumentDelta } from './trae-tool-args.js'
+import { fetchTraeAgentTaskBilling } from './trae-billing.js'
 import {
   registerAdapterIdempotent,
 } from './llm-register-compat.js'
@@ -218,6 +222,7 @@ interface TraeAgentTaskInputs {
   messages: readonly Record<string, unknown>[]
   system?: string
   tools?: readonly { name: string; description?: string; parameters?: unknown }[]
+  sees: boolean
   effort?: string
   conversationId?: string
 }
@@ -305,6 +310,8 @@ export interface TraeAdapterOptions {
    * `maxMode`（`DSH_TRAE_MAX_MODE`）。两者都为开时才对远端标了 `max_mode` 的模型生效。
    */
   isMaxModeEnabled?: () => boolean
+  /** 用户显式启用的 TRAE 自定义网关头；插件不生成、不验证。 */
+  gatewaySignature?: () => TraeGatewaySignature
 }
 
 /** 将消息内容载荷展平为纯文本字符串。 */
@@ -1325,6 +1332,7 @@ export class TraeAdapter extends LlmAdapter {
     const agentTaskInputs: TraeAgentTaskInputs = {
       model: options.model,
       messages: wireMessages,
+      sees: this.inputModalitiesFor(options.model).includes('image'),
       ...(options.system !== undefined && options.system.length > 0 ? { system: options.system } : {}),
       ...(options.tools !== undefined && options.tools.length > 0
         ? { tools: options.tools.map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters })) }
@@ -1360,7 +1368,7 @@ export class TraeAdapter extends LlmAdapter {
       }
       if (!credential?.access_token) throw new LlmError('trae: no usable credential; log in first', 'MISSING_CREDENTIAL')
       assertActive()
-      if (!taskAttempted && prefersAgentTask(credential) && imageRefs.size === 0) {
+      if (!taskAttempted && prefersAgentTask(credential)) {
         taskAttempted = true
         const outcome = yield* this.streamAgentTask(credential, agentTaskInputs, options)
         if (outcome.kind === 'answered') {
@@ -1407,14 +1415,6 @@ export class TraeAdapter extends LlmAdapter {
           if (!(error instanceof TraeRefusal)) throw error
           refusal = error
         }
-      }
-      if (imageRefs.size > 0 && shouldFallbackToAgentTask(refusal.failure)) {
-        // 任务通道不能伪造图片上传；旧通道又明确要求改用任务通道。此时不能
-        // 把 4011 当成旧身份证据，也不能冷却整个账号或继续重放带图请求。
-        throw new LlmError(
-          'trae: 该账号当前需走新版任务通道，暂不支持图片输入，请换账号或去掉图片',
-          'UNSUPPORTED_CONTENT',
-        )
       }
       if (shouldFallbackToAgentTask(refusal.failure) && !taskAttempted && !options.signal?.aborted) {
         taskAttempted = true
@@ -1470,7 +1470,7 @@ export class TraeAdapter extends LlmAdapter {
   }
 
   /**
-   * 走新版 Agent 任务通道；当前轮带图（无法上传）时返回 `unavailable`。
+   * 走新版 Agent 任务通道；当前轮图片先上传，无法上传时返回 `unavailable`。
    *
    * 只有 HTTP/流在产出任何 chunk 之前被拒才返回 `refused`：一旦已经向宿主
    * 吐出内容，后续失败必须原样抛出，不能重放到另一条通道重复计费/执行工具。
@@ -1480,10 +1480,31 @@ export class TraeAdapter extends LlmAdapter {
     inputs: TraeAgentTaskInputs,
     options: GenerateOptions,
   ): AsyncGenerator<StreamChunk, TraeAgentTaskOutcome> {
+    const flat = flattenTraeAgentTaskMessages(inputs.messages, { sees: inputs.sees })
+    if (!flat) return { kind: 'unavailable' }
+    let imageIds: string[] = []
+    if (flat.images.length > 0) {
+      const uploadSignal = options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
+        : AbortSignal.timeout(30_000)
+      try {
+        imageIds = await Promise.all(flat.images.map(image => uploadTraeAgentTaskImage(
+          credential,
+          this.product,
+          image,
+          { fetchImpl: this.fetchImpl, signal: uploadSignal, gatewaySignature: this.options.gatewaySignature?.() },
+        )))
+      } catch {
+        if (options.signal?.aborted) throw new LlmError('trae: 请求已取消', 'ABORTED')
+        return { kind: 'unavailable' }
+      }
+    }
     const taskBody = buildTraeAgentTaskBody({
       model: inputs.model,
       credential,
       messages: inputs.messages,
+      flat,
+      imageIds,
       ...(inputs.system !== undefined && inputs.system.length > 0 ? { system: inputs.system } : {}),
       ...(inputs.tools !== undefined && inputs.tools.length > 0 ? { tools: inputs.tools } : {}),
       ...(inputs.effort !== undefined && inputs.effort.length > 0 ? { effort: inputs.effort } : {}),
@@ -1491,7 +1512,7 @@ export class TraeAdapter extends LlmAdapter {
     })
     if (taskBody === undefined) return { kind: 'unavailable' }
     const sealed = sealTraeAgentTaskBody(JSON.stringify(taskBody))
-    const headers = new Headers(traeAgentTaskHeaders(credential, this.product, sealed))
+    const headers = new Headers(traeAgentTaskHeaders(credential, this.product, sealed, this.options.gatewaySignature?.()))
     let response: Response
     try {
       response = await this.fetchImpl(`${this.product.agentHost}${TRAE_AGENT_TASK_PATH}`, {
@@ -1522,7 +1543,30 @@ export class TraeAdapter extends LlmAdapter {
     }
     let emitted = false
     try {
-      for await (const chunk of this.consumeSse(response, options)) {
+      for await (let chunk of this.consumeSse(response, options)) {
+        if (chunk.type === 'usage') {
+          const billing = await fetchTraeAgentTaskBilling(credential, String(taskBody.session_id), {
+            fetchImpl: this.fetchImpl,
+            signal: options.signal,
+          })
+          if (billing?.cacheRead !== undefined) {
+            const usage = chunk.usage as { inputTokens: number; cacheReadTokens?: number }
+            const promptTokens = usage.inputTokens + (usage.cacheReadTokens ?? 0)
+            const billedInput = billing.input ?? promptTokens
+            const scaledCache = billedInput > promptTokens && promptTokens > 0
+              ? Math.round(billing.cacheRead * promptTokens / billedInput)
+              : billing.cacheRead
+            const cacheReadTokens = Math.min(Math.max(0, scaledCache), promptTokens)
+            chunk = {
+              ...chunk,
+              usage: {
+                ...usage,
+                inputTokens: Math.max(0, promptTokens - cacheReadTokens),
+                ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+              },
+            }
+          }
+        }
         emitted = true
         yield chunk
       }
@@ -1543,7 +1587,7 @@ export class TraeAdapter extends LlmAdapter {
     // 设备指纹每账号固定：machine_id / device_id 原样携带，绝不轮换
     //（官方设备身份稳定；周期性换值制造设备漂移，更容易触发风控）。
     const headers = new Headers(
-      traeSOLOHeaders(credential, this.product, true),
+      traeSOLOHeaders(credential, this.product, true, this.options.gatewaySignature?.()),
     )
     try {
       return await this.fetchImpl(`${this.product.agentHost}/api/agent/v3/llm_utils_chat`, {
@@ -2034,13 +2078,14 @@ export class TraeAdapter extends LlmAdapter {
     // 把 run_mcp 封装还原成声明里的工具名与参数对象（只处理 Agent 任务的工具调用）。
     if (agentCallKeys.size > 0) {
       const declaredNames = new Set((options.tools ?? []).map(tool => tool.name))
+      const offeredTools = options.tools ?? []
       const seen = new Set<number>()
       for (const wireIndex of agentCallKeys.values()) {
         if (seen.has(wireIndex)) continue
         seen.add(wireIndex)
         const block = toolCalls.get(wireIndex)
         if (block === undefined || block.name === undefined) continue
-        const unwrapped = unwrapTraeAgentToolCall(block.name, block.text, declaredNames)
+        const unwrapped = unwrapTraeAgentToolCall(block.name, block.text, declaredNames, offeredTools)
         block.name = unwrapped.name
         block.text = unwrapped.arguments
       }

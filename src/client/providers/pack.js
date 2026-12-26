@@ -198,6 +198,24 @@ export function packSettings(provider) {
           toggle: ['setAutomationConfig', { traeMaxMode: !(state.automation?.config?.traeMaxMode !== false) }],
           toggleLabel: '上下文扩展',
         }] : []),
+        ...(caps.gatewaySignature && state.automation?.gatewaySignatureProviders?.includes(id) ? [{
+          id: 'gateway-signature', name: '自定义网关头（实验）',
+          warning: '值由你提供，插件不会生成或验证。可能触发平台风控、限制调用或封号；使用后果自负。',
+          meta: state.automation?.config?.traeGatewayHelios && state.automation?.config?.traeGatewayMedusa
+            ? '已填写 · 关闭时不发送' : '先填写 X-Helios 与 X-Medusa 再启用',
+          enabled: state.automation?.config?.traeGatewaySignatureEnabled === true
+            || !!(state.automation?.config?.traeGatewayHelios && state.automation?.config?.traeGatewayMedusa)
+            ? state.automation?.config?.traeGatewaySignatureEnabled === true : undefined,
+          toggle: ['setAutomationConfig', { traeGatewaySignatureEnabled: !(state.automation?.config?.traeGatewaySignatureEnabled === true) }],
+          toggleLabel: '启用自定义网关头',
+          form: {
+            kind: 'traeGatewaySignature', call: ['setAutomationConfig'],
+            value: {
+              helios: state.automation?.config?.traeGatewayHelios ?? '',
+              medusa: state.automation?.config?.traeGatewayMedusa ?? '',
+            },
+          },
+        }] : []),
       ]
     },
   }

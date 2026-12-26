@@ -37,6 +37,7 @@ import { jwtExpiresAtMs } from './credential-expiry.js'
 import { normalizeTraeToolSchema } from './trae-schema.js'
 import type { TraeDeviceInfo } from './trae-device.js'
 import { TRAE_CHANNELS, type TraeProduct } from './trae-product.js'
+import { traeGatewaySignatureHeaders, type TraeGatewaySignature } from './trae-gateway-signature.js'
 
 // ── 端点路径 ──
 
@@ -229,6 +230,7 @@ export function traeSOLOHeaders(
   credential: TraeCredential,
   product: TraeProduct,
   stream: boolean,
+  gatewaySignature?: TraeGatewaySignature,
 ): Record<string, string> {
   const host = traeHostDevice()
   const headers: Record<string, string> = {
@@ -258,7 +260,7 @@ export function traeSOLOHeaders(
   if (deviceId.length > 0) {
     headers['X-Device-Id'] = deviceId
   }
-  return headers
+  return { ...headers, ...traeGatewaySignatureHeaders(gatewaySignature) }
 }
 
 // TRAE CN 3.4.32 的 _buildRequestConfig 供付费状态与额度使用。
