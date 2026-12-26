@@ -353,3 +353,82 @@ test('上游明确给出未达成结论时，余额增长不得覆盖（CodeArts
     assert.equal(JSON.parse(await readFile(main + '.confirmed', 'utf8')).outcome.credit, 400)
   } finally { checkin.dispose() }
 })
+
+test('签到终态复核：上游回报 +100 但余额未增长时，不落 +100', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'checkin-credit-flat-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const checkin = createDailyCheckin({
+    dir,
+    adapters: new Map([['astudio', {
+      resetHour: 0,
+      list: async () => [{ id: 'a1', name: 'A1' }],
+      claim: async () => ({ kind: 'claimed', credit: 100 }),
+    }]]),
+    now: () => NOW,
+    readBalance: async () => 100,
+    refreshBalance: async () => {},
+  })
+  try {
+    const rows = await checkin.claim('astudio', 'a1')
+    assert.equal(rows[0].outcome.kind, 'claimed')
+    assert.equal(rows[0].outcome.credit, undefined)
+    assert.equal(rows[0].outcome.pendingReason, 'response-unconfirmed')
+    const row = (await checkin.status()).providers.astudio.accounts[0]
+    assert.equal(row.credit, undefined)
+    assert.equal(row.pendingReason, 'response-unconfirmed')
+  } finally { checkin.dispose() }
+})
+
+test('签到终态复核：余额净增量匹配上游奖励时才显示 +N', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'checkin-credit-growth-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  let reads = 0
+  const checkin = createDailyCheckin({
+    dir,
+    adapters: new Map([['astudio', {
+      resetHour: 0,
+      list: async () => [{ id: 'a1', name: 'A1' }],
+      claim: async () => ({ kind: 'claimed', credit: 100 }),
+    }]]),
+    now: () => NOW,
+    readBalance: async () => ++reads === 1 ? 100 : 200,
+    refreshBalance: async () => {},
+  })
+  try {
+    const rows = await checkin.claim('astudio', 'a1')
+    assert.equal(rows[0].outcome.credit, 100)
+    assert.equal(rows[0].outcome.creditEvidence, 'balance')
+    const row = (await checkin.status()).providers.astudio.accounts[0]
+    assert.equal(row.credit, 100)
+    assert.equal(row.creditEvidence, 'balance')
+  } finally { checkin.dispose() }
+})
+
+test('签到终态复核：增量对不上或已在别处签到时，不把上游奖励当净增量', async t => {
+  for (const sample of [
+    { name: 'mismatch', claim: { kind: 'claimed', credit: 100 }, after: 150 },
+    { name: 'already', claim: { kind: 'already-claimed', credit: 100 }, after: 100 },
+  ]) await t.test(sample.name, async t => {
+    const dir = await mkdtemp(join(tmpdir(), `checkin-credit-${sample.name}-`))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    let reads = 0
+    const checkin = createDailyCheckin({
+      dir,
+      adapters: new Map([['astudio', {
+        resetHour: 0,
+        list: async () => [{ id: 'a1', name: 'A1' }],
+        claim: async () => sample.claim,
+      }]]),
+      now: () => NOW,
+      readBalance: async () => ++reads === 1 ? 100 : sample.after,
+      refreshBalance: async () => {},
+    })
+    try {
+      const rows = await checkin.claim('astudio', 'a1')
+      assert.equal(rows[0].outcome.credit, undefined)
+      assert.equal(rows[0].outcome.creditEvidence, undefined)
+      if (sample.claim.kind === 'claimed') assert.equal(rows[0].outcome.pendingReason, 'response-unconfirmed')
+      else assert.equal(rows[0].outcome.pendingReason, undefined)
+    } finally { checkin.dispose() }
+  })
+})

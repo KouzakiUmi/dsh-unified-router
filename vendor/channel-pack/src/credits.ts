@@ -116,6 +116,8 @@ export type ClaimOutcome =
        *   展示侧用 `formatUnits(credit, unit)` / `unitLabel(unit)`。
        */
       unit?: 'token' | 'credit'
+      /** 本次领取的逐笔积分及到期时刻；Qoder 响应自带 expiresAt 时使用。 */
+      grants?: ReadonlyArray<{ amount: number; expiresAtMs: number }>
     })
   | (ClaimOutcomeCommon & { kind: 'pending'; message: string })
   | (ClaimOutcomeCommon & { kind: 'already-claimed'; message: string })

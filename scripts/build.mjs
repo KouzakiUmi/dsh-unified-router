@@ -100,7 +100,7 @@ const clientBody = clientModules.map(name => {
   return `// ── src/client/${name} ──\n${stripped.trimEnd()}\n`
 }).join('\n')
 // 模块导出给测试与宿主直接使用：缺失的标识符会在加载时 ReferenceError。
-const factoryReturn = "  return { name: 'dsh-unified-router', inject: ['slots', 'connection'], apply, createRouterStore, safeLoginUrl, filterModels, claimMessage }\n"
+const factoryReturn = "  return { name: 'dsh-unified-router', inject: ['slots', 'connection'], apply, createRouterStore, safeLoginUrl, filterModels, claimMessage, checkinEntry }\n"
 const clientBundle = `// Unified Router 设置页。通过 DSH 设置插槽显示，也可由 dsh-go 的 Web 设置岛承载。
 // React useEffect cleanup follows react.dev/learn/synchronizing-with-effects.
 // 本文件由 scripts/build.mjs 从 src/client/*.js 拼接生成，不要直接编辑。

@@ -46,7 +46,7 @@ test('官网已领取回执：没有主记录也可确认；旧失败、退避�
     assert.equal(concurrent.filter(Boolean).length, 1, '并发采集只发布一次')
     if (old) assert.equal(await readFile(base + suffix, 'utf8'), raw)
     else await assert.rejects(readFile(base), { code: 'ENOENT' })
-    assert.deepEqual(JSON.parse(await readFile(base + '.confirmed', 'utf8')), { id, outcome: { kind: 'already-claimed', credit: 5000 } })
+    assert.deepEqual(JSON.parse(await readFile(base + '.confirmed', 'utf8')), { id, outcome: { kind: 'already-claimed', credit: 5000, creditEvidence: 'upstream' } })
   }
   // 重启后的首次自动选号/手动签到也只读确认票据，不读上游核实，不再次发放。
   const restarted = createDailyCheckin(options)
@@ -54,7 +54,7 @@ test('官网已领取回执：没有主记录也可确认；旧失败、退避�
   await restarted.tick()
   await restarted.claim('loomy')
   for (const row of (await restarted.status()).providers.loomy.accounts) {
-    assert.deepEqual(row, { accountId: row.accountId, kind: 'already-claimed', credit: 5000, retryable: false })
+    assert.deepEqual(row, { accountId: row.accountId, kind: 'already-claimed', credit: 5000, creditEvidence: 'upstream', retryable: false })
   }
   assert.equal((await restarted.status()).providers.loomy.accounts.length, seeds.length)
   assert.deepEqual([claims, reads], [0, 0])
@@ -111,14 +111,14 @@ test('Loomy 实时刷新额度：每账号一个既有 summary GET，返回前�
   assert.deepEqual(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).entries[`${provider}/managed.snapshot`], shared,
     '原生 Go 读盘：成功应答前，同一份钱包必须已持久化')
   const first = await readStatus()
-  assert.deepEqual(first.find(r => r.accountId === ids[0]), { accountId: ids[0], kind: 'already-claimed', credit: 5000, retryable: false })
+  assert.deepEqual(first.find(r => r.accountId === ids[0]), { accountId: ids[0], kind: 'already-claimed', credit: 5000, creditEvidence: 'upstream', retryable: false })
   assert.deepEqual(first.find(r => r.accountId === ids[1]), { accountId: ids[1], kind: 'failed', rejected: true, retryable: false })
   assert.equal((await call('managed.checkin', { provider, accountId: ids[0] })).outcome, 'done')
   assert.equal((await call('managed.checkin', { provider, accountId: ids[1] })).rejected, true)
   assert.equal(calls.length, 2, '状态读取与两次按钮动作均未发上游请求')
   availableReceived = true
   await call('managed.snapshot', { provider, live: true })
-  assert.deepEqual((await readStatus()).find(r => r.accountId === ids[1]), { accountId: ids[1], kind: 'already-claimed', credit: 5000, retryable: false })
+  assert.deepEqual((await readStatus()).find(r => r.accountId === ids[1]), { accountId: ids[1], kind: 'already-claimed', credit: 5000, creditEvidence: 'upstream', retryable: false })
   assert.equal(calls.length, 4)
   await call('managed.logout', { provider, accountId: ids[0] })
   assert.deepEqual((await readStatus()).map(row => row.accountId), [ids[1]], '删除一行只清该本地账号的公开记录')

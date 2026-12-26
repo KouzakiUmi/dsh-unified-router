@@ -207,8 +207,9 @@ test('小浣熊签到端点已从宿主白名单移除：三个方法都不能�
     enabled: true,
     providers: {
       raccoon: { date: '2026-12-13', resetHour: 0, accounts: [{ accountId: 'raccoon-a', kind: 'inactive' }] },
-      trae: { date: '2026-12-13', resetHour: 0, accounts: [{ accountId: 'trae-a', kind: 'claimed' }] },
+      trae: { date: '2026-12-13', resetHour: 0, accounts: [{ accountId: 'trae-a', kind: 'claimed', credit: 100, creditEvidence: 'balance' }] },
     },
   })
   assert.deepEqual(Object.keys(projected.providers), ['trae'], '旧快照里的 raccoon 行必须被过滤')
+  assert.equal(projected.providers.trae.accounts[0].creditEvidence, 'balance')
 })

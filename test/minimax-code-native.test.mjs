@@ -229,9 +229,10 @@ test('业务签名与官方 sYe 一致', () => {
   const { url, init } = signedRequest({ path: '/minimax-cloud/api/v1/signin/claim', method: 'POST', accessToken: 't', realUserID: '42', body: '{}', now })
   assert.equal(url.origin, 'https://agent.minimaxi.com')
   for (const [k, v] of [['device_platform', 'web'], ['biz_id', '3'], ['app_id', '3001'], ['version_code', '22201'], ['is_desktop', '1'],
-    ['desktop_version', '0.8.2'], ['unix', String(now)], ['user_id', '42'], ['client', 'mcode'], ['browser_name', 'mcode'], ['lang', 'zh']]) {
+    ['desktop_version', '0.8.8'], ['unix', String(now)], ['user_id', '42'], ['client', 'mcode'], ['browser_name', 'mcode'], ['lang', 'zh']]) {
     assert.equal(url.searchParams.get(k), v, k)
   }
+  assert.ok(url.searchParams.get('timezone_id'))
   const ts = Math.floor(now / 1000)
   assert.equal(init.headers['x-signature'], md5(`${ts}${auth.SIGN_SALT}{}`))
   assert.equal(init.headers.yy, md5(`${encodeURIComponent(url.pathname + url.search)}_{}${md5(String(now))}ooui`))
@@ -403,16 +404,17 @@ const panel = (todayStatus, extra = {}) => ({ scene: 2, days: Array.from({ lengt
 
 test('签到：先读面板，可领才提交；只认官方回执', async () => {
   const paths = []
+  let statusReads = 0
   const fetchImpl = async (url, init) => {
     const u = new URL(url)
     paths.push([init.method, u.pathname])
-    if (u.pathname.endsWith('/signin/status')) return Response.json({ base_resp: { status_code: 0 }, data: panel(2) })
+    if (u.pathname.endsWith('/signin/status')) return Response.json({ base_resp: { status_code: 0 }, data: panel(++statusReads === 1 ? 2 : 3) })
     if (u.pathname.endsWith('/signin/claim')) return Response.json({ base_resp: { status_code: 0 }, data: { claim_id: 'c1', claim_result: 1, day_no: 3, points: 30, expire_at_ms: 1, panel: panel(3) } })
     throw new Error('unexpected')
   }
   const h = handle(fetchImpl, credential({ realUserID: '42' }))
   assert.deepEqual(await minimaxCodeCheckin(h), { outcome: 'claimed', credit: 30, streak: 3 })
-  assert.deepEqual(paths, [['GET', '/minimax-cloud/api/v1/signin/status'], ['POST', '/minimax-cloud/api/v1/signin/claim']])
+  assert.deepEqual(paths, [['GET', '/minimax-cloud/api/v1/signin/status'], ['POST', '/minimax-cloud/api/v1/signin/claim'], ['GET', '/minimax-cloud/api/v1/signin/status']])
   const done = handle(async () => Response.json({ data: panel(3) }), credential({ realUserID: '42' }))
   assert.deepEqual(await minimaxCodeCheckin(done), { outcome: 'already-claimed', streak: 3 })
   assert.deepEqual(await minimaxCodeCheckinStatus(done), { outcome: 'done', credit: 30, streak: 3 })
@@ -423,14 +425,16 @@ test('签到：先读面板，可领才提交；只认官方回执', async () =>
 })
 
 test('MiniMax 签到最小回执即成功；明确 4xx/业务拒绝记 failed，5xx 仍 pending', async () => {
+  let reads = 0
   const minimal = handle(async url => new URL(url).pathname.endsWith('/status')
-    ? Response.json({ data: panel(2) })
+    ? Response.json({ data: panel(++reads === 1 ? 2 : 3) })
     : Response.json({ data: { claim_result: 1, points: 30, day_no: 3 } }), credential({ realUserID: '42' }))
   assert.deepEqual(await minimaxCodeCheckin(minimal), { outcome: 'claimed', credit: 30, streak: 3 })
+  reads = 0
   const already = handle(async url => new URL(url).pathname.endsWith('/status')
-    ? Response.json({ data: panel(2) })
+    ? Response.json({ data: panel(++reads === 1 ? 2 : 3) })
     : Response.json({ data: { claim_result: 2, points: 30, day_no: 3 } }), credential({ realUserID: '42' }))
-  assert.deepEqual(await minimaxCodeCheckin(already), { outcome: 'already-claimed', streak: 3 })
+  assert.deepEqual(await minimaxCodeCheckin(already), { outcome: 'already-claimed', credit: 30, streak: 3 })
   for (const [reply, outcome] of [
     [() => new Response('private', { status: 403 }), 'failed'],
     [() => Response.json({ base_resp: { status_code: 40001, status_msg: 'private' } }), 'failed'],
@@ -440,6 +444,21 @@ test('MiniMax 签到最小回执即成功；明确 4xx/业务拒绝记 failed，
     const h = handle(async url => new URL(url).pathname.endsWith('/status') ? Response.json({ data: panel(2) }) : reply(), credential({ realUserID: '42' }))
     assert.equal((await minimaxCodeCheckin(h)).outcome, outcome)
   }
+})
+
+test('MiniMax 领取回执成功但面板仍可领时记 pending，不重复提交', async () => {
+  const h = handle(async url => new URL(url).pathname.endsWith('/status')
+    ? Response.json({ data: panel(2) })
+    : Response.json({ data: { claim_result: 1, points: 30, day_no: 3 } }), credential({ realUserID: '42' }))
+  assert.deepEqual(await minimaxCodeCheckin(h), { outcome: 'pending', pendingReason: 'response-unconfirmed' })
+})
+
+test('MiniMax 面板 points 已是当日总额，不再叠加 bonus_points', async () => {
+  const today = panel(3)
+  today.days[2].points = 1000
+  today.days[2].bonus_points = 600
+  const h = handle(async () => Response.json({ data: today }), credential({ realUserID: '42' }))
+  assert.deepEqual(await minimaxCodeCheckinStatus(h), { outcome: 'done', credit: 1000, streak: 3 })
 })
 
 test('签到缺 realUserID 时先读官方账号信息并写回凭据', async () => {

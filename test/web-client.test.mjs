@@ -3451,6 +3451,16 @@ test('签到汇总区分已领、未确认积分和未收到回包', () => {
   for (const part of ['1 个已领', '已收到回包 · 积分未确认', '签到未收到结果', '签到结果未核实', '其中 1 个积分未确认']) assert.ok(result.includes(part), part)
 })
 
+test('签到标签区分余额净增量与上游奖励额', () => {
+  const { module } = loadClient()
+  const date = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
+  const state = accounts => ({ checkin: { providers: { trae: { date, resetHour: 0, accounts } } } })
+  assert.equal(module.checkinEntry(state([{ accountId: 'a', kind: 'claimed', credit: 100, creditEvidence: 'balance' }]), 'trae', 'a').tag[0], '已签到 +100')
+  assert.equal(module.checkinEntry(state([{ accountId: 'a', kind: 'claimed', credit: 100, creditEvidence: 'upstream' }]), 'trae', 'a').tag[0], '已签到 · 奖励100')
+  assert.equal(module.checkinEntry(state([{ accountId: 'a', kind: 'claimed', credit: 100 }]), 'trae', 'a').tag[0], '已签到 · 奖励100')
+  assert.equal(module.checkinEntry(state([{ accountId: 'a', kind: 'claimed', credit: 100, pendingReason: 'response-unconfirmed' }]), 'trae', 'a').tag[0], '已签到 · 积分未确认')
+})
+
 test('千问办公账号管理主动勾选与撤回，目录拒绝显示原因，保存失败不回显同意', async () => {
   const host = hostFixture(), provider = 'qwenwork', id = 'qwenwork-aaaaaaaa'
   const localStorage = { getItem: key => key === 'eac-unified-router-last-provider' ? provider : null, setItem() {} }

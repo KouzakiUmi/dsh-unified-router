@@ -723,16 +723,32 @@ interface QoderClaimResult {
   status?: string
   replayed?: boolean
   amount?: number
+  failureCode?: string
+  expiresAtMs?: number
+}
+
+function claimExpiresAtMs(root: Record<string, unknown>): number | undefined {
+  const raw = readString(root, 'expiresAt') ?? readString(root, 'expires_at')
+  if (raw === undefined) return undefined
+  const ms = Date.parse(raw)
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined
 }
 
 /** 解析 claim 响应。 */
 function parseClaimResult(body: unknown): QoderClaimResult {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return {}
-  const root = body as Record<string, unknown>
+  const top = body as Record<string, unknown>
+  const root = readString(top, 'status') === undefined
+    && typeof top.data === 'object' && top.data !== null && !Array.isArray(top.data)
+    ? top.data as Record<string, unknown>
+    : top
+  const failureCode = readString(root, 'failureCode') ?? readString(root, 'failure_code')
   return {
     ...readString(root, 'status') !== undefined ? { status: readString(root, 'status')! } : {},
     ...typeof root.replayed === 'boolean' ? { replayed: root.replayed } : {},
     ...benefitAmount(root) !== undefined ? { amount: benefitAmount(root)! } : {},
+    ...failureCode !== undefined ? { failureCode: failureCode.trim() } : {},
+    ...claimExpiresAtMs(root) !== undefined ? { expiresAtMs: claimExpiresAtMs(root)! } : {},
   }
 }
 
@@ -774,6 +790,10 @@ export async function claimQoderCampaign(
   }
 
   const result = parseClaimResult(body)
+  const failureCode = result.failureCode?.trim().toUpperCase()
+  if (failureCode === 'SAME_PERSON_ALREADY_CLAIMED') {
+    return { kind: 'already-claimed', message: '同一设备今日已由其它 Qoder 账号领取（上游设备锁），换设备或明日再试' }
+  }
   // `replayed:true` = 本次活动此前已领（服务端回放上次结果）。
   if (result.replayed === true) {
     return { kind: 'already-claimed', message: '今天已领取' }
@@ -784,7 +804,11 @@ export async function claimQoderCampaign(
   if (result.status !== 'CLAIMED' && !(result.amount !== undefined && result.amount > 0)) {
     return { kind: 'pending', pendingReason: 'response-unconfirmed', message: '已收到回包，未确认领取' }
   }
-  return { kind: 'claimed', credit: result.amount ?? 0, streakDays: 0, isStreakDay: false }
+  const credit = result.amount ?? 0
+  return {
+    kind: 'claimed', credit, streakDays: 0, isStreakDay: false,
+    ...credit > 0 && result.expiresAtMs !== undefined ? { grants: [{ amount: credit, expiresAtMs: result.expiresAtMs }] } : {},
+  }
 }
 
 /** 非 JSON 响应的可读原因（凭据失效时网关返回 HTML）。 */
@@ -868,18 +892,22 @@ export async function claimQoderDailyCheckin(
   }
 
   let total = 0, acknowledged = 0
+  const grants: Array<{ amount: number; expiresAtMs: number }> = []
   const unresolved: Extract<ClaimOutcome, { kind: 'pending' }>[] = []
   let firstError: string | undefined
+  let firstAlreadyClaimed: string | undefined
   for (const target of targets) {
     const outcome = await claimQoderCampaign(credential, product, target.campaignId, fetcher)
-    if (outcome.kind === 'claimed') { total += outcome.credit; acknowledged++ }
+    if (outcome.kind === 'claimed') { total += outcome.credit; acknowledged++; if (outcome.grants) grants.push(...outcome.grants) }
     else if (outcome.kind === 'pending') unresolved.push(outcome)
     else if (outcome.kind === 'failed' && firstError === undefined) firstError = outcome.message
+    else if (outcome.kind === 'already-claimed' && firstAlreadyClaimed === undefined) firstAlreadyClaimed = outcome.message
   }
   // ⚠️ 三条返回都带 `stale`：刷新前领到的是**昨天那条**的补领 —— 它是一次
   // 真实动作（该如实报「领取成功」），但**不证明今天已被处理**，记账方必须
   // 能把这两种情况分开（否则当天 10 点刷新后的额度就没人领了）。
-  if (total > 0) return { kind: 'claimed', credit: total, streakDays: 0, isStreakDay: false, ...stale }
+  if (total > 0) return { kind: 'claimed', credit: total, streakDays: 0, isStreakDay: false, ...stale,
+    ...grants.length > 0 ? { grants } : {} }
   if (unresolved.length) {
     const reason = unresolved[0].pendingReason
     return { kind: 'pending', ...(unresolved.every(row => row.pendingReason === reason) && !acknowledged && !firstError ? { pendingReason: reason } : {}),
@@ -887,5 +915,5 @@ export async function claimQoderDailyCheckin(
   }
   if (acknowledged) return { kind: 'claimed', credit: 0, pendingReason: 'response-unconfirmed', streakDays: 0, isStreakDay: false, ...stale }
   if (firstError !== undefined) return { kind: 'failed', code: -1, message: firstError }
-  return { kind: 'already-claimed', message: '今天已领取', ...stale }
+  return { kind: 'already-claimed', message: firstAlreadyClaimed ?? '今天已领取', ...stale }
 }

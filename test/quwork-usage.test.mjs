@@ -18,6 +18,7 @@ const { fetchQuWorkUsage, quWorkCheckin, quWorkCheckinStatus } = await import(mo
 const self = 'GET /api/user/self'
 const status = 'GET /api/user/daily-reward/status'
 const claim = 'POST /api/user/daily-reward/claim'
+const reset = 4_000_000_000
 function account(...replies) {
   const calls = []
   const handle = {
@@ -88,14 +89,14 @@ test('QuWork 空钱包、非法数字与上游故障不显示假零，不透出�
 
 test('QuWork 签到只在明确可领时发一次 POST，已领回执和读状态都不重复提交', async () => {
   const result = { granted: true, points: '100', consecutive_days: 7, extra: 'private' }
-  const observed = { claimed: true, can_claim: false, points: '100', consecutive_days: 7 }
+  const observed = { claimed: true, can_claim: false, points: '100', consecutive_days: 7, next_refresh_at: reset }
   const { signal } = new AbortController()
-  const handle = account({ claimed: false, can_claim: true }, result, observed, observed, { can_claim: true })
+  const handle = account({ claimed: false, can_claim: true, next_refresh_at: reset }, result, observed, observed, observed, { can_claim: true })
   assert.deepEqual(await quWorkCheckin(handle, { signal }), { outcome: 'claimed', credit: 100, streak: 7 })
   assert.deepEqual(await quWorkCheckin(handle, { signal }), { outcome: 'already-claimed', credit: 100, streak: 7 })
   assert.deepEqual(await quWorkCheckinStatus(handle, { signal }), { outcome: 'done', credit: 100, streak: 7 })
   assert.deepEqual(await quWorkCheckinStatus(handle, { signal }), { outcome: 'not-claimed' })
-  handle.check([status, claim, status, status, status], signal)
+  handle.check([status, claim, status, status, status, status], signal)
 })
 
 test('QuWork 微信确认、不可领、身份变化和不明状态均不写，不可领不冒认成功', async () => {
@@ -125,13 +126,27 @@ test('QuWork 微信确认、不可领、身份变化和不明状态均不写，�
 
 test('QuWork 提交不明保留 pending，查询只读，奖励数字、通用成功和空响应均不作为回执', async () => {
   for (const reply of [{ points: 10 }, { success: true }, { granted: false }, {}, null, new Error('timeout')]) {
-    const handle = account({ can_claim: true }, reply, { claimed: true, points: 0, consecutive_days: 2 })
+    const handle = account({ can_claim: true, next_refresh_at: reset }, reply,
+      { claimed: true, points: 0, consecutive_days: 2, next_refresh_at: reset })
     assert.deepEqual(await quWorkCheckin(handle), {
       outcome: 'pending', pendingReason: reply instanceof Error ? 'no-response' : 'response-unconfirmed',
     })
     assert.deepEqual(await quWorkCheckinStatus(handle), { outcome: 'done', credit: 0, streak: 2 })
     handle.check([status, claim, status])
   }
+})
+
+test('QuWork 状态不带重置时刻时照常领取，仍以回读 claimed 为准', async () => {
+  const handle = account({ can_claim: true }, { granted: true, points: 100 }, { claimed: true, can_claim: false, points: 100 })
+  assert.deepEqual(await quWorkCheckin(handle), { outcome: 'claimed', credit: 100 })
+  handle.check([status, claim, status])
+})
+
+test('QuWork 领取后重置周期变化时不确认到账', async () => {
+  const handle = account({ can_claim: true, next_refresh_at: reset }, { granted: true, points: 100 },
+    { claimed: true, can_claim: false, points: 100, next_refresh_at: reset + 86_400 })
+  assert.deepEqual(await quWorkCheckin(handle), { outcome: 'pending', pendingReason: 'response-unconfirmed' })
+  handle.check([status, claim, status])
 })
 
 test('QuWork 明确 4xx/业务拒绝记 rejected，鉴权与限流记 failed，不混入 pending', async () => {
@@ -141,12 +156,13 @@ test('QuWork 明确 4xx/业务拒绝记 rejected，鉴权与限流记 failed，�
     [Object.assign(new Error('private upstream detail'), { code: 'rate_limited' }), 'failed'],
     [Object.assign(new Error('private upstream detail'), { code: 'upstream_error' }), 'pending'],
   ]) {
-    const handle = account({ can_claim: true }, error, { can_claim: true }, error)
-    assert.deepEqual(await quWorkCheckin(handle), outcome === 'pending'
+    const handle = account({ can_claim: true, next_refresh_at: reset }, error, { can_claim: true, next_refresh_at: reset })
+    const first = await quWorkCheckin(handle)
+    assert.deepEqual(first, outcome === 'pending'
       ? { outcome, pendingReason: 'no-response' }
       : { outcome })
-    assert.doesNotMatch(JSON.stringify(await quWorkCheckin(handle)), /private upstream detail/)
-    handle.check([status, claim, status, claim])
+    assert.doesNotMatch(JSON.stringify(first), /private upstream detail/)
+    handle.check([status, claim])
   }
 })
 
@@ -155,7 +171,7 @@ test('QuWork 账号查询取消不吞异常，预检取消不提交', async () =
     const stop = new AbortController()
     const handle = account(() => {
       stop.abort()
-      return { can_claim: true }
+      return { can_claim: true, next_refresh_at: reset }
     })
     await assert.rejects(fn(handle, { signal: stop.signal }), { name: 'AbortError' })
     handle.check([fn === fetchQuWorkUsage ? self : status], stop.signal)

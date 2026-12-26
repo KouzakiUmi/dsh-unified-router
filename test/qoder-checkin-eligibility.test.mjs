@@ -75,6 +75,39 @@ test('体验版但有 CLAIMABLE 活动（如有效会员卡）：正常可领，
   assert.equal(status.dailyCredit, 100)
 })
 
+test('Qoder 领取响应兼容嵌套 data.status，并保留积分到期记录', async () => {
+  const fetcher = async url => {
+    const target = String(url)
+    if (target.includes('/campaigns/') && target.endsWith('/claim')) return Response.json({ data: {
+      status: 'CLAIMED', benefit: { amount: 100 }, expiresAt: '2027-01-01T00:00:00.000Z',
+    } })
+    if (target.includes('/campaigns')) return Response.json({ showCampaign: true, claimable: true, campaigns: [
+      { campaignId: 'card-1', actionType: 'CLAIM_BENEFIT', claimStatus: 'CLAIMABLE', benefit: { amount: 100 } },
+    ] })
+    return Response.json({})
+  }
+  const outcome = await claimQoderDailyCheckin(credential, QODER_CN, fetcher, NOW)
+  assert.equal(outcome.kind, 'claimed')
+  assert.equal(outcome.credit, 100)
+  assert.deepEqual(outcome.grants, [{ amount: 100, expiresAtMs: Date.parse('2027-01-01T00:00:00.000Z') }])
+})
+
+test('Qoder 设备锁 failureCode 不被 replayed 吞掉，按已领但说明设备原因', async () => {
+  const fetcher = async url => {
+    const target = String(url)
+    if (target.includes('/campaigns/') && target.endsWith('/claim')) return Response.json({
+      replayed: true, failureCode: 'SAME_PERSON_ALREADY_CLAIMED',
+    })
+    if (target.includes('/campaigns')) return Response.json({ showCampaign: true, claimable: true, campaigns: [
+      { campaignId: 'card-1', actionType: 'CLAIM_BENEFIT', claimStatus: 'CLAIMABLE', benefit: { amount: 100 } },
+    ] })
+    return Response.json({})
+  }
+  const outcome = await claimQoderDailyCheckin(credential, QODER_CN, fetcher, NOW)
+  assert.equal(outcome.kind, 'already-claimed')
+  assert.match(outcome.message, /设备锁|其它 Qoder 账号/)
+})
+
 test('isQoderNotActivated 原判据不变：有权益活动或 addOnQuota 存在（含 0）都不算未开通', () => {
   const campaigns = { showCampaign: true, claimable: false, campaigns: [] }
   assert.equal(isQoderNotActivated(campaigns, { qoderUsage: {} }), true)

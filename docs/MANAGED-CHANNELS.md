@@ -104,7 +104,7 @@
 - **M Plan 订阅额度**：[国内套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md)按档位和模型规定上表的时间窗口；双窗口分别刷新。[积分包说明](https://platform.minimax.cn/docs/m-plan/faq.md)明确已购包支持语言模型，可单独使用或在套餐用尽后接续；自动扣除由用户设置控制。
 - **如何读面板**：跟随当前型号只列适用窗口与积分分项；账号视图显示总额和分项，旧数据只有总额时不反推分项。Build 的 5 小时已用尽、周剩 80% 时，M4 / DeepSeek-Flash 仍显示周剩 80%。Go、Web 和额度推送只消费同一份宿主数据，不单独查询 MiniMax。
 
-**实测范围（2026-12-04）**：请求形态逐项对照官方 `@minimax-ai/code@0.8.2` 发布包源码（`chunk-KFDJUZHD` OAuth 核心、`chunk-NKM4MNXZ` 模型解析与签到、`chunk-ZD3UUY6A` 账号身份）并由离线测试锁定（`test/minimax-code-native.test.mjs`）。本次改动未用真实账号重新联调登录、推理与签到。
+**实测范围（2026-12-04）**：请求形态逐项对照官方 `@minimax-ai/code@0.8.2` 发布包源码（`chunk-KFDJUZHD` OAuth 核心、`chunk-NKM4MNXZ` 模型解析与签到、`chunk-ZD3UUY6A` 账号身份）并由离线测试锁定（`test/minimax-code-native.test.mjs`）。本次改动未用真实账号重新联调登录、推理与签到。0.10.17 把业务请求的 `desktop_version` 更新为 0.8.8 并带 `timezone_id`，只对照 0.8.8 发布包核对了签到路径与该字段名，其余形态仍以 0.8.2 的审查为准。
 
 ## 7. QuWork
 

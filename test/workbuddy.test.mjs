@@ -339,13 +339,14 @@ test('WorkBuddy：索引瞬断保留上次额度与采集时间，只有确认�
     if (unavailable && ref === WORKBUDDY_ACCOUNTS_REF) throw new Error('fixture unavailable')
     return resolve(ref)
   }
-  const manager = createWorkBuddyManager(context(creds), {}, { plugin: { auth: { usage: () => ({ windows: [{ name: 'Credits', balance: 12 }] }) } } })
+  const manager = createWorkBuddyManager(context(creds), {}, { plugin: { auth: { usage: () => ({ windows: [{ name: 'Credits', balance: 12, unit: 'credits' }] }) } } })
   const key = 'workbuddy/workbuddy.snapshot'
   const resource = settingsResources((...args) => manager.call(...args), (_, value) => value).get(key)
   const snapshots = createSettingsSnapshots(join(dir, 'snap.json'), new Map([[key, resource]]))
   try {
     await snapshots.refresh([key]); const previous = await snapshots.read(key)
     assert.equal(previous.value.accounts[0].windows[0].balance, 12)
+    assert.equal(previous.value.accounts[0].balance.total, 12, '总余额进入公开快照，供签到前后核对')
     unavailable = true
     await snapshots.refreshFresh([key])
     assert.deepEqual(await snapshots.read(key), { ...previous, stale: true })
@@ -387,6 +388,21 @@ test('WorkBuddy：本地出站拒绝的 code/status 不按上游签到回执归�
       assert.ok(!calls.some(call => call.path.endsWith('/daily-checkin')))
     })
   }
+})
+
+test('WorkBuddy：只认整句“已签到”文案；通用错误码 10001 和含“已签到”的失败报文不冒充成功', async () => {
+  const auth = JSON.parse(authJson('fixture', 'unused')), site = _internal.SITES.workbuddy
+  for (const [status, code, msg, outcome] of [
+    [400, 10001, '今天已签到', 'done'],
+    [400, 10001, 'uid or enterpriseID is empty', 'failed'],
+    [500, 500, '今日已签到记录写入失败', 'failed'],
+  ]) await withFetch(call => {
+    if (call.path.endsWith('/checkin-activity-status')) return env({ active: true, today_checked_in: false })
+    if (call.path.endsWith('/daily-checkin')) return new Response(JSON.stringify({ code, msg }), { status })
+    return env({})
+  }, async () => {
+    assert.equal((await _internal.checkinOf(site, auth, { waits: [] })).outcome, outcome, msg)
+  })
 })
 
 test('WorkBuddy 提供方默认关闭、重启保留开关，且独立保留账号和单模型设置', async () => {

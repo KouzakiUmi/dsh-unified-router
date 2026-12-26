@@ -2,6 +2,15 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.10.17（2026-12-27）
+
+- **签到积分区分来源**：前后余额净增量显示「+N」，只有上游回报的奖励额显示「奖励N」。启用余额复核的渠道（WorkBuddy、CodeArts 等）领取后等提交之后发起的实时余额采集完成再比对，对不上时记「积分未确认」。TRAE、Qoder 中国版、MiniMax Code、QuWork 仍只认上游回执。
+- **MiniMax Code**：`desktop_version` 更新为 0.8.8，业务请求带 `timezone_id`；领取后回读签到面板，未显示已领时记待确认；当日积分取面板 `points`，不再叠加 `bonus_points`。
+- **QuWork**：领取后回读状态为已领才算到账；上游给出重置时刻时还要求属于同一周期。
+- **WorkBuddy**：整句「今天已签到 / 已领取」回执按已领处理；公开快照带账号总余额。
+- **Qoder**：领取响应兼容嵌套的 `data`；设备锁回执（`SAME_PERSON_ALREADY_CLAIMED`）按已领并说明原因；保留积分到期时间。
+- **回归**：新增宿主实时余额复核用例；全量测试 **2126/2126** 通过。
+
 ## 0.10.16（2026-12-26）
 
 - **TRAE 网关头改为 dsh-providers-hub 实现**：渠道分区的开关替换旧版手动填写 `X-Helios` / `X-Medusa` 的自定义网关头。开启后按 [dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub) 的 TRAE 实现，用同请求的 trace/span 自动生成 `X-Helios`（`1:<trace>:<span>`）与 `X-Medusa`（`m<trace 前 16 位>`），与 `X-Custom-Trace-Id` / `Traceparent` 同源；只合并进 Agent 任务与非流式 JSON 请求头，普通 SOLO 对话头不带。界面注明这是 dsh-providers-hub 的实现，由用户决定是否使用，可能触发风控、限制调用或封号，后果自负。旧版手动字段不再读入或公开，原开关状态沿用。

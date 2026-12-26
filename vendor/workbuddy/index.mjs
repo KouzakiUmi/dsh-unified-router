@@ -2793,6 +2793,12 @@ async function meter(site, a, path, body = {}) {
   return env.data ?? null
 }
 
+const CHECKIN_ALREADY_TEXT = [
+  /^(今天|今日)?已(经)?签到(过|了|过了|过的)?[。.!！]?$/i,
+  /^(今天|今日)?已(经)?领取(过|了|过了|过的)?[。.!！]?$/i,
+  /^already (checked in|claimed)( today)?[.!]?$/i,
+]
+
 // checkinOf claims the account's daily credits. China has the /v2 meter;
 // after the activity status names an active, unchecked day. Transient
 // upstream failures are asked again twice (the bounded retry quota-hub
@@ -2842,6 +2848,9 @@ async function checkinOf(site, a, { waits = [0, 0], statusOnly = false, dispatch
         if (e?.code === 1001) return { outcome: "done" }
         if (e?.code === 1002) return { outcome: "ineligible", message: e.message }
         if (e?.code === 1003) return { outcome: "inactive", message: e.message }
+        if (CHECKIN_ALREADY_TEXT.some(pattern => pattern.test(String(e?.message ?? '').trim()))) {
+          return { outcome: "done" }
+        }
         if (e?.status === 401) {
           try {
             await meter(site, a, "/billing/meter/get-user-resource-summary")

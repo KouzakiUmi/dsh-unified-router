@@ -817,6 +817,8 @@ test('WorkBuddy 投影逐账号白名单：错误码、窗口与登录地址过�
   // 签到：上游 message 原文不透出，未知 outcome 归一成 failed。
   assert.deepEqual(publicResult('workbuddy.checkin', { outcome: 'claimed', credit: 5, streak: 2, message: 'NEVER_DISPLAY' }),
     { outcome: 'claimed', credit: 5, streak: 2 })
+  assert.deepEqual(publicResult('workbuddy.checkin', { outcome: 'claimed', credit: 5, creditEvidence: 'balance' }),
+    { outcome: 'claimed', credit: 5, streak: null, creditEvidence: 'balance' })
   assert.equal(publicResult('workbuddy.checkin', { outcome: ' bogus' }).outcome, 'failed')
   // login/logout 只回账号标识与登录状态，不回凭据。
   assert.deepEqual(publicResult('workbuddy.login', { id: 'workbuddy-aaaaaaaa', signedIn: true, accountId: 'acc', uid: 'u1', access: 'NEVER_DISPLAY' }),
