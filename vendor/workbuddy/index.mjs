@@ -2794,6 +2794,9 @@ async function meter(site, a, path, body = {}) {
 }
 
 const CHECKIN_ALREADY_TEXT = [
+  // 国内版重复签到的实测回执（code 10001，dsh-providers-hub src/credits.ts）。
+  // 10001 同时用于参数错误，只认整句文案，不单凭错误码。
+  /^今天已签到[，,]\s*请明天再来[。.!！]?$/,
   /^(今天|今日)?已(经)?签到(过|了|过了|过的)?[。.!！]?$/i,
   /^(今天|今日)?已(经)?领取(过|了|过了|过的)?[。.!！]?$/i,
   /^already (checked in|claimed)( today)?[.!]?$/i,

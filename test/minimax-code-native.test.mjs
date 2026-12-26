@@ -552,6 +552,33 @@ test('额度：未订阅只给积分不查窗口；读不到工作区如实报�
   assert.equal(planWindows({ model_remains: [{ model_name: 'general', current_interval_status: 3 }] }).fiveHour.unlimited, true)
 })
 
+test('额度：积分总额按 credit/details 汇总，带 page_size；截断或形状不认时沿用会员摘要', async () => {
+  const later = Date.now() + 86_400_000
+  const read = async details => {
+    let asked
+    const usage = await fetchMiniMaxUsage(handle(async url => {
+      const { pathname, searchParams } = new URL(url)
+      if (pathname.endsWith('get_user_extra_info')) return Response.json({ data: { workspaces: [{ workspace_type: 0, workspace_id: 'w', has_token_plan: false }] } })
+      if (pathname.endsWith('get_membership_info')) return Response.json({ op_credit_summary: { total_remaining_amount: 9999 } })
+      if (pathname.endsWith('/credit/details')) { asked = searchParams; return Response.json(details) }
+      throw new Error('unexpected ' + url)
+    }, credential({ realUserID: '42' })))
+    assert.equal(asked.get('page_size'), '100', '分页参数不能被签名查询串覆盖')
+    assert.equal(asked.get('client'), 'mcode')
+    assert.equal(usage.balance, null)
+    return miniMaxQuotaView(usage).credits.total
+  }
+  const rows = [
+    { remaining_amount: '800.00', expire_at_ms: later },
+    { remaining_amount: '381.43', expire_at_ms: later },
+    { remaining_amount: '500.00', expire_at_ms: Date.now() - 1000 },
+  ]
+  assert.equal(await read({ total_count: 3, base_resp: { status_code: 0 }, details: rows }), 1181.43)
+  assert.equal(await read({ total_count: 101, base_resp: { status_code: 0 }, details: rows }), 9999)
+  assert.equal(await read({ base_resp: { status_code: 0 } }), 9999)
+  assert.equal(await read({ base_resp: { status_code: 40001 }, details: rows }), 9999)
+})
+
 test('额度：Scale 忽略通用五小时行；分项零、没有总额、缺窗和不限量在采集层不互相覆盖', async () => {
   const sample = async (tier, summary, row) => fetchMiniMaxUsage(handle(async url => {
     const path = new URL(url).pathname

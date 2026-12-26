@@ -393,6 +393,7 @@ test('WorkBuddy：本地出站拒绝的 code/status 不按上游签到回执归�
 test('WorkBuddy：只认整句“已签到”文案；通用错误码 10001 和含“已签到”的失败报文不冒充成功', async () => {
   const auth = JSON.parse(authJson('fixture', 'unused')), site = _internal.SITES.workbuddy
   for (const [status, code, msg, outcome] of [
+    [400, 10001, '今天已签到，请明天再来', 'done'],
     [400, 10001, '今天已签到', 'done'],
     [400, 10001, 'uid or enterpriseID is empty', 'failed'],
     [500, 500, '今日已签到记录写入失败', 'failed'],
