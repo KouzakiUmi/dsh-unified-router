@@ -30,6 +30,13 @@ export interface PackMedia {
   fetchImpl?: typeof fetch
 }
 
+/** 网页提供方注册接口；与媒体同理，必须回调到宿主侧注册表实例。 */
+export interface PackWeb {
+  isEnabled?: (provider: string, capability: 'search' | 'fetch') => boolean
+  registerProviders?: (entries: readonly unknown[]) => void
+  fetchImpl?: typeof fetch
+}
+
 export interface ProviderContext {
   ctx: Context
   pool: AccountPool
@@ -48,4 +55,6 @@ export interface ProviderContext {
   ): void
   /** 宿主注入的媒体注册接口；缺席表示本实例不提供账号绑定的媒体能力。 */
   media?: PackMedia
+  /** 宿主注入的网页提供方接口；缺席时不登记渠道网页能力。 */
+  web?: PackWeb
 }

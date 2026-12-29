@@ -330,6 +330,21 @@ test('Turn-ID / Title：宿主会话域提供真实来源时按官方规则发�
   }, { sessionDomain: true })
 })
 
+test('会话 turn 缓存有上限并按 LRU 淘汰历史会话', async () => {
+  await withRaccoonAdapter(async ({ capture, fireTurnStart }) => {
+    for (let i = 0; i < 512; i++) fireTurnStart(`session-${i}`, i)
+    fireTurnStart('session-512', 512)
+    assert.equal('X-RACCOON-Turn-ID' in (await capture({ sessionId: 'session-0' })).headers, false)
+
+    // 读取会刷新 LRU；随后新增会话应淘汰第二旧的 session-2，而不是刚读过的 session-1。
+    assert.equal((await capture({ sessionId: 'session-1' })).headers['X-RACCOON-Turn-ID'], 'session-1-turn-1')
+    fireTurnStart('session-513', 513)
+    assert.equal('X-RACCOON-Turn-ID' in (await capture({ sessionId: 'session-2' })).headers, false)
+    assert.equal((await capture({ sessionId: 'session-511' })).headers['X-RACCOON-Turn-ID'], 'session-511-turn-511')
+    assert.equal((await capture({ sessionId: 'session-513' })).headers['X-RACCOON-Turn-ID'], 'session-513-turn-513')
+  }, { sessionDomain: true })
+})
+
 test('积分端点仍用两段式 X-Client-Platform（不与 ACP 形态串味）', async () => {
   const { raccoonHeaders } = await import('../vendor/channel-pack/src/raccoon.ts')
   const headers = raccoonHeaders(

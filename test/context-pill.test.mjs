@@ -116,6 +116,7 @@ test('pack 渠道按目录容量出档，覆盖档位高亮，点击发 contextO
   assert.deepEqual(labels, ['256K', '500K', '1M'])
   assert.equal(nodes(tree).find(node => node.props.role === 'group').props.className, 'eac-context-tiers')
   assert.equal(calls.find(call => call.method === 'model.list').payload.snapshot, true)
+  assert.equal(calls.find(call => call.method === 'model.params').payload.snapshot, true)
   assert.equal(buttons.find(b => b.children.includes('500K')).props['aria-pressed'], true, '覆盖 500K 应高亮')
   const pick = buttons.find(b => b.children.includes('256K'))
   assert.ok(!pick.props.disabled, '256K 档应可点击')
@@ -445,4 +446,27 @@ test('Qoder quick selector honors per-model options and restores the real defaul
   assert.equal(f.tierButtons(f.render())[0].props['aria-pressed'], true)
   assert.deepEqual(writes, [400_000, null])
   f.react.dispose()
+})
+
+test('pack 渠道 model.params 快照未采集时回落实时读取', async () => {
+  const paramCalls = []
+  const directory = store({ current: { provider: 'qodercn', model: 'm1' } })
+  const f = setup({
+    directory,
+    rpc: async (method, payload) => {
+      if (method === 'model.list') return { ok: true, value: { models: [{ id: 'm1', contextWindow: 1_000_000 }] } }
+      if (method === 'model.params') {
+        paramCalls.push({ snapshot: payload.snapshot === true })
+        return payload.snapshot === true
+          ? { ok: true, value: { snapshot: { at: null, stale: false } } }
+          : { ok: true, value: { contextQuickWrite: true, params: { m1: { contextWindow: 500_000 } } } }
+      }
+      return { ok: true, value: {} }
+    },
+  })
+  try {
+    f.render(); await tick()
+    assert.deepEqual(paramCalls, [{ snapshot: true }, { snapshot: false }])
+    assert.equal(f.tierButtons(f.render()).find(b => b.children.includes('500K')).props['aria-pressed'], true)
+  } finally { f.react.dispose() }
 })

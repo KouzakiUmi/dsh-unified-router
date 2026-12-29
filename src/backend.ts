@@ -3,6 +3,8 @@ export { mergeUnifiedRaccoonCatalogs }
 // 宿主侧转接登录（lib/raccoon-relay-login.js）复用官方回环收码机器：无头浏览器
 // 承载官方授权页，授权码仍重定向回本机回环接收器。导出供 lib 复用，避免重写协议。
 export { startRaccoonLoopbackLogin } from '../vendor/channel-pack/src/raccoon-loopback-login.js'
+export { createRaccoonWebProvider } from './backend/providers/raccoon-web.js'
+export { createQoderWebProviders } from './backend/providers/qoder-web.js'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { AccountPool, allAccountsRateLimitedForModel, type QuotaAccountOrder } from '../vendor/channel-pack/src/account-pool.js'
 import { configureDeadModelStore, withDeadModelPruning } from '../vendor/channel-pack/src/dead-model-store.js'
@@ -101,6 +103,8 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
    * 缺席时所有挂载的行为与返回形状都与从前完全一致。
    */
   media?: PackMedia
+  /** 渠道网页提供方注册接口（宿主侧实例回调，可选）。 */
+  web?: ProviderContext['web']
 } = {}) {
   const pool = new AccountPool(ctx, options.quotaAccountOrder, (provider, accountId, model) => {
     if (provider === 'qodercn') options.noteQuotaAccount?.(provider, accountId, model)
@@ -225,6 +229,7 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
     readImage: makeReadImage(ctx), readImageRequest: makeReadImageRequest(ctx),
     catalogFile: provider => options.catalogDir && join(options.catalogDir, `${provider}-catalog.json`),
     ...(options.media ? { media: options.media } : {}),
+    ...(options.web ? { web: options.web } : {}),
   }
   // 账号池渠道按**注册表**装配（`src/backend/providers/pack-registry.ts`）：
   // 挂载、vendor 形参名、适配器与维护钩子都由那一条登记声明，这里不再手写渠道名。
@@ -235,9 +240,12 @@ export function mountBackend(ctx: Context, onRpc: (call: Function) => void, opti
       isRaccoonUnifiedModels: options.isRaccoonUnifiedModels,
       raccoonRelayLogin: options.raccoonRelayLogin,
       media: options.media,
+      web: options.web,
     }),
   }))
   const providers = mounted.map(item => item.result)
+  const webProviders = providers.flatMap(provider => (provider as { webProviders?: unknown[] }).webProviders ?? [])
+  if (webProviders.length) options.web?.registerProviders?.(webProviders)
   const modelAdapters = Object.fromEntries(providers.flatMap(provider => Object.entries(provider.adapters).map(([id, adapter]) =>
     [id, withDeadModelPruning([id], patchAdapterContext(adapter))])))
   // 只做账号与签到的渠道（不挂适配器，如 TRAE）同样要放行账号类 RPC。

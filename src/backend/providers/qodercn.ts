@@ -5,6 +5,7 @@ import { isQoderExpired, isQoderRefreshable, type QoderCredential } from '../../
 import { accountCredentialContextOf } from '../../../vendor/channel-pack/src/account-pool.js'
 import type { ProviderContext } from './context.js'
 import { pooledCredentials } from './pool-credentials.js'
+import { createQoderWebProviders } from './qoder-web.js'
 
 export function mountQoderCN(context: ProviderContext, cliCatalogFile?: string) {
   const { ctx, pool, readImage, readImageRequest } = context
@@ -46,5 +47,15 @@ export function mountQoderCN(context: ProviderContext, cliCatalogFile?: string) 
   })
 
   pool.setFreeInferenceCheck(QODER_CN.id, id => qoderCnAdapter.isFreeInference(id))
-  return { auth: qoderCn, adapters: { [QODER_CN.id]: qoderCnAdapter }, maintain: () => qoderCn.refreshAll(pool) }
+  const webProviders = context.web ? createQoderWebProviders({
+    pool,
+    auth: qoderCn,
+    isEnabled: (provider, capability) => context.web?.isEnabled?.(provider, capability) === true,
+    ...(context.web.fetchImpl ? { fetchImpl: context.web.fetchImpl } : {}),
+  }).map(provider => ({
+    channelId: QODER_CN.id,
+    capability: provider.id.endsWith('-fetch') ? 'fetch' as const : 'search' as const,
+    provider,
+  })) : []
+  return { auth: qoderCn, adapters: { [QODER_CN.id]: qoderCnAdapter }, webProviders, maintain: () => qoderCn.refreshAll(pool) }
 }

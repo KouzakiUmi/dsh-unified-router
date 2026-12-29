@@ -311,7 +311,7 @@ function ImageToolView(props) {
   const title = props.imageToolTitle
   const kind = props.imageToolKind ?? 'generate'
   const settled = phase === 'result' || (phase === undefined && block?.kind === 'tool-result')
-  const failed = settled && block?.isError === true
+  const failed = settled && (block?.isError === true || block?.meta?.state === 'failed')
   const images = settled && !failed ? imageToolRefs(block?.content) : []
   const args = imageToolArgs(block)
   const resultText = settled ? imageToolText(block?.content) : ''
@@ -333,7 +333,8 @@ function ImageToolView(props) {
   } else if (failed) {
     body = h('div', { className: 'eac-image-error' },
       h('p', { role: 'alert' }, resultText || '图片工具调用失败。'),
-      isGenerate && args.prompt ? h(ImageToolSessionButton, { ...sessionProps, mode: 'prompt', content: followUp, label: '重试', busyLabel: '发送中…' }) : null)
+      isGenerate && args.prompt && block?.meta?.retryable === true
+        ? h(ImageToolSessionButton, { ...sessionProps, mode: 'prompt', content: followUp, label: '重试', busyLabel: '发送中…' }) : null)
   } else if (images.length > 0) {
     body = h('div', { className: 'eac-image-done' },
       h('div', { className: 'eac-image-gallery' }, images.map(ref =>

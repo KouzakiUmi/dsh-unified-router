@@ -1,0 +1,228 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  STEPFUN_SEARCH_MAX_RESULTS,
+  createStepFunWebProvider,
+  parseStepFunSearch,
+} from '../lib/web-providers/stepfun.js'
+import {
+  QIANFAN_SEARCH_MAX_RESULTS,
+  createQianfanFetchProvider,
+  createQianfanSearchProvider,
+  createQianfanWebProviders,
+  parseQianfanFetch,
+  parseQianfanSearch,
+  publicQianfanWebUrl,
+} from '../lib/web-providers/qianfan.js'
+import { API_WEB_PROVIDER_SPECS } from '../lib/web-providers/index.js'
+import { channelSpec } from '../lib/channel-specs.js'
+import { APIKEY_PROVIDERS } from '../lib/apikey-providers.js'
+
+const jsonResponse = (value, status = 200) => new Response(JSON.stringify(value), {
+  status,
+  headers: { 'content-type': 'application/json' },
+})
+
+test('StepFun 搜索：官方端点、Bearer、请求体与结果归一', async () => {
+  const calls = []
+  const provider = createStepFunWebProvider({
+    channelId: 'stepfun-api',
+    credentialRef: 'UNIFIED_ROUTER_STEPFUN_STANDARD_API_KEY',
+    resolveKey: async ref => { assert.equal(ref, 'UNIFIED_ROUTER_STEPFUN_STANDARD_API_KEY'); return 'secret' },
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init })
+      return jsonResponse({ results: [
+        { url: 'https://a.example', title: 'A', snippet: 'short', content: 'full', time: '2026-12-30' },
+        { url: 'https://a.example', title: 'duplicate', snippet: 'ignored' },
+        { url: 'https://b.example', title: 'B', content: 'fallback' },
+      ] })
+    },
+  })
+  assert.equal(provider.id, 'unified-router-stepfun-api-search')
+  assert.equal(await provider.ready(), true)
+  const result = await provider.search({ query: '  hello  ', maxResults: 2 })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, 'https://api.stepfun.com/v1/search')
+  assert.equal(calls[0].init.headers.authorization, 'Bearer secret')
+  assert.deepEqual(JSON.parse(calls[0].init.body), { query: 'hello', n: 2 })
+  assert.deepEqual(result, { sources: [
+    { url: 'https://a.example', title: 'A', snippet: 'short', publishedAt: '2026-12-30' },
+    { url: 'https://b.example', title: 'B', snippet: 'fallback' },
+  ], truncated: false })
+})
+
+test('StepFun 搜索：默认条数、category、上限与非法输入', async () => {
+  const bodies = []
+  const provider = createStepFunWebProvider({
+    apiKey: 'secret',
+    fetchImpl: async (_url, init) => { bodies.push(JSON.parse(init.body)); return jsonResponse({ results: [] }) },
+  })
+  await provider.search({ query: 'hello', category: 'research' })
+  await provider.search({ query: 'hello', maxResults: 999 })
+  assert.deepEqual(bodies, [
+    { query: 'hello', n: 10, category: 'research' },
+    { query: 'hello', n: STEPFUN_SEARCH_MAX_RESULTS },
+  ])
+  await assert.rejects(provider.search({ query: ' ' }), /搜索词不能为空/)
+  await assert.rejects(provider.search({ query: 'x'.repeat(1001) }), /搜索词过长/)
+  await assert.rejects(provider.search({ query: 'hello', category: 'other' }), /搜索场景无效/)
+})
+
+test('StepFun 搜索：关闭、缺 Key、HTTP 错误与取消均安全失败', async () => {
+  const disabled = createStepFunWebProvider({ isEnabled: () => false, resolveKey: () => 'secret' })
+  assert.equal(await disabled.ready(), false)
+  await assert.rejects(disabled.search({ query: 'hello' }), /未启用/)
+  const missing = createStepFunWebProvider({ resolveKey: () => '' })
+  assert.equal(await missing.ready(), false)
+  await assert.rejects(missing.search({ query: 'hello' }), /未配置/)
+  for (const [status, pattern] of [[401, /API Key/], [429, /频繁/], [503, /暂时不可用/]]) {
+    const provider = createStepFunWebProvider({ apiKey: 'secret', fetchImpl: async () => jsonResponse({ error: 'private detail' }, status) })
+    await assert.rejects(provider.search({ query: 'hello' }), pattern)
+  }
+  const controller = new AbortController()
+  controller.abort()
+  const cancelled = createStepFunWebProvider({ apiKey: 'secret', fetchImpl: async () => { throw new Error('must not fetch') } })
+  await assert.rejects(cancelled.search({ query: 'hello' }, controller.signal), /取消/)
+})
+
+test('StepFun 解析：错误响应与空结果', () => {
+  assert.deepEqual(parseStepFunSearch({ results: [] }, 5), [])
+  assert.throws(() => parseStepFunSearch({ error: { message: 'secret' } }), /拒绝/)
+})
+
+test('千帆搜索：官方端点、消息体、top_k 与 references 归一', async () => {
+  const calls = []
+  const provider = createQianfanSearchProvider({
+    channelId: 'qianfan-api',
+    credentialRef: 'UNIFIED_ROUTER_QIANFAN_STANDARD_API_KEY',
+    resolveKey: async ref => { assert.equal(ref, 'UNIFIED_ROUTER_QIANFAN_STANDARD_API_KEY'); return 'secret' },
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init })
+      return jsonResponse({ request_id: 'r', references: [
+        { id: 1, url: 'https://a.example', title: 'A', content: 'body', date: '2026-12-30', type: 'web' },
+        { id: 2, url: 'https://a.example', title: 'duplicate', content: 'ignored', type: 'web' },
+        { id: 3, url: 'https://image.example', title: 'image', type: 'image' },
+      ] })
+    },
+  })
+  assert.equal(provider.id, 'unified-router-qianfan-api-search')
+  assert.equal(await provider.ready(), true)
+  const result = await provider.search({ query: ' hello ', maxResults: 3 })
+  assert.equal(calls[0].url, 'https://qianfan.baidubce.com/v2/ai_search/web_search')
+  assert.equal(calls[0].init.headers.authorization, 'Bearer secret')
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    messages: [{ role: 'user', content: 'hello' }],
+    search_source: 'baidu_search_v2',
+    resource_type_filter: [{ type: 'web', top_k: 3 }],
+  })
+  assert.deepEqual(result, { sources: [{ url: 'https://a.example', title: 'A', snippet: 'body', publishedAt: '2026-12-30' }], truncated: false })
+})
+
+test('千帆搜索：默认条数、50 条上限与业务错误', async () => {
+  const bodies = []
+  const provider = createQianfanSearchProvider({
+    apiKey: 'secret',
+    fetchImpl: async (_url, init) => { bodies.push(JSON.parse(init.body)); return jsonResponse({ references: [] }) },
+  })
+  await provider.search({ query: 'hello' })
+  await provider.search({ query: 'hello', maxResults: 999 })
+  assert.equal(bodies[0].resource_type_filter[0].top_k, 10)
+  assert.equal(bodies[1].resource_type_filter[0].top_k, QIANFAN_SEARCH_MAX_RESULTS)
+  await assert.rejects(provider.search({ query: '' }), /搜索词不能为空/)
+  assert.throws(() => parseQianfanSearch({ code: 400, message: 'private' }), /请求失败/)
+})
+
+test('千帆抓取：公网 URL 校验覆盖私网、凭据、片段与异常端口', () => {
+  assert.equal(publicQianfanWebUrl('https://example.com/a?b=1'), 'https://example.com/a?b=1')
+  assert.equal(publicQianfanWebUrl('http://example.com'), 'http://example.com/')
+  for (const value of [
+    'http://127.0.0.1/', 'http://localhost/', 'http://10.1.2.3/', 'http://169.254.1.1/',
+    'http://[::1]/', 'https://user:pass@example.com/', 'https://example.com/#x',
+    'https://example.com:8443/', 'file:///etc/passwd', 'not a url',
+  ]) assert.equal(publicQianfanWebUrl(value), '', value)
+})
+
+test('千帆抓取：官方端点、单 URL、markdown 与响应映射', async () => {
+  const calls = []
+  const provider = createQianfanFetchProvider({
+    channelId: 'qianfan-api',
+    apiKey: 'secret',
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init })
+      return jsonResponse({ request_id: 'r', results: [{
+        url: 'https://example.com/final', title: 'Example', content: '# Hello', published_date: '2026-12-30',
+      }] })
+    },
+  })
+  assert.equal(provider.id, 'unified-router-qianfan-api-fetch')
+  assert.equal(await provider.ready(), true)
+  const result = await provider.fetch({ url: 'https://example.com' })
+  assert.equal(calls[0].url, 'https://qianfan.baidubce.com/v2/ai_search/web_fetch')
+  assert.equal(calls[0].init.headers.authorization, 'Bearer secret')
+  assert.deepEqual(JSON.parse(calls[0].init.body), { urls: ['https://example.com/'], content: { format: 'markdown' } })
+  assert.deepEqual(result, { url: 'https://example.com/final', body: { content: '# Hello' } })
+  await assert.rejects(provider.fetch({ url: 'http://127.0.0.1/' }), /公网/)
+})
+
+test('千帆抓取：results 对象、failed_results、空正文与格式错误', () => {
+  assert.deepEqual(parseQianfanFetch({ results: { url: 'https://example.com', content: '' } }, 'https://example.com'),
+    { url: 'https://example.com', body: { content: '' } })
+  assert.throws(() => parseQianfanFetch({ failed_results: { url: 'https://example.com', error: 'private' } }, 'https://example.com'), /抓取失败/)
+  assert.throws(() => parseQianfanFetch({ results: [{}] }, 'https://example.com'), /格式异常/)
+  assert.throws(() => parseQianfanFetch({ code: 500, message: 'private' }, 'https://example.com'), /请求失败/)
+  assert.throws(() => parseQianfanFetch({ results: [{ url: 'http://127.0.0.1/secret', content: 'x' }] }, 'https://example.com'), /不允许的最终地址/)
+})
+
+test('API 网页规格表与渠道规格、凭据引用保持一致', () => {
+  for (const spec of API_WEB_PROVIDER_SPECS) {
+    assert.equal(channelSpec(spec.channelId)?.capabilities?.web?.search, true, spec.channelId)
+    if (spec.kind === 'qianfan') assert.equal(channelSpec(spec.channelId)?.capabilities?.web?.fetch, true, spec.channelId)
+    assert.equal(APIKEY_PROVIDERS[spec.channelId]?.credentialRef, spec.credentialRef, spec.channelId)
+  }
+})
+
+test('千帆 provider 组合、开关与 HTTP 错误映射', async () => {
+  const providers = createQianfanWebProviders({ apiKey: 'secret', isEnabled: (_id, capability) => capability === 'search' })
+  assert.equal(await providers.search.ready(), true)
+  assert.equal(await providers.fetch.ready(), false)
+  await assert.rejects(providers.fetch.fetch({ url: 'https://example.com' }), /未启用/)
+  for (const [status, pattern] of [[403, /API Key/], [429, /频繁/], [502, /暂时不可用/]]) {
+    const provider = createQianfanSearchProvider({ apiKey: 'secret', fetchImpl: async () => jsonResponse({ message: 'private' }, status) })
+    await assert.rejects(provider.search({ query: 'hello' }), pattern)
+  }
+})
+
+test('取消与超时错误不泄露上游信息', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  const provider = createQianfanSearchProvider({ apiKey: 'secret', fetchImpl: async () => { throw new Error('must not fetch') } })
+  await assert.rejects(provider.search({ query: 'hello' }, controller.signal), /取消/)
+  const timeout = createQianfanSearchProvider({
+    apiKey: 'secret',
+    timeoutMs: 5,
+    fetchImpl: async (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+    }),
+  })
+  await assert.rejects(timeout.search({ query: 'hello' }), /超时/)
+})
+
+test('响应大小上限与网络错误安全归一', async () => {
+  const oversized = createStepFunWebProvider({
+    apiKey: 'secret',
+    maxBytes: 32,
+    fetchImpl: async () => new Response(JSON.stringify({ results: [], padding: 'x'.repeat(100) }), {
+      headers: { 'content-length': '1000' },
+    }),
+  })
+  await assert.rejects(oversized.search({ query: 'hello' }), /大小上限/)
+  const network = createQianfanSearchProvider({
+    apiKey: 'secret',
+    fetchImpl: async () => { throw new TypeError('socket secret detail') },
+  })
+  await assert.rejects(network.search({ query: 'hello' }), error => {
+    assert.match(error.message, /暂时不可用/)
+    assert.doesNotMatch(error.message, /secret detail/)
+    return true
+  })
+})

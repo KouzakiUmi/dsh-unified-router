@@ -11,7 +11,7 @@
 //      载荷验证 —— 内层投影本身不会产出，故这里直接验函数形状与净化契约）。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { accountView, accountWire, modelView, modelWire, wireJson, projectRoutePhase } from '../lib/channel-contract.js'
+import { accountView, accountWire, decisionProvidersWire, modelView, modelWire, webProviderOptionsWire, webProvidersWire, webSelectionWire, wireJson, projectRoutePhase } from '../lib/channel-contract.js'
 import { acceptsLoomyRouteObservation, currentLoomyRouteObservation, LOOMY_ROUTE_TTL_MS, isLoomyReportedModel, isLoomyRouteProbeModel, projectLoomyRouteObservation as projectRouteObservation } from '../lib/managed-providers/loomy-contract.js'
 
 /** 断言对象里没有任何「值为 undefined」的自有键。 */
@@ -171,4 +171,39 @@ test('路由公开观测：请求只认实际 1017，台账、自报与历史避
   assert.equal(currentLoomyRouteObservation({ ...current, avoidanceUntil, reason: 'previous-detection' }, avoidanceUntil), undefined)
   assert.equal(currentLoomyRouteObservation(ledger, checkedAt + LOOMY_ROUTE_TTL_MS), undefined)
   assert.deepEqual(currentLoomyRouteObservation(ledger, checkedAt + LOOMY_ROUTE_TTL_MS - 1), ledger)
+})
+
+test('automation.status 扩展契约：webProviders/decisionProviders/webProviderOptions/webSelection 无 undefined 键且按白名单过滤', () => {
+  const web = webProvidersWire([
+    { provider: 'workbuddy', capability: 'search', id: 'wb-s', title: 'WB', registered: true },
+    { channelId: 'workbuddy', capability: 'search', id: 'bad', title: 'Missing provider', registered: true },
+    { provider: 'blocked', capability: 'fetch', id: 'b', title: 'Blocked', registered: true },
+    { provider: 'qodercn', capability: 'invalid', id: 'c', title: 'Bad cap', registered: true },
+  ], (provider, capability) => provider === 'workbuddy' && capability === 'search')
+  assert.deepEqual(web, [{ provider: 'workbuddy', capability: 'search', id: 'wb-s', title: 'WB', registered: true }])
+  assertNoUndefinedKeys(web)
+
+  const options = webProviderOptionsWire({
+    search: [{ id: 'a', title: { zh: '中文', en: 'EN' } }, { id: 'b', title: { en: 'Only EN' } }, { id: '' }],
+    fetch: [{ id: 'http' }],
+  })
+  assert.deepEqual(options, {
+    search: [{ id: 'a', title: '中文' }, { id: 'b', title: 'Only EN' }],
+    fetch: [{ id: 'http', title: 'http' }],
+  })
+  assertNoUndefinedKeys(options)
+
+  const decisions = decisionProvidersWire([
+    { provider: 'agnes', title: '', models: ['agnes-sys1-1.0', 'BAD MODEL'], model: 'missing', enabled: true, hasKey: true, available: true },
+    { provider: 'other', models: ['m1'], model: 'm1', enabled: true, hasKey: true, available: true },
+  ], provider => provider === 'agnes')
+  assert.deepEqual(decisions, [{
+    provider: 'agnes', title: 'agnes', models: ['agnes-sys1-1.0'], model: 'agnes-sys1-1.0',
+    enabled: true, hasKey: true, available: true,
+  }])
+  assertNoUndefinedKeys(decisions)
+
+  const selection = webSelectionWire({ search: 'wb-s', fetch: 123 })
+  assert.deepEqual(selection, { search: 'wb-s', fetch: '' })
+  assertNoUndefinedKeys(selection)
 })

@@ -48,8 +48,10 @@ dsh plugin --profile <profile> add <路径>
 - **付费专用模型标注**：仅付费订阅可用的模型挂「订阅限定」徽标，与倍率/免费徽标并存。
 - **小浣熊统一免费与订阅模型**：开启后默认优先体验账号。两侧都支持当前计费模型且体验号积分不足时，开启低余额自动换号可在发送前优先使用积分充足的订阅号。关闭统一模式后，两侧独立选号、独立显示额度。
 - **智能选号与默认输出上限**：可切换手动顺序、免费额度优先、临期额度优先、缓存优先四种选号方式；支持设置输出上限的渠道，可为缺规格模型选择默认 / 64K / 128K / 256K。
-- **全局设置 → 低余额自动换号**（默认开）：第一次发送前，优先避开已知不足 50 积分或当前模型适用额度已用尽的账号。不额外查余额，不把 50 积分套到金额、百分比或 Token；只有一个可用账号或全部积分都低时保留原顺序。关闭后仍处理上游明确的额度耗尽和限流。详见[选号规则](docs/DESIGN-STANDARDS.md#34-智能选号模式)。
-- **全局设置 → 向 subusage 推送额度**（默认关）：工具按渠道显示可用合计或最紧的套餐窗口，不推送账号名、逐号余额和账单明细。部分读取成功时只汇总已读数值并标注「部分额度数据」。详细余额仍在「账号与额度」查看；关闭推送会请求撤回摘要。
+- **扩展功能 → 路由 → 低余额自动换号**（默认开）：第一次发送前，优先避开已知不足 50 积分或当前模型适用额度已用尽的账号。不额外查余额，不把 50 积分套到金额、百分比或 Token；只有一个可用账号或全部积分都低时保留原顺序。关闭后仍处理上游明确的额度耗尽和限流。详见[选号规则](docs/DESIGN-STANDARDS.md#34-智能选号模式)。
+- **扩展功能 → 数据 → 向 subusage 推送额度**（默认关）：工具按渠道显示可用合计或最紧的套餐窗口，不推送账号名、逐号余额和账单明细。部分读取成功时只汇总已读数值并标注「部分额度数据」。详细余额仍在「账号与额度」查看；关闭推送会请求撤回摘要。
+- **扩展功能 → 渠道网页搜索/抓取**：Raccoon、Qoder 中国版、WorkBuddy、Step Plan / StepFun API、千帆 Token Plan / 千帆 API 的官方网页能力统一注册到 DSH `ctx.web`，可在此设置全局开关、渠道覆盖、默认提供方并显式测试；与 DSH 官方网页设置共用同一份选择配置。见[渠道网页能力](docs/WEB-CAPABILITIES.md)。
+- **结构化决策工具 `decision`**：Agnes、阿里云百炼与蚂蚁数科的 SystemOne 模型统一为一个工具，支持 `choice / noul / score`，返回概率、置信度与用量；不进入聊天模型选择器。见[结构化决策能力](docs/DECISION-CAPABILITIES.md)。
 - **API Key 渠道的 Key 管理、模型目录、思考档位与参数**：设置页填 Key、开关模型、调整上下文与最大输出等参数，并按上游支持的档位配置思考深度。
 - **图像生成与编辑**：Agnes、商汤 Token Plan 与阿里云百炼可在「渠道」分区打开图像工具。生成和编辑结果会作为对话图片，可继续用作参考；`image_read` 工具把参考图句柄印进结果，供改图使用。
 - **模型启停与「恢复推荐」**：模型目录只认上游，本地开关只做显隐标记。模型分区提供「刷新目录」「恢复推荐」，「恢复推荐」清除本地开关覆盖，按[设计规范 §3](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/DESIGN-STANDARDS.md#3-模型目录与命名)重置推荐列表。
@@ -155,9 +157,11 @@ dsh plugin --profile <profile> remove dsh-unified-router
 
 **设置页路径**：**设置 → 能力 → Unified Router**。渠道选择器是自动换行的小卡片网格，打开设置页会进入上次查看的渠道。
 
+**扩展功能路径**：**设置 → 能力 → 扩展功能**。工具、自动化、路由与数据默认值集中在此；渠道账号、凭据和模型目录仍在 Unified Router 渠道页管理。
+
 **各渠道怎么配**：每个渠道的凭据获取位置、设置页填写位置与凭据引用名见 [凭据获取指引](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md)；各渠道的目录、档位、参数与额度语义见 [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md)。
 
-**自动签到开关**：在「全局设置」控制自动签到，也可按渠道覆盖；宿主配置项 `autoCheckin: false` 将默认值设为关闭。支持的渠道见上表。自动与手动签到共用记录，账号行显示「已签到」「签到失败」「签到待确认」等实际状态。
+**自动签到开关**：在「扩展功能 → 自动化」控制自动签到，也可按渠道覆盖；宿主配置项 `autoCheckin: false` 将默认值设为关闭。支持的渠道见上表。自动与手动签到共用记录，账号行显示「已签到」「签到失败」「签到待确认」等实际状态。
 
 **状态与凭据的存放**：
 
@@ -186,6 +190,8 @@ dsh plugin --profile <profile> remove dsh-unified-router
 | [设计规范](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/DESIGN-STANDARDS.md) | 设置页信息架构、数据加载、模型目录与命名、文案与视觉的完整规则 |
 | [渠道接入架构](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/CHANNEL-ARCHITECTURE.md) | 声明式规格、统一契约与持久化中间层 |
 | [API Key 渠道契约](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/APIKEY-CHANNELS.md) | 商汤、Agnes、云知声、千帆、百炼、Step Plan 的接口契约、实测与官方文档事实、管理器与 RPC 投影 |
+| [渠道网页能力](docs/WEB-CAPABILITIES.md) | Raccoon、Qoder、WorkBuddy、StepFun 与千帆的搜索 / 抓取 provider、配置与协议边界 |
+| [结构化决策能力](docs/DECISION-CAPABILITIES.md) | Agnes、百炼与蚂蚁数科 SystemOne 统一工具、模型、凭据与配置 |
 | [自管多账号渠道契约](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/MANAGED-CHANNELS.md) | CodeArts、千问办公、MiniMax Code、QuWork 的多账号框架与协议边界 |
 | [Qoder 加密推理请求协议](docs/QODER-REQUEST-PROTOCOL.md) | 纯 JS 复现的请求体编码、COSY 签名与鉴权字段（原官方客户端 WASM 已移除） |
 | [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md) | 各渠道的目录来源、思考档位方言、模型参数、额度 / 用量与限制 |

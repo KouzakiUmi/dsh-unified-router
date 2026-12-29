@@ -29,10 +29,11 @@
 3. **准备 Node 22 运行时**。
 4. **校验标签与包版本一致**：读取 `package.json` 的 `version`，要求 `github.ref_name` 等于 `v` 加该版本号，不一致直接失败。
 5. **安装开发依赖**与**构建并运行测试**：与 CI 相同的两条命令。
-6. **打包并校验发布产物**：与 CI 相同的校验脚本。
-7. **写校验和**：`(cd dist && sha256sum dsh-unified-router.tgz > dsh-unified-router.tgz.sha256)`。
-8. **创建版本化 GitHub Release**：`softprops/action-gh-release@v2`，`tag_name` 为当前标签，`target_commitish` 为当前提交，上传 `dist/dsh-unified-router.tgz` 与 `dist/dsh-unified-router.tgz.sha256` 两个资产，`fail_on_unmatched_files: true`，`generate_release_notes: true`，`make_latest: legacy`（由 GitHub 按版本与发布时间判定 latest）。
-9. **可选 npm 发布**：见下节。
+6. **vendor 残留检查**：`npm run check:residue`，与 CI 使用同一静态闸门。
+7. **打包并校验发布产物**：与 CI 相同的校验脚本。
+8. **写校验和**：`(cd dist && sha256sum dsh-unified-router.tgz > dsh-unified-router.tgz.sha256)`。
+9. **创建版本化 GitHub Release**：`softprops/action-gh-release@v2`，`tag_name` 为当前标签，`target_commitish` 为当前提交，上传 `dist/dsh-unified-router.tgz` 与 `dist/dsh-unified-router.tgz.sha256` 两个资产，`fail_on_unmatched_files: true`，`generate_release_notes: true`，`make_latest: legacy`（由 GitHub 按版本与发布时间判定 latest）。
+10. **可选 npm 发布**：见下节。
 
 发布前由维护者在本地完成版本号与说明的更新，再推送标签：
 

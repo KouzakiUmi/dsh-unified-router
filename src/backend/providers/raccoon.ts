@@ -8,6 +8,7 @@ import type { RaccoonRemoteModel } from '../../../vendor/channel-pack/src/raccoo
 import { isRaccoonExpired, isRaccoonRefreshable, type RaccoonCredential } from '../../../vendor/channel-pack/src/raccoon.js'
 import { accountCredentialContextOf, withAccountCredentialContext, withDefaultCredentialContext, type AccountPool } from '../../../vendor/channel-pack/src/account-pool.js'
 import type { ProviderContext } from './context.js'
+import { createRaccoonWebProvider } from './raccoon-web.js'
 
 /**
  * 统一模式的目录合并：订阅侧条目去掉 `-p` 后缀并入免费侧目录。
@@ -55,7 +56,7 @@ export function mergeUnifiedRaccoonCatalogs(
 }
 
 export function mountRaccoon(
-  { ctx, pool, throwIfAllAccountsRateLimited, readImage, readImageRequest, catalogFile, noteQuotaAccount, lowBalanceAccount, hasSufficientBalance }: ProviderContext,
+  { ctx, pool, throwIfAllAccountsRateLimited, readImage, readImageRequest, catalogFile, noteQuotaAccount, lowBalanceAccount, hasSufficientBalance, web }: ProviderContext,
   /** 「统一免费与订阅模型」开关（live getter：切换即时生效，无需重启）。 */
   isUnifiedModels?: () => boolean,
   /** 手机转接登录工厂（宿主注入）；缺席时 relay 回退 loopback。 */
@@ -87,10 +88,20 @@ export function mountRaccoon(
     if (typeof ctx.on !== 'function') return undefined
     /** sessionId → 已观测到的最新 turn 号（`turn/start` 落盘即更新）。 */
     const turns = new Map<string, number>()
+    const maxTurns = 512
+    const rememberTurn = (sessionId: string, turn: number) => {
+      // LRU：长时间运行的宿主不能为所有历史会话永久保留 turn 号。
+      turns.delete(sessionId)
+      turns.set(sessionId, turn)
+      if (turns.size > maxTurns) {
+        const oldest = turns.keys().next().value
+        if (oldest !== undefined) turns.delete(oldest)
+      }
+    }
     try {
       ctx.on('session/event', (session: { id: string }, event: { type: string; data?: { turn?: number } }) => {
         if (event.type !== 'turn/start' || typeof event.data?.turn !== 'number') return
-        turns.set(session.id, event.data.turn)
+        rememberTurn(session.id, event.data.turn)
       })
     } catch {
       return undefined
@@ -100,6 +111,10 @@ export function mountRaccoon(
       const sessionTitle = ctx.get('sessionTitle') as
         { get?: (session: unknown) => { title?: string } | undefined } | undefined
       const turn = turns.get(sessionId)
+      if (turn !== undefined) {
+        turns.delete(sessionId)
+        turns.set(sessionId, turn)
+      }
       let title: string | undefined
       try {
         const session = sessions?.get?.(sessionId)
@@ -462,6 +477,16 @@ export function mountRaccoon(
   pool.setFreeInferenceCheck(RACCOON.id, id => raccoonAdapter.isFreeInference(id))
   pool.setFreeInferenceCheck(RACCOON_PRO.id, id => raccoonProAdapter.isFreeInference(id))
 
+  const webProviders = web ? [{
+    channelId: RACCOON.id,
+    capability: 'search' as const,
+    provider: createRaccoonWebProvider({
+      pool,
+      auth: raccoon,
+      isEnabled: (provider, capability) => capability === 'search' && web.isEnabled?.(provider, capability) === true,
+      ...(web.fetchImpl ? { fetchImpl: web.fetchImpl } : {}),
+    }),
+  }] : []
   return { auth: raccoon, subscriptionAuth: raccoonPro, adapters: { [RACCOON.id]: raccoonAdapter, [RACCOON_PRO.id]: raccoonProAdapter },
-    maintain: () => raccoon.refreshAll(pool) }
+    webProviders, maintain: () => raccoon.refreshAll(pool) }
 }

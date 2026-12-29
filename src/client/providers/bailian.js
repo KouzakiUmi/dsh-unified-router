@@ -1,9 +1,8 @@
 export const bailian = apiKeyChannel({
   id: 'bailian',
-  title: '阿里云百炼',
   host: 'token-plan.cn-beijing.maas.aliyuncs.com',
   toolsLabel: '图像生成与编辑',
-  toolsMeta: '需同时开启「全局设置 → 图像生成」',
+  toolsMeta: '需同时开启「扩展功能 → 工具 → 图像生成」',
   toolsNeedGlobalImage: true,
   consoleMeta: '用于读取百炼 Token Plan 个人版周期额度（支持阿里云 AK/SK 或 Cookie）',
   consoleFormHint: '粘贴 AccessKeyId:AccessKeySecret（或 AK 换行 SK），或百炼控制台 Cookie / cURL',

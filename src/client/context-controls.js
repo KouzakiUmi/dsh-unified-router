@@ -61,7 +61,8 @@ function ContextSegments({ capacity, override, reserve, disabled, busy, tiers: d
     h('span', { className: 'eac-context-caption' }, '上下文'),
     custom ? h('span', { className: 'eac-context-note', title: `${override.toLocaleString('zh-CN')} tokens` }, unavailable ? '原档位不可用，请重选' : `自定义 ${formatTokens(override)}`) : null,
     h('span', { className: 'eac-context-tiers', role: 'group', 'aria-label': '上下文窗口',
-      'aria-busy': busy || undefined, 'aria-description': limitNote, title: limitNote, onKeyDown: moveContextFocus }, ...segments))
+      'aria-busy': busy || undefined, 'aria-description': limitNote, title: limitNote, onKeyDown: moveContextFocus }, ...segments),
+    limitNote ? h('span', { className: 'eac-action-note', role: 'status' }, limitNote) : null)
 }
 
 function isCustomContext(override, tiers) {

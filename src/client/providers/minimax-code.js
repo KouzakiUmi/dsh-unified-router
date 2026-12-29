@@ -13,10 +13,9 @@ function miniMaxAccountQuota(account, model = '') {
 
 export const minimaxCode = managedChannel({
   id: 'minimax-code',
-  title: 'MiniMax Code',
   authMethods: ['browser'],
   checkin: true,
-  accountNotice: '登录后到「渠道」开启「模型提供方」；每日签到在账号行「签到」。',
+  accountNotice: '模型提供方默认关闭；每日签到与模型设置相互独立。',
   accountSetup: '还没有账号。点「浏览器登录」，在官方页面注册或登录国内账号并确认授权。',
   extraCaps: {
     accountQuotaView: miniMaxAccountQuota,

@@ -13,8 +13,11 @@ const quotaRoute = id => {
 }
 
 const quotaResources = {
-  pack: ['account.list', 'credits.balances'], api: ['apikey.snapshot'],
-  buddy: ['workbuddy.snapshot'], managed: ['managed.snapshot'], plan: ['plan.snapshot'],
+  pack: KIND_RESOURCES.pack.quotaResources,
+  api: KIND_RESOURCES.apikey.quotaResources,
+  buddy: KIND_RESOURCES.workbuddy.quotaResources,
+  managed: KIND_RESOURCES.managed.quotaResources,
+  plan: KIND_RESOURCES.plan.quotaResources,
 }
 function quotaResourceNames(provider, type) {
   const extra = providerCaps(provider)?.quotaExtraResources
@@ -28,6 +31,7 @@ function createQuotaSnapshotStore(call, visible = globalThis.document, focus = g
   return route => {
     if (pools.has(route.provider)) return pools.get(route.provider)
     let state = { loading: true, refreshing: false, failed: false, entries: {} }, running, timer, queuedRefresh = false
+    const cursors = new Map()
     const listeners = new Set()
     const publish = patch => { state = { ...state, ...patch }; for (const notify of listeners) notify() }
     const read = (manual = false) => {
@@ -45,11 +49,23 @@ function createQuotaSnapshotStore(call, visible = globalThis.document, focus = g
       const requested = quotaResourceNames(route.provider, route.type)
       void Promise.all(requested.map(async resource => {
         const provider = resource === 'automation.status' ? 'automation' : route.provider
-        const reply = await call('settings.snapshot', { resource, provider }, controller.signal)
+        const reply = await call('settings.snapshot', {
+          resource,
+          provider,
+          cursor: manual ? null : (cursors.get(resource) ?? null),
+        }, controller.signal)
         if (reply?.ok !== true) throw new Error('读取失败')
-        return [resource, reply.value && typeof reply.value === 'object' ? reply.value : null]
-      })).then(pairs => {
-        if (running === controller && !controller.signal.aborted) publish({ loading: false, failed: false, entries: Object.fromEntries(pairs) })
+        const raw = reply.value
+        if (raw && typeof raw === 'object' && typeof raw.cursor === 'string' && Object.hasOwn(raw, 'entry')) {
+          if (raw.entry === null) return { resource, cursor: raw.cursor, entry: state.entries[resource] ?? null }
+          return { resource, cursor: raw.cursor, entry: raw.entry && typeof raw.entry === 'object' ? raw.entry : null }
+        }
+        return { resource, cursor: null, entry: raw && typeof raw === 'object' ? raw : null }
+      })).then(items => {
+        if (running === controller && !controller.signal.aborted) {
+          for (const item of items) if (item.cursor !== null) cursors.set(item.resource, item.cursor)
+          publish({ loading: false, failed: false, entries: Object.fromEntries(items.map(item => [item.resource, item.entry])) })
+        }
       }, () => {
         if (running === controller) publish({ loading: false, failed: true })
       }).finally(() => {
@@ -188,7 +204,7 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
       const quotaCaps = caps?.showAllQuotaPools ? quota.caps ?? [] : (quota.caps ?? []).filter(cap => cap.modelId === model)
       rows = [{ id, label: '账户额度', plan: quota.plan, amount: quota.balance, money: true, summaryMode: quota.balance !== null ? 'amount' : 'tightestPercent', at: quota.updatedAt,
         details: [
-          ...quota.windows.map(row => ({ label: apiQuotaLabels[row.id], fraction: remainingFraction(row.remaining, row.limit),
+          ...quota.windows.map(row => ({ label: API_QUOTA_LABELS[row.id], fraction: remainingFraction(row.remaining, row.limit),
               note: apiQuotaResetHint(row, quota.updatedAt),
               primary: !caps?.preferCreditsWindows || !row.id.endsWith('-requests') || !quota.windows.some(item => item.id.endsWith('-credits') && item.limit > 0),
               value: apiQuotaValueText(row, false, caps?.creditMillions ? { ...caps, creditDetail: true } : caps) })),
@@ -310,8 +326,12 @@ function quotaPillData(id, type, snapshot, selection, viewedId, model) {
   const staleSource = snapshot.failed || Object.values(entries).some(entry => entry?.stale)
   const staleOf = row => !!(staleSource || (row ? row.stale : rows.some(item => item.stale)))
   const viewedAt = Number.isFinite(viewed?.at) && viewed.at > 0 && viewed.at <= Date.now() ? viewed.at : null
-  const poolTimes = rows.map(row => row.at).filter(value => Number.isFinite(value) && value > 0 && value <= Date.now())
-  const at = showPoolTrigger && poolTimes.length ? Math.min(...poolTimes) : viewedAt
+  const poolRows = rows.filter(row => Number.isFinite(row.amount))
+  const now = Date.now()
+  const poolTimes = poolRows.map(row => row.at)
+  const poolAt = poolTimes.length && poolTimes.every(value => Number.isFinite(value) && value > 0 && value <= now)
+    ? Math.min(...poolTimes) : null
+  const at = showPoolTrigger ? poolAt : viewedAt
   return { rows, serving, viewed, pool, showPool: showPoolPopover, accountMetrics, ...pill, at,
     stale: staleOf(primary), detailStale: staleOf(viewed),
     // 统一模型模式下标题去掉套餐后缀（与设置页卡片同一口径）。

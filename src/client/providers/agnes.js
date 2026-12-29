@@ -7,9 +7,8 @@
 //   credits 是主口径，requests 窗口不占主位。
 export const agnes = apiKeyChannel({
   id: 'agnes',
-  title: 'Agnes',
   host: 'api.agnes-ai.cn',
   toolsLabel: '图像生成与编辑',
-  toolsMeta: '需同时开启「全局设置 → 图像生成」',
+  toolsMeta: '需同时开启「扩展功能 → 工具 → 图像生成」',
   toolsNeedGlobalImage: true,
 })

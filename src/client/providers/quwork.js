@@ -9,7 +9,6 @@ function quWorkEmptyCatalog({ accounts, modelSource }) {
 
 export const quwork = managedChannel({
   id: 'quwork',
-  title: 'QuWork',
   authMethods: ['browser', 'sms'],
   checkin: true,
   accountSetup: '还没有 QuWork 账号。推荐「浏览器登录」：插件在 QuWork Chat 登录页起一个本机转接页，用系统浏览器全屏打开后完成滑块与登录，成功后自动接管账号。',

@@ -176,6 +176,34 @@ function providerContext(pool, ctx, extra = {}) {
   }
 }
 
+test('池内有账号时目录解析不得回退旧默认凭据', async () => {
+  const reads = []
+  const ctx = {
+    credentials: {
+      async resolve(ref) {
+        reads.push(ref)
+        return { value: JSON.stringify({ access_token: 'legacy-default' }) }
+      },
+    },
+  }
+  const pool = {
+    async getAvailableAccount() { return null },
+    listAccountsByProvider() { return [{ id: 'disabled-account', enabled: false }] },
+    isAccountCredentialLeaseCurrent() { return false },
+    canInfer() { return false },
+  }
+  const product = { id: 'qodercn', displayName: 'Qoder 中国版', defaultCredentialRef: 'QODERCN_ACCESS_TOKEN' }
+  const auth = { async refresh() {}, async refreshAccountCredential() {} }
+  const pooled = pooledCredentials({ ctx, pool, throwIfAllAccountsRateLimited() {} }, product, auth)
+  await assert.rejects(pooled.resolveCredential(undefined), { code: 'MISSING_CREDENTIAL' })
+  assert.deepEqual(reads, [], '不得读取旧默认 ref')
+
+  pool.listAccountsByProvider = () => []
+  const credential = await pooled.resolveCredential(undefined)
+  assert.equal(credential.access_token, 'legacy-default', '真正单凭据模式仍保持兼容')
+  assert.deepEqual(reads, ['QODERCN_ACCESS_TOKEN'])
+})
+
 function sseResponse() {
   const events = 'event:output\ndata:{"response":"ok"}\n\n'
     + 'event:done\ndata:{"finish_reason":"stop"}\n\n'

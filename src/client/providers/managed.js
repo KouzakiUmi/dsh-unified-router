@@ -10,15 +10,16 @@ const SOURCE_LABELS = { local: '本机导入', credential: '凭据导入', brows
 function contextOnlyModelRow(model, id) {
   const context = declaredContextView(model)
   const labels = context ? contextWindowTiers(context.capacity, undefined, context.exact) : []
-  const selected = labels.find(tier => tier.tokens === (context?.override ?? context?.capacity))
+  const selected = labels.find(tier => tier.tokens === context?.capacity)
   // 目录声明的思考深度（如 MiniMax 的 effort_options）；未选 = 服务端默认。
   const efforts = Array.isArray(model.thinkingLevels) ? model.thinkingLevels : []
   const effort = efforts.includes(model.params?.reasoningEffort) ? model.params.reasoningEffort : ''
+  const defaultEffort = efforts.includes(model.defaultEffort) ? model.defaultEffort : ''
   return {
     id: model.id, name: model.name, key: modelKey(id, model.id), enabled: model.enabled,
     toggle: [`${id}SetModelEnabled`, model.id, !model.enabled],
     defaults: context?.unavailable ? '原上下文档位已撤回，请重选'
-      : [selected ? `上下文 ${selected.label}` : '', efforts.length ? `思考 ${effort ? EFFORT_LABELS[effort] || effort : '默认'}` : ''].filter(Boolean).join(' · '),
+      : [selected ? `上下文 ${selected.label}` : '', efforts.length ? `思考 ${defaultEffort ? EFFORT_LABELS[defaultEffort] || defaultEffort : '默认'}` : ''].filter(Boolean).join(' · '),
     editor: context || efforts.length ? { kind: 'context-only', context, efforts, effort, call: [`${id}SetModelParams`, model.id] } : undefined,
   }
 }
@@ -103,7 +104,7 @@ function managedConnectionStatus(current) {
  * 静默丢弃（早期 `astudio` 传了 `card: false` 却没生效，就是这个原因）。
  */
 export function managedChannel({
-  id, title, card = true, authMethods = ['browser'], credentialHint = '',
+  id, title = channelSpec(id)?.title ?? id, card = true, authMethods = ['browser'], credentialHint = '',
   checkin = false, claimRewards = false, completeTasks = false, accountLinks = [], accountNotice = '', accountSetup = '',
   // 渠道专属的界面能力声明（额度窗口/账号行的渲染差异）。合并进生成好的 caps，
   // 共享渲染层只读声明，不写 `=== 'codearts'` 这类分支。

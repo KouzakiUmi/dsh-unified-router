@@ -28,11 +28,9 @@
 ```
 src/client/
   kit/                     ← 设计系统（唯一允许拼 JSX 的地方）
-    layout.js              Section / SectionHeader / Toolbar / EmptyState / ListBox
-    row.js                 Row（账号行 / 用量行统一模型：主体 / 指标 / 开关 / 展开）
-    model-row.js           ModelRow（开关 / 名称+id / 默认参数 / 旧版徽标 / 参数入口）
-    controls.js            Switch / Tag / StatusChip / Button / Link / Field / Input
-    params.js              参数编辑器（上下文 / 输出 / 思考 / 图片）
+    index.js               Section / ListBox / Switch / Row / EmptyState / Metric
+    cooldown.js           通用限流倒计时
+    relay-panel.js        浏览器转接画面、指针与文字输入
   panels-core.js           ← 通用面板（组合 kit，不认识具体渠道）
   providers/               ← 只声明数据与动作
     pack.js / managed.js / apikey.js / workbuddy.js   ← 各形态默认视图

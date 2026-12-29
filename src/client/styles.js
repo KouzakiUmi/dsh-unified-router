@@ -34,7 +34,7 @@ export const CLIENT_STYLES = `
   min-width:0;box-sizing:border-box;container-type:inline-size;container-name:eac;color:var(--eac-text);font-size:var(--eac-fs);line-height:1.55;
 }
 .eac-settings *{box-sizing:border-box}
-.eac-settings button,.eac-settings input{font:inherit}
+.eac-settings button,.eac-settings input,.eac-settings select,.eac-settings textarea{font:inherit}
 .eac-settings button{touch-action:manipulation}
 .eac-settings :focus-visible{outline:2px solid var(--eac-accent);outline-offset:2px}
 .eac-settings input::placeholder{color:var(--eac-faint);opacity:1}
@@ -321,7 +321,7 @@ export const CLIENT_STYLES = `
 .eac-quota-popover header{display:flex;justify-content:space-between;align-items:center;gap:var(--eac-s2);overflow-wrap:anywhere}
 .eac-quota-header{position:sticky;top:-14px;z-index:2;margin:-14px -14px 8px;padding:14px 14px 8px;background:var(--dsh-surface,var(--dsw-alias-bg-layer-1,Canvas));border-bottom:1px solid var(--eac-divider);font-size:13px}
 .eac-quota-plan{flex:none;padding:1px 8px;border-radius:99px;background:rgba(128,128,128,.15);font-size:11px;font-weight:600}
-.eac-quota-status{margin:8px 0 0;padding:8px 10px;border-radius:10px;background:rgba(234,179,8,.10);border:1px solid rgba(234,179,8,.28);font-size:11.5px;color:#ca8a04}
+.eac-quota-status{margin:var(--eac-s2) 0 0;padding:var(--eac-s2) 10px;border-radius:var(--eac-r-sm);background:color-mix(in srgb,var(--eac-warn) 10%,transparent);border:1px solid color-mix(in srgb,var(--eac-warn) 28%,transparent);font-size:var(--eac-fs-xs);color:var(--eac-text)}
 .eac-quota-track{grid-column:1/-1;margin:var(--eac-s1) 0}
 .eac-quota-account{margin-top:var(--eac-s3)}
 .eac-quota-account header{margin-bottom:var(--eac-s1)}
@@ -333,7 +333,7 @@ export const CLIENT_STYLES = `
 .eac-quota-detail>:nth-child(2){text-align:right}
 .eac-quota-detail small{grid-column:1/-1;opacity:.62;font-size:11px}
 .eac-quota-footer{display:flex;align-items:center;justify-content:space-between;gap:var(--eac-s2);margin-top:var(--eac-s3);opacity:.78;font-size:11px}
-.eac-quota-footer .eac-button{border:none;border-radius:8px;padding:4px 12px;min-height:26px;background:rgba(59,130,246,.14);color:#3b82f6;font-size:12px;font-weight:500}
+.eac-quota-footer .eac-button{border:none;border-radius:var(--eac-r-sm);padding:var(--eac-s1) var(--eac-s3);min-height:26px;background:color-mix(in srgb,var(--eac-accent) 14%,transparent);color:var(--eac-accent-strong);font-size:var(--eac-fs-sm);font-weight:500}
 .eac-quota-others{margin-top:var(--eac-s3);padding-top:var(--eac-s2);border-top:1px solid var(--eac-divider)}
 .eac-quota-others summary{padding-block:var(--eac-s1);cursor:pointer;opacity:.75;font-weight:600}
 .eac-quota-others summary:hover{opacity:1}
@@ -348,6 +348,29 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
 .eac-quota-account-row[aria-pressed=true]{border-color:color-mix(in srgb,var(--eac-accent) 55%,transparent);background:color-mix(in srgb,var(--eac-accent) 12%,transparent)}
 .eac-quota-account-row>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .eac-quota-account-row>strong{flex:none;max-width:50%;color:var(--eac-quota-tone);text-align:right;overflow-wrap:anywhere}
+
+/* ---------- 本机登录转接与控制台框架 ---------- */
+.eac-relay-panel{display:flex;flex-direction:column;gap:var(--eac-s2);min-width:0}
+.eac-relay-url{font-family:var(--eac-mono);font-size:var(--eac-fs-xs)}
+.eac-relay-frame{display:block;width:100%;max-width:420px;height:auto;touch-action:none;cursor:pointer;border-radius:var(--eac-r-sm);border:1px solid var(--eac-border);-webkit-touch-callout:none;user-select:none}
+.eac-relay-frame.is-wide{max-width:100%}
+.eac-relay-input{display:flex;flex-wrap:wrap;gap:var(--eac-s2);margin-top:var(--eac-s2)}
+.eac-relay-text{flex:1 1 180px;min-width:0}
+.eac-relay-help{margin-top:var(--eac-s1);font-size:var(--eac-fs-xs)}
+.eac-console-frame{width:100%;height:62vh;border:0;background:var(--eac-surface);border-radius:var(--eac-r-sm)}
+
+/* ---------- 扩展功能页表单与测试结果 ---------- */
+.eac-select{width:auto;max-width:100%;min-width:0}
+.eac-textarea{min-height:96px;resize:vertical;font-family:var(--eac-mono);line-height:1.5}
+.eac-stack-form{display:flex;flex-direction:column;gap:var(--eac-s2);min-width:0}
+.eac-inline-id{font-family:var(--eac-mono);font-size:var(--eac-fs-xs);color:var(--eac-faint);overflow-wrap:anywhere}
+.eac-test-result{display:flex;flex-direction:column;gap:var(--eac-s1);min-width:0;padding:var(--eac-s2) var(--eac-s3);border:1px solid var(--eac-border);border-radius:var(--eac-r-sm);background:var(--eac-surface);font-size:var(--eac-fs-xs)}
+.eac-test-result[data-tone=success]{border-color:color-mix(in srgb,var(--eac-success) 32%,var(--eac-border));background:color-mix(in srgb,var(--eac-success) 6%,var(--eac-surface))}
+.eac-test-result[data-tone=error]{border-color:color-mix(in srgb,var(--eac-danger) 32%,var(--eac-border));background:color-mix(in srgb,var(--eac-danger) 6%,var(--eac-surface))}
+.eac-test-head{display:flex;align-items:center;justify-content:space-between;gap:var(--eac-s2);flex-wrap:wrap}
+.eac-test-head strong{font-size:var(--eac-fs-sm);font-weight:620;overflow-wrap:anywhere}
+.eac-test-meta{color:var(--eac-muted);font-variant-numeric:tabular-nums}
+.eac-test-output{margin:0;padding:var(--eac-s2);border:1px solid var(--eac-divider);border-radius:var(--eac-r-sm);background:var(--eac-subtle);color:var(--eac-text);font-family:var(--eac-mono);font-size:var(--eac-fs-xs);line-height:1.5;max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 
 /* 会话图片结果 */
 .eac-image-result{--eac-image-width:640px;--eac-image-cell:240px;--eac-image-view-width:1120px;--eac-image-backdrop:var(--dsw-alias-backdrop,rgb(0 0 0/.66));display:grid;gap:var(--eac-s2);min-width:0;max-width:var(--eac-image-width);color:var(--eac-text);font-size:var(--eac-fs-sm);overflow-wrap:anywhere}
@@ -425,7 +448,7 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
   .eac-media-actions .eac-button{flex:1 1 auto}
 }
 @media(forced-colors:active){
-  .eac-media-video,.eac-media-task,.eac-media-warning,.eac-media-prompt{border-color:CanvasText}
+  .eac-media-video,.eac-media-task,.eac-media-warning,.eac-media-prompt,.eac-test-result,.eac-test-output{border-color:CanvasText}
   .eac-media-status{border-color:CanvasText;color:CanvasText}
   .eac-media-warning{border-left-color:CanvasText}
   .eac-media-result :focus-visible{outline-color:Highlight}
@@ -440,6 +463,8 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
   .eac-row-item:has(.eac-row-controls .eac-tier-row){grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"main switch" "more more"}
   .eac-row-item:has(.eac-row-controls .eac-tier-row)>.eac-row-controls{justify-content:flex-start}
   .eac-row-item:has(.eac-row-controls .eac-tier-row) .eac-tier-row{width:100%}
+  .eac-row-item:has(.eac-row-controls .eac-select){grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"main switch" "more more"}
+  .eac-row-item:has(.eac-row-controls .eac-select)>.eac-row-controls{justify-content:flex-start}
 }
 @container eac (max-width:640px){
   /* 吸顶页头在窄屏只占一行 + 分区 tab：标题过长省略，按钮收紧，不换行。 */
@@ -458,7 +483,7 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
   .eac-row-item:has(.eac-row-controls :is(.eac-button,.eac-tier-row)){grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"main switch" "more more"}
   .eac-row-item:has(.eac-row-controls :is(.eac-button,.eac-tier-row))>.eac-row-controls{justify-content:flex-start}
   .eac-row-item:has(.eac-row-controls :is(.eac-button,.eac-tier-row))>.eac-row-metric{grid-area:auto;grid-column:1/-1}
-  .eac-workspace[data-panel=advanced] .eac-row-name{white-space:normal;overflow-wrap:anywhere}
+  .eac-workspace[data-panel=advanced] .eac-row-name,.eac-extensions .eac-row-name{white-space:normal;overflow-wrap:anywhere}
   .eac-row-credit{justify-content:flex-start}
   .eac-row-item>.eac-row-more{grid-area:auto;grid-column:1/-1;margin-top:0}
   .eac-account-form{grid-template-columns:1fr}.eac-form-actions{grid-column:1}
@@ -483,6 +508,8 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
   .eac-title{font-size:var(--eac-fs-lg)}
   /* 极窄屏：状态灯让位给两个按钮（卡片上的状态点仍在），保证吸顶页头只占一行。 */
   .eac-header-actions .eac-status-chip{display:none}
+  .eac-extensions .eac-header-actions .eac-status-chip{display:inline-flex}
+  .eac-select{width:100%}
 }
 @container eac (max-width:420px){
   .eac-model-head{grid-template-areas:"switch copy edit" "defaults defaults defaults" "tags tags tags"}
@@ -494,7 +521,7 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
 @container eac (max-width:390px){.eac-title{font-size:15px}.eac-panels{gap:var(--eac-s3)}.eac-panel-tab{font-size:var(--eac-fs-sm)}}
 /* 触屏：可点区域放大到 36px 以上，输入框 16px（iOS 聚焦时不再自动放大整页）。 */
 @media (pointer:coarse){
-  .eac-settings .eac-button,.eac-settings .eac-more,.eac-settings .eac-tier,.eac-settings .eac-notice-close,.eac-settings .eac-provider-group-toggle{min-height:36px}
+  .eac-settings .eac-button,.eac-settings .eac-more,.eac-settings .eac-tier,.eac-settings .eac-notice-close,.eac-settings .eac-select,.eac-settings .eac-provider-group-toggle{min-height:36px}
   .eac-settings .eac-switch{width:44px;height:24px}
   .eac-settings .eac-switch-knob{width:20px;height:20px}
   .eac-settings .eac-switch[aria-checked=true] .eac-switch-knob{transform:translateX(20px)}

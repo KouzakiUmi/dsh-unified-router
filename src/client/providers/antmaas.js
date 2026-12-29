@@ -1,6 +1,5 @@
 export const antmaas = apiKeyChannel({
   id: 'antmaas',
-  title: '蚂蚁数科 Token Plan',
   host: 'maas.antdigital.com',
   // 官方 FAQ 明确了最容易踩的坑：通用 `sk-xxxxx` Key 会被上游识别为按量付费请求，
   // 抵扣不了套餐额度还会照常出账单。所以这里必须提示用 Token Plan 页面的套餐专属 Key。

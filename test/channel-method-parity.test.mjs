@@ -12,9 +12,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { publicResult } from '../lib/web-host.js'
-import { publicCheckinStatus, settingsResources, updateSettingsSnapshots } from '../lib/settings-providers.js'
+import { publicCheckinStatus, settingsCheckinAdapters, settingsResources, settingsTaskAdapters, updateSettingsSnapshots } from '../lib/settings-providers.js'
 import {
-  CHANNEL_SPECS, GLOBAL_METHODS, HOST_INTERNAL_METHODS, INVALIDATE_RULES, KIND_METHODS, RETIRED_CHANNEL_IDS,
+  CHANNEL_SPECS, GLOBAL_METHODS, HOST_INTERNAL_METHODS, INVALIDATE_RULES, KIND_METHODS, KIND_RESOURCES, RETIRED_CHANNEL_IDS,
   allChannelMethods, clientMethodSets, invalidationRule, methodsOfKind,
 } from '../lib/channel-specs.js'
 
@@ -54,6 +54,8 @@ test('各分类集合与规格表逐项一致（挡住「又手写一份」）',
   assert.deepEqual([...sets.managed].sort(), expected('managed'), 'managed 类别的方法集漂移')
   assert.deepEqual([...sets.automation].sort(),
     GLOBAL_METHODS.filter(method => method.startsWith('automation.')).sort(), 'automation 方法集漂移')
+  assert.deepEqual([...sets.extensions].sort(),
+    GLOBAL_METHODS.filter(method => method.startsWith('extensions.')).sort(), 'extensions 方法集漂移')
 
   // `all` = pack 类别（收窄后）+ 全局方法 + 单 Key 订阅类别。
   const allExpected = new Set([...expected('pack'), ...GLOBAL_METHODS, ...expected('plan')])
@@ -187,6 +189,39 @@ test('WorkBuddy 账号写结果只公开补丁所需字段，停用时不被缺�
   }
 })
 
+test('账号池签到日界、核实与登录奖励适配器由规格声明派生', () => {
+  const adapters = settingsCheckinAdapters({ standalone: true, rpc: async () => ({}) })
+  assert.equal(adapters.get('qodercn').resetHour, 10)
+  assert.equal(typeof adapters.get('qodercn').verify, 'function')
+  assert.equal(typeof adapters.get('trae').verify, 'function')
+  assert.equal(adapters.get('trae').resetHour, 0)
+  const tasks = settingsTaskAdapters({ standalone: true, rpc: async () => ({}) })
+  assert.equal(tasks.has('raccoon'), true)
+  assert.equal(tasks.has('qodercn'), false)
+})
+
+test('账号池套餐刷新只对声明该能力的渠道发送', async () => {
+  const reads = []
+  const resources = settingsResources(async (method, payload) => {
+    reads.push({ method, payload })
+    return { accounts: [] }
+  }, publicResult)
+  await resources.get('raccoon/account.list').collect(new AbortController().signal, { fresh: false })
+  await resources.get('qodercn/account.list').collect(new AbortController().signal, { fresh: true })
+  assert.equal(reads[0].payload.refreshPlan, true)
+  assert.equal(reads[1].payload.refreshPlan, undefined)
+  assert.equal(reads[1].payload.forcePlanRefresh, undefined)
+})
+
+test('WorkBuddy 重登乐观补丁原位替换，不把账号移到末尾', async () => {
+  const previous = { accounts: [{ id: 'a', name: '甲' }, { id: 'b', name: '乙' }, { id: 'c', name: '丙' }] }
+  const value = publicResult('workbuddy.login', { id: 'a', signedIn: true, accountId: 'acc-a', uid: 'u-a' })
+  await updateSettingsSnapshots({ changed(key, patch) {
+    if (key !== 'workbuddy/workbuddy.snapshot') return
+    assert.deepEqual(patch(previous).accounts.map(account => account.id), ['a', 'b', 'c'])
+  } }, 'workbuddy.login', { provider: 'workbuddy' }, value)
+})
+
 test('API Key 保存结果只公开已保存与已发布；旧管理器缺发布状态不臆造', () => {
   for (const published of [false, true, undefined]) {
     const value = publicResult('apikey.setKey', { hasApiKey: true, published, apiKey: 'PRIVATE' })
@@ -212,4 +247,17 @@ test('小浣熊签到端点已从宿主白名单移除：三个方法都不能�
   })
   assert.deepEqual(Object.keys(projected.providers), ['trae'], '旧快照里的 raccoon 行必须被过滤')
   assert.equal(projected.providers.trae.accounts[0].creditEvidence, 'balance')
+})
+
+test('KIND_RESOURCES 覆盖全部渠道类型，且所有声明方法均落在对应 KIND_METHODS 内', () => {
+  assert.deepEqual(Object.keys(KIND_RESOURCES).sort(), Object.keys(KIND_METHODS).sort())
+  for (const [kind, resource] of Object.entries(KIND_RESOURCES)) {
+    const read = new Set(KIND_METHODS[kind].read)
+    const write = new Set(KIND_METHODS[kind].write)
+    assert.ok(read.has(resource.quota), `${kind}.quota (${resource.quota}) 不在 read 方法集中`)
+    assert.ok(read.has(resource.catalog), `${kind}.catalog (${resource.catalog}) 不在 read 方法集中`)
+    if (resource.params) assert.ok(read.has(resource.params), `${kind}.params (${resource.params}) 不在 read 方法集中`)
+    for (const item of resource.quotaResources) assert.ok(read.has(item), `${kind}.quotaResources (${item}) 不在 read 方法集中`)
+    assert.ok(write.has(resource.setParams), `${kind}.setParams (${resource.setParams}) 不在 write 方法集中`)
+  }
 })

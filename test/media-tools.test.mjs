@@ -405,9 +405,10 @@ test('done 任务重新查询经原会话补发 mediaUrl（重启后播放恢复
   assert.match(meta.mediaUrl, /\/api\/unified-router\/media\/file\?sessionId=session-1&mediaId=.*&token=[0-9a-f]{64}/)
 })
 
-test('ASR 按模型 formats 白名单校验，越界本地拒绝', async t => {
+test('ASR 格式白名单由 provider 校验，共享层不预过滤', async t => {
   const provider = fixtureProvider()
   provider.audio.asr.models = [{ id: 'asr-1', formats: ['wav'], languages: ['auto'] }]
+  provider.audio.asr.request = () => { throw new Error('模型 asr-1 不支持 mp3 格式。') }
   const { tools, attachments, fetchImpl } = await harness(t, { provider, handlers: [{ match: /\/asr$/, respond: () => jsonResponse({ text: 'x' }) }] })
   const mp3 = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(16)])
   const ref = await attachments.saveFileStream({ data: (async function* () { yield mp3 })(), name: 'a.mp3' })

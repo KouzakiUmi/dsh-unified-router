@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { APIKEY_PROVIDERS, APIKEY_PROVIDER_IDS, apikeyProvider, parseAliyunAccessKey } from '../lib/apikey-providers.js'
 import { detectApiKeyRateLimit, readApiKeyQuota } from '../lib/apikey-quota.js'
-import { projectApiKeyQuota } from '../lib/apikey-quota-projection.js'
+import { API_QUOTA_LABELS, API_QUOTA_WINDOW_IDS, projectApiKeyQuota } from '../lib/apikey-quota-projection.js'
 import { channelSpec, settingsChannelForRoute } from '../lib/channel-specs.js'
 import { normalizeConsoleCookieInput, extractAliyunAccessKeyPair } from '../lib/apikey-channel.js'
 
@@ -356,6 +356,13 @@ test('注册表：十一个渠道、id 顺序与冻结', () => {
   assert.equal(apikeyProvider('teleai'), APIKEY_PROVIDERS.teleai)
   assert.equal(Object.isFrozen(APIKEY_PROVIDERS), true)
   assert.throws(() => { APIKEY_PROVIDERS.x = 1 }, TypeError)
+})
+
+test('API Key 标题从渠道规格派生，额度窗口 ID 与标签同源', () => {
+  for (const id of APIKEY_PROVIDER_IDS) assert.equal(apikeyProvider(id).title, channelSpec(id).title, `${id} 标题漂移`)
+  for (const id of API_QUOTA_WINDOW_IDS) assert.equal(typeof API_QUOTA_LABELS[id], 'string', `${id} 缺少显示标签`)
+  const quota = projectApiKeyQuota({ status: 'ready', windows: [{ id: 'monthly-credits', used: 1, limit: 10, remaining: 9 }] })
+  assert.equal(API_QUOTA_LABELS[quota.windows[0].id], '月度 Credits')
 })
 
 test('apikeyProvider 对未知 id 返回 undefined', () => {

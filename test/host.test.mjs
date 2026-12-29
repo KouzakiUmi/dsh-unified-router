@@ -16,7 +16,7 @@ import { registerMediaProvider as registerMediaEntry, listMediaProviders } from 
 import { registerImageProvider, listImageProviders, listUsableImageProviders } from '../lib/image-registry.js'
 import { registerSenseNovaTools, registerBailianTools, registerAgnesTools, pickImageProvider } from '../lib/image-tools.js'
 
-function fixture({ autoCollect = false, snapshotFile, balance, testDeps, requestRejection, subUsage, credentials = {}, logger, backend = 'shared' } = {}) {
+function fixture({ autoCollect = false, snapshotFile, balance, testDeps, requestRejection, subUsage, credentials = {}, logger, backend = 'shared', web, settings, tools } = {}) {
   const routes = new Map(); const calls = []; const cleanup = []; let disposed = false
   const account = { id: 'a', provider: 'raccoon', nickname: '测试', enabled: true, credentialRef: 'PRIVATE_REF', token: 'NEVER_DISPLAY', refreshToken: 'PRIVATE_REFRESH' }
   const raw = async (method, payload) => {
@@ -33,7 +33,7 @@ function fixture({ autoCollect = false, snapshotFile, balance, testDeps, request
     fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } },
   }
   const streamHooks = []
-  const ctx = { connection, credentials, logger, llm: {}, subUsage, get: key => ctx[key], inject(_deps, fn) { fn(this) }, effect(fn) { cleanup.push(fn()) },
+  const ctx = { connection, credentials, logger, llm: {}, subUsage, web, settings, tools, get: key => ctx[key], inject(deps, fn) { fn(deps.length === 1 ? this[deps[0]] : this) }, effect(fn) { cleanup.push(fn()) },
     on(name, fn) { if (name === 'llm/stream') streamHooks.push(fn); return () => {} } }
   // 迁移默认关掉：本文件的 manager 都是测试替身，迁移会多打一次 setEnabled 污染调用断言。
   // 迁移集成测试会显式打开。
@@ -42,6 +42,174 @@ function fixture({ autoCollect = false, snapshotFile, balance, testDeps, request
   const call = async (method, payload) => { const response = await route.fetch(new Request('http://dsh.internal/api/unified-router', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'test-rpc', method: 'unified-router', payload: { method, payload } }) })); return response.json() }
   return { routes, calls, call, route, streamHooks, dispose() { for (const stop of cleanup.reverse()) stop?.() }, get disposed() { return disposed } }
 }
+
+test('扩展 RPC：网页提供方清单、选择写入与官方 web 配置同源', async () => {
+  const search = new Map(), fetch = new Map(), mutations = []
+  const selection = { search: 'fixture-search', fetch: '' }
+  const info = provider => ({ id: provider.id, title: provider.title, description: provider.description })
+  const web = {
+    config: {
+      searchProvider: { get: () => selection.search || undefined },
+      fetchProvider: { get: () => selection.fetch || undefined },
+    },
+    registerSearchProvider(provider) { search.set(provider.id, provider); return () => search.delete(provider.id) },
+    registerFetchProvider(provider) { fetch.set(provider.id, provider); return () => fetch.delete(provider.id) },
+    async listProviders() { return { search: [...search.values()].map(info), fetch: [...fetch.values()].map(info) } },
+  }
+  web.registerSearchProvider({ id: 'fixture-search', title: 'Fixture Search', available: () => true, async search() { return { sources: [], truncated: false } } })
+  const settings = {
+    async mutate(ns, ops) {
+      mutations.push({ ns, ops })
+      for (const op of ops) {
+        if (op.path[0] === 'searchProvider') selection.search = op.op === 'unset' ? '' : op.value
+        if (op.path[0] === 'fetchProvider') selection.fetch = op.op === 'unset' ? '' : op.value
+      }
+    },
+  }
+  const host = fixture({ web, settings })
+  try {
+    assert.ok(search.has('unified-router-workbuddy-search'), JSON.stringify([...search.keys()]))
+    assert.ok(search.has('unified-router-stepfun-search'))
+    assert.ok(search.has('unified-router-stepfun-api-search'))
+    assert.ok(search.has('unified-router-qianfan-search'))
+    assert.ok(search.has('unified-router-qianfan-api-search'))
+    assert.ok(fetch.has('unified-router-qianfan-fetch'))
+    assert.ok(fetch.has('unified-router-qianfan-api-fetch'))
+    const status = await host.call('automation.status', {})
+    assert.equal(status.result.ok, true)
+    for (const id of ['workbuddy', 'stepfun', 'stepfun-api', 'qianfan', 'qianfan-api']) {
+      assert.ok(status.result.value.webProviders.some(row => row.provider === id && row.registered === true),
+        `automation.status.webProviders 应包含已注册渠道 ${id}`)
+    }
+    assert.ok(status.result.value.webProviderOptions.search.some(row => row.id === 'unified-router-workbuddy-search'))
+    assert.equal(status.result.value.webSelection.search, 'fixture-search')
+    const changed = await host.call('extensions.setWebProvider', { capability: 'search', providerId: 'unified-router-workbuddy-search' })
+    assert.equal(changed.result.ok, true)
+    assert.equal(changed.result.value.ok, true)
+    assert.deepEqual(mutations.at(-1), { ns: 'web', ops: [{ op: 'set', path: ['searchProvider'], value: 'unified-router-workbuddy-search' }] })
+    assert.equal(selection.search, 'unified-router-workbuddy-search')
+    const snap = await host.call('settings.snapshot', {})
+    const autoSnap = snap.result.value.entries['automation/automation.status'].value
+    assert.equal(autoSnap.webSelection.search, 'unified-router-workbuddy-search')
+    for (const id of ['workbuddy', 'stepfun', 'stepfun-api', 'qianfan', 'qianfan-api']) {
+      assert.ok(autoSnap.webProviders.some(row => row.provider === id && row.registered === true),
+        `settings.snapshot webProviders 应包含已注册渠道 ${id}`)
+    }
+    await host.call('extensions.setWebProvider', { capability: 'search', providerId: '' })
+    assert.deepEqual(mutations.at(-1), { ns: 'web', ops: [{ op: 'unset', path: ['searchProvider'] }] })
+    assert.equal(selection.search, '')
+    // 网页测试应透出安全的 WebError 说明（而非全部压成通用失败文案）。
+    await host.call('automation.setConfig', { provider: 'stepfun', webSearch: true })
+    const failed = await host.call('extensions.test', { provider: 'stepfun', capability: 'search', query: 'hello' })
+    assert.equal(failed.result.ok, true)
+    assert.equal(failed.result.value.ok, false)
+    assert.match(failed.result.value.message, /API Key/)
+  } finally { host.dispose() }
+})
+
+test('结构化决策：工具注册、渠道状态、模型覆盖、配置闸门与显式测试 RPC', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-decision-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const definitions = []
+  const requests = []
+  const host = fixture({
+    credentials: { async resolve(ref) { return ref === 'UNIFIED_ROUTER_AGNES_API_KEY' ? { value: 'secret-key' } : ref === 'UNIFIED_ROUTER_ANTMAAS_API_KEY' ? { value: 'ant-key' } : null } },
+    tools: { register(definition) { definitions.push(definition); return () => {} } },
+    testDeps: {
+      automationFile: join(dir, 'automation.json'),
+      loadToolsRuntime: async () => ({ defineTool: value => value }),
+      decisionFetchImpl: async (url, init) => {
+        requests.push({ url, init })
+        const body = JSON.parse(init.body)
+        return Response.json({ model: body.model, answers: { urgent: { type: 'noul', noul: 0.99 } }, usage: { input_tokens: 3 }, latency_ms: 42 })
+      },
+    },
+  })
+  try {
+    const deadline = Date.now() + 2000
+    while (!definitions.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(definitions[0]?.name, 'decision')
+    const before = await host.call('automation.status', {})
+    assert.equal(before.result.value.decisionProviders.find(row => row.provider === 'agnes').available, false)
+    const disabled = await host.call('extensions.testDecision', { provider: 'agnes', state: 'x', questions: { urgent: { type: 'noul', instructions: '是否紧急？' } } })
+    assert.equal(disabled.result.value.ok, false)
+    assert.match(disabled.result.value.message, /未开启/)
+    await host.call('automation.setConfig', { provider: 'agnes', decision: true })
+    const tested = await host.call('extensions.testDecision', { provider: 'agnes', state: 'x', questions: { urgent: { type: 'noul', instructions: '是否紧急？' } } })
+    assert.equal(tested.result.ok, true)
+    assert.equal(tested.result.value.ok, true)
+    assert.equal(tested.result.value.answers.urgent.noul, 0.99)
+    assert.equal(tested.result.value.latencyMs, 42)
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].url, 'https://api.agnes-ai.cn/v1/systemone')
+    assert.equal(requests[0].init.headers.authorization, 'Bearer secret-key')
+    assert.doesNotMatch(JSON.stringify(tested.result.value), /secret-key/)
+    const after = await host.call('automation.status', {})
+    assert.equal(after.result.value.decisionProviders.find(row => row.provider === 'agnes').available, true)
+    await host.call('automation.setConfig', { provider: 'antmaas', decision: true, decisionModel: 'lingdt-decision-1.1-27b' })
+    const antTested = await host.call('extensions.testDecision', { provider: 'antmaas', state: 'x', questions: { urgent: { type: 'noul', instructions: '是否紧急？' } } })
+    assert.equal(antTested.result.value.ok, true)
+    assert.equal(antTested.result.value.model, 'lingdt-decision-1.1-27b')
+    assert.equal(JSON.parse(requests.at(-1).init.body).model, 'lingdt-decision-1.1-27b')
+  } finally { host.dispose() }
+})
+
+test('结构化决策：apikey.setKey 后立即刷新快照中的决策可用状态', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-decision-apikey-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  let storedKey = ''
+  const host = fixture({
+    autoCollect: true,
+    snapshotFile: join(dir, 'settings.json'),
+    credentials: {
+      async resolve(ref) { return ref === 'UNIFIED_ROUTER_AGNES_API_KEY' && storedKey ? { value: storedKey } : null },
+      async set(ref, value) { if (ref === 'UNIFIED_ROUTER_AGNES_API_KEY') storedKey = value },
+    },
+    testDeps: {
+      automationFile: join(dir, 'automation.json'),
+      apiKeyProviders: { agnes: { id: 'agnes', title: 'Agnes', credentialRef: 'UNIFIED_ROUTER_AGNES_API_KEY', defaultEnabled: false, fallbackModels: [] } },
+      createApiKeyManager: () => ({
+        async call(method, payload) {
+          if (method === 'apikey.setKey') { storedKey = payload.apiKey; return { hasApiKey: true, published: false } }
+          return { hasApiKey: Boolean(storedKey), models: [] }
+        },
+        async invalidate() {},
+        dispose() {},
+      }),
+    },
+  })
+  try {
+    await host.call('automation.setConfig', { provider: 'agnes', decision: true })
+    const before = (await host.call('settings.snapshot', {})).result.value.entries['automation/automation.status'].value
+    assert.equal(before.decisionProviders.find(row => row.provider === 'agnes').available, false)
+    const saved = await host.call('apikey.setKey', { provider: 'agnes', apiKey: 'sk-fixture' })
+    assert.equal(saved.result.ok, true)
+    const after = (await host.call('settings.snapshot', {})).result.value.entries['automation/automation.status'].value
+    assert.equal(after.decisionProviders.find(row => row.provider === 'agnes').available, true)
+  } finally { host.dispose() }
+})
+
+test('结构化决策：百炼按量 Key 自动解析工作空间端点', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-decision-bailian-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  let requested = ''
+  const host = fixture({
+    credentials: { async resolve(ref) { return ref === 'UNIFIED_ROUTER_BAILIAN_STANDARD_API_KEY' ? { value: 'llm-test:sk-secret' } : null } },
+    testDeps: {
+      automationFile: join(dir, 'automation.json'),
+      decisionFetchImpl: async url => {
+        requested = url
+        return Response.json({ answers: { urgent: { type: 'noul', noul: 1 } } })
+      },
+    },
+  })
+  try {
+    await host.call('automation.setConfig', { provider: 'bailian', decision: true })
+    const tested = await host.call('extensions.testDecision', { provider: 'bailian', state: 'x', questions: { urgent: { type: 'noul', instructions: '是否紧急？' } } })
+    assert.equal(tested.result.value.ok, true)
+    assert.equal(requested, 'https://llm-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone')
+  } finally { host.dispose() }
+})
 
 test('宿主迁移：账号存储暂时不可读时不写标记，下次启动恢复旧渠道', async t => {
   const accountRef = WORKBUDDY_ACCOUNT_REF_PREFIX + 'AB12CD'
@@ -552,13 +720,15 @@ test('公开写方法与敏感读方法均服从主机授权；内部调度方�
     const gated = new Set([...Object.values(KIND_METHODS).flatMap(group => group.write),
       'automation.setConfig', 'automation.run', 'automation.query', 'settings.refresh',
       'plan.snapshot', 'workbuddy.snapshot', 'managed.snapshot', 'managed.models', 'quota.account',
-      'managed.relayFrame', 'managed.relayInput', 'apikey.snapshot'])
+      'managed.relayFrame', 'managed.relayInput', 'apikey.snapshot', 'workbuddy.models'])
     for (const method of gated) {
       assert.equal((await f.call(method, {})).result.error?.code, 'unified-router/forbidden', method)
     }
     for (const method of HOST_INTERNAL_METHODS) {
       assert.equal((await f.call(method, {})).result.error?.code, 'unified-router/bad-request', method)
     }
+    const cachedModels = await f.call('workbuddy.models', { provider: 'workbuddy', snapshot: true })
+    assert.equal(cachedModels.result.ok, true, '宿主快照读取不需要实时目录的敏感门禁')
     assert.equal((await f.call('settings.snapshot', {})).result.ok, true, '公开只读快照仍可读')
     assert.deepEqual(f.calls, [])
   } finally { f.dispose() }
@@ -1526,4 +1696,105 @@ test('卸载后迟到的独立后端不再挂载：工具模块加载期间插�
   imageTools.resolve({ registerImageProvider: () => () => {} })
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(mounted, 0, '停服之后才就绪的后端不得挂载')
+})
+
+test('单资源快照 per-key 游标：未变更返回 entry:null，其他资源更新不惊动，自身更新推进', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-per-key-cursor-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  // 1) 直接验证持久化层 per-key 修订隔离：无关资源发布不推进目标资源游标。
+  let valA = 'a', valB = 'b'
+  const resources = new Map([
+    ['a/res', { collect: async () => ({ v: valA }), restore: v => v }],
+    ['b/res', { collect: async () => ({ v: valB }), restore: v => v }],
+  ])
+  const snap = createSettingsSnapshots(join(dir, 'iso.json'), resources, { interval: 60_000 })
+  try {
+    await snap.refresh(['a/res', 'b/res'])
+    const initA = await snap.read('a/res', null)
+    assert.deepEqual(initA.entry.value, { v: 'a' })
+    valB = 'b2'
+    await snap.changed('b/res', () => ({ v: 'b2' }))
+    await snap.refresh(['b/res'])
+    const afterB = await snap.read('a/res', initA.cursor)
+    assert.equal(afterB.cursor, initA.cursor)
+    assert.equal(afterB.entry, null)
+    valA = 'a2'
+    await snap.changed('a/res', () => ({ v: 'a2' }))
+    await snap.refresh(['a/res'])
+    const afterA = await snap.read('a/res', initA.cursor)
+    assert.notEqual(afterA.cursor, initA.cursor)
+    assert.deepEqual(afterA.entry.value, { v: 'a2' })
+    assert.equal('cursor' in (await snap.read('a/res')), false)
+  } finally { snap.dispose() }
+  // 2) 验证宿主 RPC settings.snapshot 单资源游标透传与向后兼容。
+  const host = fixture({ snapshotFile: join(dir, 'settings.json') })
+  try {
+    const first = (await host.call('settings.snapshot', { resource: 'automation.status', provider: 'automation', cursor: null })).result.value
+    assert.equal(typeof first.cursor, 'string')
+    const same = (await host.call('settings.snapshot', { resource: 'automation.status', provider: 'automation', cursor: first.cursor })).result.value
+    assert.equal(same.cursor, first.cursor)
+    assert.equal(same.entry, null)
+    await host.call('automation.setConfig', { webSearch: true })
+    const afterSelf = (await host.call('settings.snapshot', { resource: 'automation.status', provider: 'automation', cursor: first.cursor })).result.value
+    assert.notEqual(afterSelf.cursor, first.cursor)
+    assert.equal(afterSelf.entry.value.config.webSearch, true)
+    const legacy = (await host.call('settings.snapshot', { resource: 'automation.status', provider: 'automation' })).result.value
+    assert.equal(legacy.value.config.webSearch, true)
+    assert.equal('cursor' in legacy, false)
+  } finally { host.dispose() }
+})
+
+test('model.params 带 snapshot:true 时 standalone 返回 contextQuickWrite:true，shared 模式不返回', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-params-snap-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const seeded = { version: 1, entries: {
+    'qodercn/model.params': { at: 100, stale: false, value: { provider: 'qodercn', params: { m1: { contextWindow: 256_000 } } } },
+  } }
+  const standaloneFile = join(dir, 'standalone.json')
+  const sharedFile = join(dir, 'shared.json')
+  await writeFile(standaloneFile, JSON.stringify(seeded))
+  await writeFile(sharedFile, JSON.stringify(seeded))
+  const standalone = fixture({
+    backend: 'standalone',
+    snapshotFile: standaloneFile,
+    testDeps: { loadBackend: async () => ({ startRaccoonLoopbackLogin() {}, mountBackend() { return { listAccountsByProvider: () => [] } } }) },
+  })
+  const shared = fixture({ backend: 'shared', snapshotFile: sharedFile })
+  try {
+    const a = (await standalone.call('model.params', { provider: 'qodercn', snapshot: true })).result.value
+    assert.equal(a.contextQuickWrite, true)
+    assert.equal(a.snapshot.at, 100)
+    const b = (await shared.call('model.params', { provider: 'qodercn', snapshot: true })).result.value
+    assert.equal('contextQuickWrite' in b, false)
+    assert.equal(b.snapshot.at, 100)
+  } finally { standalone.dispose(); shared.dispose() }
+})
+
+test('冷启动恢复 automation.status 时同步对齐磁盘上的 decisionProviders 与最新 automation.json', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-decision-restore-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const snapshotFile = join(dir, 'settings.json')
+  const automationFile = join(dir, 'automation.json')
+  await writeFile(automationFile, JSON.stringify({
+    version: 1,
+    global: { decision: false },
+    providers: { agnes: { decision: true, decisionModel: 'agnes-sys1-1.0' }, antmaas: { decision: false, decisionModel: 'lingdt-decision-1.1-27b' } },
+  }))
+  await writeFile(snapshotFile, JSON.stringify({ version: 1, entries: {
+    'automation/automation.status': { at: 500, stale: false, value: {
+      config: {}, tasks: {}, quotaProviders: [], unifiedModelProviders: [],
+      decisionProviders: [
+        { provider: 'agnes', title: 'Agnes', models: ['agnes-sys1-1.0'], model: 'agnes-sys1-1.0', enabled: false, hasKey: true, available: false },
+        { provider: 'antmaas', title: 'Ant', models: ['lingdt-decision-1.1-4b'], model: 'lingdt-decision-1.1-4b', enabled: true, hasKey: true, available: true },
+      ],
+    } },
+  } }))
+  const host = fixture({ snapshotFile, testDeps: { automationFile } })
+  try {
+    const restored = (await host.call('settings.snapshot', { resource: 'automation.status', provider: 'automation' })).result.value.value
+    const agnes = restored.decisionProviders.find(row => row.provider === 'agnes')
+    const antmaas = restored.decisionProviders.find(row => row.provider === 'antmaas')
+    assert.deepEqual([agnes.enabled, agnes.hasKey, agnes.available], [true, true, true])
+    assert.deepEqual([antmaas.enabled, antmaas.hasKey, antmaas.available, antmaas.model], [false, true, false, 'lingdt-decision-1.1-27b'])
+  } finally { host.dispose() }
 })

@@ -63,8 +63,8 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       if (method === 'plan.setKey' && typeof payload.apiKey !== 'string') throw new Error('API Key 无效')
     } else if (method === 'apikey.setKey' && typeof payload?.apiKey !== 'string') {
       throw new Error('API Key 无效')
-    } else if (AUTOMATION_METHODS.has(method)) {
-      if (payload?.provider !== undefined && !allowed(payload.provider) && !packAllowed(payload.provider)) throw new Error('不支持此渠道')
+    } else if (validateExtensionsRpc(method, payload)) {
+      // 自动化与扩展方法校验已收敛至 store/extensions.js，与独立扩展页共用。
     } else if (method.startsWith('relay.')) {
       if (method !== 'relay.start' && (!payload?.provider || !payload?.relaySession)) throw new Error('请求已结束')
     } else if (method === 'managed.relayFrame' || method === 'managed.relayInput') {
@@ -685,6 +685,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
 
   function scopeOf(method, payload, channel) {
     if (AUTOMATION_METHODS.has(method)) return 'automation'
+    if (EXTENSIONS_METHODS.has(method)) return 'extensions'
     if (method.includes('Model') || method.startsWith('model.')) return `models:${payload?.provider || channel}`
     if (method.includes('login') || method.includes('Login') || method === 'account.create' || method === 'login.poll') return `login:${channel}`
     if (payload?.accountId) return `account:${payload.accountId}`
@@ -804,33 +805,16 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     }))),
     message(notice) { publish({ notice }) },
     clearGlobalSettingsNotice() { publish({ globalSettingsNotice: '' }) },
-    async setAutomationConfig(patch, { globalNotice = false } = {}) {
-      if (disposed || pending.has('automation')) return false
-      const noticeKey = globalNotice ? 'globalSettingsNotice' : 'notice'
-      const controller = new AbortController()
-      writes.add(controller)
-      const release = pending.enter('automation')
-      writeRevision++
-      if (globalNotice) publish({ globalSettingsNotice: '' })
-      try {
-        const value = await request('automation.setConfig', patch, controller.signal)
-        if (!disposed) {
-          // 保存期间开始的读取也可能带着写入前的快照。
-          writeRevision++
-          const next = automationFrom(value)
-          publish({ ...(next ? { automation: next } : {}), [noticeKey]: globalNotice ? '全局设置已保存。' : '自动化设置已保存。' })
-        }
-        return true
-      } catch {
-        if (!disposed) publish({ [noticeKey]: globalNotice ? '全局设置保存失败，请重试。' : '自动化设置保存失败。' })
-        return false
-      } finally {
-        writes.delete(controller)
-        release()
-        // 释放锁之后再重读（持锁时 busy 为真，读回来会被当作写期间的旧读丢弃）。
-        if (!disposed && sync.hasSnapshots()) sync.readHostSnapshotsAfterWrite()
-      }
-    },
+    ...createExtensionsActions({
+      request,
+      pending,
+      getState: () => state,
+      publish,
+      writes,
+      isDisposed: () => disposed,
+      bumpWriteRevision: () => { writeRevision++ },
+      afterWrite: () => { if (sync.hasSnapshots()) sync.readHostSnapshotsAfterWrite() },
+    }),
     queryAutomationTask(targetProvider, mode, accountId) {
       return store.runAutomationTask(targetProvider, mode, accountId, true)
     },

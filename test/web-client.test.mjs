@@ -71,12 +71,14 @@ test('没有会话工具槽时，设置分区仍能实际调用约定 RPC', asyn
     transport.push(args); return host.call(args[2].method, args[2].payload, args[3])
   } } } }
   module.apply(ctx)
-  assert.equal(registrations.length, 1)
-  assert.equal(registrations[0].spec.name, 'settings.section')
-  assert.equal(registrations[0].spec.id, 'unified-router')
-  assert.equal(registrations[0].spec.label, 'Unified Router')
-  assert.equal(registrations[0].spec.inject().ctx, ctx)
-  const Settings = registrations[0].component
+  assert.equal(registrations.length, 2)
+  const router = registrations.find(row => row.spec.id === 'unified-router')
+  const extensions = registrations.find(row => row.spec.id === 'unified-router-extensions')
+  assert.equal(router.spec.name, 'settings.section')
+  assert.equal(router.spec.label, 'Unified Router')
+  assert.equal(router.spec.inject().ctx, ctx)
+  assert.equal(extensions.spec.label, '扩展功能')
+  const Settings = router.component
   react.begin(); const tree = Settings({ ctx }); react.flush(); await tick()
   assert.equal(tree.props.className, 'eac-settings')
   // 首屏基础读取：settings.snapshot、provider.status、account.list、自动查余额各 1 次，
@@ -703,12 +705,17 @@ function fixtureMediaSettings({ caps = {}, config = {}, automation = {}, mountGa
     } else current = { ...current, ...payload }
     return { ok: true, value: { config: current } }
   })
-  let Settings
-  const ctx = { slots: { inject(_slot, run) { run() }, register(_spec, view) { Settings = view } },
+  let Settings, Extensions
+  const ctx = { slots: { inject(_slot, run) { run() }, register(spec, view) {
+    if (spec.name !== 'settings.section') return
+    if (spec.id === 'unified-router-extensions') Extensions = view
+    if (spec.id === 'unified-router') Settings = view
+  } },
     connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
   module.apply(ctx)
   const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
-  return { react, render, writes }
+  const renderExtensions = () => { react.begin(); const tree = Extensions({ ctx }); react.flush(); return tree }
+  return { react, render, renderExtensions, writes }
 }
 
 test('automationFrom 收编 audioTools/videoGeneration：默认关、显式开、分渠道许可、readError fail-closed', async () => {
@@ -742,21 +749,21 @@ test('automationFrom 收编 audioTools/videoGeneration：默认关、显式开�
 })
 
 test('全局设置媒体行按能力显隐：语音/视频硬闸写入全局值', async () => {
-  const globalPanel = tree => tree.children.find(n => n.props['data-section'] === 'global-settings')
+  const globalPanel = tree => treeNodes(tree).find(n => n.props.id === 'eac-extension-panel-tools')
   const switchLabels = tree => treeNodes(globalPanel(tree)).filter(n => n.props.role === 'switch').map(n => n.props['aria-label'])
   // 没有任何媒体能力声明时不渲染死开关。
   const plain = fixtureMediaSettings({ config: {} })
-  plain.render(); await tick()
-  assert.ok(!switchLabels(plain.render()).includes('语音能力'))
-  assert.ok(!switchLabels(plain.render()).includes('视频生成'))
+  plain.renderExtensions(); await tick()
+  assert.ok(!switchLabels(plain.renderExtensions()).includes('语音能力'))
+  assert.ok(!switchLabels(plain.renderExtensions()).includes('视频生成'))
   plain.react.dispose()
 
-  const { render, writes, react } = fixtureMediaSettings({ caps: { unisound: { audio: true }, agnes: { video: true } }, config: {} })
-  render(); await tick()
-  const labels = switchLabels(render())
+  const { renderExtensions, writes, react } = fixtureMediaSettings({ caps: { unisound: { audio: true }, agnes: { video: true } }, config: {} })
+  renderExtensions(); await tick()
+  const labels = switchLabels(renderExtensions())
   assert.ok(labels.includes('语音能力'), '有音频能力声明才显示语音硬闸')
   assert.ok(labels.includes('视频生成'), '有视频能力声明才显示视频硬闸')
-  const globalSwitch = label => treeNodes(globalPanel(render())).find(n => n.props.role === 'switch' && n.props['aria-label'] === label)
+  const globalSwitch = label => treeNodes(globalPanel(renderExtensions())).find(n => n.props.role === 'switch' && n.props['aria-label'] === label)
   assert.equal(globalSwitch('语音能力').props['aria-checked'], false)
   assert.equal(globalSwitch('视频生成').props['aria-checked'], false)
   globalSwitch('语音能力').props.onClick()
@@ -905,6 +912,18 @@ test('样式模板字面量内部不得出现反引号（会让 CSS 提前闭合
   assert.match(body, /\.eac-switch::before\{[^}]*inset:-3px 0/, '开关扩大触控热区但不改变视觉尺寸')
   const popover = body.match(/\.eac-quota-popover\{[^}]*\}/)?.[0] ?? ''
   assert.doesNotMatch(popover, /color-scheme\s*:\s*light/, '额度浮层不得用高特异度亮色规则压过系统暗色')
+})
+
+test('转接与额度样式收敛到设计令牌，不在业务组件里写内联几何', () => {
+  const styles = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
+  const panels = readFileSync(new URL('../src/client/panels-core.js', import.meta.url), 'utf8')
+  const body = styles.slice(styles.indexOf(String.fromCharCode(96)) + 1, styles.lastIndexOf(String.fromCharCode(96)))
+  assert.match(body, /\.eac-relay-frame\{[^}]*var\(--eac-border\)/)
+  assert.match(body, /\.eac-console-frame\{[^}]*background:var\(--eac-surface\)/)
+  assert.doesNotMatch(body, /\.eac-quota-status\{[^}]*#[0-9a-f]/i)
+  assert.doesNotMatch(body, /\.eac-quota-footer \.eac-button\{[^}]*#[0-9a-f]/i)
+  assert.doesNotMatch(panels, /className: 'eac-relay[^']*'[^}]*style:/)
+  assert.doesNotMatch(panels, /className: 'eac-console-frame'[^}]*style:/)
 })
 
 test('模型只有内部代号时也要有人话名（Qoder CN 的 qmodel/qfmodel 这类 id）', () => {
@@ -1803,6 +1822,17 @@ test('WorkBuddy 读取落地多账号与全局模型，切换渠道后卡片保�
     assert.deepEqual(Array.from(store.getSnapshot().workbuddy.accounts, a => a.id), ['workbuddy-aaaaaaaa'])
     assert.equal(store.getSnapshot().workbuddy.accounts[0].error, '')
   } finally { store.dispose() }
+})
+
+test('WorkBuddy 卡片账号口径区分启用数与总数', () => {
+  const { providerById } = loadClient()
+  const status = providerById('workbuddy').statusFrom({
+    workbuddyReady: true,
+    workbuddy: { accounts: [accountRow('workbuddy-aaaaaaaa', '甲', { enabled: false })], models: [], enabled: true },
+  })
+  assert.equal(status.accounts, 0)
+  assert.equal(status.totalAccounts, 1)
+  assert.equal(status.cardMeta, '启用 0 / 1 账号')
 })
 
 test('WorkBuddy 单账号软失败保留上次窗口并标 stale，别的账号不受牵连', async () => {

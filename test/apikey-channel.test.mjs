@@ -417,6 +417,65 @@ function makeManager(t, { spec, fetch, llm, credentials, loadLlmAdapter, modelSe
   })()
 }
 
+test('API Key 目录正文超限：最多读取 cap+1 后取消', async t => {
+  const cap = 1024
+  const chunks = [new Uint8Array(cap).fill(65), Uint8Array.of(66), Uint8Array.of(67)]
+  let delivered = 0, cancelled = false
+  const body = new ReadableStream({
+    pull(controller) {
+      const chunk = chunks.shift()
+      if (!chunk) return controller.close()
+      delivered += chunk.byteLength
+      controller.enqueue(chunk)
+    },
+    cancel() { cancelled = true },
+  }, { highWaterMark: 0 })
+  const spec = specStub({ catalog: { request: key => ({
+    url: 'https://api.example.test/v1/models', headers: { authorization: `Bearer ${key}` }, maxBytes: cap,
+  }) } })
+  const creds = credentialsFixture()
+  creds.values.set(spec.credentialRef, KEY_A)
+  const { manager } = await makeManager(t, {
+    spec,
+    credentials: creds,
+    fetch: { fetch: async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } }) },
+  })
+  t.after(() => manager.dispose())
+  const snapshot = await manager.call('apikey.snapshot', { provider: spec.id })
+  assert.equal(delivered, cap + 1)
+  assert.equal(cancelled, true)
+  assert.equal(snapshot.catalogSource, 'fallback')
+  assert.equal(snapshot.catalogError, true)
+})
+
+test('API Key 错误正文只读 4KiB 并取消剩余响应', async t => {
+  const cap = 4096
+  const chunks = [new Uint8Array(cap).fill(65), Uint8Array.of(66)]
+  let delivered = 0, cancelled = false
+  const body = new ReadableStream({
+    pull(controller) {
+      const chunk = chunks.shift()
+      if (!chunk) return controller.close()
+      delivered += chunk.byteLength
+      controller.enqueue(chunk)
+    },
+    cancel() { cancelled = true },
+  }, { highWaterMark: 0 })
+  const spec = specStub()
+  const creds = credentialsFixture()
+  creds.values.set(spec.credentialRef, KEY_A)
+  const { manager } = await makeManager(t, {
+    spec,
+    credentials: creds,
+    fetch: { fetch: async () => new Response(body, { status: 500, headers: { 'content-type': 'application/json' } }) },
+  })
+  t.after(() => manager.dispose())
+  const snapshot = await manager.call('apikey.snapshot', { provider: 'agnes' })
+  assert.equal(delivered, cap)
+  assert.equal(cancelled, true)
+  assert.equal(snapshot.catalogError, true)
+})
+
 // ---- 基础：无 Key → fallback，不注册 ---------------------------------------
 test('限速快照随当前 Key，换 Key 后忽略旧适配器的迟到事件', async t => {
   const adapters = []

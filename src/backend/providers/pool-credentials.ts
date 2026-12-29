@@ -51,7 +51,8 @@ export function pooledCredentials<T>(
       }
       throwIfAllAccountsRateLimited(product, modelId)
       // 旧默认 ref 只兼容真正的单凭据模式，不能越过池内停用、身份或套餐限制。
-      if (modelId && pool.listAccountsByProvider(product.id).length) {
+      // 目录直连也会以 modelId=undefined 解析凭据；池内有账号时一律不得回退旧 ref。
+      if (pool.listAccountsByProvider(product.id).length) {
         throw new LlmError(`${product.displayName}: 当前模型没有可用账号，请检查账号授权与套餐`, 'MISSING_CREDENTIAL')
       }
       const resolved = await ctx.credentials.resolve(ref)

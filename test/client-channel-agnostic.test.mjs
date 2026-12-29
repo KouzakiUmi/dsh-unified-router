@@ -183,6 +183,14 @@ test('通用 provider 工厂不得按渠道名分支', () => {
   assert.deepEqual(found, [])
 })
 
+test('provider 只声明视图数据，不直接构造 React 元素', () => {
+  for (const rel of walk(join(CLIENT_ROOT, 'providers')).map(path => relative(CLIENT_ROOT, path).split('\\').join('/'))) {
+    const source = readFileSync(join(CLIENT_ROOT, rel), 'utf8')
+    const calls = source.split('\n').flatMap((line, index) => isComment(line) || !/\bh\s*\(/.test(line) ? [] : [`${rel}:${index + 1}`])
+    assert.deepEqual(calls, [], `provider 应返回数据与动作描述，由 kit/panels 渲染：${calls.join(', ')}`)
+  }
+})
+
 test('反向校验：用例认得三种分派写法，也放行按 kind 分派的常量', () => {
   const aliases = new Map([
     ['WORKBUDDY_ID', 'workbuddy'],

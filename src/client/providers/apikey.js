@@ -10,13 +10,6 @@ function apikeyMoney(value, unit) {
     : '—'
 }
 
-const apiQuotaLabels = {
-  'weekly-points': '周积分', 'window-points': '5 小时积分', 'monthly-credits': '月度 Credits',
-  'monthly-tokens': '月度 Token', 'window-credits': '5 小时 Credits', 'pack-credits': '积分包 Credits',
-  'window-percent': '5 小时额度', 'weekly-percent': '周额度', 'monthly-percent': '月度额度', 'pack-percent': '积分包额度',
-  'weekly-requests': '每周请求数', 'window-requests': '5 小时请求数',
-}
-
 function apiQuotaMillions(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return displayNumber(value)
   const millions = Math.round(value / 1e6 * 100) / 100
@@ -65,7 +58,7 @@ function apiQuotaRows(quota, consoleUrl, capabilities, balance, hasConsoleSessio
       unavailable: '暂无额度数据', expired: '控制台会话已过期', error: '读取失败' }[quota.status] }]
   return [
     ...(quota.plan ? [{ id: 'console-plan', name: '当前套餐', href: consoleUrl, tags: [[quota.plan, 'info']] }] : []),
-    ...quota.windows.map(row => ({ id: row.id, name: apiQuotaLabels[row.id],
+    ...quota.windows.map(row => ({ id: row.id, name: API_QUOTA_LABELS[row.id],
       meta: [apiQuotaValueText(row, true, capabilities), apiQuotaResetHint(row, quota.updatedAt)].filter(Boolean).join(' · '),
       metric: percentMetric(remainingFraction(row.remaining, row.limit)) })),
     ...(Array.isArray(quota.caps) ? quota.caps.map(cap => {
@@ -115,22 +108,6 @@ function apiKeyMediaRows(current) {
   }]
 }
 
-function ApiKeyCooldown({ limit }) {
-  const secondsLeft = () => Math.max(0, Math.ceil((limit.until - Date.now()) / 1000))
-  const [seconds, setSeconds] = React.useState(secondsLeft)
-  React.useEffect(() => {
-    const timer = setInterval(() => {
-      const next = secondsLeft()
-      setSeconds(next)
-      if (!next) clearInterval(timer)
-    }, 1000)
-    return () => clearInterval(timer)
-  }, [limit.until])
-  if (!seconds) return '可重试'
-  const label = limit.reason === 'rpm' ? '请求频率受限（RPM）' : limit.reason === 'tpm' ? 'Token 速率受限（TPM）' : '请求限速'
-  return h('span', { role: 'timer' }, `${label} · ${limit.estimated ? '预计' : '剩余'} ${seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ` : ''}${seconds % 60} 秒`)
-}
-
 /**
  * 生成一个 API Key 渠道的设置页视图。
  *
@@ -142,7 +119,7 @@ function ApiKeyCooldown({ limit }) {
  *   以 credits 为主口径，requests 窗口不占主位。
  */
 export function apiKeyChannel({
-  id, title, host,
+  id, title = channelSpec(id)?.title ?? id, host,
   toolsLabel = '多模态能力工具',
   toolsMeta = '语音转写 · 语音合成 · 声音克隆 · 文档解析 · 信息抽取',
   toolsNeedGlobalImage = false,
@@ -176,6 +153,7 @@ export function apiKeyChannel({
     caps: {
       freeTier, preferCreditsWindows, creditMillions, showAllQuotaPools,
       consoleProxyLogin, consoleRelayLogin,
+      ...(channelSpec(id)?.capabilities.decision === true ? { decision: true } : {}),
       // 有独立的模型设置文件（`<id>-models.json`）→ 消费「默认输出上限」设置。
       defaultMaxOutput: true,
       // 媒体能力从渠道规格透传（纯数据）：共享层只读 caps.media 的布尔位。
@@ -294,7 +272,7 @@ export function apiKeyChannel({
           form: { kind: 'console', call: [id + 'SetConsole'], disabled: signingIn, hint: consoleFormHint, guide: consoleFormGuide },
         }] : []),
         ...(current?.rateLimit?.until > Date.now() ? [{ id: 'rate-limit', name: '限速提醒',
-          meta: h(ApiKeyCooldown, { key: current.rateLimit.until, limit: current.rateLimit }) }] : []),
+          meta: { kind: 'cooldown', limit: current.rateLimit } }] : []),
         ...apiQuotaRows(current?.quota, current?.consoleQuotaUrl, capabilities, usage, !!current && 'hasConsoleSession' in current),
         ...(usage && current?.quota?.status !== 'ready' && !(capabilities.freeTier && isFreeTierIdle(current?.quota, usage)) ? [keyBillingRow(usage)] : []),
       ]
@@ -417,6 +395,7 @@ function createApiKeyActions(provider, { getState, publish, mutate, request, per
       const proxy = !relay && isMobileClient() && provider.caps.consoleProxyLogin === true
       const options = {
         scope: `console-login:${id}`, controller, refresh: false,
+        blocking: false,
         progress: `正在打开 ${title} 控制台登录…`,
         message: value => value?.signedIn === true ? `${title} 控制台会话已保存，额度将自动读取。`
           : value?.manual === true ? `${title} 当前环境无法自动打开浏览器，请打开登录页后粘贴 Cookie。`

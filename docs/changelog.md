@@ -2,6 +2,20 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.11.0（2026-12-29）
+
+- **渠道网页搜索与抓取（`ctx.web`）**：将 Raccoon、Qoder 中国版、WorkBuddy、Step Plan、StepFun API（按量）、千帆 Token Plan、千帆 API（按量）的搜索/抓取能力注册到公共 `ctx.web`（文档见 [WEB-CAPABILITIES.md](WEB-CAPABILITIES.md)）。公网地址校验、流式正文限长、重定向拒绝与安全错误归一化收敛至 `lib/web-provider-utils.js` 与 `lib/web-providers/`；打开页面与读取快照不出网，显式测试才发起请求。本次经离线协议桩与构建回归验证，未用真实账号发起付费调用。
+- **SystemOne 结构化决策（`decision`）**：新增唯一 `decision` 工具（不混入聊天模型目录），复用 Agnes、阿里云百炼、蚂蚁数科现有 Key（文档见 [DECISION-CAPABILITIES.md](DECISION-CAPABILITIES.md)）。支持按渠道开关覆盖、模型覆盖与显式测试，内联展示答案 JSON、耗时与 Token 用量。
+- **独立「扩展功能」设置页**：新增工具 / 自动化 / 路由 / 数据四个分区（`src/client/extensions.js`），与 DSH 官方网页设置共用默认搜索/抓取提供方；测试动作按渠道与能力细粒度加锁，修复徽标元组渲染、双层 `.eac-panel-body`、样式/事件清理与窄屏交互。
+- **前后端解耦与中间消费层重构**：
+  - 修复 `lib/extensions-host.js` `mountedWebProviders()` 键名失配（`channelId` → `provider`）导致生产快照中 `webProviders` 被整组滤空的阻断缺陷；冷启动 `automationKey.restore` 同步对齐 `decisionProviders` 与实时配置。
+  - 新增 `KIND_RESOURCES`（`lib/channel-specs.js`）并在 `lib/channel-contract.js` 收敛 `automation.status` 扩展字段（`webProviders` / `decisionProviders` / `webProviderOptions` / `webSelection`）与 `DECISION_MODEL_ID_PATTERN`，宿主与客户端共用单源。
+  - `lib/settings-snapshots.js` 为单资源 `read(key, cursor)` 增加 per-key 修订游标（不传 `cursor` 保持向后兼容），其他渠道采集不惊动单资源订阅者。
+  - 扩展页拆出独立 `createExtensionsStore`（`src/client/store/extensions.js`），仅消费 `automation/automation.status`、不触碰 19 渠道缓存；与 `createRouterStore` 共用 `createExtensionsActions` 与 `validateExtensionsRpc`。
+  - `QuotaPill`（`src/client/store/quota.js`）接入按资源增量游标；`ContextTierPill`（`src/client/context-pill.js`）直接按 `KIND_RESOURCES` 分派，`model.params` 优先走 `snapshot: true`（仅 `snapshot.at === null` 回落实时读取），standalone 快照路径补齐 `contextQuickWrite: true`；四个客户端入口统一复用 `createRouterTransport(ctx)`。
+- **全面安全、计费边界、UI/UX 与工程治理修复（2026-12-27 审查）**：汇总见 [2026-12-27-comprehensive-review.md](reviews/2026-12-27-comprehensive-review.md)，包括 `workbuddy.models` 实时读门禁与 `raceAbort` 监听器清理、Qoder 空池之外禁止回退默认凭据、API Key 响应正文流式限长、媒体失败卡仅 `retryable:true` 显示重试、已收到产物取消不丢弃、视频并发重入防重发、统一 `lib/login-url.js`、`build.mjs --check` 产物漂移校验及 Release 工作流 `check:residue` 闸门。
+- **回归**：`npm test` **2097/2097** 通过，`check:generated`、`check:residue`、`check:redistribution`、三份入口语法检查与实际 tarball 打包校验（含 21 份随包许可材料）通过。
+
 ## 0.10.20（2026-12-27）
 
 - **TRAE 只保留账号签到，模型提供方停止注册**。原因：上游收紧了风控和验证步骤，本插件无法在合法的情况下同步官方客户端的实现，这个渠道的模型调用暂时不可用。

@@ -788,3 +788,37 @@ test('Step Plan 额度药丸：全部专属池平铺并参与摘要，不按当�
   assert.equal(capOnly.summary, '75%')
   assert.match(capOnly.rows[0].details.find(detail => detail.label === 'DeepSeek 月度上限').value, /^上限 800,000,000 · 月度总额度的 10%$/)
 })
+
+test('createQuotaSnapshotStore 支持单资源 per-key 游标增量协议：entry:null 保留既有快照，变更后刷新', async () => {
+  const document = Object.assign(new EventTarget(), { hidden: false })
+  const focus = new EventTarget()
+  const requests = []
+  let round = 0
+  const open = createQuotaSnapshotStore(async (_method, payload) => {
+    requests.push(JSON.parse(JSON.stringify(payload)))
+    const cur = round
+    if (cur === 0) return { ok: true, value: { cursor: 'q:1', entry: { at: 100, stale: false, value: { quota: { status: 'ready', balance: 42 } } } } }
+    if (cur === 1) return { ok: true, value: { cursor: 'q:1', entry: null } }
+    return { ok: true, value: { cursor: 'q:2', entry: { at: 200, stale: false, value: { quota: { status: 'ready', balance: 99 } } } } }
+  }, document, focus)
+  const store = open(quotaRoute('unisound'))
+  const release = store.subscribe(() => {})
+  try {
+    await tick()
+    assert.equal(requests[0].cursor, null)
+    assert.equal(store.getSnapshot().entries['apikey.snapshot'].value.quota.balance, 42)
+    round = 1
+    focus.dispatchEvent(new Event('focus'))
+    await tick()
+    assert.equal(requests[1].cursor, 'q:1')
+    assert.equal(store.getSnapshot().entries['apikey.snapshot'].value.quota.balance, 42, 'entry:null 不得清空旧数据')
+    round = 2
+    focus.dispatchEvent(new Event('focus'))
+    await tick()
+    assert.equal(store.getSnapshot().entries['apikey.snapshot'].value.quota.balance, 99)
+    // 手动刷新应重置 cursor 为 null。
+    store.refresh()
+    await tick()
+    assert.equal(requests[3].cursor, null)
+  } finally { release() }
+})

@@ -140,7 +140,7 @@ function QuotaPillEntry({ directory, storeFor, sessionId, call }) {
 
 function registerQuotaPill(ctx) {
   if (typeof ctx.inject !== 'function') return
-  const call = (method, payload, signal) => ctx.connection.rpc.call('/api', 'unified-router', { method, payload }, signal)
+  const call = createRouterTransport(ctx)
   const storeFor = createQuotaSnapshotStore(call)
   ctx.inject(['modelDirectories'], scope => {
     scope.effect(() => scope.slots.inject('conversation.input.right', () => scope.slots.register({

@@ -52,6 +52,9 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
   // 避免每敲一位数字就写一次。
   const outputCeiling = modelOutputCeiling(model, providerId)
   const outputContext = contextOverride ?? model.contextWindow
+  const outputConflictNote = modelTokenValue(outputContext)
+    && outputChoices(outputTiers, model.defaultMaxTokens).some(tier => outputConflicts(tier.tokens, outputContext))
+    ? `当前上下文 ${formatTokens(outputContext)}，输出上限须小于上下文窗口。` : ''
   const commitOutput = async () => {
     if (outputDraft === null) return
     const raw = outputDraft.trim()
@@ -79,6 +82,7 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
       h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '输出上限' },
         ...outputButtons({ choices: outputChoices(outputTiers, model.defaultMaxTokens), value: current.maxTokens,
           context: outputContext, disabled: locked, onChange: value => set('maxTokens', value) })),
+      outputConflictNote ? h('p', { className: 'eac-action-note', role: 'status' }, outputConflictNote) : null,
       h('input', { className: 'eac-input', type: 'number', inputMode: 'numeric', min: 1, max: outputCeiling ?? 10_000_000,
         step: 1, disabled: locked, 'aria-label': '自定义输出上限', value: outputDraft ?? (current.maxTokens ?? ''),
         placeholder: '自定义 Token 数', onChange: event => setOutputDraft(event.target.value),
@@ -185,7 +189,7 @@ export function ConsoleCookieForm({ disabled, hint, guide, onSave }) {
         value: cookie, onChange: e => setCookie(e.target.value),
       }),
       guide ? h('p', { className: 'eac-params-note' }, guide) : null,
-      h('p', { className: 'eac-params-note' }, '浏览器登录仅在宿主桌面端弹出；手机或无桌面环境请先打开控制台，按上方说明粘贴保存。')),
+      h('p', { className: 'eac-params-note' }, '浏览器登录会使用宿主可用的登录方式；也可直接粘贴控制台凭据。')),
     h('div', { className: 'eac-form-actions' }, primary('保存会话', undefined, disabled, { type: 'submit' })))
 }
 export function CredentialImportForm({ disabled, hint, onSave, onCancel }) {
@@ -361,6 +365,9 @@ export function PlanModelParams({ model, providerId, disabled, value, onSave }) 
   const outputTiers = outputTiersForModel(model, providerId)
   const outputCeiling = modelOutputCeiling(model, providerId)
   const context = current.contextWindow == null ? contextCeiling : Number(current.contextWindow)
+  const outputConflictNote = modelTokenValue(context)
+    && outputChoices(outputTiers, outputDefault).some(tier => outputConflicts(tier.tokens, context))
+    ? `当前上下文 ${formatTokens(context)}，输出上限须小于上下文窗口。` : ''
   const save = async patch => {
     if (locked) return false
     const next = { ...current, ...patch }
@@ -420,6 +427,7 @@ export function PlanModelParams({ model, providerId, disabled, value, onSave }) 
       h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '输出上限' },
         ...outputButtons({ choices: outputChoices(outputTiers, outputDefault), value: current.maxTokens || null,
           context, disabled: locked, onChange: next => void save({ maxTokens: next }) })),
+      outputConflictNote ? h('p', { className: 'eac-action-note', role: 'status' }, outputConflictNote) : null,
       h('input', { className: 'eac-input', type: 'number', inputMode: 'numeric', min: 1, max: outputCeiling ?? 10_000_000,
         step: 1, disabled: locked, 'aria-label': '自定义输出上限', value: outputDraft ?? current.maxTokens ?? '', placeholder: '自定义 Token 数',
         onChange: event => setOutputDraft(event.target.value),

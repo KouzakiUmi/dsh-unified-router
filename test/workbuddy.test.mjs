@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
+import { getEventListeners } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -55,6 +56,29 @@ test('WorkBuddy Chat：慢流在结束前定时刷新，取消仍传到上游', 
   await reader.cancel()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(cancelled, true)
+})
+
+test('WorkBuddy Search：复用签名 transport，但保持搜索 JSON 与专用请求头', async () => {
+  const plugin = await WorkBuddyAuthPlugin({ client: {} })
+  const auth = JSON.parse(authJson('fixture', 'unused'))
+  const { fetch } = await plugin.auth.loader(async () => auth, { replayOn401: false })
+  const body = JSON.stringify({ query: 'DeepSeek Harness', type: 'text2text', max_results: 5 })
+  await withFetch((call, init) => {
+    assert.equal(call.path, '/agenttool/v1/search')
+    assert.equal(init.body, body)
+    assert.equal(headerOf(init.headers, 'content-encoding'), '')
+    assert.equal(headerOf(init.headers, 'accept'), 'application/json')
+    assert.equal(headerOf(init.headers, 'content-type'), 'application/json;charset=UTF-8')
+    assert.equal(headerOf(init.headers, 'x-agent-intent'), 'craft')
+    assert.equal(headerOf(init.headers, 'x-agent-runtime'), 'other')
+    return { code: 0, results: [{ title: 'DSH', url: 'https://example.com', snippet: 'Harness' }] }
+  }, async () => {
+    const response = await fetch('https://copilot.tencent.com/agenttool/v1/search', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body,
+    })
+    assert.equal(response.status, 200)
+    assert.equal((await response.json()).results[0].url, 'https://example.com')
+  })
 })
 
 // 离线桩与 sensenova-manager 测试同一套：凭据服务用 Map 假实现，
@@ -1815,6 +1839,42 @@ test('取消：预中止的快照立即拒绝；登录等待中取消后清理�
     assert.equal(creds.values.has(WORKBUDDY_ACCOUNTS_REF), false, '取消的登录不得建账号')
   } finally {
     manager.dispose()
+  }
+})
+
+test('raceAbort：正常完成和取消都移除监听器，不随分钟采集累积', async () => {
+  const controller = new AbortController()
+  const manager = createWorkBuddyManager(context(credentialsFixture()))
+  try {
+    for (let i = 0; i < 20; i++) {
+      await manager.call('workbuddy.models', { provider: 'workbuddy' }, controller.signal)
+      assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+    }
+  } finally {
+    manager.dispose()
+  }
+
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: authJson('ACCESS', 'REFRESH') }])
+  let entered, release
+  const started = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  const cancelled = new AbortController()
+  const pendingManager = createWorkBuddyManager(context(creds), {}, {
+    plugin: { provider: { models: async () => { entered(); return gate } } },
+  })
+  try {
+    const pending = pendingManager.call('workbuddy.models', { provider: 'workbuddy' }, cancelled.signal)
+    await started
+    assert.equal(getEventListeners(cancelled.signal, 'abort').length, 1)
+    cancelled.abort()
+    await assert.rejects(pending)
+    assert.equal(getEventListeners(cancelled.signal, 'abort').length, 0)
+    release([{ id: 'fixture-model', name: 'Fixture' }])
+    await new Promise(resolve => setImmediate(resolve))
+  } finally {
+    release([{ id: 'fixture-model', name: 'Fixture' }])
+    pendingManager.dispose()
   }
 })
 

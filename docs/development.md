@@ -24,12 +24,13 @@
 ```console
 npm run build       # node scripts/build.mjs：构建后端、拼接客户端
 npm test            # 先 node scripts/build.mjs，再跑全部测试
-npm run test:run    # 只跑测试，不构建
+npm run test:run    # 先核对生成物新鲜度，再跑测试；不会改写产物
+npm run check:generated # 内存生成并与 lib/backend.js、lib/client.js 逐字比对
 npm run check:residue  # 静态核验：已删除的模块声明不得仍被引用
 npm run check:client-releases  # 显式联网：只比较国内官方发布资料，不安装或调用客户端
 ```
 
-`npm test` 已经包含构建，保证产物不落后于源码。修改客户端或后端源码后运行 `npm test`，并额外执行语法检查：
+`npm test` 已经包含构建，保证产物不落后于源码；`test:run` 也先执行 `check:generated`，避免开发者误测旧产物。修改客户端或后端源码后运行 `npm test`，并额外执行语法检查：
 
 ```console
 node --check lib/client.js
@@ -51,6 +52,7 @@ node --check lib/web-host.js
 | 宿主 RPC | `host.test.mjs` | 安装清单、`account.list` 投影白名单、`plan`/`planLabel` 字段、共享主机 RPC 信封、跨渠道与跨账号拒绝、上游错误不外泄、HTTP 入口校验、后端就绪等待、取消不触发上游、商汤/WorkBuddy 投影、每分钟后台采集与删除竞态、快照重启恢复、自动签到与跨日任务、写操作后快照更新 |
 | 渠道清单 | `channel-method-parity.test.mjs` | 客户端方法集从规格派生、宿主/客户端白名单差恰好等于 `HOST_INTERNAL_METHODS`、每个写方法都有失效归属 |
 | 契约层 | `channel-contract.test.mjs` | `accountWire/accountView/modelWire/modelView` 的缺席不写属性、脏值不冒充合法值、`wireJson` 深度净化、`publicResult` 出口净化 |
+| 登录边界 | `login-url.test.mjs` | 宿主与客户端共用 HTTPS/回环/用户信息规则，expectedOrigin 与浏览器字符限制 |
 | 客户端 | `web-client.test.mjs` | 设置页注册、样式模板无反引号、亮暗主题、账号与模型列表、渠道卡片分组、写后重读、登录与失败提示、快照首屏读取、`sessionStorage` / `localStorage` 持久化 |
 | 界面 | `model-selection-ui.test.mjs`、`context-pill.test.mjs`、`plan-models-ui.test.mjs`、`automation-and-ux.test.mjs` | 模型开关与恢复推荐、分页与搜索、上下文药丸与智能选号、自动化开关与文案 |
 | 药丸 | `quota-pill.test.mjs` | 额度药丸的账号分流、订阅类型显示、窗口/百分比/积分包渲染、宿主快照轮询与失败保留 |

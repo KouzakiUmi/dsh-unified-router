@@ -11,11 +11,12 @@ import { createAutoTasks } from '../lib/auto-tasks.js'
 import { officialModelSpec, channelOutputHardCap } from '../lib/model-catalog.js'
 
 const clientSource = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+const EXTENSION_TABS = ['tools', 'automation', 'routing', 'data'].map(id => ({ id }))
 
 function reactHarness() {
   const hooks = []; let cursor = 0; const scheduled = []
   return {
-    hooks, begin() { cursor = 0 }, flush() { for (const run of scheduled.splice(0)) run() },
+    hooks, scheduled, begin() { cursor = 0 }, flush() { for (const run of scheduled.splice(0)) run() },
     dispose() { for (const hook of hooks) hook?.cleanup?.() },
     Fragment: 'fragment',
     createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
@@ -34,12 +35,15 @@ function reactHarness() {
 
 function loadClient(react = reactHarness(), globals = {}) {
   let module
-  vm.runInNewContext(clientSource, {
-    URL, AbortController, navigator: {},
+  const context = {
+    URL, AbortController, navigator: {}, setTimeout, clearTimeout,
     ...globals,
     window: { __ModuleLoader__: { load(spec) { module = spec.factory(() => react) } } },
-  }, { filename: 'client.js' })
-  return { module, react }
+  }
+  const exposed = clientSource.replace("return { name: 'dsh-unified-router',",
+    "globalThis.__providerById = providerById; return { name: 'dsh-unified-router',")
+  vm.runInNewContext(exposed, context, { filename: 'client.js' })
+  return { module, react, providerById: context.__providerById }
 }
 
 function treeNodes(tree) {
@@ -247,7 +251,10 @@ test('全局区跨渠道可用：选项只显示一次、写入全局值、渠�
     return { ok: true, value: {} }
   }
   let Settings
-  const ctx = { slots: { inject(_slot, fn) { fn() }, register(_slot, component) { Settings = component } },
+  const ctx = { slots: { inject(_slot, fn) { fn() }, register(spec, component) {
+    if (spec.name !== 'settings.section') return
+    if (spec.id === 'unified-router') Settings = component
+  } },
     connection: { rpc: { call(_path, _service, req) {
       const response = rpc(req.method, req.payload)
       if (req.method === 'automation.setConfig') lastSave = response
@@ -256,19 +263,48 @@ test('全局区跨渠道可用：选项只显示一次、写入全局值、渠�
   module.apply(ctx)
   const settle = () => new Promise(resolve => setImmediate(resolve))
   const settleSave = async () => { await lastSave; await settle() }
-  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
-  const panel = tree => tree.children.find(n => n.props['data-section'] === 'global-settings')
+  const extensionModule = loadClient()
+  let Extensions
+  const extensionCtx = { ...ctx, slots: { inject(_slot, fn) { fn() }, register(spec, component) {
+    if (spec.name === 'settings.section' && spec.id === 'unified-router-extensions') Extensions = component
+  } } }
+  extensionModule.module.apply(extensionCtx)
+  const renderSettings = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  const renderExtensions = (wanted = 'tools') => {
+    extensionModule.react.begin()
+    let tree = Extensions({ ctx: extensionCtx })
+    extensionModule.react.flush()
+    const current = EXTENSION_TABS.find(tab => treeNodes(tree).some(node => node.props.id === `eac-extension-tab-${tab.id}` && node.props['aria-selected'] === true))?.id
+    if (current !== wanted) {
+      treeNodes(tree).find(node => node.props.id === `eac-extension-tab-${wanted}`).props.onClick()
+      extensionModule.react.begin()
+      tree = Extensions({ ctx: extensionCtx })
+      extensionModule.react.flush()
+    }
+    return tree
+  }
+  const panel = (tree, tab) => treeNodes(tree).find(node => node.props.id === `eac-extension-panel-${tab}`)
+  const tabForLabel = label => ['网页搜索', '网页获取', '图像生成', '语音能力', '视频生成'].includes(label) ? 'tools'
+    : ['自动每日签到', '自动领取奖励', '自动完成任务', '思考循环保护', '监控事件广播', '自动续跑上限', '检测阈值', '自动避开有问题路由'].includes(label) ? 'automation'
+      : ['智能选号模式', '低余额自动换号'].includes(label) ? 'routing' : 'data'
   const getSwitch = (tree, label) => treeNodes(tree).find(n => n.props.role === 'switch' && n.props['aria-label'] === label)
-  const globalSwitch = label => getSwitch(panel(render()), label)
+  const globalSwitch = label => {
+    const tab = tabForLabel(label)
+    return getSwitch(panel(renderExtensions(tab), tab), label)
+  }
   const quotaLabel = '向 subusage 推送额度'
 
-  const first = render()
-  assert.equal(panel(first).type, 'details')
-  assert.equal(panel(first).props.open, undefined, '默认收起，由浏览器保留展开状态')
-  assert.equal(getSwitch(panel(first), quotaLabel), undefined, '未读到数据时不猜测开关状态')
+  const first = renderExtensions()
+  assert.equal(getSwitch(panel(first, 'tools'), '网页搜索'), undefined, '未读到数据时不猜测开关状态')
   await settle()
-  assert.deepEqual(treeNodes(panel(render())).filter(n => n.props.role === 'switch').map(n => n.props['aria-label']),
-    [quotaLabel, '图像生成', '语音能力', '视频生成', '低余额自动换号', '自动每日签到', '自动领取奖励', '自动完成任务', '思考循环保护', '监控事件广播'])
+  assert.deepEqual(treeNodes(panel(renderExtensions('tools'), 'tools')).filter(n => n.props.role === 'switch').map(n => n.props['aria-label']),
+    ['图像生成', '语音能力', '视频生成'])
+  assert.deepEqual(treeNodes(panel(renderExtensions('automation'), 'automation')).filter(n => n.props.role === 'switch').map(n => n.props['aria-label']),
+    ['自动每日签到', '自动领取奖励', '自动完成任务', '思考循环保护', '监控事件广播'])
+  assert.deepEqual(treeNodes(panel(renderExtensions('routing'), 'routing')).filter(n => n.props.role === 'switch').map(n => n.props['aria-label']),
+    ['低余额自动换号'])
+  assert.deepEqual(treeNodes(panel(renderExtensions('data'), 'data')).filter(n => n.props.role === 'switch').map(n => n.props['aria-label']),
+    [quotaLabel])
   for (const previous of [true, false]) {
     const toggle = globalSwitch('低余额自动换号')
     assert.equal(toggle.props['aria-checked'], previous)
@@ -292,7 +328,7 @@ test('全局区跨渠道可用：选项只显示一次、写入全局值、渠�
   assert.equal(globalSwitch('图像生成').props['aria-checked'], false)
 
   // 思考循环保护设置项：自动续跑上限快捷档、监控事件广播开关、检测阈值展开表单。
-  const resumeRow = () => treeNodes(panel(render())).find(n => n.props.className === 'eac-row-item' && treeNodes(n).some(child => child.props.className === 'eac-row-name' && child.children[0] === '自动续跑上限'))
+  const resumeRow = () => treeNodes(panel(renderExtensions('automation'), 'automation')).find(n => n.props.className === 'eac-row-item' && treeNodes(n).some(child => child.props.className === 'eac-row-name' && child.children[0] === '自动续跑上限'))
   const resumeTiers = () => treeNodes(resumeRow()).filter(n => n.props.className === 'eac-tier')
   assert.deepEqual(resumeTiers().map(n => n.children[0]), ['不续跑', '1 次', '2 次', '3 次', '5 次'])
   assert.equal(resumeTiers().find(n => n.props['aria-pressed'])?.children[0], '2 次')
@@ -306,7 +342,7 @@ test('全局区跨渠道可用：选项只显示一次、写入全局值、渠�
   assert.deepEqual(writes.at(-1), { cotLoopGuardOptions: { emitEvents: true } })
   assert.equal(globalSwitch('监控事件广播').props['aria-checked'], true)
 
-  const watchRow = () => treeNodes(panel(render())).find(n => n.props.className === 'eac-row-item' && treeNodes(n).some(child => child.props.className === 'eac-row-name' && child.children[0] === '检测阈值'))
+  const watchRow = () => treeNodes(panel(renderExtensions('automation'), 'automation')).find(n => n.props.className === 'eac-row-item' && treeNodes(n).some(child => child.props.className === 'eac-row-name' && child.children[0] === '检测阈值'))
   treeNodes(watchRow()).find(n => n.props.className === 'eac-more').props.onClick()
   const guardForm = treeNodes(watchRow()).find(n => n.type === 'form' || typeof n.type === 'function' && n.type.name === 'CotLoopGuardForm')
   assert.ok(guardForm, '展开检测阈值后应渲染参数表单')
@@ -330,7 +366,7 @@ test('全局区跨渠道可用：选项只显示一次、写入全局值、渠�
   finish(false)
   await settleSave()
   assert.equal(globalSwitch(quotaLabel).props['aria-checked'], false)
-  assert.ok(treeNodes(panel(render())).some(n => n.children.includes('全局设置保存失败，请重试。')))
+  assert.ok(treeNodes(renderExtensions('data')).some(n => n.children.includes('全局设置保存失败，请重试。')))
   pendingSave = null
   globalSwitch(quotaLabel).props.onClick()
   await settleSave()
@@ -339,10 +375,13 @@ test('全局区跨渠道可用：选项只显示一次、写入全局值、渠�
   await settleSave()
   assert.deepEqual(writes.at(-1), { autoCheckin: false })
 
-  treeNodes(render()).find(n => n.props['aria-label'] === '切换到 CodeArts').props.onClick()
+  renderSettings()
   await settle()
-  treeNodes(render()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
-  const channel = () => treeNodes(render()).find(n => n.props.id === 'eac-panel-advanced')
+  treeNodes(renderSettings()).find(n => n.props['aria-label'] === '切换到 CodeArts').props.onClick()
+  await settle()
+  treeNodes(renderSettings()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+  await settle()
+  const channel = () => treeNodes(renderSettings()).find(n => n.props.id === 'eac-panel-advanced')
   assert.equal(getSwitch(channel(), quotaLabel), undefined, '渠道页不重复展示全局开关')
   assert.equal(globalSwitch(quotaLabel).props['aria-checked'], true)
   for (const [name, field, globalDefault, actions] of [
@@ -356,7 +395,7 @@ test('全局区跨渠道可用：选项只显示一次、写入全局值、渠�
     const selected = () => tiers().find(n => n.props['aria-pressed'])?.children[0]
     assert.deepEqual(tiers().map(n => n.children[0]), ['跟随全局', '单独开启', '单独关闭'])
     assert.deepEqual(treeNodes(row()).filter(n => n.type === 'button' && n.props.className === 'eac-button').map(n => n.children[0]), actions)
-    assert.equal(selected(), '跟随全局')
+    assert.equal(selected(), '跟随全局', JSON.stringify(row()))
     assert.ok(treeNodes(row()).some(n => n.children.includes(`当前按全局${globalDefault ? '开启' : '关闭'}`)))
     const before = writes.length
     tiers()[0].props.onClick()
@@ -428,7 +467,10 @@ test('客户端局部非阻塞锁与 Host 快照解耦：不同域可并发，�
 
     // 渲染检查：CodeArts 账号页包含 3 种登录入口，渠道页包含自动签到和自动领取奖励开关
     let Settings
-    const ctx = { slots: { inject(_s, fn) { fn() }, register(_sp, c) { Settings = c } }, connection: { rpc: { call: (_p, _s, req) => rpc(req.method, req.payload) } } }
+    const ctx = { slots: { inject(_s, fn) { fn() }, register(spec, c) {
+      if (spec.name !== 'settings.section') return
+      if (spec.id === 'unified-router') Settings = c
+    } }, connection: { rpc: { call: (_p, _s, req) => rpc(req.method, req.payload) } } }
     module.apply(ctx)
     const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
     render(); await new Promise(r => setImmediate(r))
@@ -451,12 +493,29 @@ test('客户端局部非阻塞锁与 Host 快照解耦：不同域可并发，�
     // 智能选号模式：四档分段控件（aria-pressed 标记当前档）
     const modeTiers = tree => treeNodes(tree).filter(n => n.type === 'button' && n.props?.className === 'eac-tier'
       && ['手动', '免费优先', '临期优先', '缓存优先'].includes(n.children?.[0]))
-    const globalPanel = tree => treeNodes(tree).find(n => n.props['data-section'] === 'global-settings')
     assert.equal(modeTiers(treeNodes(chTree).find(n => n.props.id === 'eac-panel-advanced')).length, 0)
-    assert.equal(modeTiers(globalPanel(chTree)).find(n => n.props['aria-pressed'] === true).children[0], '手动')
-    modeTiers(globalPanel(chTree)).find(n => n.children[0] === '临期优先').props.onClick()
+    const extensionModule = loadClient()
+    let Extensions
+    const extensionCtx = { ...ctx, slots: { inject(_s, fn) { fn() }, register(spec, c) {
+      if (spec.name === 'settings.section' && spec.id === 'unified-router-extensions') Extensions = c
+    } } }
+    extensionModule.module.apply(extensionCtx)
+    const renderExtensions = () => { extensionModule.react.begin(); const tree = Extensions({ ctx: extensionCtx }); extensionModule.react.flush(); return tree }
+    let extTree = renderExtensions()
+    treeNodes(extTree).find(n => n.props.id === 'eac-extension-tab-routing').props.onClick()
+    extTree = renderExtensions()
     await new Promise(r => setImmediate(r))
-    assert.equal(modeTiers(globalPanel(render())).find(n => n.props['aria-pressed'] === true).children[0], '临期优先')
+    assert.ok(treeNodes(extTree).some(n => n.props.id === 'eac-extension-panel-routing'), '扩展页应切换到路由分区')
+    const routingPanel = () => {
+      const tree = renderExtensions()
+      const found = treeNodes(tree).find(n => n.props.id === 'eac-extension-panel-routing')
+      assert.ok(found, JSON.stringify(treeNodes(tree).filter(n => n.props.role === 'tab').map(n => ({ id: n.props.id, selected: n.props['aria-selected'] }))))
+      return found
+    }
+    assert.equal(modeTiers(routingPanel()).find(n => n.props['aria-pressed'] === true).children[0], '手动')
+    modeTiers(routingPanel()).find(n => n.children[0] === '临期优先').props.onClick()
+    await new Promise(r => setImmediate(r))
+    assert.equal(modeTiers(routingPanel()).find(n => n.props['aria-pressed'] === true).children[0], '临期优先')
     // 「立即领取」按钮属 claimRewards，CodeArts 无此能力（见上），故不再断言。
     // 验证：Host 快照协议激活后，登录/导入完成无需关闭设置页即可立即刷新账号列表与已连接状态
     let snapCursor = 'snap-1'
@@ -1039,7 +1098,8 @@ test('MiniMax Code：从模型卡登录、签到、启用提供方；模型与�
     byText(workspace(tree), 'button', '添加账号').props.onClick(); tree = await settle()
     assert.equal(byId(tree, 'eac-tab-accounts').props['aria-selected'], true)
     assert.match(JSON.stringify(workspace(tree)), /还没有账号.*浏览器登录.*注册或登录国内账号/)
-    assert.match(JSON.stringify(workspace(tree)), /开启「模型提供方」.*账号行「签到」/)
+    assert.match(JSON.stringify(workspace(tree)), /模型提供方默认关闭；每日签到与模型设置相互独立/)
+    assert.doesNotMatch(JSON.stringify(workspace(tree)), /登录后到「渠道」|账号行「签到」/)
     assert.ok(byLabel(workspace(tree), '刷新渠道与账号'), '支持额度读取后提供刷新额度入口')
     assert.doesNotMatch(JSON.stringify(workspace(tree)), /粘贴凭据|API Key|本机导入|old-auth|OLD-AUTH/)
     const docs = byText(workspace(tree), 'a', '签到与积分说明'), official = byText(workspace(tree), 'a', '打开官方 Agent')
@@ -1150,6 +1210,19 @@ test('MiniMax Code：从模型卡登录、签到、启用提供方；模型与�
     assert.doesNotMatch(JSON.stringify(workspace(tree)), /private fixture|PUBLIC-FIXTURE|OLD-AUTH/)
     assert.doesNotMatch(cacheWrites.join(' '), /account\.minimax\.cn|PUBLIC-FIXTURE|OLD-AUTH/)
   } finally { react.dispose() }
+})
+
+test('context-only 默认摘要使用默认思考档，当前覆盖只留在自定义与编辑器', () => {
+  const { providerById } = loadClient()
+  const model = {
+    id: 'MiniMax-M4', name: 'MiniMax M4', enabled: true,
+    contextWindow: 400_000, defaultContextWindow: 400_000, contextOptions: [400_000, 1_000_000],
+    thinkingLevels: ['medium', 'high'], defaultEffort: 'medium', params: { reasoningEffort: 'high' },
+  }
+  const row = providerById('minimax-code').models({ managed: { 'minimax-code': { accounts: [], models: [model] } } }).groups[0].rows[0]
+  assert.match(row.defaults, /思考 中/)
+  assert.doesNotMatch(row.defaults, /思考 高/)
+  assert.equal(row.editor.effort, 'high')
 })
 
 test('签到保存未回包与回包后积分未确认，重启后不重放', async t => {

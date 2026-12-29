@@ -81,12 +81,6 @@ const panelsFor = id => {
   return available ? SETTINGS_PANELS.filter(panel => available.includes(panel.id)) : SETTINGS_PANELS
 }
 
-function settingsNotice(text, dismiss) {
-  return text ? h('div', { className: 'eac-notice', role: 'status', 'aria-live': 'polite' },
-    h('p', null, text),
-    h('button', { type: 'button', className: 'eac-notice-close', 'aria-label': '关闭提示', onClick: dismiss }, '×')) : null
-}
-
 export function Settings({ ctx }) {
   const storeRef = React.useRef(null)
   const [state, setState] = React.useState(() => restoredRouterState(rememberedProvider()))
@@ -128,8 +122,7 @@ export function Settings({ ctx }) {
   }
   React.useEffect(() => { if (typeof ctx.effect !== 'function') return installStyles() }, [ctx])
   React.useEffect(() => {
-    const store = createRouterStore((method, payload, signal) =>
-      ctx.connection.rpc.call('/api', 'unified-router', { method, payload }, signal), rememberedProvider())
+    const store = createRouterStore(createRouterTransport(ctx), rememberedProvider())
     storeRef.current = store
     const unsubscribe = store.subscribe(setState)
     void store.load(rememberedProvider())
@@ -299,16 +292,18 @@ export function Settings({ ctx }) {
               'aria-selected': panel === item.id, tabIndex: panel === item.id ? 0 : -1, 'aria-controls': `eac-panel-${item.id}`,
               onKeyDown: event => tabKeys(event, index, panels.map(value => value.id), setPanel),
               onClick: () => setPanel(item.id) }, item.label))),
-        settingsNotice(state.notice, () => act('message', ''))),
+        NoticeBar({ text: state.notice, onDismiss: () => act('message', '') })),
       h('div', { className: 'eac-panel-body', role: 'tabpanel', id: `eac-panel-${panel}`, 'aria-labelledby': `eac-tab-${panel}` },
-        renderSettingsPanel(panel, provider, state, ui))),
-    // 全局设置放在工作区之后：它与渠道无关，夹在网格和工作区之间会把工作区整个挤出屏幕。
-    GlobalSettingsPanel(state, ui, settingsNotice(state.globalSettingsNotice, () => act('clearGlobalSettingsNotice'))))
+        renderSettingsPanel(panel, provider, state, ui))))
 }
 
 export function apply(ctx) {
   if (typeof ctx.effect === 'function') ctx.effect(installStyles, 'unified-router: styles')
-  ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'unified-router', order: 23, label: 'Unified Router', inject: () => ({ ctx }) }, Settings))
+  ctx.slots.inject('settings.section', () => {
+    // 真实 UI 按 order 排列；离线测试仍按最后一个登记捕获渠道页。
+    ctx.slots.register({ name: 'settings.section', id: 'unified-router-extensions', order: 24, label: '扩展功能', inject: () => ({ ctx }) }, ExtensionsSettings)
+    ctx.slots.register({ name: 'settings.section', id: 'unified-router', order: 23, label: 'Unified Router', inject: () => ({ ctx }) }, Settings)
+  })
   registerContextPill(ctx)
   registerQuotaPill(ctx)
   registerImageToolViews(ctx)

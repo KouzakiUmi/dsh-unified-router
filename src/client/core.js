@@ -19,8 +19,14 @@ export const APIKEY_METHODS = CLIENT_METHODS.apikey
 export const MANAGED_METHODS = CLIENT_METHODS.managed
 /** 自动化调度（与渠道无关的全局方法）。 */
 export const AUTOMATION_METHODS = CLIENT_METHODS.automation
+/** 扩展功能页动作（网页提供方选择、网页与决策显式测试）。 */
+export const EXTENSIONS_METHODS = CLIENT_METHODS.extensions
 /** 客户端可发起的全部方法（渠道池主路径 + 全局 + 单 Key 订阅）。 */
 export const METHODS = CLIENT_METHODS.all
+/** 统一前端 RPC 传输适配器：所有设置页与输入栏消费端共用同一通信封装。 */
+export function createRouterTransport(ctx) {
+  return (method, payload, signal) => ctx.connection.rpc.call('/api', 'unified-router', { method, payload }, signal)
+}
 export const WORKBUDDY_ID = 'workbuddy'
 export const allowed = id => PROVIDERS.some(p => p.id === id)
 export const packAllowed = id => PACK_PROVIDERS.some(p => p.id === id)
@@ -50,6 +56,7 @@ export const initial = provider => ({ provider, accounts: [], models: [], balanc
   checkin: null,
   automation: null,
   globalSettingsNotice: '',
+  extensionTests: {},
   login: null, pendingDelete: null, params: {}, plan: null, planStale: false, planError: false,
   // WorkBuddy 是自管多账号快照：accounts 逐账号、models 全局、loginUrl 属登录窗口。
     workbuddy: { accounts: [], models: [], loginUrl: '' }, workbuddyReady: false, workbuddyStale: false, workbuddyResourceStale: false, workbuddyError: false, workbuddyLoginUrl: null,
@@ -65,13 +72,7 @@ export const initial = provider => ({ provider, accounts: [], models: [], balanc
   loading: false, busy: false, notice: '正在读取渠道状态…' })
 
 export function safeLoginUrl(value, expectedOrigin) {
-  if (typeof value !== 'string' || value.length > 4096) throw new Error('登录地址不可用')
-  let url
-  try { url = new URL(value) } catch { throw new Error('登录地址不可用') }
-  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
-  if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && local))) throw new Error('登录地址不可用')
-  if (expectedOrigin && (url.origin !== expectedOrigin || url.hash)) throw new Error('登录地址不可用')
-  return url.href
+  return parseLoginUrl(value, { expectedOrigin, message: '登录地址不可用' })
 }
 // 账号行的字段与缺省值由契约层定义（`lib/channel-contract.js` 的 `accountView`）：
 // 宿主投影与客户端收编共用同一份白名单，改字段只改契约。
@@ -599,6 +600,10 @@ export function automationFrom(value) {
       // 付费媒体分渠道许可：缺省未授权（不是跟随全局），只有显式布尔才收编。
       if (typeof entry.audioTools === 'boolean') clean.audioTools = entry.audioTools
       if (typeof entry.videoGeneration === 'boolean') clean.videoGeneration = entry.videoGeneration
+      if (typeof entry.webSearch === 'boolean') clean.webSearch = entry.webSearch
+      if (typeof entry.webFetch === 'boolean') clean.webFetch = entry.webFetch
+      if (typeof entry.decision === 'boolean') clean.decision = entry.decision
+      if (typeof entry.decisionModel === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}$/.test(entry.decisionModel)) clean.decisionModel = entry.decisionModel
       // 分渠道默认输出上限：只在上游缺输出规格时生效。
       if (Number.isSafeInteger(entry.defaultMaxOutput) && entry.defaultMaxOutput > 0) clean.defaultMaxOutput = entry.defaultMaxOutput
       if (Object.keys(clean).length) providers[id] = clean
@@ -638,6 +643,9 @@ export function automationFrom(value) {
       // 与 lowBalanceRotation 同口径，宿主投影之外的第二道防线）。
       audioTools: cfg.readError !== true && cfg.audioTools === true,
       videoGeneration: cfg.readError !== true && cfg.videoGeneration === true,
+      webSearch: cfg.readError !== true && cfg.webSearch === true,
+      webFetch: cfg.readError !== true && cfg.webFetch === true,
+      decision: cfg.readError !== true && cfg.decision === true,
       routingMode: ['manual', 'free', 'expiring', 'sticky'].includes(cfg.routingMode) ? cfg.routingMode
         : cfg.preferExpiringQuota === true ? 'expiring' : 'manual',
       providers,
@@ -648,6 +656,10 @@ export function automationFrom(value) {
     // 有效媒体 provider 名单（宿主 = 已注册 ∩ 规格能力位，按模态）。只做存在性收编：
     // 不认识的 id 丢弃；来源缺席（旧宿主 / 旧快照）按空 —— 媒体是付费面，宁可隐藏开关。
     mediaProviders: mediaProvidersFrom(value.mediaProviders),
+    webProviders: webProvidersWire(value.webProviders, provider => !!providerById(provider)),
+    decisionProviders: decisionProvidersWire(value.decisionProviders, provider => !!providerById(provider)),
+    webProviderOptions: webProviderOptionsWire(value.webProviderOptions),
+    webSelection: webSelectionWire(value.webSelection),
   }
 }
 

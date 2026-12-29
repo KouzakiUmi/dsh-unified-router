@@ -49,6 +49,9 @@ jobs:
       - name: Build and run tests
         run: npm test
 
+      - name: Check removed vendor declarations
+        run: npm run check:residue
+
       - name: Pack and validate release asset
         run: |
           npm pack --ignore-scripts --json > pack.json

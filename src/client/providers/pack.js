@@ -12,9 +12,10 @@ export function packSettings(provider) {
   // 统一免费与订阅模型（仅小浣熊家族卡）：自动化状态声明本卡可用该开关，
   // 且用户已打开。开着时模型分区只显示一个「统一模型」组（合并目录由后端
   // 免费面适配器提供），订阅模型面整组隐藏。
-  const unifiedModelsOn = state => !!(caps.unifiedModels
-    && state.automation?.unifiedModelProviders?.includes(id)
-    && state.automation?.config?.raccoonUnifiedModels)
+  const catalogSwitch = channelSpec(id)?.capabilities.catalogSwitch
+  const unifiedModelsAvailable = state => caps.unifiedModels === true
+    && (!Array.isArray(state.automation?.unifiedModelProviders) || state.automation.unifiedModelProviders.includes(id))
+  const unifiedModelsOn = state => unifiedModelsAvailable(state) && unifiedModelsMode(state.automation, id) === true
   return {
     ...provider,
     ...(hasModels ? {} : { panelIds: ['accounts', 'advanced'] }),
@@ -44,6 +45,9 @@ export function packSettings(provider) {
       const balances = new Map(state.balances.map(balance => [balance.accountId, balance]))
       const routingMode = state.automation?.config?.routingMode ?? 'manual'
       const login = state.login
+      const hasEnabledAccounts = state.accounts.some(account => account.enabled !== false)
+      const hasClaimableAccounts = state.accounts.some(account => account.enabled !== false
+        && !checkinEntry(state, id, account.id)?.locked)
       const relayFrame = caps.relayLogin && login?.relay ? relayFrameFor(state, id) : null
       const frame = relayFrame?.session === login?.session ? relayFrame : null
       const pool = summarizePoolCredits(
@@ -62,7 +66,8 @@ export function packSettings(provider) {
         autoCheckin: checkinEnabled(state, id),
         actions: [
           caps.dailyReward !== false && { label: '全部领取', call: ['claim'],
-            disabled: !state.accounts.some(account => account.enabled !== false && !checkinEntry(state, id, account.id)?.locked),
+            disabled: !hasClaimableAccounts,
+            title: !hasEnabledAccounts ? '没有启用的账号。' : hasClaimableAccounts ? undefined : '今日动作均已处理，请查看账号状态。',
             scope: `channel:${state.provider}` },
           !login?.relay && { label: '添加账号', call: ['startLogin'], primary: true },
         ],
@@ -130,7 +135,7 @@ export function packSettings(provider) {
               // 非「手动」选号模式下池内顺序会被额度重排覆盖：按钮必须禁用并说明，否则点了没效果。
               { label: '优先使用', call: ['prioritize', accountId], accessible: `优先使用 ${nickname}`,
                 disabled: routingMode !== 'manual',
-                title: routingMode !== 'manual' ? '智能选号模式按额度自动排序，此处设置不生效。可在「全局设置 → 智能选号模式」改回手动。' : undefined },
+                title: routingMode !== 'manual' ? '智能选号模式按额度自动排序，此处设置不生效。可在「扩展功能 → 路由 → 智能选号模式」改回手动。' : undefined },
               ] : []),
               { label: '刷新凭据', accessible: `刷新 ${nickname} 的凭据`, call: ['accountAction', 'account.refresh', accountId] },
               ...(hasModels ? [
@@ -195,13 +200,13 @@ export function packSettings(provider) {
           enabled: state.statuses[side.id] ? !state.statuses[side.id].closed : undefined,
           toggle: ['setEnabled', state.statuses[side.id]?.closed === true, side.id],
         }))),
-        ...(caps.unifiedModels && state.automation?.unifiedModelProviders?.includes(id) ? [{
+        ...(caps.unifiedModels && catalogSwitch && unifiedModelsAvailable(state) ? [{
           id: 'unified-models', name: '统一体验与订阅模型',
           // 合并后是一个模型面：说明按「谁有额度用谁」讲，不再强调体验/订阅的先后，
           // 否则用户会以为还要按套餐挑账号。
           meta: '合并为一个模型面 · 额度用尽自动切换账号',
-          enabled: state.automation?.config?.raccoonUnifiedModels === true,
-          toggle: ['setAutomationConfig', { raccoonUnifiedModels: !(state.automation?.config?.raccoonUnifiedModels === true) }],
+          enabled: unifiedModelsOn(state),
+          toggle: ['setAutomationConfig', { [catalogSwitch]: !unifiedModelsOn(state) }],
           toggleLabel: '统一体验与订阅模型',
         }] : []),
       ]

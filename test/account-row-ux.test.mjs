@@ -157,7 +157,27 @@ test('禁用原因印在按钮旁：智能选号模式下「优先使用」不�
   react.dispose()
 })
 
-test('骨架：页头与分区 tab 一起吸顶，全局设置在工作区之后，页头只留一个刷新', async () => {
+test('账号池「全部领取」禁用时区分没有启用账号与今日动作已处理', () => {
+  const react = reactHarness(), module = loadClient(react)
+  const base = {
+    balances: [], statuses: {}, loading: false, loadFailed: false, provider: 'qodercn',
+    automation: { config: { routingMode: 'manual' } },
+  }
+  for (const [rows, checkin, reason] of [
+    [[account('r1', { provider: 'qodercn', nickname: 'r1', enabled: false })], undefined, /没有启用的账号/],
+    [[account('r1', { provider: 'qodercn', nickname: 'r1' })], { enabled: true, providers: { qodercn: { date: businessDate(), resetHour: 0,
+      accounts: [{ accountId: 'r1', kind: 'claimed', retryable: false }] } } }, /今日动作均已处理/],
+  ]) {
+    const view = module.providerById('qodercn').accounts({ ...base, accounts: rows, checkin })
+    const tree = module.AccountsPanel(view, makeUi({ providerId: 'qodercn' }))
+    const claim = buttonsOf(tree).find(button => button.children[0] === '全部领取')
+    assert.equal(claim.props.disabled, true)
+    assert.ok(treeNodes(tree).some(node => node.props?.className === 'eac-action-note' && reason.test(textOf(node))), '禁用原因必须可见')
+  }
+  react.dispose()
+})
+
+test('骨架：页头与分区 tab 一起吸顶，全局设置迁出渠道页，页头只留一个刷新', async () => {
   const react = reactHarness()
   let module
   const host = {
@@ -175,16 +195,16 @@ test('骨架：页头与分区 tab 一起吸顶，全局设置在工作区之后
   vm.runInNewContext(source, context, { filename: 'client.js' })
   const registrations = []
   module.apply({
-    slots: { inject(_slot, run) { run() }, register(_spec, component) { registrations.push(component) } },
+    slots: { inject(_slot, run) { run() }, register(spec, component) { registrations.push({ spec, component }) } },
     connection: { rpc: { call(_p, _s, req) { return host.call(req.method, req.payload) } } },
     effect() {},
   })
-  const Settings = registrations[0]
+  const Settings = registrations.find(row => row.spec.id === 'unified-router').component
   let tree
   for (let i = 0; i < 3; i++) { react.begin(); tree = Settings({ ctx: {} }); react.flush(); await tick() }
   const top = tree.children.map(child => child.props?.className)
-  // 顺序：渠道网格 → 工作区 → 全局设置（不再夹在网格与工作区之间）。
-  assert.deepEqual(top, ['eac-provider-groups', 'eac-workspace', 'eac-global-settings'])
+  // 全局设置已迁到独立扩展页，渠道页只保留网格与工作区。
+  assert.deepEqual(top, ['eac-provider-groups', 'eac-workspace'])
   const workspace = tree.children[1]
   assert.equal(workspace.children[0].props.className, 'eac-workspace-head')
   const head = workspace.children[0]
@@ -257,5 +277,31 @@ test('转接画面输入动作由渠道声明，共享面板不写死动作名',
     currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) } })
   buttonsOf(panel).find(n => n.children.includes('关闭画面')).props.onClick()
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['fixtureInput', 7, { type: 'click', x: 10, y: 20 }], ['fixtureCancel', 7]])
+  const canvas = treeNodes(panel).find(n => n.type === 'canvas')
+  assert.equal(canvas.props.role, 'img')
+  assert.match(canvas.props['aria-label'], /指针操作/)
+  assert.equal(treeNodes(panel).find(n => n.type === 'input').props['aria-label'], '输入到官方登录页的文字')
+  assert.equal(canvas.props.style, undefined, '转接画布几何样式应集中在 styles.js')
+  react.dispose()
+})
+
+test('转接画面旧帧异步加载不能覆盖新帧', () => {
+  const images = []
+  class FakeImage {
+    set src(value) { this.value = value; images.push(this) }
+  }
+  const react = reactHarness(), client = loadClient(react, { Image: FakeImage })
+  const view = { rows: [], ready: true, relay: { image: 'data:image/jpeg;base64,AAA', width: 390, height: 844,
+    cancelCall: ['fixtureCancel', 7], inputCall: ['fixtureInput', 7] } }
+  const panel = client.AccountsPanel(view, makeUi({ act() {} }))
+  const canvas = treeNodes(panel).find(n => n.type === 'canvas')
+  let draws = 0
+  const surface = { width: 390, height: 844, getContext: () => ({ drawImage() { draws++ } }) }
+  canvas.props.ref(surface)
+  canvas.props.ref(surface)
+  images[0].onload()
+  assert.equal(draws, 0, '旧帧晚到必须丢弃')
+  images[1].onload()
+  assert.equal(draws, 1, '只绘制当前帧')
   react.dispose()
 })

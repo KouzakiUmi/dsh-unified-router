@@ -92,6 +92,8 @@ export const workbuddy = {
     const closed = enabled !== true
     return {
       closed, accounts: signedIn, models: models.length,
+      totalAccounts: accounts.length,
+      cardMeta: signedIn === accounts.length ? `${accounts.length} 账号` : `启用 ${signedIn} / ${accounts.length} 账号`,
       label: closed ? '渠道已关闭' : signedIn ? 'WorkBuddy 已连接' : '待连接',
       tone: !closed && signedIn && !accounts.some(account => account.error) ? 'success' : 'warn',
     }

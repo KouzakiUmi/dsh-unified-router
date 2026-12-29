@@ -253,6 +253,18 @@ test('自定义输出保存失败保留草稿，可在原位重试', async () =>
   } finally { f.cleanup() }
 })
 
+test('上下文与输出冲突时在参数区显示可见原因', async () => {
+  const f = setup({ model: { contextWindow: 65536, maxTokens: 131072, defaultMaxTokens: 131072 } })
+  try {
+    const tree = await editSecond(f)
+    const component = paramsNode(tree)
+    const editor = nodes(component.type(component.props))
+    assert.equal(editor.find(n => n.props.className === 'eac-tier' && n.children.includes('128K'))?.props.disabled, true)
+    assert.ok(editor.some(n => n.props.className === 'eac-action-note' && /输出预留 128K/.test(n.children.join(''))))
+    assert.ok(editor.some(n => n.props.className === 'eac-action-note' && /输出上限须小于上下文窗口/.test(n.children.join(''))))
+  } finally { f.cleanup() }
+})
+
 
 test('显示真实默认参数，自定义后默认值不被覆盖，点击默认恢复跟随', async () => {
   const f = setup({ model: { maxTokens: 131072, defaultMaxTokens: 65536, efforts: ['low', 'high'], defaultEffort: 'high' } })

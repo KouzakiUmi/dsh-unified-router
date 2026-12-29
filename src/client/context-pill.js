@@ -1,32 +1,27 @@
 // 设置页和输入栏共用档位逻辑，外观与键盘交互沿用 OpenDesign CoRouter。
 // CoRouter / KXY 的来源与原 MIT 许可见 lib/third-party-licenses/README.md。
 // 会话快捷档位只读宿主快照，只写上下文，不覆盖同模型其它参数。
-const CONTEXT_RPC = Object.freeze({
-  pack: ['model.list', 'model.setParams'],
-  plan: ['plan.snapshot', 'plan.setModelParams'],
-  workbuddy: ['workbuddy.models', 'workbuddy.setModelParams'],
-  apikey: ['apikey.snapshot', 'apikey.setModelParams'],
-  managed: ['managed.models', 'managed.setModelParams'],
-})
-
 function pillKindFor(provider) {
-  if (channelSpec(provider)?.capabilities?.models === false) return null
-  if (packAllowed(provider)) return 'pack'
-  if (provider === PLAN_PROVIDER_ID) return 'plan'
-  if (provider === WORKBUDDY_ID) return 'workbuddy'
-  const methods = providerById(provider)?.snapshot?.methods
-  if (methods?.includes('apikey.snapshot')) return 'apikey'
-  if (methods?.includes('managed.snapshot')) return 'managed'
-  return null
+  const spec = channelSpec(provider)
+  if (!spec || spec.registered === false || spec.capabilities?.models === false) return null
+  return KIND_RESOURCES[spec.kind] ? spec.kind : null
 }
 
 async function readContextPill(call, kind, provider, modelId, signal) {
-  const [resource] = CONTEXT_RPC[kind]
+  const resource = KIND_RESOURCES[kind]
+  const readParams = async () => {
+    if (!resource.params) return null
+    const cached = await call(resource.params, { provider, snapshot: true }, signal)
+    if (cached?.ok === true && cached.value?.snapshot?.at === null) {
+      return call(resource.params, { provider }, signal)
+    }
+    return cached
+  }
   const [catalog, params] = await Promise.all([
-    call(resource, { provider, snapshot: true }, signal),
-    kind === 'pack' ? call('model.params', { provider }, signal) : null,
+    call(resource.catalog, { provider, snapshot: true }, signal),
+    readParams(),
   ])
-  if (catalog?.ok !== true || (kind === 'pack' && params?.ok !== true)) throw new Error('模型参数读取失败')
+  if (catalog?.ok !== true || (resource.params && params?.ok !== true)) throw new Error('模型参数读取失败')
   if (kind === 'pack' && params.value?.contextQuickWrite !== true) return null
   const rows = catalog.value?.models
   if (!Array.isArray(rows)) throw new Error('模型目录待读取')
@@ -88,7 +83,7 @@ function ContextTierControl({ call, kind, provider, modelId, selecting, director
     setPending(tokens)
     setFeedback(null)
     try {
-      const result = await call(CONTEXT_RPC[kind][1], {
+      const result = await call(KIND_RESOURCES[kind].setParams, {
         provider, modelId, params: { contextWindow: tokens },
         ...(kind === 'pack' ? { contextOnly: true } : {}),
       }, signal)
@@ -130,7 +125,7 @@ function ContextTierPill({ directory, call, sessionId }) {
 
 export function registerContextPill(ctx) {
   if (typeof ctx.inject !== 'function') return
-  const call = (method, payload, signal) => ctx.connection.rpc.call('/api', 'unified-router', { method, payload }, signal)
+  const call = createRouterTransport(ctx)
   ctx.inject(['modelDirectories'], scope => {
     scope.effect(() => scope.slots.inject('conversation.input.right', () => scope.slots.register({
       name: 'conversation.input.right', id: 'unified-router-context-tier', order: 8,

@@ -175,6 +175,12 @@ const NPM = "@ai-sdk/openai-compatible"
 const hex = () => randomBytes(16).toString("hex")
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const api = (site) => site.endpoint + "/v2"
+const WEB_SEARCH_PATH = "/agenttool/v1/search"
+const WEB_SEARCH_TIMEOUT_MS = 20_000
+
+function isAgentToolSearch(raw) {
+  try { return new URL(String(raw), "http://workbuddy.invalid").pathname === WEB_SEARCH_PATH } catch { return false }
+}
 
 // MESSAGES is the API SDK package for Anthropic's Messages shape, which
 // WorkBuddy serves the Claude models on, beside its chat completions:
@@ -4813,43 +4819,55 @@ function makePlugin(site) {
             sign(site, a, headers)
             let body = init?.body
             if (body === undefined && req) body = await req.clone().text()
-            // An Anthropic request goes as the agent sent it: WorkBuddy
-            // serves these models on Messages itself, and the rewrites
-            // below (a default system message, the chat endpoint's
-            // max_tokens spelling, tool shapes, the move of a refused
-            // system prompt) exist for the chat endpoint alone. Claude
-            // Code's own system prompt is taken there as it is — measured
-            // 2026-10-24: the billing line, the "official CLI" line,
-            // Codex's and DeepSeek Harness's openings all answer on
-            // /v1/messages, where a chat is refused 11128.
-            const native = isMessages(req ? req.url : String(input), body)
-            // read once (prepared): nothing below parses the body again on
-            // its way out, and nothing keeps the parsed chat once it is
-            // written (plugins#461)
-            let chat, changed, names
-            ;({ body, chat, changed, names } = prepared(body, native))
-            if (native) names = {}
-            if (dshOff() && hideDsh(chat)) changed = true
-            // the switch is checked before anything is sent: a model not
-            // free, or one whose price can't be read, never reaches
-            // WorkBuddy. The model is read off the chat parsed above; a body
-            // prepared leaves unread (bytes on Messages) is read for it.
-            if (freeOnly()) {
-              const model = (chat ?? chatOf(typeof body === "string" ? body : bodyString(body)))?.model
-              let list
-              try {
-                list = await listed(a)
-              } catch (e) {
-                return notFree(site, model, e?.message ?? String(e))
+            // Search is a one-shot JSON tool call, not a chat. Keep the same
+            // signed client identity and renewal path, but skip chat rewriting,
+            // model defaults, free-model filters and SSE-specific处理.
+            const search = isAgentToolSearch(req ? req.url : input)
+            let native = false, chat, changed = false, names = {}
+            if (!search) {
+              // An Anthropic request goes as the agent sent it: WorkBuddy
+              // serves these models on Messages itself, and the rewrites
+              // below (a default system message, the chat endpoint's
+              // max_tokens spelling, tool shapes, the move of a refused
+              // system prompt) exist for the chat endpoint alone. Claude
+              // Code's own system prompt is taken there as it is — measured
+              // 2026-10-24: the billing line, the "official CLI" line,
+              // Codex's and DeepSeek Harness's openings all answer on
+              // /v1/messages, where a chat is refused 11128.
+              native = isMessages(req ? req.url : String(input), body)
+              // read once (prepared): nothing below parses the body again on
+              // its way out, and nothing keeps the parsed chat once it is
+              // written (plugins#461)
+              ;({ body, chat, changed, names } = prepared(body, native))
+              if (native) names = {}
+              if (dshOff() && hideDsh(chat)) changed = true
+              // the switch is checked before anything is sent: a model not
+              // free, or one whose price can't be read, never reaches
+              // WorkBuddy. The model is read off the chat parsed above; a body
+              // prepared leaves unread (bytes on Messages) is read for it.
+              if (freeOnly()) {
+                const model = (chat ?? chatOf(typeof body === "string" ? body : bodyString(body)))?.model
+                let list
+                try {
+                  list = await listed(a)
+                } catch (e) {
+                  return notFree(site, model, e?.message ?? String(e))
+                }
+                if (!list.some((m) => m.id === model && m.free)) return notFree(site, model)
               }
-              if (!list.some((m) => m.id === model && m.free)) return notFree(site, model)
             }
             // a chat that names no effort is asked at the model's default,
             // as WorkBuddy's client asks it (withDefaultEffort); with no
             // list to read (effortList) the chat goes as it came
-            const completion = !native && isCompletion(req ? req.url : input, chat)
+            const completion = !search && !native && isCompletion(req ? req.url : input, chat)
             if (completion && chat && !namesEffort(chat) && withDefaultEffort(chat, await effortList(a))) changed = true
             chatHeaders(site, headers)
+            if (search) {
+              headers.set("Accept", "application/json")
+              headers.set("Content-Type", "application/json;charset=UTF-8")
+              headers.set("X-Agent-Intent", "craft")
+              headers.set("X-Agent-Runtime", "other")
+            }
             let who = scopeOf(a)
             let ids = attendChat(headers, chat, session, who)
             // the growth event WorkBuddy AI's client sends with a chat (#691),
@@ -4931,19 +4949,19 @@ function makePlugin(site) {
             const model = chat?.model
             // a system prompt WorkBuddy refused before goes as the user's
             // words at once (see systemAsUser)
-            const sysKey = native ? "" : systemKeyOf(chat)
-            if (sysKey && refusedSystems.has(sysKey) && systemAsUserOn(chat)) changed = true
+            const sysKey = native || search ? "" : systemKeyOf(chat)
+            if (!search && sysKey && refusedSystems.has(sysKey) && systemAsUserOn(chat)) changed = true
             // a system prompt whose comma passed once goes with the comma
             // set before the first send (see commaSystems), the way one
             // refused before goes moved above
-            if (sysKey && commaSystems.has(sysKey) && commaPausedOn(chat)) changed = true
+            if (!search && sysKey && commaSystems.has(sysKey) && commaPausedOn(chat)) changed = true
             // shaped is a body as such a model takes it. The first try's
             // is made on the chat already parsed, after the move above,
             // as shaped would make it of the body written; a resend with
             // the system prompt moved (below) is shaped again, and a body
             // that has the reply already is left as it is.
             const shaped = (b) => (!native && endsAfterTools.has(model) ? replyAfterTools(b) ?? b : b)
-            if (!native && endsAfterTools.has(model) && replyAfterToolsOn(chat)) changed = true
+            if (!search && !native && endsAfterTools.has(model) && replyAfterToolsOn(chat)) changed = true
             if (changed) body = JSON.stringify(chat)
             else if (grownFor) body = withVars(body, chat.extra_vars)
             chat = null
@@ -5288,4 +5306,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, SIGN_IN, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, merge, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, MODEL_BUSY_PATH, WORKBUDDY_BUSY_LEVELS, normalizeBusyLevel, parseBusyLevels, batchModelIds, attachBusyLevels, freeWindowOf, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, offlineSaid, offlineAnswer, OFFLINE_CODE, OFFLINE_TEXT, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, SIGN_IN, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, merge, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, MODEL_BUSY_PATH, WORKBUDDY_BUSY_LEVELS, normalizeBusyLevel, parseBusyLevels, batchModelIds, attachBusyLevels, freeWindowOf, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, offlineSaid, offlineAnswer, OFFLINE_CODE, OFFLINE_TEXT, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, WEB_SEARCH_PATH, WEB_SEARCH_TIMEOUT_MS }

@@ -1,7 +1,6 @@
 const codeartsWindows = channelSpec('codearts').capabilities.quotaPriority
 export const codearts = managedChannel({
   id: 'codearts',
-  title: 'CodeArts',
   authMethods: ['local', 'browser', 'credential'],
   credentialHint: '粘贴 JSON 凭据（含 accessKey、secretKey、securityToken）',
   checkin: true,

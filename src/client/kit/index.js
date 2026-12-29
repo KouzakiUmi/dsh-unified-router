@@ -11,14 +11,24 @@
 // 3. 一切列表条目都走 Row，不允许 provider 自己造第二种行形状。
 
 /** 分区骨架：标题 + 一行指标 + 右侧动作 + 内容。 */
-export const Section = ({ title, summary, actions, children }) => h('section', { className: 'eac-section' },
+export const Section = ({ id, title, summary, actions, children }) => h('section', {
+  className: 'eac-section',
+  ...(id ? { 'aria-labelledby': id } : {}),
+},
   h('div', { className: 'eac-section-head' },
     h('div', { className: 'eac-section-copy' },
-      h('h3', { className: 'eac-section-title' }, title),
+      h('h3', { ...(id ? { id } : {}), className: 'eac-section-title' }, title),
       summary === undefined || summary === null ? null : h('p', { className: 'eac-summary' }, summary)),
     actions === undefined || actions === null ? null
       : h('div', { className: 'eac-section-actions' }, actions)),
   children)
+
+/** 吸顶操作提示条：统一设置页与扩展功能页的反馈外观与关闭按钮。 */
+export const NoticeBar = ({ text, onDismiss }) => text
+  ? h('div', { className: 'eac-notice', role: 'status', 'aria-live': 'polite' },
+    h('p', null, text),
+    h('button', { type: 'button', className: 'eac-notice-close', 'aria-label': '关闭提示', onClick: onDismiss }, '×'))
+  : null
 
 /** 列表容器：条目之间只有分隔线，不叠卡片。 */
 export const ListBox = ({ children }) => h('div', { className: 'eac-list-box' }, children)

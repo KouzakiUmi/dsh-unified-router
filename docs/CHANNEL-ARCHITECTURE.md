@@ -75,7 +75,8 @@ MiniMax Code 分别声明模型、签到和额度能力：`models: true`、`mode
 
 - `KIND_METHODS`：每个 `kind` 的 `read` / `write` 方法集 —— **单渠道专属端点不放这里**，
   否则同类别新增渠道会被迫声明自己不需要的端点。
-- `GLOBAL_METHODS`：与渠道无关的全局方法（`settings.*` / `automation.*`）。
+- `KIND_RESOURCES`：每个 `kind` 的快照资源（`quota` / `quotaResources` / `catalog` / `params`）与参数写入入口（`setParams`），供 `quota-channel-state.js`、`store/quota.js` 与 `context-pill.js` 共用，不再按渠道探测方法名。
+- `GLOBAL_METHODS`：与渠道无关的全局方法（`settings.*` / `automation.*` / `extensions.*` / `relay.*`）。
 - `HOST_INTERNAL_METHODS`：只给宿主的端点（签到/奖励的只读核实 `credits.status` / `onboarding.status`），
   客户端白名单因此比宿主窄一档。
 - `clientMethodSets()`：客户端各分类集合，`core.js` 直接调用。
@@ -93,8 +94,15 @@ accountView(wire, id) // 客户端视图形状：补 UI 缺省值（昵称兜底
 modelWire(raw)        // 同上（能力字段缺席即未知；倍率不合法则整条不出现）
 modelView(wire, id)   // 同上（产出 `provider:modelId` 组合键）
 viewRate / wireRate   // 倍率徽标白名单（免费 / xN），未知形态不挂标
+webProvidersWire / decisionProvidersWire / webProviderOptionsWire / webSelectionWire
+                      // automation.status 扩展字段的共享投影与收编契约
 wireJson(value)       // 深度净化：丢弃 undefined / NaN / ±Infinity，-0 归零
 ```
+
+API Key 额度窗口的 `API_QUOTA_WINDOW_IDS` 与 `API_QUOTA_LABELS` 由
+`lib/apikey-quota-projection.js` 单源导出；宿主白名单、设置页与额度药丸共同消费，
+不再在客户端另维护窗口 ID → 文案映射。登录地址校验统一走
+`lib/login-url.js` 的 `parseLoginUrl()`，宿主与客户端只保留各自错误文案。
 
 规则：
 - **wire 层字段缺席就不写属性**。宿主 typert 逐值校验返回值，嵌套的 `undefined` 会让
@@ -116,6 +124,15 @@ wireJson(value)       // 深度净化：丢弃 undefined / NaN / ±Infinity，-0
 发一次 `settings.refresh` 请宿主补采。读取水位记**数据新鲜度**（快照的 `at`）而不是读取
 时刻 —— 记成 now 会把宿主下一轮采集判成陈旧而丢掉。显式刷新（`live: true`）与写后重读
 仍走实时路径。
+
+**单资源增量游标与消费层隔离**：`settings-snapshots.js` 为每个键维护独立的 `entryRevisions`；
+`read(key)` 不传 `cursor` 维持旧的裸条目返回，传入 `cursor`（含 `null`）则返回 `{ cursor, entry }`，
+未变更时 `entry: null`，其他渠道采集不会触发单资源消费者重拉。扩展页使用独立的
+`createExtensionsStore`（`src/client/store/extensions.js`），只消费 `automation/automation.status`，
+不挂载 19 渠道存储与 `localStorage` 渠道卡片缓存，并与 `createRouterStore` 共用
+`createExtensionsActions` 与 `validateExtensionsRpc`。输入栏 `QuotaPill` 同样按资源维护游标，
+`ContextTierPill` 读 `model.params` 时优先走 `snapshot: true`（仅 `snapshot.at === null` 回落实时）。
+四个客户端入口统一经 `createRouterTransport(ctx)` 调用宿主 RPC。
 
 **共用模式**下 RPC 经 `sharedTransport` 转发给原 channel-pack 插件，它不认 `snapshot: true`，
 返回值里就没有 `snapshot.at`。客户端把这种返回当**实时数据**直接用：不回退重读、不反过来请
