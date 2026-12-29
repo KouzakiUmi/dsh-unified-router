@@ -1727,8 +1727,11 @@ test('单资源快照 per-key 游标：未变更返回 entry:null，其他资源
     assert.equal('cursor' in (await snap.read('a/res')), false)
   } finally { snap.dispose() }
   // 2) 验证宿主 RPC settings.snapshot 单资源游标透传与向后兼容。
-  const host = fixture({ snapshotFile: join(dir, 'settings.json') })
+  const host = fixture({ snapshotFile: join(dir, 'settings.json'), testDeps: { automationFile: join(dir, 'automation.json') } })
   try {
+    // 等待启动期 WorkBuddy 等异步初始化触发的 onMediaChanged 快照刷新落定，避免与首读竞态。
+    await host.call('workbuddy.snapshot', { provider: 'workbuddy' })
+    await host.call('settings.refresh', { provider: 'workbuddy', wait: true })
     const first = (await host.call('settings.snapshot', { resource: 'automation.status', provider: 'automation', cursor: null })).result.value
     assert.equal(typeof first.cursor, 'string')
     const same = (await host.call('settings.snapshot', { resource: 'automation.status', provider: 'automation', cursor: first.cursor })).result.value

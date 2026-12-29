@@ -7,7 +7,7 @@ import { QODER_CN } from '../../../vendor/channel-pack/src/qoder-product.js'
 import { encodeInferBody } from '../../../vendor/channel-pack/src/qoder-request.js'
 import { cosyHeaders, newCosySession } from '../../../vendor/channel-pack/src/qoder-cosy.js'
 import { publicWebUrl } from '../../../lib/media-input.js'
-import { normalizeSearchSources, publicWebDescription, readWebJson, throwIfWebAborted, validateWebQuery, webError, webProviderId, webTimeout } from '../../../lib/web-provider-utils.js'
+import { normalizeSearchSources, publicWebDescription, readWebJson, throwIfWebAborted, validateWebQuery, webError, webProviderId, withWebTimeout } from '../../../lib/web-provider-utils.js'
 
 const SEARCH_PATH = '/algo/api/v1/webSearch/oneSearch?Encode=1'
 const FETCH_PATH = '/algo/api/v1/webFetch?Encode=1'
@@ -103,15 +103,16 @@ export function createQoderWebProviders(options: {
       if (!options.isEnabled(QODER_CN.id, 'search')) throw webError('Qoder 中国版网页搜索未启用。', 'WEB_DISABLED')
       const query = validateWebQuery(request)
       const maxResults = Number.isSafeInteger(request.maxResults) && request.maxResults! > 0 ? Math.min(request.maxResults!, 10) : 5
-      const timeout = webTimeout(signal, 30_000)
-      const payload = await post(SEARCH_PATH, {
-        query,
-        timeRange: 'NoLimit',
-        contents: { mainText: false, markdownText: false, summary: false },
-      }, timeout)
-      const items = record(payload).pageItems
-      const sources = normalizeSearchSources(Array.isArray(items) ? items : [], maxResults)
-      return { sources, truncated: false }
+      return withWebTimeout(signal, 30_000, async timeout => {
+        const payload = await post(SEARCH_PATH, {
+          query,
+          timeRange: 'NoLimit',
+          contents: { mainText: false, markdownText: false, summary: false },
+        }, timeout)
+        const items = record(payload).pageItems
+        const sources = normalizeSearchSources(Array.isArray(items) ? items : [], maxResults)
+        return { sources, truncated: false }
+      })
     },
   }
 
@@ -128,24 +129,25 @@ export function createQoderWebProviders(options: {
       if (!options.isEnabled(QODER_CN.id, 'fetch')) throw webError('Qoder 中国版网页获取未启用。', 'WEB_DISABLED')
       const url = publicWebUrl(typeof request?.url === 'string' ? request.url.trim() : '')
       if (!url) throw webError('只允许抓取公网 HTTP / HTTPS 地址。', 'WEB_BLOCKED_URL')
-      const timeout = webTimeout(signal, 30_000)
-      const payload = await post(FETCH_PATH, { url, maxAge: 0, timeout: 14_000, formats: ['markdown'] }, timeout)
-      const results = record(payload).results
-      const first = Array.isArray(results) ? record(results[0]) : {}
-      const finalUrl = publicWebUrl(typeof first.url === 'string' ? first.url
-        : typeof first.finalUrl === 'string' ? first.finalUrl : url)
-      if (!finalUrl) throw webError('网页服务返回了不允许的最终地址。', 'WEB_BLOCKED_URL')
-      const statusCode = typeof first.statusCode === 'number' && Number.isFinite(first.statusCode)
-        ? Math.max(100, Math.min(599, Math.round(first.statusCode))) : 200
-      const content = [first.markdown, first.text, first.html, first.rawHtml]
-        .find(value => typeof value === 'string' && value.length > 0)
-      if (typeof content !== 'string') throw webError('网页服务未返回可读取正文。')
-      return {
-        url: finalUrl,
-        statusCode,
-        body: { kind: 'text' as const, content: content.slice(0, MAX_FETCH_CHARS) },
-        truncated: content.length > MAX_FETCH_CHARS,
-      }
+      return withWebTimeout(signal, 30_000, async timeout => {
+        const payload = await post(FETCH_PATH, { url, maxAge: 0, timeout: 14_000, formats: ['markdown'] }, timeout)
+        const results = record(payload).results
+        const first = Array.isArray(results) ? record(results[0]) : {}
+        const finalUrl = publicWebUrl(typeof first.url === 'string' ? first.url
+          : typeof first.finalUrl === 'string' ? first.finalUrl : url)
+        if (!finalUrl) throw webError('网页服务返回了不允许的最终地址。', 'WEB_BLOCKED_URL')
+        const statusCode = typeof first.statusCode === 'number' && Number.isFinite(first.statusCode)
+          ? Math.max(100, Math.min(599, Math.round(first.statusCode))) : 200
+        const content = [first.markdown, first.text, first.html, first.rawHtml]
+          .find(value => typeof value === 'string' && value.length > 0)
+        if (typeof content !== 'string') throw webError('网页服务未返回可读取正文。')
+        return {
+          url: finalUrl,
+          statusCode,
+          body: { kind: 'text' as const, content: content.slice(0, MAX_FETCH_CHARS) },
+          truncated: content.length > MAX_FETCH_CHARS,
+        }
+      })
     },
   }
 

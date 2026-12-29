@@ -4,7 +4,7 @@ import type { AccountPool } from '../../../vendor/channel-pack/src/account-pool.
 import type { RaccoonAuth } from '../../../vendor/channel-pack/src/raccoon-auth.js'
 import { isRaccoonExpired, isRaccoonRefreshable, type RaccoonCredential } from '../../../vendor/channel-pack/src/raccoon.js'
 import { RACCOON } from '../../../vendor/channel-pack/src/raccoon-product.js'
-import { normalizeSearchSources, publicWebDescription, readWebText, throwIfWebAborted, validateWebQuery, webError, webProviderId, webTimeout } from '../../../lib/web-provider-utils.js'
+import { normalizeSearchSources, publicWebDescription, readWebText, throwIfWebAborted, validateWebQuery, webError, webProviderId, withWebTimeout } from '../../../lib/web-provider-utils.js'
 
 const SEARCH_URL = 'https://xiaohuanxiong.com/api/web/mcp/web_search/v1/mcp'
 const PROTOCOL = '2024-11-05'
@@ -118,41 +118,42 @@ export function createRaccoonWebProvider(options: {
       if (!options.isEnabled(RACCOON.id, 'search')) throw webError('Raccoon 网页搜索未启用。', 'WEB_DISABLED')
       const query = validateWebQuery(request)
       const maxResults = Number.isSafeInteger(request.maxResults) && request.maxResults! > 0 ? Math.min(request.maxResults!, 50) : 5
-      const timeout = webTimeout(signal, 60_000)
-      throwIfWebAborted(timeout)
-      const credential = await resolveCredential(timeout)
-      const token = credential.access_token
-      if (!token) throw webError('Raccoon 登录已失效，请重新授权。')
-      const init = await mcpPost({ token, fetchImpl, signal: timeout, body: {
-        jsonrpc: '2.0', id: 1, method: 'initialize', params: {
-          protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'dsh-unified-router', version: '1' },
-        },
-      } })
-      if (!init.ok || !init.sessionId) throw webError(init.message ?? 'Raccoon 搜索初始化失败。')
-      await mcpPost({ token, fetchImpl, signal: timeout, sessionId: init.sessionId, body: {
-        jsonrpc: '2.0', method: 'notifications/initialized',
-      } })
-      const called = await mcpPost({ token, fetchImpl, signal: timeout, sessionId: init.sessionId, body: {
-        jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
-          name: 'web_search', arguments: { Query: query, Count: maxResults },
-        },
-      } })
-      if (!called.ok) throw webError(called.message ?? 'Raccoon 搜索失败。')
-      const envelope = envelopeOf(called.envelopes)
-      if (envelope.error) throw webError('Raccoon 搜索失败。')
-      const result = record(envelope.result)
-      const content = Array.isArray(result.content) ? result.content : []
-      const text = content.map(part => record(part).text).find(value => typeof value === 'string')
-      let parsed: unknown = {}
-      if (typeof text === 'string' && text) {
-        try { parsed = JSON.parse(text) } catch { parsed = { Result: {} } }
-      }
-      const items = record(record(parsed).Result).WebResults
-      const sources = normalizeSearchSources(Array.isArray(items) ? items.map(item => {
-        const row = record(item)
-        return { url: row.Url, title: row.Title, snippet: row.Snippet }
-      }) : [], maxResults)
-      return { sources, truncated: false }
+      return withWebTimeout(signal, 60_000, async timeout => {
+        throwIfWebAborted(timeout)
+        const credential = await resolveCredential(timeout)
+        const token = credential.access_token
+        if (!token) throw webError('Raccoon 登录已失效，请重新授权。')
+        const init = await mcpPost({ token, fetchImpl, signal: timeout, body: {
+          jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+            protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'dsh-unified-router', version: '1' },
+          },
+        } })
+        if (!init.ok || !init.sessionId) throw webError(init.message ?? 'Raccoon 搜索初始化失败。')
+        await mcpPost({ token, fetchImpl, signal: timeout, sessionId: init.sessionId, body: {
+          jsonrpc: '2.0', method: 'notifications/initialized',
+        } })
+        const called = await mcpPost({ token, fetchImpl, signal: timeout, sessionId: init.sessionId, body: {
+          jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
+            name: 'web_search', arguments: { Query: query, Count: maxResults },
+          },
+        } })
+        if (!called.ok) throw webError(called.message ?? 'Raccoon 搜索失败。')
+        const envelope = envelopeOf(called.envelopes)
+        if (envelope.error) throw webError('Raccoon 搜索失败。')
+        const result = record(envelope.result)
+        const content = Array.isArray(result.content) ? result.content : []
+        const text = content.map(part => record(part).text).find(value => typeof value === 'string')
+        let parsed: unknown = {}
+        if (typeof text === 'string' && text) {
+          try { parsed = JSON.parse(text) } catch { parsed = { Result: {} } }
+        }
+        const items = record(record(parsed).Result).WebResults
+        const sources = normalizeSearchSources(Array.isArray(items) ? items.map(item => {
+          const row = record(item)
+          return { url: row.Url, title: row.Title, snippet: row.Snippet }
+        }) : [], maxResults)
+        return { sources, truncated: false }
+      })
     },
   }
 }
