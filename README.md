@@ -157,7 +157,7 @@ dsh plugin --profile <profile> remove dsh-unified-router
 
 **设置页路径**：**设置 → 能力 → Unified Router**。渠道选择器是自动换行的小卡片网格，打开设置页会进入上次查看的渠道。
 
-**扩展功能路径**：**设置 → 能力 → 扩展功能**。工具、自动化、路由与数据默认值集中在此；渠道账号、凭据和模型目录仍在 Unified Router 渠道页管理。
+**扩展功能路径**：**设置 → 能力 → Unified Router → 扩展功能**。工具、自动化、路由与数据默认值集中在同一设置页的 Tab 内；渠道账号、凭据和模型目录仍在「渠道」Tab 管理。
 
 **各渠道怎么配**：每个渠道的凭据获取位置、设置页填写位置与凭据引用名见 [凭据获取指引](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md)；各渠道的目录、档位、参数与额度语义见 [提供商清单](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/providers.md)。
 

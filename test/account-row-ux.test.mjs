@@ -203,14 +203,21 @@ test('骨架：页头与分区 tab 一起吸顶，全局设置迁出渠道页，
   let tree
   for (let i = 0; i < 3; i++) { react.begin(); tree = Settings({ ctx: {} }); react.flush(); await tick() }
   const top = tree.children.map(child => child.props?.className)
-  // 全局设置已迁到独立扩展页，渠道页只保留网格与工作区。
-  assert.deepEqual(top, ['eac-provider-groups', 'eac-workspace'])
-  const workspace = tree.children[1]
+  // 同一设置页内用顶层 Tab 切换渠道与扩展功能；默认仍是渠道网格与工作区。
+  assert.deepEqual(top, ['eac-settings-nav', 'eac-settings-view', 'eac-settings-view'])
+  const view = tree.children[1]
+  assert.equal(tree.children[2].props.hidden, true, '未激活的扩展功能面板保留占位但隐藏')
+  const channelChildren = () => {
+    const children = tree.children[1].children
+    return children[0].type === 'fragment' ? children[0].children : children
+  }
+  assert.deepEqual(channelChildren().map(child => child.props?.className), ['eac-provider-groups', 'eac-workspace'])
+  const workspace = channelChildren()[1]
   assert.equal(workspace.children[0].props.className, 'eac-workspace-head')
   const head = workspace.children[0]
   assert.ok(head.children.some(node => node.props?.className === 'eac-header'))
   assert.ok(head.children.some(node => node.props?.className === 'eac-panels'))
-  const headerButtons = () => buttonsOf(tree.children[1].children[0].children.find(node => node.props?.className === 'eac-header'))
+  const headerButtons = () => buttonsOf(channelChildren()[1].children[0].children.find(node => node.props?.className === 'eac-header'))
     .map(button => button.children[0])
   // 模型分区由分区内的「刷新目录」负责，页头不再重复放一个刷新。
   assert.deepEqual(headerButtons(), ['切换渠道'])

@@ -127,10 +127,9 @@ API Key 额度窗口的 `API_QUOTA_WINDOW_IDS` 与 `API_QUOTA_LABELS` 由
 
 **单资源增量游标与消费层隔离**：`settings-snapshots.js` 为每个键维护独立的 `entryRevisions`；
 `read(key)` 不传 `cursor` 维持旧的裸条目返回，传入 `cursor`（含 `null`）则返回 `{ cursor, entry }`，
-未变更时 `entry: null`，其他渠道采集不会触发单资源消费者重拉。扩展页使用独立的
-`createExtensionsStore`（`src/client/store/extensions.js`），只消费 `automation/automation.status`，
-不挂载 19 渠道存储与 `localStorage` 渠道卡片缓存，并与 `createRouterStore` 共用
-`createExtensionsActions` 与 `validateExtensionsRpc`。输入栏 `QuotaPill` 同样按资源维护游标，
+未变更时 `entry: null`，其他渠道采集不会触发单资源消费者重拉。统一设置页的「扩展功能」Tab
+复用 `createRouterStore` 的状态、快照轮询与 `createExtensionsActions`，不再注册第二个
+`settings.section` 或创建独立存储。输入栏 `QuotaPill` 同样按资源维护游标，
 `ContextTierPill` 读 `model.params` 时优先走 `snapshot: true`（仅 `snapshot.at === null` 回落实时）。
 四个客户端入口统一经 `createRouterTransport(ctx)` 调用宿主 RPC。
 

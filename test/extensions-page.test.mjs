@@ -9,6 +9,7 @@ function reactHarness() {
   const hooks = []; let cursor = 0; const scheduled = []; let stateless = false
   return {
     hooks, scheduled, begin() { cursor = 0; stateless = false }, freeze() { stateless = true }, flush() { for (const run of scheduled.splice(0)) run() },
+    dispose() { for (const hook of hooks) hook?.cleanup?.() },
     createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
     useState(initial) {
       if (stateless) return [typeof initial === 'function' ? initial() : initial, () => {}]
@@ -25,12 +26,13 @@ function reactHarness() {
   }
 }
 
-function loadClient(react, storage = new Map()) {
+function loadClient(react, storage = new Map(), globals = {}) {
   let module
   vm.runInNewContext(source, {
     URL, AbortController, AbortSignal, navigator: {}, console, setTimeout, clearTimeout,
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) },
     document: { hidden: false, addEventListener() {}, removeEventListener() {}, getElementById() {} },
+    ...globals,
     window: { __ModuleLoader__: { load(spec) { module = spec.factory(() => react) } } },
   }, { filename: 'client.js' })
   return module
@@ -42,7 +44,7 @@ function nodes(tree) {
 
 const text = node => typeof node === 'string' || typeof node === 'number' ? String(node) : (node?.children ?? []).map(text).join('')
 
-test('扩展页：四个 Tab、渠道网页开关、徽标渲染、默认提供方与显式测试', async () => {
+test('统一设置页：扩展功能四个 Tab、渠道网页开关、徽标渲染、默认提供方与显式测试', async () => {
   const react = reactHarness()
   const module = loadClient(react)
   const calls = []
@@ -79,20 +81,46 @@ test('扩展页：四个 Tab、渠道网页开关、徽标渲染、默认提供�
     if (method === 'extensions.testDecision') return { ok: true, value: { ok: true, provider: payload.provider, model: 'agnes-sys1-1.0', answers: { urgent: { noul: 1 } }, usage: { input_tokens: 12, output_tokens: 0 }, latencyMs: 38 } }
     return { ok: true, value: {} }
   }
-  let Extensions
+  let Settings
+  const registrations = []
   const ctx = { slots: { inject(_slot, run) { run() }, register(spec, component) {
-    if (spec.name === 'settings.section' && spec.id === 'unified-router-extensions') Extensions = component
+    if (spec.name === 'settings.section') registrations.push({ spec, component })
+    if (spec.name === 'settings.section' && spec.id === 'unified-router') Settings = component
   } }, connection: { rpc: { call: (_p, _s, request) => rpc(request.method, request.payload) } } }
   module.apply(ctx)
-  const render = () => { react.begin(); const tree = Extensions({ ctx }); react.flush(); return tree }
+  assert.equal(registrations.length, 1, '扩展功能不能注册成独立设置页')
+  assert.equal(registrations[0].spec.id, 'unified-router')
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  const openExtensions = () => {
+    let tree = render()
+    const tab = nodes(tree).find(node => node.props.id === 'eac-settings-tab-extensions')
+    if (tab.props['aria-selected'] !== true) { tab.props.onClick(); tree = render() }
+    return tree
+  }
+  const assertTabTargets = tree => {
+    const panelIds = new Set(nodes(tree).map(node => node.props.id).filter(Boolean))
+    for (const tab of nodes(tree).filter(node => node.props.role === 'tab' && node.props['aria-controls'])) {
+      assert.ok(panelIds.has(tab.props['aria-controls']), `${tab.props.id} 的 aria-controls 必须指向已挂载面板`)
+    }
+  }
   render()
+  assertTabTargets(render())
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(calls.find(call => call.method === 'settings.snapshot').payload,
-    { resource: 'automation.status', provider: 'automation', cursor: null })
-  let tree = render()
-  assert.deepEqual(nodes(tree).filter(node => node.props.role === 'tab').map(node => text(node)), ['工具', '自动化', '路由', '数据'])
-  // 只有单层 .eac-panel-body（外层 tabpanel）。
-  assert.equal(nodes(tree).filter(node => node.props.className === 'eac-panel-body').length, 1)
+  assert.ok(calls.some(call => call.method === 'settings.snapshot'))
+  let tree = openExtensions()
+  assert.deepEqual(nodes(tree).filter(node => node.props.id?.startsWith('eac-settings-tab-')).map(node => text(node)), ['渠道', '扩展功能'])
+  assert.deepEqual(nodes(tree).filter(node => node.props.id?.startsWith('eac-extension-tab-')).map(node => text(node)), ['工具', '自动化', '路由', '数据'])
+  assert.ok(nodes(tree).some(node => node.type === 'button' && text(node) === '返回渠道'), '扩展页头提供返回渠道入口')
+  // 四个扩展面板都保留 DOM 占位，未激活面板隐藏；不存在悬空 aria-controls。
+  assert.equal(nodes(tree).filter(node => node.props.className === 'eac-panel-body').length, 4)
+  assert.equal(nodes(tree).filter(node => node.props.className === 'eac-panel-body' && node.props.hidden).length, 3)
+  assertTabTargets(tree)
+  const toolsTab = nodes(tree).find(node => node.props.id === 'eac-extension-tab-tools')
+  toolsTab.props.onKeyDown({ key: 'ArrowRight', preventDefault() {} })
+  tree = render()
+  assert.equal(nodes(tree).find(node => node.props.id === 'eac-extension-tab-automation').props['aria-selected'], true, '扩展 Tab 支持方向键导航')
+  nodes(tree).find(node => node.props.id === 'eac-extension-tab-tools').props.onClick()
+  tree = render()
 
   const tools = nodes(tree).find(node => node.props.id === 'eac-extension-panel-tools')
   assert.ok(nodes(tools).some(node => node.props.role === 'switch' && node.props['aria-label'] === '网页搜索'))
@@ -151,9 +179,13 @@ test('扩展页：四个 Tab、渠道网页开关、徽标渲染、默认提供�
   assert.ok(nodes(decisionFormTree).some(node => node.props.className === 'eac-test-output' && /"noul": 1/.test(text(node))))
 })
 
-test('扩展页：读取失败显示失败状态与重试，无选项时隐藏默认网页提供方区块', async () => {
+test('统一设置页：扩展功能读取失败显示失败状态与重试，无选项时隐藏默认网页提供方区块', async () => {
   const react = reactHarness()
-  const module = loadClient(react)
+  const focusListeners = []
+  const module = loadClient(react, new Map(), {
+    setInterval() { return 1 }, clearInterval() {},
+    addEventListener(type, listener) { if (type === 'focus') focusListeners.push(listener) },
+  })
   let fail = true
   const status = {
     config: {
@@ -165,15 +197,21 @@ test('扩展页：读取失败显示失败状态与重试，无选项时隐藏�
     webProviders: [], webProviderOptions: { search: [], fetch: [] }, webSelection: { search: '', fetch: '' },
     decisionProviders: [],
   }
-  let Extensions
+  let Settings
   const ctx = { slots: { inject(_slot, run) { run() }, register(spec, component) {
-    if (spec.name === 'settings.section' && spec.id === 'unified-router-extensions') Extensions = component
+    if (spec.name === 'settings.section' && spec.id === 'unified-router') Settings = component
   } }, connection: { rpc: { call: async () => fail ? { ok: false } : { ok: true, value: { cursor: 'v1', entries: { 'automation/automation.status': { value: status, at: 1, stale: false } } } } } } }
   module.apply(ctx)
-  const render = () => { react.begin(); const tree = Extensions({ ctx }); react.flush(); return tree }
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  const openExtensions = () => {
+    let tree = render()
+    const tab = nodes(tree).find(node => node.props.id === 'eac-settings-tab-extensions')
+    if (tab.props['aria-selected'] !== true) { tab.props.onClick(); tree = render() }
+    return tree
+  }
   render()
   await new Promise(resolve => setImmediate(resolve))
-  let tree = render()
+  let tree = openExtensions()
   assert.ok(nodes(tree).some(node => node.props.className === 'eac-status-chip' && text(node) === '读取失败'))
   assert.ok(nodes(tree).some(node => node.type === 'button' && text(node) === '重试'))
   fail = false
@@ -182,9 +220,22 @@ test('扩展页：读取失败显示失败状态与重试，无选项时隐藏�
   tree = render()
   assert.equal(nodes(tree).some(node => node.props.id === 'eac-extension-web-selection'), false)
   assert.ok(nodes(tree).some(node => node.props.className === 'eac-status-chip' && /已启用 0 \/ 3 项工具/.test(text(node))))
+
+  fail = true
+  for (const listener of focusListeners) listener()
+  await new Promise(resolve => setImmediate(resolve))
+  tree = render()
+  assert.ok(nodes(tree).some(node => node.props.className === 'eac-status-chip' && text(node) === '显示上次结果'), '有旧配置时读取失败显示上次结果')
+  const retry = nodes(tree).find(node => node.type === 'button' && node.props['aria-label'] === '重试读取扩展设置')
+  assert.ok(retry, '有旧配置时仍提供可见重试')
+  fail = false
+  retry.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  tree = render()
+  assert.ok(nodes(tree).some(node => node.props.className === 'eac-status-chip' && /已启用 0 \/ 3 项工具/.test(text(node))))
 })
 
-test('扩展页：测试动作按渠道与能力细粒度加锁，互不阻塞', async () => {
+test('扩展功能：测试动作按渠道与能力细粒度加锁，互不阻塞', async () => {
   const react = reactHarness()
   const module = loadClient(react)
   const pendingWeb = Promise.withResolvers()
@@ -204,79 +255,79 @@ test('扩展页：测试动作按渠道与能力细粒度加锁，互不阻塞',
   } finally { store.dispose() }
 })
 
-test('扩展页隔离：只读 automation.status 单资源游标、entry:null 保留视图、不读写渠道缓存', async () => {
-  const react = reactHarness()
-  const storage = new Map()
-  const module = loadClient(react, storage)
-  const calls = []
-  let tick = 0
-  const status = {
-    config: {
-      webSearch: true, webFetch: false, imageGeneration: false, audioTools: false, videoGeneration: false,
-      decision: false, autoCheckin: true, autoClaimRewards: true, autoCompleteTasks: false, cotLoopGuard: true,
-      routingMode: 'manual', lowBalanceRotation: true, quotaIngest: false, providers: {},
-    },
-    tasks: {}, quotaProviders: [], unifiedModelProviders: [], mediaProviders: { image: [], audio: [], video: [] },
-    webProviders: [{ provider: 'workbuddy', capability: 'search', id: 'unified-router-workbuddy-search', title: 'WorkBuddy Web Search', registered: true }],
-    webProviderOptions: { search: [], fetch: [] }, webSelection: { search: '', fetch: '' },
-    decisionProviders: [],
-  }
-  const store = module.createExtensionsStore(async (method, payload) => {
-    calls.push({ method, payload: JSON.parse(JSON.stringify(payload)) })
+test('扩展功能：重试等待在途快照并真正重发', async () => {
+  const module = loadClient(reactHarness())
+  const first = Promise.withResolvers()
+  let calls = 0
+  const store = module.createRouterStore(async method => {
     if (method === 'settings.snapshot') {
-      tick++
-      return tick === 1
-        ? { ok: true, value: { cursor: 'inst:1', entry: { value: status, at: 1, stale: false } } }
-        : { ok: true, value: { cursor: 'inst:1', entry: null } }
+      calls++
+      return calls === 1 ? first.promise : { ok: true, value: { cursor: 'v2', entries: {} } }
     }
-    return { ok: true, value: status }
-  })
-  try {
-    assert.equal(await store.readHostSnapshots(), true)
-    assert.deepEqual(calls[0], { method: 'settings.snapshot', payload: { resource: 'automation.status', provider: 'automation', cursor: null } })
-    assert.equal(store.getSnapshot().automation.config.webSearch, true)
-    assert.equal(await store.readHostSnapshots(), true)
-    assert.deepEqual(calls[1], { method: 'settings.snapshot', payload: { resource: 'automation.status', provider: 'automation', cursor: 'inst:1' } })
-    assert.equal(store.getSnapshot().automation.config.webSearch, true, 'entry:null 必须保留既有状态')
-    assert.equal(storage.has('eac-unified-router-cache-v1'), false, '扩展存储不得读写渠道卡片缓存')
-  } finally { store.dispose() }
-})
-
-test('createExtensionsStore：写后重读竞争保护与失败重试', async () => {
-  const react = reactHarness()
-  const module = loadClient(react)
-  const pendingRead = Promise.withResolvers()
-  const statusWith = webSearch => ({
-    config: {
-      webSearch, webFetch: false, imageGeneration: false, audioTools: false, videoGeneration: false,
-      decision: false, autoCheckin: true, autoClaimRewards: true, autoCompleteTasks: false, cotLoopGuard: true,
-      routingMode: 'manual', lowBalanceRotation: true, quotaIngest: false, providers: {},
-    },
-    tasks: {}, quotaProviders: [], unifiedModelProviders: [], mediaProviders: { image: [], audio: [], video: [] },
-    webProviders: [], webProviderOptions: { search: [], fetch: [] }, webSelection: { search: '', fetch: '' },
-    decisionProviders: [],
-  })
-  let readCount = 0
-  const store = module.createExtensionsStore(async (method, payload) => {
-    if (method === 'settings.snapshot') {
-      readCount++
-      if (readCount === 1) return { ok: false }
-      if (readCount === 2) return pendingRead.promise
-      return { ok: true, value: { cursor: 'inst:3', entry: { value: statusWith(true), at: 3, stale: false } } }
-    }
-    if (method === 'automation.setConfig') return { ok: true, value: statusWith(payload.webSearch === true) }
     return { ok: true, value: {} }
   })
   try {
+    const initial = store.readHostSnapshots()
+    const retry = store.retryHostSnapshots()
+    assert.equal(calls, 1, '在途读取期间不重复发起')
+    first.resolve({ ok: false })
+    assert.equal(await initial, false)
+    assert.equal(await retry, true, '旧读取结束后补发一次真正重试')
+    assert.equal(calls, 2)
+  } finally { store.dispose() }
+})
+
+test('扩展功能：快照成功但游标未变时清除旧读取失败', async () => {
+  const module = loadClient(reactHarness())
+  let mode = 'ok'
+  const store = module.createRouterStore(async method => {
+    if (method !== 'settings.snapshot') return { ok: true, value: {} }
+    if (mode === 'fail') return { ok: false }
+    return { ok: true, value: { cursor: 'v1', entries: mode === 'empty'
+      ? null
+      : { 'automation/automation.status': { value: { config: {} }, at: 1, stale: false } } } }
+  })
+  try {
+    assert.equal(await store.readHostSnapshots(), true)
+    assert.ok(store.getSnapshot().automation?.config)
+    mode = 'fail'
     assert.equal(await store.readHostSnapshots(), false)
     assert.equal(store.getSnapshot().automationFailed, true)
-    const staleRead = store.readHostSnapshots()
-    await store.setAutomationConfig({ webSearch: true }, { globalNotice: true })
-    pendingRead.resolve({ ok: true, value: { cursor: 'inst:2', entry: { value: statusWith(false), at: 2, stale: false } } })
-    await staleRead
-    await new Promise(resolve => setImmediate(resolve))
-    assert.equal(store.getSnapshot().automationFailed, false)
-    assert.equal(store.getSnapshot().automation.config.webSearch, true, '写期间的旧读不得覆盖写入结果，且应补读一次')
-    assert.equal(readCount >= 3, true)
+    mode = 'empty'
+    assert.equal(await store.retryHostSnapshots(), true)
+    assert.equal(store.getSnapshot().automationFailed, false, '成功读取代价不变也要清除旧传输失败')
   } finally { store.dispose() }
+})
+
+test('统一设置页：只注册一个设置入口，扩展 Tab 不增加第二套快照轮询', async () => {
+  const react = reactHarness()
+  const intervals = []
+  const module = loadClient(react, new Map(), {
+    setInterval(fn, ms) { intervals.push({ fn, ms }); return intervals.length },
+    clearInterval() {},
+  })
+  const registrations = []
+  const ctx = { slots: { inject(_slot, run) { run() }, register(spec, component) {
+    if (spec.name === 'settings.section') registrations.push({ spec, component })
+  } }, connection: { rpc: { call: async () => ({ ok: true, value: { cursor: 'v1', entries: {} } }) } } }
+  module.apply(ctx)
+  assert.equal(registrations.length, 1)
+  assert.equal(registrations[0].spec.id, 'unified-router')
+  assert.equal(module.createExtensionsStore, undefined, '不再创建独立扩展存储')
+  const Settings = registrations[0].component
+  const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  try {
+    render()
+    assert.deepEqual(intervals.map(entry => entry.ms), [5000], '主设置页只有一套快照轮询')
+    const channelsTab = nodes(render()).find(node => node.props.id === 'eac-settings-tab-channels')
+    const extensionsTab = nodes(render()).find(node => node.props.id === 'eac-settings-tab-extensions')
+    const tablist = { querySelectorAll: () => [channelsTab, extensionsTab] }
+    let prevented = false
+    channelsTab.props.onKeyDown({ key: 'ArrowRight', currentTarget: { closest: () => tablist }, preventDefault() { prevented = true } })
+    const tree = render()
+    assert.equal(prevented, true, '顶层 Tab 支持方向键导航')
+    assert.equal(nodes(tree).find(node => node.props.id === 'eac-settings-tab-extensions').props['aria-selected'], true)
+    assert.ok(nodes(tree).some(node => node.props.id === 'eac-extension-panel-tools'))
+    assert.deepEqual(intervals.map(entry => entry.ms), [5000], '切换到扩展 Tab 不新增轮询')
+  } finally { react.dispose() }
 })

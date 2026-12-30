@@ -19,7 +19,7 @@ export const APIKEY_METHODS = CLIENT_METHODS.apikey
 export const MANAGED_METHODS = CLIENT_METHODS.managed
 /** 自动化调度（与渠道无关的全局方法）。 */
 export const AUTOMATION_METHODS = CLIENT_METHODS.automation
-/** 扩展功能页动作（网页提供方选择、网页与决策显式测试）。 */
+/** 扩展功能动作（网页提供方选择、网页与决策显式测试）。 */
 export const EXTENSIONS_METHODS = CLIENT_METHODS.extensions
 /** 客户端可发起的全部方法（渠道池主路径 + 全局 + 单 Key 订阅）。 */
 export const METHODS = CLIENT_METHODS.all

@@ -23,7 +23,7 @@ export const Section = ({ id, title, summary, actions, children }) => h('section
       : h('div', { className: 'eac-section-actions' }, actions)),
   children)
 
-/** 吸顶操作提示条：统一设置页与扩展功能页的反馈外观与关闭按钮。 */
+/** 吸顶操作提示条：统一设置页中渠道与扩展功能区的反馈外观与关闭按钮。 */
 export const NoticeBar = ({ text, onDismiss }) => text
   ? h('div', { className: 'eac-notice', role: 'status', 'aria-live': 'polite' },
     h('p', null, text),

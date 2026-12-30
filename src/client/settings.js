@@ -1,5 +1,22 @@
 const LAST_PROVIDER_KEY = 'eac-unified-router-last-provider'
 const GROUP_COLLAPSE_KEY = 'eac-unified-router-collapsed-groups-v1'
+const SETTINGS_VIEW_TABS = [
+  { id: 'channels', label: '渠道' },
+  { id: 'extensions', label: '扩展功能' },
+]
+const SETTINGS_VIEW_KEY = 'eac-unified-router-settings-view-v1'
+
+function restoredSettingsView() {
+  try {
+    const saved = globalThis.localStorage?.getItem(SETTINGS_VIEW_KEY)
+    if (SETTINGS_VIEW_TABS.some(tab => tab.id === saved)) return saved
+  } catch { /* Storage unavailable. */ }
+  return SETTINGS_VIEW_TABS[0].id
+}
+
+function storeSettingsView(id) {
+  try { globalThis.localStorage?.setItem(SETTINGS_VIEW_KEY, id) } catch { /* In-memory fallback. */ }
+}
 
 function rememberedProvider() {
   try {
@@ -84,6 +101,8 @@ const panelsFor = id => {
 export function Settings({ ctx }) {
   const storeRef = React.useRef(null)
   const [state, setState] = React.useState(() => restoredRouterState(rememberedProvider()))
+  const [view, setViewState] = React.useState(restoredSettingsView)
+  const [extensionTab, setExtensionTabState] = React.useState(restoredExtensionTab)
   const [query, setQuery] = React.useState('')
   const [page, setPage] = React.useState(0)
   const [enabledFirst, setEnabledFirst] = React.useState(true)
@@ -116,6 +135,20 @@ export function Settings({ ctx }) {
   const [reorder, setReorder] = React.useState(false)
   const panels = panelsFor(state.provider)
   const panel = selection.provider === state.provider && panels.some(item => item.id === selection.panel) ? selection.panel : panels[0].id
+  const setView = id => {
+    if (!SETTINGS_VIEW_TABS.some(tab => tab.id === id)) return
+    setViewState(id)
+    storeSettingsView(id)
+  }
+  const showChannels = () => {
+    setView('channels')
+    globalThis.document?.getElementById?.('eac-settings-tab-channels')?.focus?.()
+  }
+  const setExtensionTab = id => {
+    if (!EXTENSION_TABS.some(tab => tab.id === id)) return
+    setExtensionTabState(id)
+    storeExtensionTab(id)
+  }
   const setPanel = (tab, open) => {
     setSelection({ provider: state.provider, panel: tab })
     if (open) setMore(previous => ({ ...previous, [`${state.provider}:channel:${open}`]: true }))
@@ -131,8 +164,8 @@ export function Settings({ ctx }) {
   }, [ctx])
   React.useEffect(() => { setQuery(''); setPage(0); setEditParams('') }, [state.provider])
   React.useEffect(() => {
-    if (panel === 'models') void storeRef.current?.autoRefreshModels()
-  }, [panel, state.provider, state.loading])
+    if (view === 'channels' && panel === 'models') void storeRef.current?.autoRefreshModels()
+  }, [view, panel, state.provider, state.loading])
   React.useEffect(() => {
     if (typeof document === 'undefined' || typeof globalThis.setInterval !== 'function') return
     let ticks = 0
@@ -153,7 +186,7 @@ export function Settings({ ctx }) {
     }
   }, [])
   React.useEffect(() => {
-    if (panel !== 'accounts' || !providerById(state.provider)?.caps?.routeCheck || typeof document === 'undefined'
+    if (view !== 'channels' || panel !== 'accounts' || !providerById(state.provider)?.caps?.routeCheck || typeof document === 'undefined'
       || typeof globalThis.setInterval !== 'function') return
     // Only read ephemeral host state while this tab is visible. No upstream IO.
     const tick = () => { if (!document.hidden) void storeRef.current?.refreshRouteStatus(state.provider) }
@@ -161,7 +194,7 @@ export function Settings({ ctx }) {
     const timer = globalThis.setInterval(tick, 1_500)
     document.addEventListener?.('visibilitychange', tick)
     return () => { globalThis.clearInterval(timer); document.removeEventListener?.('visibilitychange', tick) }
-  }, [panel, state.provider])
+  }, [view, panel, state.provider])
   const invoke = (method, ...args) => storeRef.current?.[method](...args)
   const act = (method, ...args) => {
     if (method === 'toggleParams') return setEditParams(previous => previous === args[0] ? '' : args[0])
@@ -232,76 +265,93 @@ export function Settings({ ctx }) {
     query, setQuery, page, setPage, enabledFirst, setEnabledFirst, more, editParams, setPanel,
     accountDisplayOrder, setAccountDisplayOrder, confirmKey, reorder, setReorder }
   return h('div', { className: 'eac-settings' },
-    h('nav', { className: 'eac-provider-groups', 'aria-label': '选择渠道' },
-      ...PROVIDER_GROUPS.map(group => {
-        const collapsed = isGroupCollapsed(group.id)
-        const listId = `eac-provider-group-${group.id}-list`
-        const groupHasActive = group.providers.some(item => item.id === state.provider)
-        return h('div', { key: group.id, className: 'eac-provider-group', 'data-group': group.id },
-          h('button', {
-            type: 'button', className: 'eac-provider-group-title eac-provider-group-toggle',
-            'aria-expanded': !collapsed, 'aria-controls': listId,
-            onClick: () => toggleGroup(group.id),
-          },
-            h('span', { className: 'eac-provider-group-name' }, group.title),
-            // 计数不标 aria-hidden：按钮可访问名即「Agent 8」，与可见文本一致（WCAG 2.5.3）。
-            h('span', { className: 'eac-provider-group-count' }, String(group.providers.length)),
-            groupHasActive
-              ? h('span', { className: 'eac-provider-group-current', title: '当前渠道所在分组', 'aria-hidden': 'true' })
-              : null,
-            h('span', { className: 'eac-provider-group-chevron', 'aria-hidden': 'true' })),
-          h('div', { id: listId, className: 'eac-providers', role: 'tablist', 'aria-label': `${group.title} 渠道`,
-            hidden: collapsed ? true : undefined },
-            ...group.providers.map(item => {
-              // 键盘漫游只在本组内循环：折叠后另一组的 tab 不在可见 tab 序列里。
-              const groupIndex = group.providers.findIndex(candidate => candidate.id === item.id)
-              const groupIds = group.providers.map(candidate => candidate.id)
-              const value = item.statusFrom(state)
-              const selected = state.provider === item.id
-              // 标题可被渠道按状态改写（小浣熊统一模型模式去掉「体验版」后缀）。
-              const title = item.titleFor ? item.titleFor(state) : item.title
-              const metaText = value ? value.cardMeta ?? (value.closed ? '已关闭' : `${value.totalAccounts ?? value.accounts ?? '—'} 账号 · ${value.models ?? '—'} 模型`) : '待读取'
-              return h('button', { key: item.id, id: `eac-provider-${item.id}`, type: 'button', role: 'tab', className: 'eac-provider',
-                'aria-selected': selected, tabIndex: selected ? 0 : -1, 'aria-label': `切换到 ${title}`, 'aria-controls': 'eac-provider-workspace',
-                // 卡片上的连接状态与数量必须对读屏可见（aria-label 会盖掉可见文字，用 describedby 补上）。
-                'aria-describedby': `eac-provider-meta-${item.id}`,
-                onClick: () => { if (!selected) selectProvider(item.id) },
-                onKeyDown: event => tabKeys(event, groupIndex, groupIds, id => { if (id !== state.provider) selectProvider(id) }) },
-                h('span', { className: 'eac-provider-name' }, title),
-                h('span', { className: 'eac-provider-meta', id: `eac-provider-meta-${item.id}` },
-                  h('span', { className: 'eac-provider-dot', 'data-tone': toneFor(value), 'aria-hidden': 'true' }),
-                  metaText))
-            })))
-      })),
-    h('div', { className: 'eac-workspace', 'data-panel': panel, role: 'tabpanel', id: 'eac-provider-workspace', 'aria-labelledby': `eac-provider-${state.provider}` },
-      // 页头 + 分区 tab + 操作提示一起吸顶：滚到列表深处也能换分区、看提示、切渠道。
-      h('div', { className: 'eac-workspace-head' },
-        h('header', { className: 'eac-header' },
-          h('h2', { className: 'eac-title' }, provider.titleFor ? provider.titleFor(state) : provider.title),
-          h('div', { className: 'eac-header-actions' },
-            h('span', { className: 'eac-status-chip', 'data-tone': toneFor(status) }, statusLabel),
-            button('切换渠道', revealProviders, false, { 'aria-label': '切换渠道' }),
-            // 页头只负责「重新采集渠道信息」；额度与目录的刷新留在各自分区，同一屏不出现两个同名按钮。
-            panel === 'models' ? null : button(
-              isPending('channel-refresh:' + provider.id) ? '刷新中…' : '刷新渠道',
-              () => act('refreshChannel'), state.busy, { 'aria-label': isPending('channel-refresh:' + provider.id) ? '正在刷新渠道'
-                : channelSpec(provider.id)?.capabilities?.quota === false && provider.accountsOf ? '刷新渠道信息' : provider.panelIds ? '刷新渠道与用量' : '刷新渠道与账号' }))),
-        h('div', { className: 'eac-panels', role: 'tablist', 'aria-label': '设置分区' },
-          ...panels.map((item, index) =>
-            h('button', { key: item.id, id: `eac-tab-${item.id}`, type: 'button', role: 'tab', className: 'eac-panel-tab',
-              'aria-selected': panel === item.id, tabIndex: panel === item.id ? 0 : -1, 'aria-controls': `eac-panel-${item.id}`,
-              onKeyDown: event => tabKeys(event, index, panels.map(value => value.id), setPanel),
-              onClick: () => setPanel(item.id) }, item.label))),
-        NoticeBar({ text: state.notice, onDismiss: () => act('message', '') })),
-      h('div', { className: 'eac-panel-body', role: 'tabpanel', id: `eac-panel-${panel}`, 'aria-labelledby': `eac-tab-${panel}` },
-        renderSettingsPanel(panel, provider, state, ui))))
+    h('div', { className: 'eac-settings-nav' },
+      h('div', { className: 'eac-panels', role: 'tablist', 'aria-label': 'Unified Router 设置' },
+        ...SETTINGS_VIEW_TABS.map((item, index) =>
+          h('button', { key: item.id, id: `eac-settings-tab-${item.id}`, type: 'button', role: 'tab', className: 'eac-panel-tab',
+            'aria-selected': view === item.id, tabIndex: view === item.id ? 0 : -1, 'aria-controls': `eac-settings-view-${item.id}`,
+            onKeyDown: event => tabKeys(event, index, SETTINGS_VIEW_TABS.map(value => value.id), setView),
+            onClick: () => setView(item.id) }, item.label)))),
+    h('div', { className: 'eac-settings-view', id: 'eac-settings-view-channels', role: 'tabpanel', 'aria-labelledby': 'eac-settings-tab-channels',
+      hidden: view !== 'channels' },
+      view === 'channels'
+        ? h(React.Fragment, null,
+          h('nav', { className: 'eac-provider-groups', 'aria-label': '选择渠道' },
+          ...PROVIDER_GROUPS.map(group => {
+            const collapsed = isGroupCollapsed(group.id)
+            const listId = `eac-provider-group-${group.id}-list`
+            const groupHasActive = group.providers.some(item => item.id === state.provider)
+            return h('div', { key: group.id, className: 'eac-provider-group', 'data-group': group.id },
+              h('button', {
+                type: 'button', className: 'eac-provider-group-title eac-provider-group-toggle',
+                'aria-expanded': !collapsed, 'aria-controls': listId,
+                onClick: () => toggleGroup(group.id),
+              },
+                h('span', { className: 'eac-provider-group-name' }, group.title),
+                // 计数不标 aria-hidden：按钮可访问名即「Agent 8」，与可见文本一致（WCAG 2.5.3）。
+                h('span', { className: 'eac-provider-group-count' }, String(group.providers.length)),
+                groupHasActive
+                  ? h('span', { className: 'eac-provider-group-current', title: '当前渠道所在分组', 'aria-hidden': 'true' })
+                  : null,
+                h('span', { className: 'eac-provider-group-chevron', 'aria-hidden': 'true' })),
+              h('div', { id: listId, className: 'eac-providers', role: 'tablist', 'aria-label': `${group.title} 渠道`,
+                hidden: collapsed ? true : undefined },
+                ...group.providers.map(item => {
+                  // 键盘漫游只在本组内循环：折叠后另一组的 tab 不在可见 tab 序列里。
+                  const groupIndex = group.providers.findIndex(candidate => candidate.id === item.id)
+                  const groupIds = group.providers.map(candidate => candidate.id)
+                  const value = item.statusFrom(state)
+                  const selected = state.provider === item.id
+                  // 标题可被渠道按状态改写（小浣熊统一模型模式去掉「体验版」后缀）。
+                  const title = item.titleFor ? item.titleFor(state) : item.title
+                  const metaText = value ? value.cardMeta ?? (value.closed ? '已关闭' : `${value.totalAccounts ?? value.accounts ?? '—'} 账号 · ${value.models ?? '—'} 模型`) : '待读取'
+                  return h('button', { key: item.id, id: `eac-provider-${item.id}`, type: 'button', role: 'tab', className: 'eac-provider',
+                    'aria-selected': selected, tabIndex: selected ? 0 : -1, 'aria-label': `切换到 ${title}`, 'aria-controls': 'eac-provider-workspace',
+                    // 卡片上的连接状态与数量必须对读屏可见（aria-label 会盖掉可见文字，用 describedby 补上）。
+                    'aria-describedby': `eac-provider-meta-${item.id}`,
+                    onClick: () => { if (!selected) selectProvider(item.id) },
+                    onKeyDown: event => tabKeys(event, groupIndex, groupIds, id => { if (id !== state.provider) selectProvider(id) }) },
+                    h('span', { className: 'eac-provider-name' }, title),
+                    h('span', { className: 'eac-provider-meta', id: `eac-provider-meta-${item.id}` },
+                      h('span', { className: 'eac-provider-dot', 'data-tone': toneFor(value), 'aria-hidden': 'true' }),
+                      metaText))
+                })))
+          })),
+        h('div', { className: 'eac-workspace', 'data-panel': panel, role: 'tabpanel', id: 'eac-provider-workspace', 'aria-labelledby': `eac-provider-${state.provider}` },
+          // 页头 + 分区 tab + 操作提示一起吸顶：滚到列表深处也能换分区、看提示、切渠道。
+          h('div', { className: 'eac-workspace-head' },
+            h('header', { className: 'eac-header' },
+              h('h2', { className: 'eac-title' }, provider.titleFor ? provider.titleFor(state) : provider.title),
+              h('div', { className: 'eac-header-actions' },
+                h('span', { className: 'eac-status-chip', 'data-tone': toneFor(status) }, statusLabel),
+                button('切换渠道', revealProviders, false, { 'aria-label': '切换渠道' }),
+                // 页头只负责「重新采集渠道信息」；额度与目录的刷新留在各自分区，同一屏不出现两个同名按钮。
+                panel === 'models' ? null : button(
+                  isPending('channel-refresh:' + provider.id) ? '刷新中…' : '刷新渠道',
+                  () => act('refreshChannel'), state.busy, { 'aria-label': isPending('channel-refresh:' + provider.id) ? '正在刷新渠道'
+                    : channelSpec(provider.id)?.capabilities?.quota === false && provider.accountsOf ? '刷新渠道信息' : provider.panelIds ? '刷新渠道与用量' : '刷新渠道与账号' }))),
+            h('div', { className: 'eac-panels', role: 'tablist', 'aria-label': '设置分区' },
+              ...panels.map((item, index) =>
+                h('button', { key: item.id, id: `eac-tab-${item.id}`, type: 'button', role: 'tab', className: 'eac-panel-tab',
+                  'aria-selected': panel === item.id, tabIndex: panel === item.id ? 0 : -1, 'aria-controls': `eac-panel-${item.id}`,
+                  onKeyDown: event => tabKeys(event, index, panels.map(value => value.id), setPanel),
+                  onClick: () => setPanel(item.id) }, item.label))),
+            NoticeBar({ text: state.globalSettingsNotice || state.notice, onDismiss: () => { act('message', ''); act('clearGlobalSettingsNotice') } })),
+          ...panels.map(item => h('div', {
+            key: item.id, className: 'eac-panel-body', role: 'tabpanel', id: `eac-panel-${item.id}`,
+            'aria-labelledby': `eac-tab-${item.id}`, hidden: panel !== item.id,
+          }, item.id === panel ? renderSettingsPanel(item.id, provider, state, ui) : null))))
+        : null),
+    h('div', { className: 'eac-settings-view', id: 'eac-settings-view-extensions', role: 'tabpanel', 'aria-labelledby': 'eac-settings-tab-extensions',
+      hidden: view !== 'extensions' },
+      view === 'extensions'
+        ? ExtensionsSettings({ state, ui, tab: extensionTab, setTab: setExtensionTab, onBack: showChannels })
+        : null))
 }
 
 export function apply(ctx) {
   if (typeof ctx.effect === 'function') ctx.effect(installStyles, 'unified-router: styles')
   ctx.slots.inject('settings.section', () => {
-    // 真实 UI 按 order 排列；离线测试仍按最后一个登记捕获渠道页。
-    ctx.slots.register({ name: 'settings.section', id: 'unified-router-extensions', order: 24, label: '扩展功能', inject: () => ({ ctx }) }, ExtensionsSettings)
     ctx.slots.register({ name: 'settings.section', id: 'unified-router', order: 23, label: 'Unified Router', inject: () => ({ ctx }) }, Settings)
   })
   registerContextPill(ctx)

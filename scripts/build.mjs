@@ -54,7 +54,7 @@ const clientModules = [
   'store/pending.js',        // 局部非阻塞状态锁
   'store/cache.js',          // 首屏轻量恢复缓存
   'store/sync.js',           // Host 快照增量同步
-  'store/extensions.js',     // 扩展功能独立存储与共享动作
+  'store/extensions.js',     // 扩展功能共享动作（状态与轮询由 createRouterStore 提供）
   'store/route-checks.js',   // 路由检测非阻塞状态机
   'store/login-relay.js',    // 账号池与自管登录共用的画面、代次与取消
   'store/index.js',          // createRouterStore：RPC 校验与请求生命周期
@@ -67,7 +67,7 @@ const clientModules = [
   'kit/relay-panel.js',      // 浏览器转接画面与输入
   'panels-core.js',          // 账号、模型、渠道视图
   'global-settings.js',      // 跨渠道设置与自动化默认值
-  'extensions.js',           // 扩展功能页（工具 / 自动化 / 路由 / 数据）
+  'extensions.js',           // 扩展功能 Tab（工具 / 自动化 / 路由 / 数据）
   'providers/pack.js',       // 账号池渠道的共用视图适配器
   'providers/managed.js',    // 自管多账号渠道的共用视图工厂
   'providers/raccoon.js',    // Raccoon provider 模块
@@ -111,7 +111,7 @@ const clientBody = clientModules.map(name => {
   return `// ── src/client/${name} ──\n${stripped.trimEnd()}\n`
 }).join('\n')
 // 模块导出给测试与宿主直接使用：缺失的标识符会在加载时 ReferenceError。
-const factoryReturn = "  return { name: 'dsh-unified-router', inject: ['slots', 'connection'], apply, createRouterStore, createExtensionsStore, safeLoginUrl, filterModels, claimMessage, checkinEntry }\n"
+const factoryReturn = "  return { name: 'dsh-unified-router', inject: ['slots', 'connection'], apply, createRouterStore, safeLoginUrl, filterModels, claimMessage, checkinEntry }\n"
 const clientBundle = `// Unified Router 设置页。通过 DSH 设置插槽显示，也可由 dsh-go 的 Web 设置岛承载。
 // React useEffect cleanup follows react.dev/learn/synchronizing-with-effects.
 // 本文件由 scripts/build.mjs 从 src/client/*.js 拼接生成，不要直接编辑。

@@ -263,23 +263,21 @@ test('全局区跨渠道可用：选项只显示一次、写入全局值、渠�
   module.apply(ctx)
   const settle = () => new Promise(resolve => setImmediate(resolve))
   const settleSave = async () => { await lastSave; await settle() }
-  const extensionModule = loadClient()
-  let Extensions
-  const extensionCtx = { ...ctx, slots: { inject(_slot, fn) { fn() }, register(spec, component) {
-    if (spec.name === 'settings.section' && spec.id === 'unified-router-extensions') Extensions = component
-  } } }
-  extensionModule.module.apply(extensionCtx)
   const renderSettings = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
+  const renderChannels = () => {
+    let tree = renderSettings()
+    const tab = treeNodes(tree).find(node => node.props.id === 'eac-settings-tab-channels')
+    if (tab.props['aria-selected'] !== true) { tab.props.onClick(); tree = renderSettings() }
+    return tree
+  }
   const renderExtensions = (wanted = 'tools') => {
-    extensionModule.react.begin()
-    let tree = Extensions({ ctx: extensionCtx })
-    extensionModule.react.flush()
+    let tree = renderSettings()
+    const viewTab = treeNodes(tree).find(node => node.props.id === 'eac-settings-tab-extensions')
+    if (viewTab.props['aria-selected'] !== true) { viewTab.props.onClick(); tree = renderSettings() }
     const current = EXTENSION_TABS.find(tab => treeNodes(tree).some(node => node.props.id === `eac-extension-tab-${tab.id}` && node.props['aria-selected'] === true))?.id
     if (current !== wanted) {
       treeNodes(tree).find(node => node.props.id === `eac-extension-tab-${wanted}`).props.onClick()
-      extensionModule.react.begin()
-      tree = Extensions({ ctx: extensionCtx })
-      extensionModule.react.flush()
+      tree = renderSettings()
     }
     return tree
   }
@@ -375,13 +373,19 @@ test('全局区跨渠道可用：选项只显示一次、写入全局值、渠�
   await settleSave()
   assert.deepEqual(writes.at(-1), { autoCheckin: false })
 
-  renderSettings()
+  let channelTree = renderChannels()
+  assert.ok(treeNodes(channelTree).some(n => n.children.includes('全局设置已保存。')), '渠道页也显示全局保存反馈')
+  treeNodes(channelTree).find(n => n.props['aria-label'] === '关闭提示').props.onClick()
+  assert.ok(!treeNodes(renderChannels()).some(n => n.children.includes('全局设置已保存。')), '渠道页关闭提示会同时清除全局反馈')
+  assert.ok(!treeNodes(renderExtensions('data')).some(n => n.children.includes('全局设置已保存。')), '切回扩展页不会复活已关闭的全局反馈')
+
+  renderChannels()
   await settle()
-  treeNodes(renderSettings()).find(n => n.props['aria-label'] === '切换到 CodeArts').props.onClick()
+  treeNodes(renderChannels()).find(n => n.props['aria-label'] === '切换到 CodeArts').props.onClick()
   await settle()
-  treeNodes(renderSettings()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
+  treeNodes(renderChannels()).find(n => n.props.id === 'eac-tab-advanced').props.onClick()
   await settle()
-  const channel = () => treeNodes(renderSettings()).find(n => n.props.id === 'eac-panel-advanced')
+  const channel = () => treeNodes(renderChannels()).find(n => n.props.id === 'eac-panel-advanced')
   assert.equal(getSwitch(channel(), quotaLabel), undefined, '渠道页不重复展示全局开关')
   assert.equal(globalSwitch(quotaLabel).props['aria-checked'], true)
   for (const [name, field, globalDefault, actions] of [
@@ -494,13 +498,12 @@ test('客户端局部非阻塞锁与 Host 快照解耦：不同域可并发，�
     const modeTiers = tree => treeNodes(tree).filter(n => n.type === 'button' && n.props?.className === 'eac-tier'
       && ['手动', '免费优先', '临期优先', '缓存优先'].includes(n.children?.[0]))
     assert.equal(modeTiers(treeNodes(chTree).find(n => n.props.id === 'eac-panel-advanced')).length, 0)
-    const extensionModule = loadClient()
-    let Extensions
-    const extensionCtx = { ...ctx, slots: { inject(_s, fn) { fn() }, register(spec, c) {
-      if (spec.name === 'settings.section' && spec.id === 'unified-router-extensions') Extensions = c
-    } } }
-    extensionModule.module.apply(extensionCtx)
-    const renderExtensions = () => { extensionModule.react.begin(); const tree = Extensions({ ctx: extensionCtx }); extensionModule.react.flush(); return tree }
+    const renderExtensions = () => {
+      let tree = render()
+      const tab = treeNodes(tree).find(node => node.props.id === 'eac-settings-tab-extensions')
+      if (tab.props['aria-selected'] !== true) { tab.props.onClick(); tree = render() }
+      return tree
+    }
     let extTree = renderExtensions()
     treeNodes(extTree).find(n => n.props.id === 'eac-extension-tab-routing').props.onClick()
     extTree = renderExtensions()
@@ -516,6 +519,7 @@ test('客户端局部非阻塞锁与 Host 快照解耦：不同域可并发，�
     modeTiers(routingPanel()).find(n => n.children[0] === '临期优先').props.onClick()
     await new Promise(r => setImmediate(r))
     assert.equal(modeTiers(routingPanel()).find(n => n.props['aria-pressed'] === true).children[0], '临期优先')
+    treeNodes(render()).find(n => n.props.id === 'eac-settings-tab-channels').props.onClick()
     // 「立即领取」按钮属 claimRewards，CodeArts 无此能力（见上），故不再断言。
     // 验证：Host 快照协议激活后，登录/导入完成无需关闭设置页即可立即刷新账号列表与已连接状态
     let snapCursor = 'snap-1'

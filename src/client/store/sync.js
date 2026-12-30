@@ -77,14 +77,20 @@ export function createHostSync({
       snapshotProtocol = true
       hostCursor = result.cursor
       const snapshots = result.entries
-      if (!snapshots) return quotaRefresh ? null : true
+      const patch = {}
+      // 游标未变时 entries 为 null，但这次读取本身已成功；有旧配置就应清除上次传输失败，
+      // 否则扩展页会一直显示「显示上次结果」，只能等宿主下一次采集推进 revision。
+      if (state.automationFailed && state.automation?.config) patch.automationFailed = false
+      if (!snapshots) {
+        if (Object.keys(patch).length) publish(patch)
+        return quotaRefresh ? null : true
+      }
       const get = (method, provider = state.provider) => snapshots?.[method === 'provider.status' ? method : `${provider}/${method}`]
       const status = get('provider.status')
       const accounts = get('account.list')
       const credits = get('credits.balances')
       const checkin = get('checkin.status', 'daily')
       const automation = get('automation.status', 'automation')
-      const patch = {}
       if (checkin?.value) patch.checkin = checkin.value
       if (automation?.value) { patch.automation = automationFrom(automation.value); patch.automationFailed = false }
       if (status?.value && status.at >= newestStatusReadRef.current) patch.statuses = statusFrom(status.value)
@@ -163,6 +169,7 @@ export function createHostSync({
     markSnapshotProtocol,
     resetCursor,
     readHostSnapshots,
+    readHostSnapshotsForced: () => forcedRead(),
     readHostSnapshotsAfterWrite,
     readRefreshedQuota,
     readRefreshedChannel,

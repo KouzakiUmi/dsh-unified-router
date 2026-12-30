@@ -39,6 +39,10 @@ export const CLIENT_STYLES = `
 .eac-settings :focus-visible{outline:2px solid var(--eac-accent);outline-offset:2px}
 .eac-settings input::placeholder{color:var(--eac-faint);opacity:1}
 .eac-settings h2,.eac-settings h3,.eac-settings p{margin:0}
+.eac-settings-nav{display:flex;min-width:0;padding:var(--eac-s2) var(--eac-s4);border:1px solid var(--eac-border);border-radius:var(--eac-r);background:var(--eac-surface)}
+.eac-settings-nav .eac-panel-tab[aria-selected=true]{border-bottom-color:transparent;background:color-mix(in srgb,var(--eac-accent) 10%,transparent);color:var(--eac-text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--eac-accent) 35%,transparent)}
+.eac-settings-view{display:flex;flex-direction:column;gap:var(--eac-s4);min-width:0}
+.eac-settings-view[hidden],.eac-panel-body[hidden]{display:none}
 
 /* ---------- 页头 ---------- */
 /* 页头 + 分区 tab + 操作提示一起吸顶：滚到列表深处也能换分区、看提示、切渠道。
@@ -112,7 +116,7 @@ export const CLIENT_STYLES = `
 .eac-global-body .eac-row-name{white-space:normal;overflow-wrap:anywhere}
 .eac-workspace{display:flex;flex-direction:column;min-width:0;padding:var(--eac-s3) var(--eac-s4) var(--eac-s5);border:1px solid var(--eac-divider);border-radius:var(--eac-r);background:var(--eac-subtle)}
 /* tab 底线不再单独画：页头卡片的下边框就是边界，再画一条会双线。 */
-.eac-panels{display:flex;align-items:center;gap:2px;min-height:36px}
+.eac-panels{display:flex;align-items:center;flex-wrap:wrap;gap:2px;min-height:36px}
 .eac-panel-tab{align-self:stretch;display:inline-flex;align-items:center;gap:6px;margin:0;padding:6px 12px;border:0;border-bottom:2px solid transparent;border-radius:8px 8px 0 0;background:transparent;color:inherit;opacity:.68;cursor:pointer;font-size:var(--eac-fs);font-weight:500;white-space:nowrap;transition:opacity .14s ease,border-color .14s ease,background .14s ease}
 .eac-panel-tab:hover{opacity:.95;background:var(--eac-subtle)}
 .eac-panel-tab[aria-selected=true]{opacity:1;border-bottom-color:var(--eac-accent);font-weight:600}
@@ -359,7 +363,7 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
 .eac-relay-help{margin-top:var(--eac-s1);font-size:var(--eac-fs-xs)}
 .eac-console-frame{width:100%;height:62vh;border:0;background:var(--eac-surface);border-radius:var(--eac-r-sm)}
 
-/* ---------- 扩展功能页表单与测试结果 ---------- */
+/* ---------- 扩展功能表单与测试结果 ---------- */
 .eac-select{width:auto;max-width:100%;min-width:0}
 .eac-textarea{min-height:96px;resize:vertical;font-family:var(--eac-mono);line-height:1.5}
 .eac-stack-form{display:flex;flex-direction:column;gap:var(--eac-s2);min-width:0}
@@ -469,6 +473,7 @@ html[data-dsh-go-island][data-dsh-go-island-form="panel"] .eac-quota-popover{pos
 @container eac (max-width:640px){
   /* 吸顶页头在窄屏只占一行 + 分区 tab：标题过长省略，按钮收紧，不换行。 */
   .eac-workspace-head{padding:var(--eac-s2) var(--eac-s3)}
+  .eac-settings-nav{padding:var(--eac-s2) var(--eac-s3)}
   .eac-header{padding:0 0 var(--eac-s2);gap:var(--eac-s2);flex-wrap:nowrap;align-items:center}
   .eac-title{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .eac-header-actions{flex:none;flex-wrap:nowrap;gap:var(--eac-s1)}

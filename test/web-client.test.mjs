@@ -71,16 +71,15 @@ test('没有会话工具槽时，设置分区仍能实际调用约定 RPC', asyn
     transport.push(args); return host.call(args[2].method, args[2].payload, args[3])
   } } } }
   module.apply(ctx)
-  assert.equal(registrations.length, 2)
+  assert.equal(registrations.length, 1, 'Unified Router 只注册一个设置页')
   const router = registrations.find(row => row.spec.id === 'unified-router')
-  const extensions = registrations.find(row => row.spec.id === 'unified-router-extensions')
   assert.equal(router.spec.name, 'settings.section')
   assert.equal(router.spec.label, 'Unified Router')
   assert.equal(router.spec.inject().ctx, ctx)
-  assert.equal(extensions.spec.label, '扩展功能')
   const Settings = router.component
   react.begin(); const tree = Settings({ ctx }); react.flush(); await tick()
   assert.equal(tree.props.className, 'eac-settings')
+  assert.deepEqual(treeNodes(tree).filter(node => node.props.id?.startsWith('eac-settings-tab-')).map(node => node.children[0]), ['渠道', '扩展功能'])
   // 首屏基础读取：settings.snapshot、provider.status、account.list、自动查余额各 1 次，
   // Raccoon 家族卡的目录与参数按两侧各读一次（model.list ×2 + model.params ×2），共 8 项。
   // **外加**快照型渠道的卡片预热（商汤 plan.snapshot、WorkBuddy snapshot + models），
@@ -705,16 +704,20 @@ function fixtureMediaSettings({ caps = {}, config = {}, automation = {}, mountGa
     } else current = { ...current, ...payload }
     return { ok: true, value: { config: current } }
   })
-  let Settings, Extensions
+  let Settings
   const ctx = { slots: { inject(_slot, run) { run() }, register(spec, view) {
     if (spec.name !== 'settings.section') return
-    if (spec.id === 'unified-router-extensions') Extensions = view
     if (spec.id === 'unified-router') Settings = view
   } },
     connection: { rpc: { call(_p, _s, req, signal) { return host.call(req.method, req.payload, signal) } } } }
   module.apply(ctx)
   const render = () => { react.begin(); const tree = Settings({ ctx }); react.flush(); return tree }
-  const renderExtensions = () => { react.begin(); const tree = Extensions({ ctx }); react.flush(); return tree }
+  const renderExtensions = () => {
+    let tree = render()
+    const tab = treeNodes(tree).find(node => node.props.id === 'eac-settings-tab-extensions')
+    if (tab.props['aria-selected'] !== true) { tab.props.onClick(); tree = render() }
+    return tree
+  }
   return { react, render, renderExtensions, writes }
 }
 
@@ -2004,7 +2007,7 @@ test('WorkBuddy 使用统一分区、折叠额度明细及按账号确认退出'
   await tick(); await tick()
   assert.equal(host.calls.filter(c => c.method === 'workbuddy.logout').at(-1).payload.accountId, 'workbuddy-aaaaaaaa')
   tree = render()
-  const tabs = treeNodes(tree).filter(n => n.props.className === 'eac-panel-tab')
+  const tabs = treeNodes(tree).filter(n => n.props.id?.startsWith('eac-tab-'))
   assert.deepEqual(tabs.map(tab => tab.props.id), ['eac-tab-models', 'eac-tab-accounts', 'eac-tab-advanced'])
   tabs[0].props.onClick()
   tree = render()

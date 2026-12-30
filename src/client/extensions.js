@@ -1,5 +1,5 @@
-// 扩展功能页：集中管理 UR 自身的网页/媒体工具、自动化默认值、路由策略与数据推送。
-// 账号、凭据、模型目录与渠道级自动化仍归渠道页；本页不复制这些编辑器。
+// 扩展功能区：集中管理 UR 自身的网页/媒体工具、自动化默认值、路由策略与数据推送。
+// 账号、凭据、模型目录与渠道级自动化仍归渠道 Tab；本区不复制这些编辑器。
 const EXTENSION_TABS = [
   { id: 'tools', label: '工具' },
   { id: 'automation', label: '自动化' },
@@ -36,7 +36,8 @@ function extensionEmptyState(state, ui) {
   return EmptyState({
     loading: !state.automationFailed,
     failed: state.automationFailed,
-    onRetry: () => ui.act('readHostSnapshots'),
+    onRetry: () => ui.act('retryHostSnapshots'),
+    disabled: ui.disabled,
     emptyText: '暂无可用配置。',
     loadingText: '正在读取扩展设置…',
   })
@@ -311,64 +312,41 @@ function ExtensionDataPanel(state, ui) {
   ]
 }
 
-export function ExtensionsSettings({ ctx }) {
-  const storeRef = React.useRef(null)
-  const [state, setState] = React.useState(() => initialExtensionsState())
-  const [tab, setTabState] = React.useState(restoredExtensionTab)
-  const [more, setMore] = React.useState({})
-  const setTab = id => { setTabState(id); storeExtensionTab(id) }
-  React.useEffect(() => { if (typeof ctx.effect !== 'function') return installStyles() }, [ctx])
-  React.useEffect(() => {
-    const store = createExtensionsStore(createRouterTransport(ctx))
-    storeRef.current = store
-    const unsubscribe = store.subscribe(setState)
-    void store.readHostSnapshots()
-    return () => { unsubscribe(); store.dispose(); if (storeRef.current === store) storeRef.current = null }
-  }, [ctx])
-  React.useEffect(() => {
-    if (typeof document === 'undefined' || typeof globalThis.setInterval !== 'function') return
-    const tick = () => { if (!document.hidden) void storeRef.current?.readHostSnapshots() }
-    const timer = globalThis.setInterval(tick, 5000)
-    document.addEventListener?.('visibilitychange', tick)
-    globalThis.addEventListener?.('focus', tick)
-    return () => {
-      globalThis.clearInterval?.(timer)
-      document.removeEventListener?.('visibilitychange', tick)
-      globalThis.removeEventListener?.('focus', tick)
-    }
-  }, [])
-  const invoke = (method, ...args) => storeRef.current?.[method](...args)
-  const act = (method, ...args) => {
-    if (method === 'toggleMore') return setMore(previous => ({ ...previous, [args[0]]: !previous[args[0]] }))
-    void invoke(method, ...args)
-  }
-  const ui = { invoke, act, disabled: state.busy, loading: false, isPending: scope => !!state.pending?.[scope], more }
-  const panel = tab === 'automation' ? ExtensionAutomationPanel(state, ui)
-    : tab === 'routing' ? ExtensionRoutingPanel(state, ui)
-      : tab === 'data' ? ExtensionDataPanel(state, ui) : ExtensionToolsPanel(state, ui)
+export function ExtensionsSettings({ state, ui, tab, setTab, onBack }) {
+  const panelUi = { ...ui, loading: false, disabled: state.busy }
+  const panel = tab === 'automation' ? ExtensionAutomationPanel(state, panelUi)
+    : tab === 'routing' ? ExtensionRoutingPanel(state, panelUi)
+      : tab === 'data' ? ExtensionDataPanel(state, panelUi) : ExtensionToolsPanel(state, panelUi)
   const config = state.automation?.config
   const toolRows = buildGlobalSettingGroups(state).tools
   const enabledCount = toolRows.filter(row => row.enabled === true).length
   const statusChip = state.automationFailed
-    ? { label: '读取失败', tone: 'error' }
+    ? config ? { label: '显示上次结果', tone: 'warn' } : { label: '读取失败', tone: 'error' }
     : !config ? { label: '读取中…', tone: undefined }
       : config.readError ? { label: '配置读取失败', tone: 'error' }
         : { label: `已启用 ${enabledCount} / ${toolRows.length} 项工具`, tone: enabledCount > 0 ? 'success' : undefined }
-  return h('div', { className: 'eac-settings eac-extensions' },
+  return h('div', { className: 'eac-extensions' },
     h('div', { className: 'eac-workspace', 'data-panel': tab },
       h('div', { className: 'eac-workspace-head' },
         h('header', { className: 'eac-header' },
           h('h2', { className: 'eac-title' }, '扩展功能'),
           h('div', { className: 'eac-header-actions' },
-            h('span', { className: 'eac-status-chip', 'data-tone': statusChip.tone }, statusChip.label))),
+            h('span', { className: 'eac-status-chip', 'data-tone': statusChip.tone }, statusChip.label),
+            state.automationFailed && config
+              ? button('重试', () => ui.act('retryHostSnapshots'), state.busy, { 'aria-label': '重试读取扩展设置' })
+              : null,
+            button('返回渠道', onBack, false, { 'aria-label': '返回渠道' }))),
         h('div', { className: 'eac-panels', role: 'tablist', 'aria-label': '扩展功能分区' },
           ...EXTENSION_TABS.map((item, index) => h('button', {
             key: item.id, id: `eac-extension-tab-${item.id}`, type: 'button', role: 'tab', className: 'eac-panel-tab',
             'aria-selected': tab === item.id, tabIndex: tab === item.id ? 0 : -1, 'aria-controls': `eac-extension-panel-${item.id}`,
             onKeyDown: event => extensionTabKeys(event, index, setTab), onClick: () => setTab(item.id),
           }, item.label))),
-        NoticeBar({ text: state.globalSettingsNotice || state.notice, onDismiss: () => { act('message', ''); act('clearGlobalSettingsNotice') } })),
-      h('div', { className: 'eac-panel-body', role: 'tabpanel', id: `eac-extension-panel-${tab}`, 'aria-labelledby': `eac-extension-tab-${tab}` },
-        config?.readError ? h('p', { className: 'eac-model-reason', role: 'alert' }, '自动化配置读取失败，扩展写操作已暂停。请恢复配置后重试。') : null,
-        ...panel)))
+        NoticeBar({ text: state.globalSettingsNotice || state.notice, onDismiss: () => { ui.act('message', ''); ui.act('clearGlobalSettingsNotice') } })),
+      ...EXTENSION_TABS.map(item => h('div', {
+        key: item.id, className: 'eac-panel-body', role: 'tabpanel', id: `eac-extension-panel-${item.id}`,
+        'aria-labelledby': `eac-extension-tab-${item.id}`, hidden: tab !== item.id,
+      }, item.id === tab
+        ? [config?.readError ? h('p', { className: 'eac-model-reason', role: 'alert' }, '自动化配置读取失败，扩展写操作已暂停。请恢复配置后重试。') : null, ...panel]
+        : null))))
 }

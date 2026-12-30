@@ -64,7 +64,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     } else if (method === 'apikey.setKey' && typeof payload?.apiKey !== 'string') {
       throw new Error('API Key 无效')
     } else if (validateExtensionsRpc(method, payload)) {
-      // 自动化与扩展方法校验已收敛至 store/extensions.js，与独立扩展页共用。
+      // 自动化与扩展方法校验已收敛至 store/extensions.js，由统一设置页共用。
     } else if (method.startsWith('relay.')) {
       if (method !== 'relay.start' && (!payload?.provider || !payload?.relaySession)) throw new Error('请求已结束')
     } else if (method === 'managed.relayFrame' || method === 'managed.relayInput') {
@@ -785,6 +785,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     isPending: scope => pending.has(scope),
     load,
     readHostSnapshots: () => sync.readHostSnapshots(),
+    retryHostSnapshots: () => sync.readHostSnapshotsForced(),
     refreshSettings,
     refreshProviderModels,
     refreshChannel,
