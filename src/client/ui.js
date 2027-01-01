@@ -26,6 +26,41 @@ function outputButtons({ choices, value, context, disabled, onChange }) {
   })
 }
 
+function ModelParamsEditor({
+  ariaLabel,
+  contextProps,
+  outputProps,
+  capabilityControls,
+  pending,
+  error,
+  saved,
+  resetAction,
+  emptyMessage,
+}) {
+  return h('div', { className: 'eac-params', ...(ariaLabel ? { 'aria-label': ariaLabel } : {}) },
+    contextProps ? ContextWindowField(contextProps) : null,
+    outputProps ? h('div', { className: 'eac-param-group' },
+      h('p', { className: 'eac-group-title' }, '输出上限'),
+      h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '输出上限' },
+        ...outputButtons(outputProps.buttons)),
+      outputProps.conflictNote ? h('p', { className: 'eac-action-note', role: 'status' }, outputProps.conflictNote) : null,
+      h('input', {
+        className: 'eac-input', type: 'number', inputMode: 'numeric', min: 1, max: outputProps.max,
+        step: 1, disabled: outputProps.disabled, 'aria-label': '自定义输出上限',
+        value: outputProps.value, placeholder: '自定义 Token 数',
+        onChange: event => outputProps.onChangeDraft(event.target.value),
+        onBlur: () => { void outputProps.onCommit() },
+        onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); void outputProps.onCommit() } },
+      })) : null,
+    capabilityControls,
+    pending ? h('p', { className: 'eac-params-note', role: 'status' }, '正在保存…') : null,
+    error ? h('p', { className: 'eac-model-reason', role: 'alert' }, error) : null,
+    saved && !pending && !error ? h('p', { className: 'eac-params-note', role: 'status' }, '已保存。') : null,
+    resetAction ? h('div', { className: 'eac-form-actions' },
+      button('恢复默认', resetAction.onClick, resetAction.disabled)) : null,
+    emptyMessage ? h('p', { className: 'eac-muted' }, emptyMessage) : null)
+}
+
 export function ModelParams({ value, model, providerId, disabled, onSave }) {
   const current = value || {}
   const contextOverride = model.contextOptions && !model.contextOptions.includes(current.contextWindow)
@@ -43,13 +78,11 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
     setPending(true); setError(''); setSaved(false)
     const ok = await onSave(values, field)
     setPending(false)
-    if (ok === false) setError('保存失败，可重试。'); else setSaved(true)
+    if (ok === false) setError('保存失败，可重试。'); else { setSaved(true); if (field === undefined) setOutputDraft(null) }
     return ok !== false
   }
   const set = (key, value) => { if (current[key] !== (value ?? undefined)) void save({ ...current, [key]: value ?? undefined }, key) }
   const vision = typeof model.supportsImage === 'boolean' ? model.supportsImage : null
-  // 自定义输出上限：目录档位之外、在模型能力上限内取任意值（规范 §3）；失焦或回车才提交，
-  // 避免每敲一位数字就写一次。
   const outputCeiling = modelOutputCeiling(model, providerId)
   const outputContext = contextOverride ?? model.contextWindow
   const outputConflictNote = modelTokenValue(outputContext)
@@ -69,55 +102,56 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
     if (outputConflicts(tokens, outputContext)) { setError('输出上限须小于上下文窗口。'); return }
     if (await save({ ...current, maxTokens: tokens }, 'maxTokens')) setOutputDraft(null)
   }
-  return h('div', { className: 'eac-params' },
-    modelTokenValue(model.contextWindow) || modelTokenValue(current.contextWindow)
-      ? ContextWindowField({ capacity: model.contextWindow, exact: model.contextOptions,
-        override: contextOverride,
-        reserve: current.maxTokens ?? model.defaultMaxTokens,
-        // 渠道自己声明的上下文档位（如 Qoder 的 200K/400K/1M）；没声明用默认表。
-        tiers: providerCaps(providerId)?.contextTiers,
-        disabled: locked, onChange: value => set('contextWindow', value) }) : null,
-    outputTiers.length || current.maxTokens !== undefined ? h('div', { className: 'eac-param-group' },
-      h('p', { className: 'eac-group-title' }, '输出上限'),
-      h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '输出上限' },
-        ...outputButtons({ choices: outputChoices(outputTiers, model.defaultMaxTokens), value: current.maxTokens,
-          context: outputContext, disabled: locked, onChange: value => set('maxTokens', value) })),
-      outputConflictNote ? h('p', { className: 'eac-action-note', role: 'status' }, outputConflictNote) : null,
-      h('input', { className: 'eac-input', type: 'number', inputMode: 'numeric', min: 1, max: outputCeiling ?? 10_000_000,
-        step: 1, disabled: locked, 'aria-label': '自定义输出上限', value: outputDraft ?? (current.maxTokens ?? ''),
-        placeholder: '自定义 Token 数', onChange: event => setOutputDraft(event.target.value),
-        onBlur: () => { void commitOutput() },
-        onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); void commitOutput() } } })) : null,
-    efforts.length ? h('div', { className: 'eac-param-group' },
-      h('p', { className: 'eac-group-title' }, '思考深度'),
-      h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '思考深度' },
-        !efforts.includes(model.defaultEffort) ? h('button', {
-          type: 'button', className: 'eac-tier', disabled: locked, 'aria-pressed': current.reasoningEffort === undefined,
-          onClick: () => set('reasoningEffort', null),
-        }, '清除覆盖') : null,
-        ...efforts.map(level => h('button', {
-          type: 'button', key: level, className: 'eac-tier', disabled: locked,
-          'aria-pressed': (current.reasoningEffort ?? model.defaultEffort) === level,
-          title: level === model.defaultEffort ? '恢复默认思考深度' : undefined,
-          onClick: () => set('reasoningEffort', level === model.defaultEffort ? null : level),
-        }, EFFORT_LABELS[level] || level)))) : null,
-    // 图片开关：默认跟随模型能力，可显式关掉（该渠道发图总失败时有用）。
-    vision !== null ? h('div', { className: 'eac-param-group' },
-      h('p', { className: 'eac-group-title' }, '图片输入'),
-      h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '图片输入' },
-        ...[true, false].map(enabled => h('button', {
-          key: String(enabled), type: 'button', className: 'eac-tier', disabled: locked,
-          'aria-pressed': (current.supportsImage ?? vision) === enabled,
-          title: enabled === vision ? '恢复默认图片输入' : undefined,
-          onClick: () => set('supportsImage', enabled === vision ? null : enabled),
-        }, enabled ? '开' : '关')))) : null,
-    pending ? h('p', { className: 'eac-params-note', role: 'status' }, '正在保存…') : null,
-    error ? h('p', { className: 'eac-model-reason', role: 'alert' }, error) : null,
-    saved && !pending && !error ? h('p', { className: 'eac-params-note', role: 'status' }, '已保存。') : null,
-    // 说明性段落一律不渲染：档位与上限本身就是信息，解释它们只会把页面读成说明书。
-    !modelTokenValue(model.contextWindow) && !modelTokenValue(current.contextWindow) && !outputTiers.length && current.maxTokens === undefined && !efforts.length && vision === null
-      ? h('p', { className: 'eac-muted' }, '该模型未上报可调能力')
-      : null)
+  const hasContext = modelTokenValue(model.contextWindow) || modelTokenValue(current.contextWindow)
+  const hasOutput = outputTiers.length || current.maxTokens !== undefined
+  const hasOverrides = current.contextWindow !== undefined || current.maxTokens !== undefined
+    || current.reasoningEffort !== undefined || current.supportsImage !== undefined || current.maxMode !== undefined
+  return ModelParamsEditor({
+    contextProps: hasContext ? {
+      capacity: model.contextWindow, exact: model.contextOptions,
+      override: contextOverride,
+      reserve: current.maxTokens ?? model.defaultMaxTokens,
+      tiers: providerCaps(providerId)?.contextTiers,
+      disabled: locked, onChange: value => set('contextWindow', value),
+    } : null,
+    outputProps: hasOutput ? {
+      buttons: { choices: outputChoices(outputTiers, model.defaultMaxTokens), value: current.maxTokens,
+        context: outputContext, disabled: locked, onChange: value => set('maxTokens', value) },
+      conflictNote: outputConflictNote,
+      max: outputCeiling ?? 10_000_000,
+      disabled: locked,
+      value: outputDraft ?? (current.maxTokens ?? ''),
+      onChangeDraft: setOutputDraft,
+      onCommit: commitOutput,
+    } : null,
+    capabilityControls: [
+      efforts.length ? h('div', { key: 'effort', className: 'eac-param-group' },
+        h('p', { className: 'eac-group-title' }, '思考深度'),
+        h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '思考深度' },
+          !efforts.includes(model.defaultEffort) ? h('button', {
+            type: 'button', className: 'eac-tier', disabled: locked, 'aria-pressed': current.reasoningEffort === undefined,
+            onClick: () => set('reasoningEffort', null),
+          }, '清除覆盖') : null,
+          ...efforts.map(level => h('button', {
+            type: 'button', key: level, className: 'eac-tier', disabled: locked,
+            'aria-pressed': (current.reasoningEffort ?? model.defaultEffort) === level,
+            title: level === model.defaultEffort ? '恢复默认思考深度' : undefined,
+            onClick: () => set('reasoningEffort', level === model.defaultEffort ? null : level),
+          }, EFFORT_LABELS[level] || level)))) : null,
+      vision !== null ? h('div', { key: 'vision', className: 'eac-param-group' },
+        h('p', { className: 'eac-group-title' }, '图片输入'),
+        h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '图片输入' },
+          ...[true, false].map(enabled => h('button', {
+            key: String(enabled), type: 'button', className: 'eac-tier', disabled: locked,
+            'aria-pressed': (current.supportsImage ?? vision) === enabled,
+            title: enabled === vision ? '恢复默认图片输入' : undefined,
+            onClick: () => set('supportsImage', enabled === vision ? null : enabled),
+          }, enabled ? '开' : '关')))) : null,
+    ],
+    pending, error, saved,
+    resetAction: hasOverrides ? { disabled: locked, onClick: () => { void save({}) } } : null,
+    emptyMessage: !hasContext && !hasOutput && !efforts.length && vision === null ? '该模型未上报可调能力' : '',
+  })
 }
 export function AccountForm({ account, disabled, save, enabledLabel = '参与自动选号' }) {
   const [nickname, setNickname] = React.useState(account.nickname)
@@ -135,18 +169,6 @@ export function AccountForm({ account, disabled, save, enabledLabel = '参与自
       h('input', { type: 'checkbox', checked: enabled, disabled, onChange: e => setEnabled(e.target.checked) }),
       enabledLabel),
     h('div', { className: 'eac-form-actions' }, primary('保存账号', undefined, disabled, { type: 'submit' })))
-}
-export function displayNumber(value) {
-  if (typeof value === 'string') return value
-  return typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('zh-CN') : '—'
-}
-export function displayTime(value) {
-  const date = new Date(value)
-  if (!value || !Number.isFinite(date.getTime())) return '—'
-  return date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
-}
-export function remainingFraction(remaining, limit) {
-  return typeof remaining === 'number' && limit > 0 ? Math.max(0, Math.min(1, remaining / limit)) : null
 }
 export function PlanKeyForm({ disabled, guide, onSave }) {
   const [apiKey, setApiKey] = React.useState('')
@@ -176,6 +198,7 @@ export function PlanPasswordForm({ disabled, guide, onSave }) {
 // 控制台会话粘贴表单：展示渠道专属字段引导，接受 Cookie / 请求头 / cURL / JSON / 阿里云 AccessKey。
 export function ConsoleCookieForm({ disabled, hint, guide, onSave }) {
   const [cookie, setCookie] = React.useState('')
+  const [revealed, setRevealed] = React.useState(false)
   return h('form', { className: 'eac-account-form', onSubmit: async event => {
     event.preventDefault()
     const saved = await onSave(cookie)
@@ -183,17 +206,21 @@ export function ConsoleCookieForm({ disabled, hint, guide, onSave }) {
   } },
     h('label', { className: 'eac-field' },
       h('span', null, '控制台凭据 / Cookie'),
-      h('input', {
-        className: 'eac-input', type: 'password', autoComplete: 'off', required: true, disabled,
+      h('textarea', {
+        className: revealed ? 'eac-input eac-textarea' : 'eac-input eac-textarea eac-secret-textarea',
+        rows: 3, autoComplete: 'off', spellCheck: false, required: true, disabled,
         placeholder: hint || '粘贴控制台 Cookie、请求头或 cURL',
         value: cookie, onChange: e => setCookie(e.target.value),
       }),
       guide ? h('p', { className: 'eac-params-note' }, guide) : null,
       h('p', { className: 'eac-params-note' }, '浏览器登录会使用宿主可用的登录方式；也可直接粘贴控制台凭据。')),
-    h('div', { className: 'eac-form-actions' }, primary('保存会话', undefined, disabled, { type: 'submit' })))
+    h('div', { className: 'eac-form-actions' },
+      primary('保存会话', undefined, disabled, { type: 'submit' }),
+      button(revealed ? '隐藏内容' : '显示内容', () => setRevealed(v => !v), disabled, { 'aria-pressed': revealed })))
 }
 export function CredentialImportForm({ disabled, hint, onSave, onCancel }) {
   const [credential, setCredential] = React.useState('')
+  const [revealed, setRevealed] = React.useState(false)
   return h('form', { className: 'eac-account-form', onSubmit: async event => {
     event.preventDefault()
     const saved = await onSave(credential)
@@ -201,13 +228,15 @@ export function CredentialImportForm({ disabled, hint, onSave, onCancel }) {
   } },
     h('label', { className: 'eac-field' },
       h('span', null, '凭据内容'),
-      h('input', {
-        className: 'eac-input', type: 'password', autoComplete: 'off', required: true, disabled,
+      h('textarea', {
+        className: revealed ? 'eac-input eac-textarea' : 'eac-input eac-textarea eac-secret-textarea',
+        rows: 3, autoComplete: 'off', spellCheck: false, required: true, disabled,
         placeholder: hint || '粘贴 Token、Cookie 或 JSON 凭据', value: credential,
         onChange: e => setCredential(e.target.value),
       })),
     h('div', { className: 'eac-form-actions' },
       primary('导入凭据', undefined, disabled, { type: 'submit' }),
+      button(revealed ? '隐藏内容' : '显示内容', () => setRevealed(v => !v), disabled, { 'aria-pressed': revealed }),
       onCancel ? button('取消', onCancel, disabled) : null))
 }
 // 官网负责发码，插件只按用户明确确认的手机号和本次验证码提交一次。
@@ -418,33 +447,35 @@ export function PlanModelParams({ model, providerId, disabled, value, onSave }) 
     const patch = { maxTokens: raw === '' ? null : Number(raw) }
     await save(patch)
   }
-  return h('div', { className: 'eac-params', 'aria-label': modelDisplayName(model) + ' 的模型设置' },
-    modelTokenValue(contextCeiling) || modelTokenValue(Number(current.contextWindow))
-      ? ContextWindowField({ capacity: contextCeiling, exact: model.contextOptions, override: Number(current.contextWindow), reserve: Number(current.maxTokens || outputDefault),
-        disabled: locked, onChange: next => void save({ contextWindow: next }) }) : null,
-    outputTiers.length || current.maxTokens != null ? h('div', { className: 'eac-param-group' },
-      h('p', { className: 'eac-group-title' }, '输出上限'),
-      h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '输出上限' },
-        ...outputButtons({ choices: outputChoices(outputTiers, outputDefault), value: current.maxTokens || null,
-          context, disabled: locked, onChange: next => void save({ maxTokens: next }) })),
-      outputConflictNote ? h('p', { className: 'eac-action-note', role: 'status' }, outputConflictNote) : null,
-      h('input', { className: 'eac-input', type: 'number', inputMode: 'numeric', min: 1, max: outputCeiling ?? 10_000_000,
-        step: 1, disabled: locked, 'aria-label': '自定义输出上限', value: outputDraft ?? current.maxTokens ?? '', placeholder: '自定义 Token 数',
-        onChange: event => setOutputDraft(event.target.value),
-        onBlur: () => { void commitOutput() },
-        onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); void commitOutput() } } })) : null,
-    h('div', { className: 'eac-param-grid' },
+  const hasContext = modelTokenValue(contextCeiling) || modelTokenValue(Number(current.contextWindow))
+  const hasOutput = outputTiers.length || current.maxTokens != null
+  return ModelParamsEditor({
+    ariaLabel: modelDisplayName(model) + ' 的模型设置',
+    contextProps: hasContext ? {
+      capacity: contextCeiling, exact: model.contextOptions, override: Number(current.contextWindow),
+      reserve: Number(current.maxTokens || outputDefault), disabled: locked,
+      onChange: next => void save({ contextWindow: next }),
+    } : null,
+    outputProps: hasOutput ? {
+      buttons: { choices: outputChoices(outputTiers, outputDefault), value: current.maxTokens || null,
+        context, disabled: locked, onChange: next => void save({ maxTokens: next }) },
+      conflictNote: outputConflictNote,
+      max: outputCeiling ?? 10_000_000,
+      disabled: locked,
+      value: outputDraft ?? current.maxTokens ?? '',
+      onChangeDraft: setOutputDraft,
+      onCommit: commitOutput,
+    } : null,
+    capabilityControls: h('div', { className: 'eac-param-grid' },
       (model.efforts?.length || model.thinkingLevels?.length) ? choose('默认思考档位', 'reasoningEffort', current.reasoningEffort, model.efforts ?? model.thinkingLevels,
         effortLabels,
         (model.efforts ?? model.thinkingLevels)?.includes(model.defaultEffort) ? model.defaultEffort : null, model.thinkingAutomatic ? '自动（跟随上游）' : '清除覆盖') : null,
       choose('图片输入', 'supportsImage', current.supportsImage == null ? undefined : String(current.supportsImage), ['true', 'false'],
         { true: '开启', false: '关闭' },
         model.defaultVision === null ? null : String(model.defaultVision), '自动')),
-    pending ? h('p', { className: 'eac-params-note', role: 'status' }, '正在保存…') : null,
-    error ? h('p', { className: 'eac-model-reason', role: 'alert' }, error) : null,
-    saved && !pending && !error ? h('p', { className: 'eac-params-note', role: 'status' }, '已保存。') : null,
-    h('div', { className: 'eac-form-actions' },
-      button('恢复默认', () => void save({ maxTokens: null, contextWindow: null, supportsImage: null, reasoningEffort: null }), locked)))
+    pending, error, saved,
+    resetAction: { disabled: locked, onClick: () => void save({ maxTokens: null, contextWindow: null, supportsImage: null, reasoningEffort: null }) },
+  })
 }
 
 const COT_GUARD_FIELDS = Object.freeze([

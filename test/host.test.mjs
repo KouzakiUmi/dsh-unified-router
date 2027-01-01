@@ -33,21 +33,35 @@ function fixture({ autoCollect = false, snapshotFile, balance, testDeps, request
     fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } },
   }
   const streamHooks = []
+  const listeners = new Map()
   // 与真实 Cordis 一致：inject 回调收到的是作用域上下文（服务挂在 scope.web / scope.tools 上），
   // 不是服务本身。旧桩在单依赖时直接传服务，掩盖了 extensions-host 取错 web 的缺陷。
   const ctx = { connection, credentials, logger, llm: {}, subUsage, web, settings, tools, get: key => ctx[key], inject(deps, fn) { fn(this) }, effect(fn) { cleanup.push(fn()) },
-    on(name, fn) { if (name === 'llm/stream') streamHooks.push(fn); return () => {} } }
+    on(name, fn) {
+      if (name === 'llm/stream') streamHooks.push(fn)
+      if (!listeners.has(name)) listeners.set(name, new Set())
+      listeners.get(name).add(fn)
+      return () => listeners.get(name)?.delete(fn)
+    },
+    emit(name, ...args) { for (const fn of listeners.get(name) ?? []) fn(...args) },
+  }
   // 迁移默认关掉：本文件的 manager 都是测试替身，迁移会多打一次 setEnabled 污染调用断言。
   // 迁移集成测试会显式打开。
   apply(ctx, { backend }, { providerSwitchMigration: false, autoCollect, snapshotFile, ...testDeps })
   const route = routes.get('/api/unified-router')
   const call = async (method, payload) => { const response = await route.fetch(new Request('http://dsh.internal/api/unified-router', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'test-rpc', method: 'unified-router', payload: { method, payload } }) })); return response.json() }
-  return { routes, calls, call, route, streamHooks, dispose() { for (const stop of cleanup.reverse()) stop?.() }, get disposed() { return disposed } }
+  return { routes, calls, call, route, streamHooks, emit: ctx.emit, dispose() { for (const stop of cleanup.reverse()) stop?.() }, get disposed() { return disposed } }
 }
 
-test('扩展 RPC：网页提供方清单、选择写入与官方 web 配置同源', async () => {
+test('扩展 RPC：网页提供方按开关与凭据动态注册，关闭或无 Key 不可选', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'router-web-dynamic-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
   const search = new Map(), fetch = new Map(), mutations = []
   const selection = { search: 'fixture-search', fetch: '' }
+  const secretStore = new Map()
+  const credentials = {
+    async resolve(ref) { return secretStore.has(ref) ? { value: secretStore.get(ref) } : null },
+  }
   const info = provider => ({ id: provider.id, title: provider.title, description: provider.description })
   const web = {
     config: {
@@ -68,44 +82,89 @@ test('扩展 RPC：网页提供方清单、选择写入与官方 web 配置同�
       }
     },
   }
-  const host = fixture({ web, settings })
+  const host = fixture({ snapshotFile: join(dir, 'settings.json'), credentials, web, settings, testDeps: { automationFile: join(dir, 'automation.json') } })
   try {
-    assert.ok(search.has('unified-router-workbuddy-search'), JSON.stringify([...search.keys()]))
-    assert.ok(search.has('unified-router-stepfun-search'))
-    assert.ok(search.has('unified-router-stepfun-api-search'))
-    assert.ok(search.has('unified-router-qianfan-search'))
-    assert.ok(search.has('unified-router-qianfan-api-search'))
-    assert.ok(fetch.has('unified-router-qianfan-fetch'))
-    assert.ok(fetch.has('unified-router-qianfan-api-fetch'))
-    const status = await host.call('automation.status', {})
-    assert.equal(status.result.ok, true)
-    for (const id of ['workbuddy', 'stepfun', 'stepfun-api', 'qianfan', 'qianfan-api']) {
-      assert.ok(status.result.value.webProviders.some(row => row.provider === id && row.registered === true),
-        `automation.status.webProviders 应包含已注册渠道 ${id}`)
-    }
-    assert.ok(status.result.value.webProviderOptions.search.some(row => row.id === 'unified-router-workbuddy-search'))
-    assert.equal(status.result.value.webSelection.search, 'fixture-search')
-    const changed = await host.call('extensions.setWebProvider', { capability: 'search', providerId: 'unified-router-workbuddy-search' })
-    assert.equal(changed.result.ok, true)
-    assert.equal(changed.result.value.ok, true)
-    assert.deepEqual(mutations.at(-1), { ns: 'web', ops: [{ op: 'set', path: ['searchProvider'], value: 'unified-router-workbuddy-search' }] })
-    assert.equal(selection.search, 'unified-router-workbuddy-search')
-    const snap = await host.call('settings.snapshot', {})
-    const autoSnap = snap.result.value.entries['automation/automation.status'].value
-    assert.equal(autoSnap.webSelection.search, 'unified-router-workbuddy-search')
-    for (const id of ['workbuddy', 'stepfun', 'stepfun-api', 'qianfan', 'qianfan-api']) {
-      assert.ok(autoSnap.webProviders.some(row => row.provider === id && row.registered === true),
-        `settings.snapshot webProviders 应包含已注册渠道 ${id}`)
-    }
-    await host.call('extensions.setWebProvider', { capability: 'search', providerId: '' })
-    assert.deepEqual(mutations.at(-1), { ns: 'web', ops: [{ op: 'unset', path: ['searchProvider'] }] })
-    assert.equal(selection.search, '')
-    // 网页测试应透出安全的 WebError 说明（而非全部压成通用失败文案）。
-    await host.call('automation.setConfig', { provider: 'stepfun', webSearch: true })
+    // 默认关闭且无 Key/账号：UR 提供方不得进入 ctx.web 或选择器，也不能被选中。
+    const initial = await host.call('automation.status', {})
+    assert.equal(initial.result.ok, true)
+    assert.equal(search.has('unified-router-stepfun-search'), false)
+    assert.equal(fetch.has('unified-router-stepfun-fetch'), false)
+    assert.equal(search.has('unified-router-workbuddy-search'), false)
+    assert.equal(initial.result.value.webProviderOptions.search.some(row => row.id.startsWith('unified-router-')), false)
+    assert.equal(initial.result.value.webProviderOptions.fetch.some(row => row.id.startsWith('unified-router-')), false)
+    assert.equal(initial.result.value.webSelection.search, 'fixture-search')
+    const rejectedClosed = await host.call('extensions.setWebProvider', { capability: 'search', providerId: 'unified-router-stepfun-search' })
+    assert.equal(rejectedClosed.result.ok, false)
+    assert.match(rejectedClosed.result.error.message, /未开启或未配置/)
+
+    // 仅开启开关但无 Key：仍不进入 ctx.web / 选择器，但显式测试仍给出缺 Key 诊断。
+    await host.call('automation.setConfig', { provider: 'stepfun', webSearch: true, webFetch: true })
+    const noKeyStatus = await host.call('automation.status', {})
+    assert.equal(search.has('unified-router-stepfun-search'), false)
+    assert.equal(fetch.has('unified-router-stepfun-fetch'), false)
+    assert.equal(noKeyStatus.result.value.webProviders.find(row => row.provider === 'stepfun' && row.capability === 'search').registered, false)
+    assert.equal(noKeyStatus.result.value.webProviders.find(row => row.provider === 'stepfun' && row.capability === 'fetch').registered, false)
+    const rejectedNoKey = await host.call('extensions.setWebProvider', { capability: 'fetch', providerId: 'unified-router-stepfun-fetch' })
+    assert.equal(rejectedNoKey.result.ok, false)
     const failed = await host.call('extensions.test', { provider: 'stepfun', capability: 'search', query: 'hello' })
     assert.equal(failed.result.ok, true)
     assert.equal(failed.result.value.ok, false)
     assert.match(failed.result.value.message, /API Key/)
+
+    // 补上 Key 并触发凭据更新：search 与 fetch 动态注册并进入选择器。
+    secretStore.set('UNIFIED_ROUTER_STEPFUN_API_KEY', 'sk-step-plan')
+    host.emit('credentials/reference-updated', 'UNIFIED_ROUTER_STEPFUN_API_KEY')
+    const readyStatus = await host.call('automation.status', {})
+    assert.ok(search.has('unified-router-stepfun-search'))
+    assert.ok(fetch.has('unified-router-stepfun-fetch'))
+    assert.ok(readyStatus.result.value.webProviderOptions.search.some(row => row.id === 'unified-router-stepfun-search'))
+    assert.ok(readyStatus.result.value.webProviderOptions.fetch.some(row => row.id === 'unified-router-stepfun-fetch'))
+    assert.equal(readyStatus.result.value.webProviders.find(row => row.provider === 'stepfun' && row.capability === 'fetch').registered, true)
+    assert.equal(readyStatus.result.value.webProviderOptions.search.some(row => row.id === 'unified-router-stepfun-api-search'), false)
+
+    const changed = await host.call('extensions.setWebProvider', { capability: 'fetch', providerId: 'unified-router-stepfun-fetch' })
+    assert.equal(changed.result.ok, true)
+    assert.equal(changed.result.value.ok, true)
+    assert.deepEqual(mutations.at(-1), { ns: 'web', ops: [{ op: 'set', path: ['fetchProvider'], value: 'unified-router-stepfun-fetch' }] })
+    assert.equal(selection.fetch, 'unified-router-stepfun-fetch')
+
+    // 关闭 fetch 或移除 Key 后立即从 ctx.web 卸载并拒绝选择。
+    await host.call('automation.setConfig', { provider: 'stepfun', webFetch: false })
+    assert.equal(fetch.has('unified-router-stepfun-fetch'), false)
+    assert.ok(search.has('unified-router-stepfun-search'))
+    const rejectedAfterDisable = await host.call('extensions.setWebProvider', { capability: 'fetch', providerId: 'unified-router-stepfun-fetch' })
+    assert.equal(rejectedAfterDisable.result.ok, false)
+
+    secretStore.delete('UNIFIED_ROUTER_STEPFUN_API_KEY')
+    host.emit('credentials/reference-updated', 'UNIFIED_ROUTER_STEPFUN_API_KEY')
+    const clearedStatus = await host.call('automation.status', {})
+    assert.equal(search.has('unified-router-stepfun-search'), false)
+    assert.equal(clearedStatus.result.value.webProviderOptions.search.some(row => row.id === 'unified-router-stepfun-search'), false)
+
+    // 账号类提供方（WorkBuddy）：启用且存在可用账号后注册，清空账号后卸载。
+    await host.call('automation.setConfig', { provider: 'workbuddy', webSearch: true })
+    assert.equal(search.has('unified-router-workbuddy-search'), false)
+    secretStore.set(WORKBUDDY_ACCOUNTS_REF, JSON.stringify([{ id: 'workbuddy-12345678', credentialRef: `${WORKBUDDY_ACCOUNT_REF_PREFIX}AB12CD`, name: 'WB', uid: 'u1', enabled: true, createdAt: 1 }]))
+    secretStore.set(`${WORKBUDDY_ACCOUNT_REF_PREFIX}AB12CD`, JSON.stringify({ access: 'tok', accountId: 'wb', uid: 'u1' }))
+    host.emit('credentials/reference-updated', WORKBUDDY_ACCOUNTS_REF)
+    const wbStatus = await host.call('automation.status', {})
+    assert.ok(search.has('unified-router-workbuddy-search'))
+    assert.ok(wbStatus.result.value.webProviderOptions.search.some(row => row.id === 'unified-router-workbuddy-search'))
+    const wbSelect = await host.call('extensions.setWebProvider', { capability: 'search', providerId: 'unified-router-workbuddy-search' })
+    assert.equal(wbSelect.result.ok, true)
+    assert.equal(selection.search, 'unified-router-workbuddy-search')
+    const snap = await host.call('settings.snapshot', {})
+    const autoSnap = snap.result.value.entries['automation/automation.status'].value
+    assert.equal(autoSnap.webSelection.search, 'unified-router-workbuddy-search')
+    assert.ok(autoSnap.webProviders.some(row => row.provider === 'workbuddy' && row.registered === true))
+    await host.call('extensions.setWebProvider', { capability: 'search', providerId: '' })
+    assert.deepEqual(mutations.at(-1), { ns: 'web', ops: [{ op: 'unset', path: ['searchProvider'] }] })
+    assert.equal(selection.search, '')
+    secretStore.delete(WORKBUDDY_ACCOUNTS_REF)
+    secretStore.delete(`${WORKBUDDY_ACCOUNT_REF_PREFIX}AB12CD`)
+    host.emit('credentials/reference-updated', WORKBUDDY_ACCOUNTS_REF)
+    await host.call('automation.status', {})
+    assert.equal(search.has('unified-router-workbuddy-search'), false)
   } finally { host.dispose() }
 })
 

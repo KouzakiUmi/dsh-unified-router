@@ -109,11 +109,14 @@ export function Settings({ ctx }) {
   const [selection, setSelection] = React.useState({ provider: state.provider, panel: panelsFor(state.provider)[0].id })
   const [more, setMore] = React.useState({})
   const [accountDisplayOrder, updateAccountDisplayOrder] = React.useState(restoredAccountDisplayOrder)
+  const accountDisplayOrderRef = React.useRef(accountDisplayOrder)
+  accountDisplayOrderRef.current = accountDisplayOrder
   // 分组折叠偏好（Agent / API）。首屏默认只展开当前渠道所在组，其余组收起；
   // 一旦用户手动折叠 / 展开，选择就持久化并完全覆盖默认。
   const [collapsedGroups, setCollapsedGroupsState] = React.useState(() => initialCollapsedGroups(state.provider))
   const setAccountDisplayOrder = (providerId, ids) => {
-    const next = { ...accountDisplayOrder, [providerId]: accountOrderIds(ids) }
+    const next = { ...accountDisplayOrderRef.current, [providerId]: accountOrderIds(ids) }
+    accountDisplayOrderRef.current = next
     updateAccountDisplayOrder(next)
     storeAccountDisplayOrder(next)
   }
@@ -195,7 +198,20 @@ export function Settings({ ctx }) {
     document.addEventListener?.('visibilitychange', tick)
     return () => { globalThis.clearInterval(timer); document.removeEventListener?.('visibilitychange', tick) }
   }, [view, panel, state.provider])
-  const invoke = (method, ...args) => storeRef.current?.[method](...args)
+  const invoke = (method, ...args) => {
+    const result = storeRef.current?.[method](...args)
+    if (method === 'prioritize' && args[0] && result && typeof result.then === 'function') {
+      const targetProvider = state.provider
+      void result.then(ok => {
+        if (ok === false) return
+        const existing = accountDisplayOrderRef.current[targetProvider]
+        if (Array.isArray(existing) && existing.length > 0) {
+          setAccountDisplayOrder(targetProvider, [args[0], ...existing.filter(id => id !== args[0])])
+        }
+      })
+    }
+    return result
+  }
   const act = (method, ...args) => {
     if (method === 'toggleParams') return setEditParams(previous => previous === args[0] ? '' : args[0])
     if (method === 'toggleMore') return setMore(previous => ({ ...previous, [args[0]]: !previous[args[0]] }))
@@ -248,6 +264,7 @@ export function Settings({ ctx }) {
     const next = panelsFor(id)
     // 目标渠道有同名分区时留在原分区：跨渠道对比账号时不必每次被弹回「模型」。
     setQuery(''); setPage(0); setEditParams(''); setImportOpen(''); setSmsOpen('')
+    setReorder(false); setConfirmKey('')
     setSelection({ provider: id, panel: next.some(item => item.id === selection.panel) ? selection.panel : next[0].id })
     void invoke('load', id)
     revealWorkspace()
@@ -256,7 +273,7 @@ export function Settings({ ctx }) {
   const status = provider.statusFrom(state)
   const disabled = state.busy || state.loading
   const isPending = scope => !!(scope ? state.pending?.[scope] : state.busy)
-  const toneFor = value => value?.tone ?? (value ? value.closed || value.accounts === 0 ? 'warn' : 'success' : undefined)
+  const toneFor = value => value?.tone ?? (value ? value.error ? 'error' : value.closed || value.accounts === 0 ? 'warn' : 'success' : undefined)
   const statusLabel = status?.label ?? (status ? status.closed ? '渠道已关闭'
     : status.accounts === 0 ? (status.totalAccounts > 0 ? '账号已停用' : '待添加账号') : '渠道运行中'
     : state.loading ? '读取中…' : '状态未知')
@@ -306,7 +323,7 @@ export function Settings({ ctx }) {
                   const title = item.titleFor ? item.titleFor(state) : item.title
                   const metaText = value ? value.cardMeta ?? (value.closed ? '已关闭' : `${value.totalAccounts ?? value.accounts ?? '—'} 账号 · ${value.models ?? '—'} 模型`) : '待读取'
                   return h('button', { key: item.id, id: `eac-provider-${item.id}`, type: 'button', role: 'tab', className: 'eac-provider',
-                    'aria-selected': selected, tabIndex: selected ? 0 : -1, 'aria-label': `切换到 ${title}`, 'aria-controls': 'eac-provider-workspace',
+                    'aria-selected': selected, tabIndex: selected || (!groupHasActive && groupIndex === 0) ? 0 : -1, 'aria-label': `切换到 ${title}`, 'aria-controls': 'eac-provider-workspace',
                     // 卡片上的连接状态与数量必须对读屏可见（aria-label 会盖掉可见文字，用 describedby 补上）。
                     'aria-describedby': `eac-provider-meta-${item.id}`,
                     onClick: () => { if (!selected) selectProvider(item.id) },
@@ -328,7 +345,7 @@ export function Settings({ ctx }) {
                 // 页头只负责「重新采集渠道信息」；额度与目录的刷新留在各自分区，同一屏不出现两个同名按钮。
                 panel === 'models' ? null : button(
                   isPending('channel-refresh:' + provider.id) ? '刷新中…' : '刷新渠道',
-                  () => act('refreshChannel'), state.busy, { 'aria-label': isPending('channel-refresh:' + provider.id) ? '正在刷新渠道'
+                  () => act('refreshChannel'), disabled, { 'aria-label': isPending('channel-refresh:' + provider.id) ? '正在刷新渠道'
                     : channelSpec(provider.id)?.capabilities?.quota === false && provider.accountsOf ? '刷新渠道信息' : provider.panelIds ? '刷新渠道与用量' : '刷新渠道与账号' }))),
             h('div', { className: 'eac-panels', role: 'tablist', 'aria-label': '设置分区' },
               ...panels.map((item, index) =>

@@ -1,8 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  STEPFUN_MCP_ENDPOINT,
   STEPFUN_SEARCH_MAX_RESULTS,
+  buildStepFunFetchArgs,
+  createStepFunFetchProvider,
   createStepFunWebProvider,
+  parseStepFunMcpFetch,
   parseStepFunSearch,
 } from '../lib/web-providers/stepfun.js'
 import {
@@ -362,10 +366,12 @@ test('千帆搜索与抓取：异步解析 Key 期间关闭开关则不出站', 
 test('API 网页规格表与渠道规格、凭据引用保持一致', () => {
   for (const spec of API_WEB_PROVIDER_SPECS) {
     assert.equal(channelSpec(spec.channelId)?.capabilities?.web?.search, true, spec.channelId)
-    if (spec.kind === 'qianfan') assert.equal(channelSpec(spec.channelId)?.capabilities?.web?.fetch, true, spec.channelId)
+    assert.equal(channelSpec(spec.channelId)?.capabilities?.web?.fetch === true, spec.fetch === true, spec.channelId)
     assert.equal(APIKEY_PROVIDERS[spec.channelId]?.credentialRef, spec.credentialRef, spec.channelId)
   }
   const entries = createApiWebProviderEntries({ resolveKey: async () => null, isEnabled: () => true })
+  assert.ok(entries.some(entry => entry.channelId === 'stepfun' && entry.capability === 'fetch'))
+  assert.equal(entries.some(entry => entry.channelId === 'stepfun-api' && entry.capability === 'fetch'), false)
   const titles = entries.map(entry => entry.provider.title)
   assert.equal(new Set(titles).size, titles.length, '套餐与按量渠道的提供方标题必须可区分')
 })
@@ -416,4 +422,138 @@ test('响应大小上限与网络错误安全归一', async () => {
     assert.doesNotMatch(error.message, /secret detail/)
     return true
   })
+})
+
+test('Step Plan MCP 抓取参数构造：匹配单值、复数、必填与空 schema', () => {
+  assert.deepEqual(buildStepFunFetchArgs({ inputSchema: { properties: { url: { type: 'string' } } } }, 'https://example.com'),
+    { url: 'https://example.com' })
+  assert.deepEqual(buildStepFunFetchArgs({ inputSchema: { properties: { URL: { type: 'string' } } } }, 'https://example.com'),
+    { URL: 'https://example.com' })
+  assert.deepEqual(buildStepFunFetchArgs({ inputSchema: { properties: { urls: { type: 'array' } } } }, 'https://example.com'),
+    { urls: ['https://example.com'] })
+  assert.deepEqual(buildStepFunFetchArgs({ inputSchema: { properties: { target: { type: 'string' } }, required: ['target'] } }, 'https://example.com'),
+    { target: 'https://example.com' })
+  assert.deepEqual(buildStepFunFetchArgs({}, 'https://example.com'), { url: 'https://example.com' })
+})
+
+test('Step Plan MCP 抓取解析：纯文本、JSON、HTML 回退、空正文、错误与最终地址校验', () => {
+  assert.deepEqual(parseStepFunMcpFetch({ content: [{ type: 'text', text: '# Hello' }] }, 'https://example.com/'), {
+    url: 'https://example.com/', statusCode: 200, body: { kind: 'text', content: '# Hello' }, truncated: false,
+  })
+  assert.deepEqual(parseStepFunMcpFetch({
+    structuredContent: { url: 'https://example.com/final', status_code: 201, markdown: '# OK', truncated: true },
+  }, 'https://example.com/'), {
+    url: 'https://example.com/final', statusCode: 201, body: { kind: 'text', content: '# OK' }, truncated: true,
+  })
+  assert.deepEqual(parseStepFunMcpFetch({
+    content: [{ type: 'text', text: JSON.stringify({ results: [{ url: 'https://example.com/a', html: '', rawHtml: '<p>ok</p>', statusCode: 200 }] }) }],
+  }, 'https://example.com/a'), {
+    url: 'https://example.com/a', statusCode: 200, body: { kind: 'html', content: '<p>ok</p>' }, truncated: false,
+  })
+  assert.deepEqual(parseStepFunMcpFetch({
+    content: [{ type: 'text', text: JSON.stringify({ statusCode: 404, content: '' }) }],
+  }, 'https://example.com/missing'), {
+    url: 'https://example.com/missing', statusCode: 404, body: { kind: 'text', content: '' }, truncated: false,
+  })
+  assert.throws(() => parseStepFunMcpFetch({ isError: true, content: [{ type: 'text', text: 'secret' }] }, 'https://example.com'), /抓取失败/)
+  assert.throws(() => parseStepFunMcpFetch({ content: [{ type: 'text', text: JSON.stringify({ statusCode: 200, content: '' }) }] }, 'https://example.com'), /抓取失败/)
+  assert.throws(() => parseStepFunMcpFetch({ content: [{ type: 'text', text: JSON.stringify({ code: 500, content: 'x' }) }] }, 'https://example.com'), /请求失败/)
+  assert.throws(() => parseStepFunMcpFetch({ content: [{ type: 'text', text: JSON.stringify({ failed_results: [{ url: 'https://example.com/' }], results: [{ url: 'https://example.com/', content: 'x' }] }) }] }, 'https://example.com/'), /抓取失败/)
+  assert.throws(() => parseStepFunMcpFetch({ content: [{ type: 'text', text: JSON.stringify({ final_url: 'http://127.0.0.1/secret', content: 'x' }) }] }, 'https://example.com/'), /不允许的最终地址/)
+})
+
+test('Step Plan MCP 抓取：SSE 有状态会话与 JSON 无状态会话完整链路', async t => {
+  await t.test('SSE + mcp-session-id + urls schema', async () => {
+    const requests = []
+    const provider = createStepFunFetchProvider({
+      channelId: 'stepfun',
+      channelTitle: 'Step Plan',
+      apiKey: 'step-key',
+      fetchImpl: async (url, init) => {
+        assert.equal(url, STEPFUN_MCP_ENDPOINT)
+        assert.equal(init.headers.authorization, 'Bearer step-key')
+        const body = JSON.parse(init.body)
+        requests.push({ method: body.method, sessionId: init.headers['mcp-session-id'], params: body.params })
+        if (body.method === 'initialize') {
+          return new Response(`data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2024-11-05' } })}\n\n`, {
+            headers: { 'content-type': 'text/event-stream', 'mcp-session-id': 'sess-1' },
+          })
+        }
+        if (body.method === 'notifications/initialized') return new Response('', { status: 202 })
+        if (body.method === 'tools/list') {
+          return new Response(`data: ${JSON.stringify({ jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'web_fetch', inputSchema: { properties: { urls: { type: 'array' } } } }] } })}\n\n`, {
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        }
+        assert.deepEqual(body.params.arguments, { urls: ['https://example.com/page'] })
+        return new Response(`data: ${JSON.stringify({ jsonrpc: '2.0', id: 3, result: { content: [{ type: 'text', text: '# Step Page' }] } })}\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      },
+    })
+    assert.equal(provider.id, 'unified-router-stepfun-fetch')
+    assert.equal(await provider.ready(), true)
+    assert.deepEqual(await provider.fetch({ url: 'https://example.com/page' }), {
+      url: 'https://example.com/page', statusCode: 200, body: { kind: 'text', content: '# Step Page' }, truncated: false,
+    })
+    assert.deepEqual(requests.map(item => [item.method, item.sessionId ?? null]), [
+      ['initialize', null],
+      ['notifications/initialized', 'sess-1'],
+      ['tools/list', 'sess-1'],
+      ['tools/call', 'sess-1'],
+    ])
+  })
+
+  await t.test('JSON 无 session id + url schema', async () => {
+    const provider = createStepFunFetchProvider({
+      apiKey: 'step-key',
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body)
+        if (body.method === 'initialize') return jsonResponse({ jsonrpc: '2.0', id: 1, result: {} })
+        if (body.method === 'notifications/initialized') return jsonResponse({ jsonrpc: '2.0' })
+        if (body.method === 'tools/list') {
+          return jsonResponse({ jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'web_fetch', inputSchema: { properties: { url: { type: 'string' } } } }] } })
+        }
+        assert.deepEqual(body.params.arguments, { url: 'https://example.com/doc' })
+        return jsonResponse({ jsonrpc: '2.0', id: 3, result: { structuredContent: { url: 'https://example.com/doc', content: 'Doc body', statusCode: 200 } } })
+      },
+    })
+    assert.deepEqual(await provider.fetch({ url: 'https://example.com/doc' }), {
+      url: 'https://example.com/doc', statusCode: 200, body: { kind: 'text', content: 'Doc body' }, truncated: false,
+    })
+  })
+})
+
+test('Step Plan MCP 抓取：关闸、地址拦截、取消、超时与 HTTP 错误映射', async () => {
+  let enabled = true, fetched = 0
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const gated = createStepFunFetchProvider({
+    isEnabled: (_id, cap) => cap === 'fetch' && enabled,
+    resolveKey: async () => { entered.resolve(); await release.promise; return 'step-key' },
+    fetchImpl: async () => { fetched++; return jsonResponse({}) },
+  })
+  const pending = gated.fetch({ url: 'https://example.com/' })
+  await entered.promise
+  enabled = false
+  release.resolve()
+  await assert.rejects(pending, error => error.code === 'WEB_DISABLED' && /未启用/.test(error.message))
+  assert.equal(fetched, 0)
+
+  const blocked = createStepFunFetchProvider({ apiKey: 'step-key', fetchImpl: async () => { throw new Error('must not fetch') } })
+  await assert.rejects(blocked.fetch({ url: 'http://127.0.0.1/secret' }), error => error.code === 'WEB_INVALID_INPUT')
+
+  const controller = new AbortController()
+  controller.abort(new Error('cancelled'))
+  await assert.rejects(blocked.fetch({ url: 'https://example.com/' }, controller.signal), error => error.code === 'WEB_ABORTED')
+
+  const timeout = createStepFunFetchProvider({
+    apiKey: 'step-key', timeoutMs: 5,
+    fetchImpl: async (_url, init) => pendingResponse(init.signal),
+  })
+  await assert.rejects(timeout.fetch({ url: 'https://example.com/' }), error => error.code === 'WEB_TIMEOUT')
+
+  for (const [status, code] of [[401, 'WEB_AUTH_ERROR'], [429, 'WEB_RATE_LIMITED'], [503, 'WEB_UPSTREAM_ERROR']]) {
+    const provider = createStepFunFetchProvider({ apiKey: 'step-key', fetchImpl: async () => jsonResponse({ error: 'private' }, status) })
+    await assert.rejects(provider.fetch({ url: 'https://example.com/' }), error => error.code === code && !/private/.test(error.message))
+  }
 })

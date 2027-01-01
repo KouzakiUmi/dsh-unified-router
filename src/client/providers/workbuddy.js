@@ -147,6 +147,11 @@ export const workbuddy = {
               disabled: checkinAction.disabled || account.enabled === false,
               title: account.enabled === false ? '账号已停用：先打开开关再签到。' : checkinAction.reason,
             },
+            account.signedIn && checkin && checkinAction.disabled && !checkinAction.rejected && {
+              label: '查询状态', accessible: `查询 ${name} 的签到状态`,
+              call: ['queryAutomationTask', workbuddy.id, 'checkin', account.id], quick: true,
+              scope: taskScope(workbuddy.id, 'checkin'),
+            },
           ],
           actions: [
             { label: '退出登录', accessible: `退出 ${name}`, call: ['requestDelete', account.id], danger: true },

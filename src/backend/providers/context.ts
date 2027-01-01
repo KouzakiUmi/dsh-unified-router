@@ -1,7 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { AccountPool } from '../../../vendor/channel-pack/src/account-pool.js'
 import type { ProviderAccountEntry } from '../../../vendor/channel-pack/src/types.js'
-import type { makeReadImage, makeReadImageRequest } from '../../backend.js'
+import type { ImageRequestTarget } from '../../../vendor/channel-pack/src/image-budget.js'
+
+export type ReadImageFn = (attachment: unknown) => Promise<{ data: Uint8Array; mediaType: string }>
+export type ReadImageRequestFn = (
+  attachment: unknown,
+  target: ImageRequestTarget,
+) => Promise<{ data: Uint8Array; mediaType: string } | undefined>
 
 /**
  * 账号池渠道的媒体注册接口：由宿主注入，可选。缺席时各挂载函数的行为与从前完全一致。
@@ -45,8 +51,8 @@ export interface ProviderContext {
   lowBalanceAccount?: (provider: string, accountId: string) => boolean
   hasSufficientBalance?: (provider: string, accountId: string) => boolean
   catalogFile(provider: string): string | undefined
-  readImage: ReturnType<typeof makeReadImage>
-  readImageRequest: ReturnType<typeof makeReadImageRequest>
+  readImage: ReadImageFn
+  readImageRequest: ReadImageRequestFn
   accountForRefresh(provider: string, id?: string): Promise<{ entry: ProviderAccountEntry } | null | undefined>
   throwIfAllAccountsRateLimited(
     product: { id: string; displayName: string },

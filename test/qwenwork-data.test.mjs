@@ -157,7 +157,11 @@ test('千问办公长期积分能力声明正确，汇总不从总额差额推�
     registeredById: null,
     displayNumber: value => typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('zh-CN') : '—',
   }
-  vm.runInNewContext(readFileSync(new URL('../src/client/core.js', import.meta.url), 'utf8').replace(/^export /gm, '') +
+  vm.runInNewContext([
+    '../src/client/format.js',
+    '../src/client/core.js',
+    '../src/client/quota-model.js',
+  ].map(file => readFileSync(new URL(file, import.meta.url), 'utf8').replace(/^export /gm, '')).join('\n') +
     '\nthis.summarize = summarizePoolCredits; this.isPermanent = isPermanentCreditPackage', context)
   vm.runInNewContext(readFileSync(new URL('../src/client/providers/qwenwork.js', import.meta.url), 'utf8').replace(/^export /gm, '') +
     '\nthis.qwenwork = qwenwork', context)

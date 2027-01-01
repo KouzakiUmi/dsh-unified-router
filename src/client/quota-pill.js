@@ -45,7 +45,7 @@ function QuotaAccountList({ rows, accountMetrics, activeId, viewedId, onView }) 
         onClick: () => onView(row.id === viewedId ? '' : row.id) },
         // 账号身份信息（名称 + 订阅类型）必须可见：它解释「哪些账号能调用订阅限定模型」。
         h('span', null, row.label,
-          row.plan ? h('span', { className: 'eac-quota-plan', style: { marginLeft: '6px' } }, row.plan) : null),
+          row.plan ? h('span', { className: 'eac-quota-plan eac-quota-row-plan' }, row.plan) : null),
         h('strong', null, summary || '暂无额度'))
     }))
 }
@@ -57,8 +57,12 @@ function QuotaPill({ provider, route, store, sessionId, model, call }) {
   const [selection, setSelection] = React.useState(null)
   const [viewedId, setViewedId] = React.useState('')
   const [refreshVersion, refreshRoute] = React.useState(0)
+  const readAccountRef = React.useRef(null)
   React.useEffect(() => {
-    if (!sessionId || !model || !call || route.type === 'api' || route.type === 'plan' || channelSpec(provider)?.capabilities?.models === false) return
+    if (!sessionId || !model || !call || route.type === 'api' || route.type === 'plan' || channelSpec(provider)?.capabilities?.models === false) {
+      readAccountRef.current = null
+      return
+    }
     let running = null, alive = true
     const read = async () => {
       if (!alive || running || globalThis.document?.hidden) return
@@ -71,11 +75,15 @@ function QuotaPill({ provider, route, store, sessionId, model, call }) {
       } catch { if (alive) setSelection(null) }
       finally { clearTimeout(deadline); running = null }
     }
+    readAccountRef.current = read
     const timer = setInterval(read, 5_000)
     globalThis.document?.addEventListener?.('visibilitychange', read)
     void read()
-    return () => { alive = false; clearInterval(timer); running?.abort(); globalThis.document?.removeEventListener?.('visibilitychange', read) }
-  }, [sessionId, provider, model, call, route.type, refreshVersion, open])
+    return () => { alive = false; readAccountRef.current = null; clearInterval(timer); running?.abort(); globalThis.document?.removeEventListener?.('visibilitychange', read) }
+  }, [sessionId, provider, model, call, route.type, refreshVersion])
+  React.useEffect(() => {
+    if (open) void readAccountRef.current?.()
+  }, [open])
   const { rows, serving, viewed, pool, showPool, accountMetrics, summary, windowSummary, tight, tone: pillTone, metrics, at, stale, detailStale, empty, title } = quotaPillData(provider, route.type, snapshot, selection, viewedId, model)
   // 标题可被渠道按状态改写（小浣熊统一模型模式去掉「体验版」后缀）。
   const routeTitle = title || route.title

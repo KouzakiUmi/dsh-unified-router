@@ -436,7 +436,6 @@ test('扩展功能：setAutomationConfig 成功与失败都清理互斥通知', 
     assert.equal(store.getSnapshot().notice, '', '全局保存成功应清除渠道提示')
 
     // 渠道保存成功：覆盖旧的全局提示
-    store.message('渠道旧提示')
     assert.equal(store.getSnapshot().globalSettingsNotice, '全局设置已保存。')
     assert.equal(await store.setAutomationConfig({ provider: 'agnes', webSearch: true }), true)
     assert.equal(store.getSnapshot().notice, '自动化设置已保存。')
@@ -551,4 +550,49 @@ test('扩展功能：网页提供方保存与全局保存并行失败后只保�
     assert.equal(store.getSnapshot().globalSettingsNotice, '', '网页保存失败必须清除旧的全局成功提示')
     assert.equal(store.getSnapshot().globalSettingsNotice || store.getSnapshot().notice, '网页提供方保存失败，请稍后重试。')
   } finally { store.dispose() }
+})
+
+test('统一设置页：区分未开启与未配置状态，已选 UR 提供方停用或无凭据时渲染禁用回退选项', async () => {
+  const react = reactHarness()
+  const status = extensionStatus({
+    config: {
+      ...extensionStatus().config,
+      webSearch: false,
+      webFetch: true,
+      providers: { qodercn: { webFetch: true }, raccoon: { webSearch: false } },
+    },
+    webProviders: [
+      { provider: 'raccoon', capability: 'search', id: 'unified-router-raccoon-search', title: 'Raccoon Web Search', registered: false },
+      { provider: 'qodercn', capability: 'fetch', id: 'unified-router-qodercn-fetch', title: 'Qoder 中国版 Web Fetch', registered: false },
+    ],
+    webProviderOptions: { search: [], fetch: [{ id: 'http', title: '本机直接获取' }] },
+    webSelection: { search: 'unified-router-raccoon-search', fetch: 'unified-router-qodercn-fetch' },
+  })
+  const { tree, render } = await mountExtensions(react, status)
+  const tools = nodes(tree).find(node => node.props.id === 'eac-extension-panel-tools')
+  const tags = nodes(tools).filter(node => node.props.className === 'eac-tag')
+  assert.ok(tags.some(node => text(node) === '未开启' && !node.props['data-tone']))
+  assert.ok(tags.some(node => text(node) === '未配置' && node.props['data-tone'] === 'warn'))
+
+  const rowOf = (root, title) => nodes(root).find(node => node.props.className === 'eac-row-item'
+    && nodes(node).some(child => child.props.className === 'eac-row-name' && text(child) === title))
+  const searchRow = rowOf(tree, '网页搜索提供方')
+  assert.equal(text(nodes(searchRow).find(node => node.props.className === 'eac-row-meta')), '当前已选提供方已停用或未配置')
+  const searchOpts = nodes(searchRow).filter(node => node.type === 'option')
+  assert.equal(searchOpts[1].props.disabled, true)
+  assert.equal(text(searchOpts[1]), 'Raccoon Web Search（已停用或未配置）')
+
+  const fetchRow = rowOf(tree, '网页获取提供方')
+  const fetchOpts = nodes(fetchRow).filter(node => node.type === 'option')
+  assert.equal(fetchOpts[2].props.disabled, true)
+  assert.equal(text(fetchOpts[2]), 'Qoder 中国版 Web Fetch（已停用或未配置）')
+
+  nodes(rowOf(tree, 'Qoder 中国版 · 网页获取')).find(node => node.props.className === 'eac-more').props.onClick()
+  const updated = render()
+  const testView = nodes(rowOf(updated, 'Qoder 中国版 · 网页获取')).find(node => typeof node.type === 'function' && node.type.name === 'WebProviderTest')
+  assert.ok(testView)
+  assert.equal(testView.props.enabled, true)
+  const testFormTree = testView.type(testView.props)
+  assert.ok(nodes(testFormTree).some(node => node.props.className === 'eac-action-note' && /未配置可用的 API Key 或已登录账号/.test(text(node))))
+  react.dispose()
 })

@@ -589,7 +589,7 @@ test('自管渠道导入凭据失败保留输入，成功后才清空', async ()
     let succeeds = false
     const props = { ...node.props, onSave: async () => succeeds }
     const renderForm = () => { react.begin(); const tree = node.type(props); react.flush(); return tree }
-    const input = () => treeNodes(renderForm()).find(n => n.type === 'input' && n.props.type === 'password')
+    const input = () => treeNodes(renderForm()).find(n => n.type === 'textarea')
     input().props.onChange({ target: { value: 'fixture-credential' } })
     await renderForm().props.onSubmit({ preventDefault() {} })
     assert.equal(input().props.value, 'fixture-credential')

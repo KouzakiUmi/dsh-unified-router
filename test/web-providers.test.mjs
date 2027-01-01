@@ -79,6 +79,61 @@ test('网页提供方安装器：晚到服务排队、注册、卸载与重新�
   installer.dispose()
 })
 
+test('网页提供方安装器：动态 sync 支持按条件挂卸、并发合并与 detach 防竞态', async () => {
+  let eligible = false
+  const registered = [], disposed = []
+  const gate = Promise.withResolvers()
+  let slow = false
+  const installer = createWebProviderInstaller({
+    async shouldRegister() {
+      if (slow) await gate.promise
+      return eligible
+    },
+  })
+  const search = { id: 'dyn-search', available: () => true, async search() { return { sources: [], truncated: false } } }
+  installer.add([{ channelId: 'dyn', capability: 'search', provider: search }])
+  const detach = installer.attach({
+    registerSearchProvider(provider) { registered.push(provider.id); return () => disposed.push(provider.id) },
+    registerFetchProvider() { throw new Error('not used') },
+  })
+  assert.equal(await installer.sync(), false)
+  assert.equal(installer.isRegistered('dyn', 'search'), false)
+  eligible = true
+  assert.equal(await installer.sync(), true)
+  assert.equal(installer.isRegistered('dyn', 'search'), true)
+  assert.deepEqual(registered, ['dyn-search'])
+  // 并发 sync 合并并在 eligible 变为 false 时卸载。
+  slow = true
+  const first = installer.sync()
+  eligible = false
+  const second = installer.sync()
+  slow = false
+  gate.resolve()
+  assert.equal((await Promise.all([first, second])).some(Boolean), true)
+  assert.equal(installer.isRegistered('dyn', 'search'), false)
+  assert.deepEqual(disposed, ['dyn-search'])
+  // 在途 sync 返回前 detach 不得把提供方重新挂回。
+  eligible = true
+  slow = true
+  const pendingGate = Promise.withResolvers()
+  const raceInstaller = createWebProviderInstaller({ shouldRegister: () => pendingGate.promise })
+  const raceRegistered = []
+  raceInstaller.add([{ channelId: 'race', capability: 'search', provider: search }])
+  const detachRace = raceInstaller.attach({
+    registerSearchProvider(provider) { raceRegistered.push(provider.id); return () => {} },
+    registerFetchProvider() { throw new Error('not used') },
+  })
+  const racing = raceInstaller.sync()
+  detachRace()
+  pendingGate.resolve(true)
+  await racing
+  assert.deepEqual(raceRegistered, [])
+  assert.equal(raceInstaller.isRegistered('race', 'search'), false)
+  raceInstaller.dispose()
+  detach()
+  installer.dispose()
+})
+
 test('网页提供方登记表：按渠道与能力隔离，注销只删除自己的条目', () => {
   clearWebProviderEntries()
   const make = id => ({ id, available: () => true, async search() { return { sources: [], truncated: false } } })

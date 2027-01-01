@@ -4,42 +4,6 @@
 const EMPTY_APIKEY = Object.freeze({ hasApiKey: false, registerProvider: false, providerRegistered: false,
   catalogSource: 'fallback', catalogError: false, updatedAt: null, models: [], balance: null })
 
-function apikeyMoney(value, unit) {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? `${unit === 'CNY' ? '¥' : '$'}${value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-    : '—'
-}
-
-function apiQuotaMillions(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return displayNumber(value)
-  const millions = Math.round(value / 1e6 * 100) / 100
-  return `${millions === 0 && value > 0 ? '<0.01' : displayNumber(millions)}M`
-}
-
-function apiQuotaValueText(row, prefix = true, capabilities = {}) {
-  const percent = row.id?.endsWith('-percent')
-  if (percent) {
-    if (row.remaining !== null) return `${prefix ? '剩余 ' : ''}${displayNumber(row.remaining)}%`
-    return `已用 ${displayNumber(row.used)}%`
-  }
-  const format = capabilities.creditDetail ? displayNumber : capabilities.creditMillions ? apiQuotaMillions : displayNumber
-  const value = `${row.remaining === null ? `已用 ${format(row.used)}` : `${prefix ? '剩余 ' : ''}${format(row.remaining)}`}${row.limit === null ? '' : ` / ${format(row.limit)}`}`
-  const fraction = remainingFraction(row.remaining, row.limit)
-  return capabilities.creditMillions && fraction !== null ? `${value} · ${quotaPercentText(fraction)}` : value
-}
-
-function apiQuotaResetHint(row, at, now = Date.now()) {
-  if (!Number.isFinite(at) || at <= 0 || at > now || !row.resetInMs) return ''
-  const minutes = Math.ceil((row.resetInMs - (now - at)) / 60000)
-  if (minutes <= 0) return ''
-  const days = Math.floor(minutes / 1440), hours = Math.floor(minutes / 60) % 24
-  const coarse = row.id === 'weekly-points' || row.id === 'weekly-percent' || row.id?.startsWith('monthly-')
-    || row.id?.endsWith('-monthly')
-  if (coarse && minutes <= 60) return '约 1 小时内重置'
-  if (minutes === 1) return '约 1 分钟内重置'
-  const duration = [days && `${days} 天`, hours && `${hours} 小时`, !coarse && minutes % 60 && `${minutes % 60} 分钟`].filter(Boolean).join(' ')
-  return duration ? `约 ${duration}后重置` : ''
-}
 
 function apiQuotaRows(quota, consoleUrl, capabilities, balance, hasConsoleSession) {
   if (capabilities.freeTier && isFreeTierIdle(quota, balance)) {
@@ -267,7 +231,7 @@ export function apiKeyChannel({
           ] : [
             { label: current.hasConsoleSession ? '重新登录' : mobileRelay ? consoleRelayLabel : '浏览器登录', call: [id + 'ConsoleLogin'], primary: !current.hasConsoleSession },
             ...(current.consoleQuotaUrl ? [{ label: '打开控制台', href: current.consoleQuotaUrl }] : []),
-            ...(current.hasConsoleSession ? [{ label: '清除会话', call: [id + 'ClearConsole'], danger: true }] : []),
+            ...(current.hasConsoleSession ? [{ label: '清除会话', call: [id + 'ClearConsole'], danger: true, confirm: `clear-console:${id}` }] : []),
           ],
           form: { kind: 'console', call: [id + 'SetConsole'], disabled: signingIn, hint: consoleFormHint, guide: consoleFormGuide },
         }] : []),
@@ -413,7 +377,17 @@ function createApiKeyActions(provider, { getState, publish, mutate, request, per
       // 轮询快照拿登录地址（宿主 onUrl 写入），显示在控制台会话行；登录结束即停。
       // 与 managed 登录同款守卫：测试 VM 无 setTimeout 时跳过轮询（登录本身不受影响）。
       let polling = true
+      let pollTimer = null
+      const stopPolling = () => {
+        polling = false
+        if (pollTimer !== null) {
+          globalThis.clearTimeout?.(pollTimer)
+          pollTimer = null
+        }
+      }
+      controller.signal.addEventListener?.('abort', stopPolling, { once: true })
       const poll = async () => {
+        pollTimer = null
         if (!polling || getState().provider !== id) return
         try {
           const value = await request('apikey.snapshot', { provider: id, localOnly: true }, controller.signal)
@@ -423,11 +397,12 @@ function createApiKeyActions(provider, { getState, publish, mutate, request, per
             if (current) publish({ apikeys: { ...state.apikeys, [id]: { ...current, consoleLoginUrl: url } } })
           }
         } catch {}
-        if (polling && typeof setTimeout === 'function') setTimeout(poll, 1000)
+        if (polling && typeof setTimeout === 'function') pollTimer = setTimeout(poll, 1000)
       }
-      if (typeof setTimeout === 'function') setTimeout(poll, 800)
+      if (typeof setTimeout === 'function') pollTimer = setTimeout(poll, 800)
       return login.finally(() => {
-        polling = false
+        stopPolling()
+        controller.signal.removeEventListener?.('abort', stopPolling)
         if (consoleLoginControllers.get(id) === controller) consoleLoginControllers.delete(id)
       })
     },

@@ -55,15 +55,15 @@ function WebProviderTest({ entry, enabled, scope, result, ui }) {
   const [value, setValue] = React.useState('')
   const isFetch = entry.capability === 'fetch'
   const busy = ui.isPending(scope)
-  const unavailable = !entry.registered || !enabled
+  const unavailable = !enabled || !entry.registered
   const locked = ui.disabled || busy || unavailable
   const submit = () => {
     if (!value.trim() || locked) return
     void ui.invoke('testWebProvider', entry.provider, entry.capability, isFetch ? { url: value.trim() } : { query: value.trim() })
   }
-  const blockedNote = !entry.registered
-    ? '提供方未注册，暂时不能测试。'
-    : !enabled ? '该渠道网页能力未开启，请先在上方开启后再测试。' : ''
+  const blockedNote = !enabled
+    ? '该渠道网页能力未开启，请先在上方开启后再测试。'
+    : !entry.registered ? '该渠道未配置可用的 API Key 或已登录账号，暂时不能测试。' : ''
   return h('form', { className: 'eac-stack-form', onSubmit: event => { event.preventDefault(); submit() } },
     h('label', { className: 'eac-field' },
       h('span', null, isFetch ? '测试网址' : '测试搜索词'),
@@ -143,7 +143,7 @@ function WebProvidersPanel(state, ui) {
     const effectiveOn = typeof override === 'boolean' ? override : config?.[field] === true
     const key = `extensions:web:${entry.provider}:${entry.capability}`
     const result = state.extensionTests?.[`web:${entry.provider}:${entry.capability}`]
-    const locked = ui.loading || ui.isPending('automation')
+    const locked = ui.disabled || ui.loading || ui.isPending('automation')
     const meta = [
       row.meta ? h('span', { key: 'state' }, row.meta) : null,
       entry.id ? h('code', { key: 'id', className: 'eac-inline-id' }, entry.id) : null,
@@ -152,7 +152,7 @@ function WebProvidersPanel(state, ui) {
       key,
       name: row.name,
       meta: meta.length ? meta : undefined,
-      tags: renderTags([[entry.registered ? '已注册' : '未注册', entry.registered ? 'success' : 'warn']]),
+      tags: renderTags([entry.registered ? ['已注册', 'success'] : effectiveOn ? ['未配置', 'warn'] : ['未开启']]),
       controls: renderOptionTiers(row, ui, locked || row.disabled === true),
       moreLabel: '测试',
       expanded: ui.more[key] === true,
@@ -175,14 +175,16 @@ function DecisionProvidersPanel(state, ui) {
     })
     const key = `extensions:decision:${entry.provider}`
     const result = state.extensionTests?.[`decision:${entry.provider}`]
-    const locked = ui.loading || ui.isPending('automation')
+    const locked = ui.disabled || ui.loading || ui.isPending('automation')
     const models = entry.models.includes(entry.model) ? entry.models : [entry.model, ...entry.models].filter(Boolean)
+    const configuredModel = config?.providers?.[entry.provider]?.decisionModel
     const stateTag = entry.available ? ['可用', 'success'] : entry.enabled ? ['缺 Key', 'warn'] : ['未开启']
+    const tags = configuredModel ? [stateTag, ['自定义模型', 'info']] : [stateTag]
     return Row({
       key,
       name: row.name,
       meta: row.meta,
-      tags: renderTags([stateTag]),
+      tags: renderTags(tags),
       controls: [
         ...renderOptionTiers(row, ui, locked || row.disabled === true),
         h('select', {
@@ -208,22 +210,37 @@ function WebProviderSelectRow({ capability, state, ui }) {
   const selected = state.automation?.webSelection?.[capability] ?? ''
   if (!options.length && !selected) return null
   const current = options.find(option => option.id === selected)
-  const shown = selected && !current ? [...options, { id: selected, title: `${selected}（未加载）` }] : options
+  const known = selected && !current
+    ? (state.automation?.webProviders ?? []).find(entry => entry.id === selected && entry.capability === capability)
+    : null
+  const fallback = selected && !current
+    ? known
+      ? { id: selected, title: `${known.title || selected}（已停用或未配置）`, disabled: true }
+      : { id: selected, title: `${selected}（未加载）` }
+    : null
+  const shown = fallback ? [...options, fallback] : options
   const title = capability === 'search' ? '网页搜索提供方' : '网页获取提供方'
   return Row({
     key: `extensions:web-select:${capability}`,
     name: title,
-    meta: current?.title ?? (selected ? '提供方未加载' : '自动选择'),
+    meta: current?.title ?? (selected ? (known ? '当前已选提供方已停用或未配置' : '提供方未加载') : '自动选择'),
     controls: [h('select', {
-      key: 'select', className: 'eac-input eac-select', value: selected, disabled: ui.isPending(`extensions:web-select:${capability}`),
+      key: 'select', className: 'eac-input eac-select', value: selected, disabled: ui.disabled || ui.isPending(`extensions:web-select:${capability}`),
       'aria-label': title,
       onChange: event => ui.invoke('setWebProvider', capability, event.target.value),
-    }, h('option', { key: '', value: '' }, '自动选择'), ...shown.map(option => h('option', { key: option.id, value: option.id }, option.title || option.id)))],
+    }, h('option', { key: '', value: '' }, '自动选择'), ...shown.map(option => h('option', {
+      key: option.id, value: option.id, ...(option.disabled ? { disabled: true } : {}),
+    }, option.title || option.id)))],
   })
+}
+
+function lockExtensionRows(rows, readError) {
+  return readError === true ? rows.map(row => ({ ...row, disabled: true })) : rows
 }
 
 function ExtensionToolsPanel(state, ui) {
   const groups = buildGlobalSettingGroups(state)
+  const readError = state.automation?.config?.readError === true
   const webEntries = state.automation?.webProviders ?? []
   const registeredWebCount = webEntries.filter(entry => entry.registered).length
   const decisionEntries = state.automation?.decisionProviders ?? []
@@ -239,7 +256,7 @@ function ExtensionToolsPanel(state, ui) {
       title: '工具默认值',
       summary: '全局默认开关；渠道可单独覆盖或按能力授权',
       children: groups.tools.length
-        ? renderSettingRows(groups.tools, ui, 'extensions:tools', 'automation')
+        ? renderSettingRows(lockExtensionRows(groups.tools, readError), ui, 'extensions:tools', 'automation')
         : extensionEmptyState(state, ui),
     }),
     selectRows.length ? Section({
@@ -268,6 +285,7 @@ function ExtensionToolsPanel(state, ui) {
 
 function ExtensionAutomationPanel(state, ui) {
   const groups = buildGlobalSettingGroups(state)
+  const readError = state.automation?.config?.readError === true
   return [
     Section({
       key: 'automation',
@@ -275,20 +293,21 @@ function ExtensionAutomationPanel(state, ui) {
       title: '自动化默认值',
       summary: '适用于支持该功能且未单独设置的渠道',
       children: groups.defaults.length
-        ? renderSettingRows(groups.defaults, ui, 'extensions:automation', 'automation')
+        ? renderSettingRows(lockExtensionRows(groups.defaults, readError), ui, 'extensions:automation', 'automation')
         : extensionEmptyState(state, ui),
     }),
     groups.guardRows.length ? Section({
       key: 'cot',
       id: 'eac-extension-cot',
       title: '思考循环保护',
-      children: renderSettingRows(groups.guardRows, ui, 'extensions:cot', 'automation'),
+      children: renderSettingRows(lockExtensionRows(groups.guardRows, readError), ui, 'extensions:cot', 'automation'),
     }) : null,
   ].filter(Boolean)
 }
 
 function ExtensionRoutingPanel(state, ui) {
   const groups = buildGlobalSettingGroups(state)
+  const readError = state.automation?.config?.readError === true
   return [
     Section({
       key: 'routing',
@@ -296,7 +315,7 @@ function ExtensionRoutingPanel(state, ui) {
       title: '选号策略',
       summary: '只重排已过滤候选，不新增账号',
       children: groups.routing.length
-        ? renderSettingRows(groups.routing, ui, 'extensions:routing', 'automation')
+        ? renderSettingRows(lockExtensionRows(groups.routing, readError), ui, 'extensions:routing', 'automation')
         : extensionEmptyState(state, ui),
     }),
   ]
@@ -304,6 +323,7 @@ function ExtensionRoutingPanel(state, ui) {
 
 function ExtensionDataPanel(state, ui) {
   const groups = buildGlobalSettingGroups(state)
+  const readError = state.automation?.config?.readError === true
   return [
     Section({
       key: 'data',
@@ -311,18 +331,18 @@ function ExtensionDataPanel(state, ui) {
       title: '数据与同步',
       summary: '只读公开快照',
       children: groups.data.length
-        ? renderSettingRows(groups.data, ui, 'extensions:data', 'automation')
+        ? renderSettingRows(lockExtensionRows(groups.data, readError), ui, 'extensions:data', 'automation')
         : extensionEmptyState(state, ui),
     }),
   ]
 }
 
 export function ExtensionsSettings({ state, ui, tab, setTab, onBack }) {
-  const panelUi = { ...ui, loading: false, disabled: state.busy }
+  const config = state.automation?.config
+  const panelUi = { ...ui, loading: false, disabled: state.busy || config?.readError === true }
   const panel = tab === 'automation' ? ExtensionAutomationPanel(state, panelUi)
     : tab === 'routing' ? ExtensionRoutingPanel(state, panelUi)
       : tab === 'data' ? ExtensionDataPanel(state, panelUi) : ExtensionToolsPanel(state, panelUi)
-  const config = state.automation?.config
   const toolRows = buildGlobalSettingGroups(state).tools
   const enabledCount = toolRows.filter(row => row.enabled === true).length
   const statusChip = state.automationFailed

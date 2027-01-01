@@ -228,9 +228,18 @@ function MediaToolRetryButton({ sessionId, sessions, content, label, busyLabel }
 
 // 播放器（静态，普通函数直接求值）：不自动播放，URL 已通过同源能力路由校验。
 function MediaToolPlayer({ url, kind, name }) {
-  return kind === 'audio'
-    ? h('audio', { className: 'eac-media-audio', src: url, controls: true, preload: 'metadata', 'aria-label': name })
-    : h('video', { className: 'eac-media-video', src: url, controls: true, playsInline: true, preload: 'metadata', 'aria-label': name })
+  const onError = event => {
+    const target = event?.currentTarget
+    if (target) target.hidden = true
+    const fallback = target?.nextElementSibling
+    if (fallback?.dataset?.mediaFallback === 'true') fallback.hidden = false
+  }
+  const media = kind === 'audio'
+    ? h('audio', { className: 'eac-media-audio', src: url, controls: true, preload: 'metadata', 'aria-label': name, onError })
+    : h('video', { className: 'eac-media-video', src: url, controls: true, playsInline: true, preload: 'metadata', 'aria-label': name, onError })
+  const fallback = h('p', { className: 'eac-media-muted', role: 'status', hidden: true, 'data-media-fallback': 'true' },
+    '媒体播放失败（可能已过期或会话已重置）。')
+  return h(React.Fragment, null, media, fallback)
 }
 
 // 详情折叠（静态，普通函数直接求值）。
@@ -321,7 +330,9 @@ function MediaToolView(props) {
         : h('span', { className: 'eac-media-muted', role: 'status' }, '正在接收参数…'),
       h('progress', { className: 'eac-media-progress', 'aria-label': status.label }),
       // P1 不提供单工具取消：session.cancel 取消的是整个会话，不能冒充单任务取消。
-      h('p', { className: 'eac-media-muted' }, '视频为异步任务；提交后可在结果中复制任务号查询进度。'))
+      kind === 'video'
+        ? h('p', { className: 'eac-media-muted' }, '视频为异步任务；提交后可在结果中复制任务号查询进度。')
+        : null)
   } else if (kind === 'transcribe') {
     const transcript = text(meta.text, 20000) || resultText
     body = failed
@@ -333,7 +344,9 @@ function MediaToolView(props) {
         MediaToolDetails({ args, taskId, resultText, transcript }))
   } else if (kind === 'video-status' && Array.isArray(meta.tasks)) {
     // 任务列表：逐条渲染状态与复制入口；done 且带同源 URL 的任务可播放。
-    body = h('div', { className: 'eac-media-tasklist' }, meta.tasks.slice(0, 20).map((task, index) => {
+    body = meta.tasks.length === 0
+      ? h('p', { className: 'eac-media-muted', role: 'status' }, '当前会话没有视频任务。')
+      : h('div', { className: 'eac-media-tasklist' }, meta.tasks.slice(0, 20).map((task, index) => {
       const item = task && typeof task === 'object' && !Array.isArray(task) ? task : {}
       const itemState = mediaStateOf(item, false)
       const itemId = text(item.taskId, 64) || text(item.mediaId, 64)

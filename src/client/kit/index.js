@@ -24,11 +24,18 @@ export const Section = ({ id, title, summary, actions, children }) => h('section
   children)
 
 /** 吸顶操作提示条：统一设置页中渠道与扩展功能区的反馈外观与关闭按钮。 */
-export const NoticeBar = ({ text, onDismiss }) => text
-  ? h('div', { className: 'eac-notice', role: 'status', 'aria-live': 'polite' },
-    h('p', null, text),
-    h('button', { type: 'button', className: 'eac-notice-close', 'aria-label': '关闭提示', onClick: onDismiss }, '×'))
-  : null
+export const NoticeBar = ({ text, onDismiss }) => {
+  if (!text) return null
+  const isError = typeof text === 'string' && /(?:失败|无效|错误|未通过|拒绝|无法|暂停|未完成|不支持|超时)/.test(text)
+  return h('div', {
+    className: 'eac-notice',
+    'data-tone': isError ? 'error' : undefined,
+    role: isError ? 'alert' : 'status',
+    'aria-live': isError ? 'assertive' : 'polite',
+  },
+  h('p', null, text),
+  h('button', { type: 'button', className: 'eac-notice-close', 'aria-label': '关闭提示', onClick: onDismiss }, '×'))
+}
 
 /** 列表容器：条目之间只有分隔线，不叠卡片。 */
 export const ListBox = ({ children }) => h('div', { className: 'eac-list-box' }, children)

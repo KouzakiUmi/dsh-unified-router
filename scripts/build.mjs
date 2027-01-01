@@ -50,7 +50,10 @@ const clientModules = [
   '../../lib/apikey-quota-projection.js',
   '../../lib/cot-loop-guard/options.js', // 思考循环保护默认值与参数校验
   '../../lib/login-url.js',            // 登录地址校验（宿主与客户端共用）
+  'format.js',               // 通用格式化与比例计算（先于 core.js）
   'core.js',                 // 共享常量、输入校验、wire 归一化
+  'quota-model.js',          // 额度窗口、积分包与跨渠道额度展示纯函数
+  'checkin-model.js',        // 签到与自动任务状态投影与文案
   'store/pending.js',        // 局部非阻塞状态锁
   'store/cache.js',          // 首屏轻量恢复缓存
   'store/sync.js',           // Host 快照增量同步
@@ -98,6 +101,7 @@ const clientModules = [
   'settings.js',             // Settings 根组件与 settings.section 注册
 ]
 const stripExports = source => source.replace(/^export /gm, '')
+const topLevelDecls = new Map()
 const clientBody = clientModules.map(name => {
   const source = fs.readFileSync(path.join(root, 'src/client', name), 'utf8')
   // 拼接机制依赖「行首 export 只出现在顶层声明处」；模块内容（模板字符串、
@@ -107,6 +111,13 @@ const clientBody = clientModules.map(name => {
   const count = (source.match(/^export /gm) || []).length
   if (count !== (source.match(/^export (?:const|function|class)/gm) || []).length) {
     throw new Error(`src/client/${name}：行首 export 前缀 ${count} 处不是顶层 const/function/class 声明，请检查源码写法`)
+  }
+  for (const match of stripped.matchAll(/^(?:async\s+)?(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/gm)) {
+    const id = match[1]
+    if (topLevelDecls.has(id)) {
+      throw new Error(`客户端顶层声明重复：${id} 同时出现在 ${topLevelDecls.get(id)} 与 ${name}`)
+    }
+    topLevelDecls.set(id, name)
   }
   return `// ── src/client/${name} ──\n${stripped.trimEnd()}\n`
 }).join('\n')

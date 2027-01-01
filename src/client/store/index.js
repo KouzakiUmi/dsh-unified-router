@@ -39,11 +39,13 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
   const newestModelParamsRead = new Map()
   const newestStatusReadRef = { current: 0 }
 
-  const loginProviderOf = id => isRaccoonFamily(id) ? RACCOON_FAMILY[0] : id
   const sharedCards = () => Object.fromEntries(sharedFields.map(field => [field, state[field]]))
   const publish = patch => {
     if (disposed) return
-    state = { ...state, ...patch }
+    const next = { ...patch }
+    if (typeof next.notice === 'string' && next.notice !== '' && next.globalSettingsNotice === undefined) next.globalSettingsNotice = ''
+    if (typeof next.globalSettingsNotice === 'string' && next.globalSettingsNotice !== '' && next.notice === undefined) next.notice = ''
+    state = { ...state, ...next }
     for (const listener of listeners) listener(state)
   }
 
@@ -160,7 +162,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
   function checkLogin(channel, login, signal, manual = false) {
     if (checking.has(login)) return checking.get(login)
     const check = (async () => {
-      const value = await request('login.poll', { provider: loginProviderOf(channel), accountId: login.accountId }, signal)
+      const value = await request('login.poll', { provider: familyOwnerOf(channel), accountId: login.accountId }, signal)
       if (logins.get(channel) !== login || disposed) return false
       if (!value?.done) {
         if (manual && state.provider === channel) publish({ notice: '尚未完成，请继续授权。' })
@@ -424,7 +426,10 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
     }
     const canRetry = (rows === undefined || contradictory()) && state.models.length === 0
     for (let attempt = 0; canRetry && (rows === undefined || contradictory()) && attempt < LOAD_RETRY_DELAYS_MS.length; attempt++) {
-      await new Promise(resolve => { const timer = setTimeout(resolve, LOAD_RETRY_DELAYS_MS[attempt]); loginUrlTimers.add(timer) })
+      await new Promise(resolve => {
+        const timer = setTimeout(() => { loginUrlTimers.delete(timer); resolve() }, LOAD_RETRY_DELAYS_MS[attempt])
+        loginUrlTimers.add(timer)
+      })
       if (disposed || current !== revision || controller.signal.aborted) return false
       rows = await readChannel(target, controller, selected, { live })
     }
@@ -615,7 +620,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
    * 使用独立的 pending 域，采集与重读期间只锁住本渠道的额度刷新按钮。
    */
   async function refreshQuota(targetProvider = state.provider) {
-    const target = loginProviderOf(targetProvider || state.provider)
+    const target = familyOwnerOf(targetProvider || state.provider)
     const scope = `refresh:${target}`
     if (disposed || pending.has(scope) || state.loading || !target) return false
     const release = pending.enter(scope)
@@ -947,7 +952,7 @@ export function createRouterStore(call, provider = PROVIDERS[0].id) {
       const existing = loginFor(channel)
       if (existing) { publish({ login: existing, notice: '已有登录等待中，请继续完成。' }); return false }
       if (disposed || state.loading || pending.has(`login:${channel}`)) return false
-      const loginProvider = loginProviderOf(channel)
+      const loginProvider = familyOwnerOf(channel)
       const mobile = providerById(channel)?.caps?.relayLogin === true && isMobileClient()
       const controller = new AbortController()
       const clear = session => {

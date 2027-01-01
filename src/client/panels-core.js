@@ -533,7 +533,7 @@ function renderSettingRows(list, ui, keyPrefix, defaultScope) {
     children: list.map(row => {
       const key = `${keyPrefix}:${row.id}`
       const scope = row.scope || defaultScope
-      const rowDisabled = ui.loading || ui.isPending(scope)
+      const rowDisabled = ui.loading || ui.isPending(scope) || row.disabled === true
       const expandable = !!(row.form || row.groups?.length)
       const warningId = row.warning ? `eac-switch-warning-${encodeURIComponent(key)}` : undefined
       return Row({
@@ -551,7 +551,7 @@ function renderSettingRows(list, ui, keyPrefix, defaultScope) {
         onToggle: () => ui.act('toggleMore', key),
         detail: expandable ? [
           ...(row.groups ?? []).map(renderQuotaGroup),
-          row.form ? h('div', { key: 'form' }, renderForm(row.form, ui, key, scope)) : null,
+          row.form ? h('div', { key: 'form' }, renderForm(row.disabled === true ? { ...row.form, disabled: true } : row.form, ui, key, scope)) : null,
         ] : undefined,
       })
     }),

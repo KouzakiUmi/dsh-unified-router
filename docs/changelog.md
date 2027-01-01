@@ -2,6 +2,14 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.12.0（2027-01-02）
+
+- **Step Plan 官方 MCP 网页抓取（`web_fetch`）**：新增 `unified-router-stepfun-fetch`，接入官方 StepSearch MCP Server（`POST https://api.stepfun.com/step_plan/v1/mcp/web_search/mcp`，Bearer 复用 Step Plan Key），通过标准 Streamable HTTP MCP 完成 `initialize` → `notifications/initialized` → `tools/list` 参数发现 → `tools/call`，兼容 SSE 有状态与 JSON 无状态响应、公网最终地址复核、有界读取及取消/超时分类；`stepfun-api`（按量）保持仅搜索。同时完成全渠道 `web_fetch` 公开资料核实并更新 [WEB-CAPABILITIES.md](WEB-CAPABILITIES.md)。
+- **网页提供方选择器动态同步**：`createWebProviderInstaller` 支持按条件动态挂载/卸载与并发 `sync()` 合并（含 `detach()` 防竞态）。仅「对应渠道开关已开启且本地已配置有效凭据/可用已登录账号」的提供方注册进 `ctx.web` 并出现在宿主及扩展页选择器中；关闭开关、移除 Key 或变更账号状态后立即卸载并拒绝 `extensions.setWebProvider` 选中。扩展页区分「未开启 / 未配置 / 已注册」，已选的历史 UR 提供方失活时保留禁用回退项；显式测试仍允许对已开启缺凭据的渠道返回缺 Key 诊断。
+- **架构模块化重构与构建守卫**：拆出宿主共享层（`lib/profile-paths.js`、`lib/host-io.js`、`lib/public-projection.js`、`lib/channel-managers.js`、`lib/media-host.js`、`lib/rpc-http.js`、`lib/pi-ai-adapter.js`、`lib/media-providers/image-specs.js`）、按渠道拆分 `lib/apikey-providers/`，客户端拆出 `src/client/{format,quota-model,checkin-model}.js`（56 个模块），`scripts/build.mjs` 增加顶层重复声明检测。
+- **业务流、安全与客户端体验修复**：加固 `safeInputNotice` 公开错误白名单、WorkBuddy 路由发布失败回滚与多轮审计回归修复，新增 `test/audit-2027-01-regressions.test.mjs` 与 `test/audit-2027-01-round2.test.mjs`。
+- **回归**：全量测试 **2234/2234** 通过，`check:generated`、`check:residue`、`check:redistribution`、三份入口语法检查与实际 tarball 校验通过。
+
 ## 0.11.4（2027-01-02）
 
 - **修复「查询状态显示可领未领，但无法手动签到」**：手动签到遇到 `pending` 记录且渠道支持只读核实时，先复用查询逻辑核实一次；只有确认「可领未领」才以新 `attemptId` 原子替换 pending 预留并真正提交，核实为已领、未达成、失败或待结算时只如实应答不提交。自动签到路径仍对 pending 绝不重放；无只读核实能力的渠道保持锁定。

@@ -195,7 +195,7 @@ function ImageToolCopyPrompt({ prompt }) {
 }
 
 // 单张图片：缩略图 + 原生 <dialog> 灯箱（缩放 / 平移 / 下载 / 关闭）。
-function ImageToolPreview({ attachment, loadImage }) {
+function ImageToolPreview({ attachment, loadImage, caption }) {
   const [attempt, setAttempt] = React.useState(0)
   const [state, setState] = React.useState(null)
   const [zoom, setZoom] = React.useState(IMAGE_MIN_ZOOM)
@@ -274,15 +274,18 @@ function ImageToolPreview({ attachment, loadImage }) {
       imageToolDownload(src, name),
       h('button', { type: 'button', className: 'eac-button', onClick: closeLightbox }, '关闭')),
     h('div', {
-      className: 'eac-image-viewport', ref: viewport,
-      style: { cursor: zoom === IMAGE_MIN_ZOOM ? 'zoom-in' : dragging ? 'grabbing' : 'grab' },
+      className: 'eac-image-viewport', ref: viewport, tabIndex: 0,
+      style: {
+        cursor: zoom === IMAGE_MIN_ZOOM ? 'zoom-in' : dragging ? 'grabbing' : 'grab',
+        touchAction: zoom === IMAGE_MIN_ZOOM ? 'pan-x pan-y pinch-zoom' : 'none',
+      },
       onPointerDown: beginDrag, onPointerMove: moveDrag, onPointerUp: endDrag, onPointerCancel: endDrag,
       onClick: () => { if (zoom === IMAGE_MIN_ZOOM) zoomBy(IMAGE_ZOOM_STEP) },
     },
     h('div', { style: { width: `${zoom * 100}%`, height: `${zoom * 100}%` } },
       h('img', { src, alt: name, draggable: false }))))) : null
 
-  return h('figure', { className: 'eac-image-figure' }, preview, lightbox)
+  return h('figure', { className: 'eac-image-figure' }, preview, caption ?? null, lightbox)
 }
 
 function ImageToolDetails({ args, images, resultText }) {
@@ -336,14 +339,20 @@ function ImageToolView(props) {
       isGenerate && args.prompt && block?.meta?.retryable === true
         ? h(ImageToolSessionButton, { ...sessionProps, mode: 'prompt', content: followUp, label: '重试', busyLabel: '发送中…' }) : null)
   } else if (images.length > 0) {
+    const multiple = images.length > 1
     body = h('div', { className: 'eac-image-done' },
-      h('div', { className: 'eac-image-gallery' }, images.map(ref =>
-        h(ImageToolPreview, { key: ref.attachmentId, attachment: ref, loadImage }))),
+      h('div', { className: 'eac-image-gallery' }, images.map((ref, index) =>
+        h(ImageToolPreview, {
+          key: ref.attachmentId, attachment: ref, loadImage,
+          caption: multiple ? h('figcaption', { className: 'eac-image-actions', 'aria-label': `第 ${index + 1} 张图片操作` },
+            h(ImageToolDownloadButton, { key: `dl:${ref.attachmentId}`, attachment: ref, loadImage }),
+            h(ImageToolCopyImage, { key: `copy:${ref.attachmentId}`, attachment: ref, loadImage })) : null,
+        }))),
       h('div', { className: 'eac-image-actions' },
-        images.flatMap(ref => [
+        ...(!multiple ? images.flatMap(ref => [
           h(ImageToolDownloadButton, { key: `dl:${ref.attachmentId}`, attachment: ref, loadImage }),
           h(ImageToolCopyImage, { key: `copy:${ref.attachmentId}`, attachment: ref, loadImage }),
-        ]),
+        ]) : []),
         args.prompt ? h(ImageToolCopyPrompt, { prompt: args.prompt }) : null,
         isGenerate && args.prompt ? h(ImageToolSessionButton, { ...sessionProps, mode: 'prompt', content: followUp, label: '再生成一张', busyLabel: '发送中…', primary: true }) : null),
       ImageToolDetails({ args, images, resultText }))

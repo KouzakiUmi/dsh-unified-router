@@ -83,7 +83,7 @@ async function assertClearsOnlyAfterSuccess(node, react) {
   let succeeds = false
   const props = { ...node.props, onSave: async () => succeeds }
   const render = () => { react.begin(); const tree = node.type(props); react.flush(); return tree }
-  const input = () => treeNodes(render()).find(n => n.type === 'input' && n.props.type === 'password')
+  const input = () => treeNodes(render()).find(n => (n.type === 'input' && n.props.type === 'password') || n.type === 'textarea')
   input().props.onChange({ target: { value: 'fixture-secret' } })
   await render().props.onSubmit({ preventDefault() {} })
   assert.equal(input().props.value, 'fixture-secret', '保存失败必须保留输入供修正或重试')

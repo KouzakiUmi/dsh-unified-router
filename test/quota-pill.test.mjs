@@ -10,7 +10,7 @@ const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'
 let plugin
 const React = { createElement: (type, props, ...children) => ({ type, props, children }),
   useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useCallback: fn => fn,
-  useId: () => 'fixture', useState: initial => [initial, () => {}], useEffect() {} }
+  useId: () => 'fixture', useState: initial => [initial, () => {}], useRef: value => ({ current: value }), useEffect() {} }
 vm.runInNewContext(source, { AbortController, setTimeout, clearTimeout, setInterval, clearInterval, URL,
   window: { __ModuleLoader__: { load: module => { plugin = module.factory(() => React) } } } })
 const { quotaPillData, quotaRoute, createQuotaSnapshotStore, workbuddyAccountFrom, displayCreditPackages, balancesFrom } = plugin
@@ -458,6 +458,7 @@ test('药丸渲染与设置页共用总积分与数字展示契约（去渠道�
     useCallback: fn => fn,
     useId: () => 'fixture',
     useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useRef: value => ({ current: value }),
     useEffect() {},
   }
   vm.runInNewContext(source, { AbortController, setTimeout, clearTimeout, setInterval, clearInterval, URL,
