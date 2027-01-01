@@ -81,6 +81,31 @@ test('WorkBuddy Search：复用签名 transport，但保持搜索 JSON 与专用
   })
 })
 
+test('WorkBuddy Search：超过 maxResults 且存在额外唯一 URL 时返回真实 truncated', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-search-truncated-'))
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: authJson('fixture', 'fixture-refresh') }])
+  const manager = createWorkBuddyManager(context(creds), { stateFile: join(dir, 'state.json') }, {
+    plugin: (_id, options) => WorkBuddyAuthPlugin(options),
+  })
+  try {
+    await withFetch(() => ({ code: 0, results: [
+      { url: 'https://a.example' },
+      { url: 'https://a.example', title: 'duplicate' },
+      { url: 'https://b.example' },
+      { url: 'https://c.example' },
+    ] }), async () => {
+      const result = await manager.searchWeb('hello', 2)
+      assert.equal(result.sources.length, 2)
+      assert.deepEqual(result.sources.map(source => source.url), ['https://a.example', 'https://b.example'])
+      assert.equal(result.truncated, true)
+    })
+  } finally {
+    manager.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('WorkBuddy Search：真实 transport 发包前复核网页开关与取消', async t => {
   for (const mode of ['gate', 'cancel']) await t.test(mode, { timeout: 4000 }, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'wb-search-dispatch-'))

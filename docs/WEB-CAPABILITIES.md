@@ -26,7 +26,7 @@
 | 千帆 Token Plan | 是 | 是 | `unified-router-qianfan-search` / `unified-router-qianfan-fetch` | 官方百度搜索与网页抓取，复用千帆 Plan Key |
 | 千帆 API（按量） | 是 | 是 | `unified-router-qianfan-api-search` / `unified-router-qianfan-api-fetch` | 官方百度搜索与网页抓取，复用按量 Key |
 
-未验证的渠道不声明网页能力，也不显示死开关。TRAE 当前仍只保留账号与签到，不注册本地推理或网页提供方。
+未验证的渠道不声明网页能力，也不显示死开关。TRAE 当前仍只保留账号与签到，不注册本地推理或网页提供方。提供方标题按渠道标题生成，套餐与按量渠道（如 Step Plan / StepFun API、千帆 Token Plan / 千帆 API）在设置页可区分。
 
 ## 3. 协议证据
 
@@ -41,8 +41,13 @@
 ## 4. 运行边界
 
 - DSH `ctx.web` 负责全局选择、工具 schema、结果上限与错误码；UR 只注册 provider。
+- 提供方的 `available()` 服从对应渠道与能力的开关；关闭的提供方不参与宿主自动选择。切换默认提供方或网页开关后会触发 `web/providers-changed`，让宿主重新计算 `web_search` / `web_fetch` 的工具就绪状态。
 - 搜索/抓取就绪检查只读本地配置与凭据，不发网络请求。
 - 抓取只接受公网 HTTP/HTTPS，拒绝回环、私网、链路本地、用户信息、片段与异常端口；最终地址再次校验。
+- 抓取结果按宿主契约保留 `statusCode`、`body.kind` 与 `truncated`：非 2xx 且正文为空仍作为结果返回；2xx 或未知状态且正文为空才报抓取失败。搜索 `truncated` 表示是否因 `maxResults` 丢弃了额外来源。
+- 解析 Key、选号、续期以及真正发包前都会复核渠道开关与取消信号；等待响应与读取响应体阶段的取消归为 `WEB_ABORTED`，内部超时归为 `WEB_TIMEOUT`。
+- Raccoon MCP 初始化或工具调用返回 JSON-RPC 错误、`result.isError` 或无法解析的末包时按安全格式错误处理，不把协议损坏当成空结果。
+- 提供方抛出的 `WebError` 在安装到宿主 `ctx.web` 时会懒加载 `@deepseek-ai/dsh-llm` 的 `HarnessError` 桥接为宿主可识别的结构化错误（保留 `name='WebError'`、`code` 与 `cause`）；宿主错误包不可用时回退原错误。
 - 已出站且结果不明的请求不自动重放。WorkBuddy 仅在明确 429 时尝试下一个账号。
 - Raccoon / Qoder 只在独立模式注册；共用模式没有本地账号池凭据访问权。WorkBuddy 与 API Key 渠道在两种模式都按本地登记表注册。
 - 关闭开关阻止新请求；正在执行的请求仍响应取消信号。

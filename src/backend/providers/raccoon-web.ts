@@ -173,7 +173,7 @@ export function createRaccoonWebProvider(options: {
           },
         } })
         const initEnvelope = envelopeOf(init.envelopes)
-        if (!init.ok || !init.sessionId || initEnvelope.error || record(initEnvelope.result).isError === true) {
+        if (!init.ok || !init.sessionId || !init.envelopes.length || initEnvelope.error || record(initEnvelope.result).isError === true) {
           throw webError(init.message ?? 'Raccoon 搜索初始化失败。')
         }
         throwIfWebAborted(timeout)
@@ -205,11 +205,12 @@ export function createRaccoonWebProvider(options: {
         try { parsed = JSON.parse(text) } catch { throw webError('Raccoon 搜索响应格式异常。') }
         const items = record(record(parsed).Result).WebResults
         if (!Array.isArray(items)) throw webError('Raccoon 搜索响应格式异常。')
+        const stats: { truncated?: boolean } = {}
         const sources = normalizeSearchSources(items.map(item => {
           const row = record(item)
           return { url: row.Url, title: row.Title, snippet: row.Snippet }
-        }), maxResults)
-        return { sources, truncated: false }
+        }), maxResults, stats)
+        return { sources, truncated: stats.truncated === true }
       })
     },
   }

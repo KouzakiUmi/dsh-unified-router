@@ -7,7 +7,7 @@ import { QODER_CN } from '../../../vendor/channel-pack/src/qoder-product.js'
 import { encodeInferBody } from '../../../vendor/channel-pack/src/qoder-request.js'
 import { cosyHeaders, newCosySession } from '../../../vendor/channel-pack/src/qoder-cosy.js'
 import { publicWebUrl } from '../../../lib/media-input.js'
-import { normalizeSearchSources, publicWebDescription, readWebJson, throwIfWebAborted, validateWebQuery, webError, webProviderId, withWebTimeout } from '../../../lib/web-provider-utils.js'
+import { isWebError, normalizeSearchSources, publicWebDescription, readWebJson, throwIfWebAborted, validateWebQuery, webError, webProviderId, withWebTimeout } from '../../../lib/web-provider-utils.js'
 
 const SEARCH_PATH = '/algo/api/v1/webSearch/oneSearch?Encode=1'
 const FETCH_PATH = '/algo/api/v1/webFetch?Encode=1'
@@ -106,12 +106,13 @@ export function createQoderWebProviders(options: {
     const url = `${base}${path}`
     const headers = cosyHeaders(session, url, body, 'application/json')
     let response: Response
+    throwIfWebAborted(signal)
+    assertEnabled(capability)
     try {
-      throwIfWebAborted(signal)
-      assertEnabled(capability)
       response = await fetchImpl(url, { method: 'POST', headers, body, redirect: 'error', signal })
     } catch (error) {
       throwIfWebAborted(signal)
+      if (isWebError(error)) throw error
       throw webError('Qoder 中国版网页请求失败。', 'WEB_PROVIDER_ERROR', error)
     }
     if (!response.ok) {
@@ -154,8 +155,9 @@ export function createQoderWebProviders(options: {
           contents: { mainText: false, markdownText: false, summary: false },
         }, 'search', timeout)
         const items = record(payload).pageItems
-        const sources = normalizeSearchSources(Array.isArray(items) ? items : [], maxResults)
-        return { sources, truncated: false }
+        const stats: { truncated?: boolean } = {}
+        const sources = normalizeSearchSources(Array.isArray(items) ? items : [], maxResults, stats)
+        return { sources, truncated: stats.truncated === true }
       })
     },
   }

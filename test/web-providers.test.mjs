@@ -91,12 +91,16 @@ test('网页提供方登记表：按渠道与能力隔离，注销只删除自�
 })
 
 test('WorkBuddy 搜索响应：扁平结构、去重、上限与业务错误', () => {
-  const sources = parseWorkBuddySearch({ code: 0, results: [
+  const items = [
     { title: 'A', url: 'https://a.example', snippet: 'a' },
     { title: 'A2', url: 'https://a.example', snippet: 'duplicate' },
     { title: 'B', url: 'https://b.example', snippet: 'b' },
-  ] }, 1)
-  assert.deepEqual(sources, [{ url: 'https://a.example', title: 'A', snippet: 'a' }])
+  ]
+  const stats = {}
+  assert.deepEqual(parseWorkBuddySearch({ code: 0, results: items }, 1, stats), [{ url: 'https://a.example', title: 'A', snippet: 'a' }])
+  assert.equal(stats.truncated, true)
+  assert.deepEqual(parseWorkBuddySearch({ code: 0, results: items.slice(0, 2) }, 1, stats), [{ url: 'https://a.example', title: 'A', snippet: 'a' }])
+  assert.equal(stats.truncated, false, '达到上限后只有重复 URL 时不标记截断')
   assert.throws(() => parseWorkBuddySearch({ code: 15003, msg: 'unsupported' }), /拒绝/)
 })
 
@@ -112,7 +116,17 @@ test('WorkBuddy provider：就绪闸门与显式搜索调用', async () => {
   assert.equal(await provider.ready(), true)
   const result = await provider.search({ query: 'hello', maxResults: 3 })
   assert.equal(called, 1)
-  assert.equal(result.sources[0].url, 'https://example.com')
+  assert.deepEqual(result, { sources: [{ url: 'https://example.com' }], truncated: false })
+})
+
+test('WorkBuddy provider wrapper：兼容对象桩并透传真实 truncated', async () => {
+  const sources = [{ url: 'https://a.example' }, { url: 'https://b.example' }]
+  const provider = createWorkBuddyWebProvider({
+    isEnabled: () => true,
+    hasReadyAccount: async () => true,
+    search: async () => ({ sources, truncated: true }),
+  })
+  assert.deepEqual(await provider.search({ query: 'hello', maxResults: 2 }), { sources, truncated: true })
 })
 
 test('Raccoon provider：MCP 初始化、工具调用与来源归一', async () => {
@@ -126,14 +140,16 @@ test('Raccoon provider：MCP 初始化、工具调用与来源归一', async () 
     const text = JSON.stringify({ Result: { WebResults: [
       { Url: 'https://example.com', Title: 'Example', Snippet: 'A page' },
       { Url: 'https://example.com', Title: 'Duplicate', Snippet: 'Again' },
+      { Url: 'https://extra.example', Title: 'Extra', Snippet: 'More' },
     ] } })
     return new Response(`data: ${JSON.stringify({ jsonrpc: '2.0', id: 2, result: { content: [{ type: 'text', text }] } })}\n\n`, { headers: { 'mcp-session-id': 'session' } })
   }
   const provider = createRaccoonWebProvider({ pool: poolFixture(), auth: authFixture, isEnabled: () => true, fetchImpl })
   assert.equal(await provider.ready(), true)
-  const result = await provider.search({ query: 'hello', maxResults: 5 })
+  const result = await provider.search({ query: 'hello', maxResults: 1 })
   assert.equal(call, 3)
   assert.deepEqual(result.sources, [{ url: 'https://example.com', title: 'Example', snippet: 'A page' }])
+  assert.equal(result.truncated, true)
 })
 
 test('Raccoon provider：跳过不完整凭据账号并继续使用下一个账号', async () => {
@@ -225,6 +241,36 @@ test('Raccoon provider：initialize 返回 JSON-RPC error 或 result.isError 时
     })
     assert.equal(calls, 1, '初始化失败后不得发送 initialized 或 tools/call')
   })
+})
+
+test('Raccoon provider：initialize 非 JSON 安全失败且请求停在一次', async () => {
+  const { createRaccoonWebProvider } = await loadBackend()
+  let calls = 0
+  const fetchImpl = async () => {
+    calls++
+    return new Response('secret invalid initialize json', { headers: { 'mcp-session-id': 'session', 'content-type': 'text/plain' } })
+  }
+  const provider = createRaccoonWebProvider({ pool: poolFixture(), auth: authFixture, isEnabled: () => true, fetchImpl })
+  await assert.rejects(provider.search({ query: 'hello' }), error => {
+    assert.match(error.message, /初始化失败/)
+    assert.doesNotMatch(error.message, /secret invalid initialize json/)
+    return true
+  })
+  assert.equal(calls, 1)
+})
+
+test('Raccoon provider：notifications/initialized 的 202 空包仍可继续', async () => {
+  const { createRaccoonWebProvider } = await loadBackend()
+  let calls = 0
+  const fetchImpl = async () => {
+    calls++
+    if (calls === 1) return new Response('data: {"jsonrpc":"2.0","id":1,"result":{}}\n\n', { headers: { 'mcp-session-id': 'session' } })
+    if (calls === 2) return new Response('', { status: 202 })
+    return new Response('data: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\\"Result\\":{\\"WebResults\\":[]}}"}]}}\n\n')
+  }
+  const provider = createRaccoonWebProvider({ pool: poolFixture(), auth: authFixture, isEnabled: () => true, fetchImpl })
+  assert.deepEqual(await provider.search({ query: 'hello' }), { sources: [], truncated: false })
+  assert.equal(calls, 3)
 })
 
 test('Raccoon provider：tools/call 末包非 JSON 时抛安全格式错误', async () => {
@@ -356,6 +402,42 @@ test('Qoder providers：异步选号期间关闭对应能力则停止且不出�
   })
 })
 
+test('Qoder post：凭据解析后关闸仍返回 WEB_DISABLED 且零出站', async () => {
+  const { createQoderWebProviders } = await loadBackend()
+  let enabled = true, fetches = 0
+  const value = { ...credential, get refresh_token() { enabled = false; return 'refresh' } }
+  const [search] = createQoderWebProviders({
+    pool: poolFixture(value), auth: authFixture, isEnabled: () => enabled,
+    fetchImpl: async () => { fetches++; return Response.json({ pageItems: [] }) },
+  })
+  await assert.rejects(search.search({ query: 'hello' }), error => error.code === 'WEB_DISABLED' && /未启用/.test(error.message))
+  assert.equal(fetches, 0)
+})
+
+test('Qoder 等待响应头：TimeoutError 信号与普通父取消分别归类', async t => {
+  const { createQoderWebProviders } = await loadBackend()
+  for (const [label, reason, code] of [
+    ['timeout', Object.assign(new Error('timeout'), { name: 'TimeoutError' }), 'WEB_TIMEOUT'],
+    ['parent abort', new Error('cancelled'), 'WEB_ABORTED'],
+  ]) await t.test(label, async () => {
+    const controller = new AbortController(), entered = Promise.withResolvers()
+    let fetches = 0
+    const [search] = createQoderWebProviders({
+      pool: poolFixture(), auth: authFixture, isEnabled: () => true,
+      fetchImpl: async (_url, init) => {
+        fetches++
+        entered.resolve()
+        return new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))
+      },
+    })
+    const pending = search.search({ query: 'hello' }, controller.signal)
+    await entered.promise
+    controller.abort(reason)
+    await assert.rejects(pending, error => error.code === code)
+    assert.equal(fetches, 1)
+  })
+})
+
 test('Raccoon provider：续期或换号期间取消则停止且不出站', async t => {
   const { createRaccoonWebProvider } = await loadBackend()
   for (const stage of ['select', 'refresh', 'resolve']) await t.test(stage, async () => {
@@ -402,6 +484,30 @@ test('Raccoon provider：续期超时错误不被覆盖成登录失效', async (
   })
   assert.equal(pool.calls.length, 1)
   assert.equal(fetches, 0)
+})
+
+test('Raccoon 等待响应头：TimeoutError 信号与普通父取消分别归类', async t => {
+  const { createRaccoonWebProvider } = await loadBackend()
+  for (const [label, reason, code] of [
+    ['timeout', Object.assign(new Error('timeout'), { name: 'TimeoutError' }), 'WEB_TIMEOUT'],
+    ['parent abort', new Error('cancelled'), 'WEB_ABORTED'],
+  ]) await t.test(label, async () => {
+    const controller = new AbortController(), entered = Promise.withResolvers()
+    let fetches = 0
+    const provider = createRaccoonWebProvider({
+      pool: poolFixture(), auth: authFixture, isEnabled: () => true,
+      fetchImpl: async (_url, init) => {
+        fetches++
+        entered.resolve()
+        return new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))
+      },
+    })
+    const pending = provider.search({ query: 'hello' }, controller.signal)
+    await entered.promise
+    controller.abort(reason)
+    await assert.rejects(pending, error => error.code === code)
+    assert.equal(fetches, 1)
+  })
 })
 
 test('Raccoon provider：异步选号期间关闭开关则停止且不出站', async () => {
@@ -460,6 +566,23 @@ test('Qoder providers：编码体、COSY 签名、搜索与抓取解析', async 
   assert.deepEqual(page.body, { kind: 'text', content: '# Hello' })
   assert.equal(page.body.content, '# Hello')
   await assert.rejects(fetch.fetch({ url: 'http://127.0.0.1/' }), /公网/)
+})
+
+test('Qoder providers：超过 maxResults 且存在额外唯一 URL 时返回真实 truncated', async () => {
+  const { createQoderWebProviders } = await loadBackend()
+  const [search] = createQoderWebProviders({
+    pool: poolFixture(), auth: authFixture, isEnabled: () => true,
+    fetchImpl: async () => Response.json({ pageItems: [
+      { url: 'https://a.example' },
+      { url: 'https://a.example', title: 'duplicate' },
+      { url: 'https://b.example' },
+      { url: 'https://c.example' },
+    ] }),
+  })
+  const result = await search.search({ query: 'hello', maxResults: 2 })
+  assert.equal(result.sources.length, 2)
+  assert.deepEqual(result.sources.map(source => source.url), ['https://a.example', 'https://b.example'])
+  assert.equal(result.truncated, true)
 })
 
 test('Qoder fetch：finalUrl 优先于 url，markdown/text 为 text，html/rawHtml 为 html', async () => {

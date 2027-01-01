@@ -95,6 +95,7 @@
 - **凭据不落盘**：调用时经 `resolveKey()` 从宿主 credentials 服务取 `UNIFIED_ROUTER_UNISOUND_API_KEY`，不写官方 Skill 的 `.env.local` / `api-keys.json`；Key 不进入返回值与错误文案。
 - **医疗分类候选 prompt** 从官方包提取到 `lib/unisound-tools-prompts/medical-classify.txt`（随 `lib` 打包）。[U Plan 订阅概要](https://maas.unisound.com/docs/token-plan/overview) 列明套餐包含 `u2-ocr-med` 赠送额度。
 - **输入/输出边界**：本地输入默认允许工作区、`/sdcard/Download` 与工具输出目录；可用 `UNIFIED_ROUTER_UNISOUND_ALLOWED_INPUT_DIRS` 覆盖默认根。输出只落 `unisound-tools-output/` 或媒体目录的直接子文件，0600、禁止覆盖；TTS 在创建计费任务前先独占预留目标。上传流式，JSON/Markdown/音频下载均有字节上限。
+- **统一音频参数与附件**：`audio_transcribe` 的 `format`、`enable_auto_lang`、`speaker_num`、`context`、`sample_rate` 会透传给云知声 U2-ASR；`file_url` 只接受公网 HTTPS（拒绝私网、回环与用户信息）。TTS 产物写入文件后再创建会话附件与媒体绑定；附件写入失败时错误文案保留已保存路径，且不会重复合成。桥接优先使用本次工具执行的附件服务，附件服务晚于媒体 entry 就绪时仍可正常读取与保存。
 - **Markdown 下载来源**：优先使用官方 `md_file_id`；`md_file_url` 回退仅允许 HTTPS `*.unisound.com`，可用 `UNIFIED_ROUTER_UNISOUND_TRUSTED_DOWNLOAD_HOSTS` 显式扩展，禁止重定向且不携带凭据。
 - **注册契约**：`ctx.tools.register(defineTool(...))`（`@deepseek-ai/dsh-tools`，动态 import，optional peer；旧核心无 tools 服务时开关报「未能启用」但不影响推理）。注册串行化，dispose 释放全部工具。
 - 业务码 `base_resp.status_code` 非 0 即失败，错误文案只带业务码与截断后的 `status_msg`。
@@ -356,7 +357,7 @@ createApiKeyManager(ctx, spec, deps = {}) -> { call(method, payload, signal), co
 | 工具 | 能力 |
 |---|---|
 | `audio_generate` | 文本转语音，返回可播放的音频附件 |
-| `audio_transcribe` | 会话附件 / 批准目录音频 / 公网 URL 转写 |
+| `audio_transcribe` | 会话附件 / 批准目录音频 / 公网 URL 转写；支持可选 `format`、`enable_auto_lang`、`speaker_num`、`context`、`sample_rate`（由支持的渠道转发） |
 | `video_generate` | 文生视频；P1 不支持参考视频 / 参考音频 |
 | `video_task_status` | 查询或恢复当前会话的视频任务，省略 task id 时列出最近任务 |
 
@@ -370,6 +371,7 @@ createApiKeyManager(ctx, spec, deps = {}) -> { call(method, payload, signal), co
 授权与任务边界：
 
 - `audioTools` / `videoGeneration` 是全局硬闸，渠道必须显式许可；`imageGeneration` 保持原有全局专属语义。
+- `audio_generate` / `audio_transcribe` 的工具总预算为 720 秒；实际耗时还受上游任务与网络影响。
 - 视频提交前按 `sessionId + rootCallId` 持久化 intent；结果不明只查不重发。
 - API Key 媒体上下文使用 `keyScope` 身份，换 Key 后不串号恢复旧任务。
 - 音频 / 视频使用 `saveFileStream` 保存；播放绑定独立于临时任务，清理任务不删历史媒体。

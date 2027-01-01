@@ -17,7 +17,7 @@ import {
 import { API_WEB_PROVIDER_SPECS, createApiWebProviderEntries } from '../lib/web-providers/index.js'
 import { channelSpec } from '../lib/channel-specs.js'
 import { APIKEY_PROVIDERS } from '../lib/apikey-providers.js'
-import { postWebJson, readWebJson } from '../lib/web-provider-utils.js'
+import { normalizeSearchSources, postWebJson, readWebJson } from '../lib/web-provider-utils.js'
 
 const jsonResponse = (value, status = 200) => new Response(JSON.stringify(value), {
   status,
@@ -53,6 +53,29 @@ test('网页响应读取：无 signal 的普通读取错误保持安全格式错
     assert.match(error.message, /格式异常/)
     assert.doesNotMatch(error.message, /private detail/)
     return true
+  })
+})
+
+test('网页等待响应头：内部 timeout 与父信号普通取消分别归类', async t => {
+  const pendingHeaders = (signal, entered) => new Promise((_resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    entered?.resolve()
+  })
+  await t.test('internal timeout', async () => {
+    await assert.rejects(postWebJson({
+      endpoint: 'https://example.com/search', timeoutMs: 5,
+      fetchImpl: async (_url, init) => pendingHeaders(init.signal),
+    }), error => error.code === 'WEB_TIMEOUT' && /超时/.test(error.message))
+  })
+  await t.test('parent abort', async () => {
+    const controller = new AbortController(), entered = Promise.withResolvers()
+    const pending = postWebJson({
+      endpoint: 'https://example.com/search', signal: controller.signal,
+      fetchImpl: async (_url, init) => pendingHeaders(init.signal, entered),
+    })
+    await entered.promise
+    controller.abort(new Error('cancelled'))
+    await assert.rejects(pending, error => error.code === 'WEB_ABORTED' && /取消/.test(error.message))
   })
 })
 
@@ -141,6 +164,76 @@ test('StepFun 解析：错误响应与空结果', () => {
   assert.throws(() => parseStepFunSearch({ error: { message: 'secret' } }), /拒绝/)
 })
 
+test('搜索来源裁剪：仅额外唯一 URL 标记 truncated，字段截断与重复不标记', () => {
+  const items = [
+    { url: 'https://a.example' },
+    { url: 'https://a.example', title: 'duplicate' },
+    { url: 'https://b.example' },
+    { url: 'https://c.example' },
+  ]
+  const stats = {}
+  assert.deepEqual(normalizeSearchSources(items, 2, stats), [
+    { url: 'https://a.example' }, { url: 'https://b.example' },
+  ])
+  assert.equal(stats.truncated, true)
+  assert.deepEqual(normalizeSearchSources(items.slice(0, 3), 2, stats), [
+    { url: 'https://a.example' }, { url: 'https://b.example' },
+  ])
+  assert.equal(stats.truncated, false, '复用 stats 时重置旧标记')
+  assert.deepEqual(normalizeSearchSources(items.slice(0, 2), 2, stats), [{ url: 'https://a.example' }])
+  assert.equal(stats.truncated, false)
+  assert.deepEqual(normalizeSearchSources([
+    { url: 'https://a.example', title: 't'.repeat(350), snippet: 's'.repeat(2100) },
+  ], 1, stats), [{ url: 'https://a.example', title: 't'.repeat(300), snippet: 's'.repeat(2000) }])
+  assert.equal(stats.truncated, false, '标题与摘要字段截断不是丢弃来源')
+})
+
+test('搜索来源裁剪：trim URL、跳过空白值并在确认首个额外来源后立即停止', () => {
+  const stats = {}
+  assert.deepEqual(normalizeSearchSources([
+    { url: '   ' },
+    { link: ' \t ' },
+    {},
+    { url: ' https://a.example ', title: 'A' },
+    { link: ' https://link.example ' },
+  ], 2, stats), [
+    { url: 'https://a.example', title: 'A' },
+    { url: 'https://link.example' },
+  ])
+  assert.equal(stats.truncated, false, '空白 URL 不占来源名额')
+
+  const items = [
+    { url: 'https://a.example' },
+    { url: 'https://a.example', title: 'duplicate' },
+    { url: '   ' },
+    {},
+    { url: ' https://b.example ' },
+  ]
+  Object.defineProperty(items, 5, { get() { throw new Error('确认截断后不得继续扫描') } })
+  assert.deepEqual(normalizeSearchSources(items, 1, stats), [{ url: 'https://a.example' }])
+  assert.equal(stats.truncated, true, '上限后的重复与无效 URL 不标记，首个额外唯一 URL 才标记')
+
+  const withoutStats = [{ url: 'https://a.example' }]
+  Object.defineProperty(withoutStats, 1, { get() { throw new Error('未传 stats 时达到上限应立即停止') } })
+  assert.deepEqual(normalizeSearchSources(withoutStats, 1), [{ url: 'https://a.example' }])
+})
+
+test('StepFun 搜索：超过 maxResults 且存在额外唯一 URL 时返回真实 truncated', async () => {
+  const provider = createStepFunWebProvider({
+    apiKey: 'secret',
+    fetchImpl: async () => jsonResponse({ results: [
+      { url: 'https://a.example' },
+      { url: 'https://a.example', title: 'duplicate' },
+      { url: 'https://b.example' },
+      { url: 'https://c.example' },
+    ] }),
+  })
+  const result = await provider.search({ query: 'hello', maxResults: 2 })
+  assert.equal(result.sources.length, 2)
+  assert.deepEqual(result.sources.map(source => source.url), ['https://a.example', 'https://b.example'])
+  assert.equal(result.truncated, true)
+})
+
 test('千帆搜索：官方端点、消息体、top_k 与 references 归一', async () => {
   const calls = []
   const provider = createQianfanSearchProvider({
@@ -167,6 +260,22 @@ test('千帆搜索：官方端点、消息体、top_k 与 references 归一', as
     resource_type_filter: [{ type: 'web', top_k: 3 }],
   })
   assert.deepEqual(result, { sources: [{ url: 'https://a.example', title: 'A', snippet: 'body', publishedAt: '2026-12-30' }], truncated: false })
+})
+
+test('千帆搜索：超过 maxResults 且存在额外唯一 URL 时返回真实 truncated', async () => {
+  const provider = createQianfanSearchProvider({
+    apiKey: 'secret',
+    fetchImpl: async () => jsonResponse({ references: [
+      { url: 'https://a.example', type: 'web' },
+      { url: 'https://a.example', type: 'web' },
+      { url: 'https://b.example', type: 'web' },
+      { url: 'https://c.example', type: 'web' },
+    ] }),
+  })
+  const result = await provider.search({ query: 'hello', maxResults: 2 })
+  assert.equal(result.sources.length, 2)
+  assert.deepEqual(result.sources.map(source => source.url), ['https://a.example', 'https://b.example'])
+  assert.equal(result.truncated, true)
 })
 
 test('千帆搜索：默认条数、50 条上限与业务错误', async () => {
