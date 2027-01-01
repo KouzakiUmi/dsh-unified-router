@@ -758,9 +758,10 @@ test('签到只读核实：done 只写 .confirmed 票据不覆盖预留；open/�
   // stuck：中断残留的 pending 预留，上游核实已签；lost：pending 但上游查询失败；
   // proof：pending 且上游显式声明"未提交"；open：无记录且上游确认未签
   await writeFile(join(folder, sha('stuck')), JSON.stringify({ id: 'stuck', outcome: { kind: 'pending' } }))
-  await writeFile(join(folder, sha('lost')), JSON.stringify({ id: 'lost', outcome: { kind: 'pending' } }))
+  await writeFile(join(folder, sha('lost')), JSON.stringify({ id: 'lost', outcome: { kind: 'pending' }, attemptId: 'lost-attempt-1' }))
   await writeFile(join(folder, sha('proof')), JSON.stringify({ id: 'proof', outcome: { kind: 'pending' } }))
   const verifyCalls = []
+  const claimCalls = []
   let stuckRepaired = false
   let lostStatus = 'failed'
   const checkin = createDailyCheckin({
@@ -768,7 +769,11 @@ test('签到只读核实：done 只写 .confirmed 票据不覆盖预留；open/�
     adapters: new Map([['qoder', {
       resetHour: 10,
        list: async () => [{ id: 'stuck', name: 'S' }, { id: 'lost', name: 'L' }, { id: 'proof', name: 'P' }, { id: 'open', name: 'O' }, { id: 'confirmed-only', name: 'C' }],
-      claim: async id => { throw new Error('不应被调用: ' + id) },
+      claim: async id => {
+        claimCalls.push(id)
+        if (id === 'lost') return { kind: 'claimed', credit: 60 }
+        throw new Error('不应被调用: ' + id)
+      },
       async verify(id) {
         verifyCalls.push(id)
         if (id === 'stuck') {
@@ -817,7 +822,7 @@ test('签到只读核实：done 只写 .confirmed 票据不覆盖预留；open/�
     const claimRows = await checkin.claim('qoder', 'stuck')
     assert.equal(claimRows[0].outcome.kind, 'already-claimed')
     assert.equal(claimRows[0].repeated, true, 'reserve 前见核实票据即答，不提交')
-    // lost/proof 的 pending 预留依旧拦截重放（open 核实不改变账本）
+    // lost/proof 的 pending 预留在 query 阶段原样保留（open 核实不改写主记录）
     for (const kind of ['not-claimed', 'settling']) {
       lostStatus = kind
       const [seen] = await checkin.query('qoder', 'lost')
@@ -826,9 +831,18 @@ test('签到只读核实：done 只写 .confirmed 票据不覆盖预留；open/�
       assert.deepEqual(JSON.parse(await readFile(join(folder, sha('lost')), 'utf8')), lostRecord)
       assert.equal(await exists(join(folder, sha('lost') + '.confirmed')), false)
     }
+    // settling 仍属结果不明：手动 claim 只再次核实，不提交。
+    lostStatus = 'settling'
     const lostClaim = await checkin.claim('qoder', 'lost')
     assert.equal(lostClaim[0].outcome.kind, 'pending')
     assert.equal(lostClaim[0].repeated, true)
+    assert.deepEqual(claimCalls, [], 'settling 不得重放')
+    // not-claimed 是明确可领：手动 claim 核实后原子换预留并真正重试。
+    lostStatus = 'not-claimed'
+    const retried = await checkin.claim('qoder', 'lost')
+    assert.equal(retried[0].outcome.kind, 'claimed')
+    assert.equal(retried[0].repeated, false)
+    assert.deepEqual(claimCalls, ['lost'])
     // 状态页经确认票据如实显示已核实结果
     const statusAfter = await checkin.status()
     assert.equal(statusAfter.providers.qoder.accounts.find(a => a.accountId === 'stuck').kind, 'already-claimed')

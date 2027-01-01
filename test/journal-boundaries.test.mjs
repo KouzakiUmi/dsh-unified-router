@@ -240,7 +240,7 @@ test('Qoder 明确未开通／可领未领都不是余额增长的证据；真�
   const adapters = settingsCheckinAdapters({ standalone: true, workbuddy: {}, rpc: async method => {
     if (method === 'account.list') return { accounts: [{ id, provider }] }
     if (method === 'credits.status') return { accounts: [{ accountId: id, status }] }
-    assert.equal(method, 'credits.claimAll'); claims++; return { results: [{ accountId: id, outcome: { kind: 'pending' } }] }
+    assert.equal(method, 'credits.claimAll'); claims++; return { results: [{ accountId: id, outcome: claims === 1 ? { kind: 'pending' } : { kind: 'claimed', credit: 60 } }] }
   } })
   const api = createDailyCheckin({ dir, adapters, now: () => midnight + 12 * 3_600_000, readBalance: async () => balance })
   t.after(() => api.dispose()); await api.claim(provider, id); balance = 160
@@ -250,7 +250,11 @@ test('Qoder 明确未开通／可领未领都不是余额增长的证据；真�
   await check('ineligible')
   status.actionRequired = false; await check('not-claimed')
   assert.equal((await api.status()).providers[provider].accounts[0].kind, 'pending')
-  assert.equal((await api.claim(provider, id))[0].repeated, true)
-  status.todayCheckedIn = true; await check('already-claimed')
-  assert.equal(claims, 1)
+  assert.equal((await api.status()).providers[provider].accounts[0].retryable, true)
+  const retried = await api.claim(provider, id)
+  assert.equal(retried[0].outcome.kind, 'claimed')
+  assert.equal(retried[0].repeated, false)
+  assert.equal(claims, 2, '可领未领经手动核实后真正重试一次')
+  status.todayCheckedIn = true; await check('claimed')
+  assert.equal(claims, 2)
 })

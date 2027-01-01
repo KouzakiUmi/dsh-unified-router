@@ -4,16 +4,17 @@
 // 1. 自动路径每个业务日每账号至多一次提交；当日已有任何记录即停手
 //    ——退避票据到期也不自动重试，pending 也不自动轮询核实。
 // 2. 手动触发不受「当日已停」限制：确定失败（failed/inactive/ineligible）可显式重试；
-//    pending（已提交结果不明）永不重放，只核实；done 直接应答。
+//    pending 只读核实为 not-claimed 才换预留重试，其余结果不重放；done 直接应答。
 // 3. 跨日后自动恢复（每日签到功能本身保留）。
 // 4. 小浣熊每日领取已整体移除（2026-12-13）：不参与调度，端点不再存在。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDailyCheckin } from '../lib/daily-checkin.js'
 import { settingsCheckinAdapters } from '../lib/settings-providers.js'
+import { hashId } from '../lib/automation-journal.js'
 
 const DAY = 86_400_000
 
@@ -38,6 +39,8 @@ async function harness(t, { claim, verify, start = Date.parse('2026-12-07T02:00:
     auto: () => checkin.claim('fixture', 'a1', undefined, true),
     manual: () => checkin.claim('fixture', 'a1', undefined, false),
     query: () => checkin.query('fixture', 'a1'),
+    dir,
+    recordPath: () => join(dir, 'fixture', new Date(clock + 8 * 3_600_000).toISOString().slice(0, 10), hashId('a1')),
   }
 }
 
@@ -134,6 +137,86 @@ test('手动查询核实：pending 经只读核实落确认票据，此后自动
   assert.equal(h.submissions.length, 1, '确认后不再提交')
 })
 
+test('手动 claim：pending 核实为可领未领时原子换预留并真正重试成功', async t => {
+  let calls = 0
+  const h = await harness(t, {
+    claim: () => (++calls === 1 ? { kind: 'pending', pendingReason: 'no-response' } : { kind: 'claimed', credit: 100 }),
+    verify: () => ({ kind: 'not-claimed' }),
+  })
+  await h.auto()
+  const before = JSON.parse(await readFile(h.recordPath(), 'utf8'))
+  assert.equal(typeof before.attemptId, 'string')
+  assert.equal((await h.checkin.status()).providers.fixture.accounts[0].retryable, true)
+  const [row] = await h.manual()
+  assert.equal(row.outcome.kind, 'claimed')
+  assert.equal(row.repeated, false)
+  assert.equal(h.submissions.length, 2)
+  assert.deepEqual(h.verifyCalls, ['a1'])
+  const after = JSON.parse(await readFile(h.recordPath(), 'utf8'))
+  assert.equal(after.outcome.kind, 'claimed')
+  assert.notEqual(after.attemptId, before.attemptId, '重试使用新的预留 attemptId')
+})
+
+test('手动 claim：pending 核实已领时只写确认票据且不再提交', async t => {
+  const h = await harness(t, {
+    claim: () => ({ kind: 'pending', pendingReason: 'no-response' }),
+    verify: () => ({ kind: 'already-claimed', credit: 100 }),
+  })
+  await h.auto()
+  const before = JSON.parse(await readFile(h.recordPath(), 'utf8'))
+  const [row] = await h.manual()
+  assert.equal(row.outcome.kind, 'already-claimed')
+  assert.equal(row.verified, true)
+  assert.equal(row.repeated, true)
+  assert.equal(h.submissions.length, 1)
+  assert.deepEqual(JSON.parse(await readFile(h.recordPath(), 'utf8')), before, '手动核实不改写 pending 主记录')
+  assert.equal(JSON.parse(await readFile(h.recordPath() + '.confirmed', 'utf8')).outcome.kind, 'already-claimed')
+})
+
+test('手动 claim：旧版无 attemptId 的 pending 也能安全核实后重试一次', async t => {
+  let calls = 0
+  const h = await harness(t, {
+    claim: () => (++calls === 1 ? { kind: 'pending', pendingReason: 'no-response' } : { kind: 'claimed' }),
+    verify: () => ({ kind: 'not-claimed' }),
+  })
+  await h.auto()
+  const legacy = JSON.parse(await readFile(h.recordPath(), 'utf8'))
+  delete legacy.attemptId
+  await writeFile(h.recordPath(), JSON.stringify(legacy))
+  const [row] = await h.manual()
+  assert.equal(row.outcome.kind, 'claimed')
+  assert.equal(h.submissions.length, 2)
+  const upgraded = JSON.parse(await readFile(h.recordPath(), 'utf8'))
+  assert.equal(typeof upgraded.attemptId, 'string')
+})
+
+test('手动 claim：pending 核实失败或 settling 时不提交并返回 pending repeated', async t => {
+  for (const kind of ['failed', 'settling']) await t.test(kind, async () => {
+    const h = await harness(t, {
+      claim: () => ({ kind: 'pending', pendingReason: 'no-response' }),
+      verify: () => ({ kind }),
+    })
+    await h.auto()
+    const before = JSON.parse(await readFile(h.recordPath(), 'utf8'))
+    const [row] = await h.manual()
+    assert.equal(row.outcome.kind, 'pending')
+    assert.equal(row.repeated, true)
+    assert.equal(h.submissions.length, 1)
+    assert.deepEqual(h.verifyCalls, ['a1'])
+    assert.deepEqual(JSON.parse(await readFile(h.recordPath(), 'utf8')), before)
+  })
+})
+
+test('手动 claim：pending 无 verify 时保持锁定且状态不可重试', async t => {
+  const h = await harness(t, { claim: () => ({ kind: 'pending', pendingReason: 'no-response' }) })
+  await h.auto()
+  const [row] = await h.manual()
+  assert.equal(row.outcome.kind, 'pending')
+  assert.equal(row.repeated, true)
+  assert.equal(h.submissions.length, 1)
+  assert.equal((await h.checkin.status()).providers.fixture.accounts[0].retryable, false)
+})
+
 test('Qoder 体验版资格结论映为 ineligible（非 actionRequired），不误导去登录激活', async () => {
   const adapters = settingsCheckinAdapters({
     standalone: true, workbuddy: {}, managed: new Map(),
@@ -222,6 +305,49 @@ test('两个调度器实例共用账本：并发手动重试只提交一次（�
   assert.equal(rb[0].repeated, true)
   assert.equal(rb[0].outcome.kind, 'pending')
   assert.equal(ra[0].outcome.kind, 'pending')
+})
+
+test('两个调度器实例并发手动核实 pending：attemptId 防重只提交一次', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'checkin-pending-two-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+  const now = () => Date.parse('2026-12-07T02:00:00Z')
+  const recordPath = join(dir, 'fixture', '2026-12-07', hashId('a1'))
+  let submissions = 0, verifyCalls = 0, hold = false
+  const verifyEntered = Promise.withResolvers(), releaseVerify = Promise.withResolvers()
+  const claimEntered = Promise.withResolvers(), releaseClaim = Promise.withResolvers()
+  const adapters = new Map([['fixture', {
+    resetHour: 0, list: async () => [{ id: 'a1' }],
+    claim: async () => {
+      submissions++
+      if (hold) { claimEntered.resolve(); await releaseClaim.promise; return { kind: 'claimed', credit: 100 } }
+      return { kind: 'pending', pendingReason: 'no-response' }
+    },
+    verify: async () => {
+      verifyCalls++
+      if (verifyCalls === 2) { verifyEntered.resolve(); await releaseVerify.promise }
+      return { kind: 'not-claimed' }
+    },
+  }]])
+  const a = createDailyCheckin({ dir, adapters, now, readBalance: async () => null })
+  const b = createDailyCheckin({ dir, adapters, now, readBalance: async () => null })
+  t.after(() => { a.dispose(); b.dispose() })
+  await a.claim('fixture', 'a1', undefined, true)
+  const before = JSON.parse(await readFile(recordPath, 'utf8'))
+  hold = true
+  const first = a.claim('fixture', 'a1', undefined, false)
+  const second = b.claim('fixture', 'a1', undefined, false)
+  await verifyEntered.promise
+  releaseVerify.resolve()
+  await claimEntered.promise
+  releaseClaim.resolve()
+  const [ra, rb] = await Promise.all([first, second])
+  assert.equal(submissions, 2, '首次 pending 加一次手动重试')
+  assert.equal(verifyCalls, 2, '两个实例都基于同一 pending 做只读核实')
+  assert.deepEqual([ra, rb].map(rows => rows[0].outcome.kind).sort(), ['claimed', 'pending'])
+  assert.equal([ra, rb].filter(rows => rows[0].repeated).length, 1)
+  const after = JSON.parse(await readFile(recordPath, 'utf8'))
+  assert.equal(after.outcome.kind, 'claimed')
+  assert.notEqual(after.attemptId, before.attemptId)
 })
 
 test('账号级账本采纳旧版 .confirmed：状态页显示已完成，run 就不会再提交', async t => {

@@ -112,6 +112,46 @@ test('确定失败且宿主允许重试：按钮直接叫「重试签到」；�
   react.dispose()
 })
 
+test('可核实 pending 标记 retryable：行内可点「重试签到」，不可核实的 pending 仍禁用并说明原因', () => {
+  const react = reactHarness()
+  const module = loadClient(react)
+  const calls = []
+  const state = managedState(
+    [account('可核实'), account('不可核实'), account('被拒')],
+    [
+      { accountId: '可核实', kind: 'pending', pendingReason: 'response-unconfirmed', retryable: true },
+      { accountId: '不可核实', kind: 'pending', pendingReason: 'no-response', retryable: false },
+      { accountId: '被拒', kind: 'failed', rejected: true, retryable: true },
+    ])
+  const tree = module.AccountsPanel(module.providerById('codearts').accounts(state), makeUi({ act: (...args) => calls.push(args) }))
+  const controls = name => treeNodes(rowOf(tree, name)).find(node => node.props?.className === 'eac-row-controls')
+  const labels = name => buttonsOf(controls(name)).map(button => button.children[0])
+
+  // pending 且宿主标记 retryable：按钮可点、文案叫「重试签到」，点击直接下发该账号签到。
+  const retry = buttonsOf(controls('可核实')).find(button => button.children[0] === '重试签到')
+  assert.ok(retry, '可核实 pending 行内显示「重试签到」')
+  assert.notEqual(retry.props.disabled, true, '宿主标记 retryable 的 pending 按钮必须可点')
+  retry.props.onClick()
+  assert.deepEqual(calls, [['codeartsCheckin', '可核实']])
+
+  // pending 不可核实：仍禁用并保留现有原因，同时保留只读核实入口。
+  const locked = buttonsOf(controls('不可核实')).find(button => button.children[0] === '签到')
+  assert.ok(locked, '不可核实的 pending 仍显示「签到」')
+  assert.equal(locked.props.disabled, true)
+  assert.equal(locked.props.title, '今日提交结果未确认：用「查询状态」核实，不会重复提交。')
+  assert.ok(labels('不可核实').includes('查询状态'))
+  assert.match(textOf(controls('不可核实')), /今日提交结果未确认/)
+
+  // 被上游拒绝：即使宿主带 retryable 也保持禁用与原原因，不给核实入口。
+  const rejected = buttonsOf(controls('被拒')).find(button => button.children[0] === '签到')
+  assert.ok(rejected, '被拒账号仍显示禁用的「签到」')
+  assert.equal(rejected.props.disabled, true)
+  assert.equal(rejected.props.title, '上游拒绝领取：重试无益，等下一个周期。')
+  assert.ok(!labels('被拒').includes('重试签到'))
+  assert.ok(!labels('被拒').includes('查询状态'))
+  react.dispose()
+})
+
 test('调整顺序模式：一次点击把末位账号置顶，不必逐行展开', () => {
   const react = reactHarness()
   const module = loadClient(react)

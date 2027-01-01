@@ -753,11 +753,11 @@ export function taskEntry(state, providerId, mode, accountId) {
 export function checkinActionState(entry) {
   if (!entry) return { hidden: false, disabled: false, reason: undefined, label: '签到' }
   if (entry.kind === 'claimed' || entry.kind === 'already-claimed') return { hidden: true }
-  // 今天已有确定失败而宿主允许重试：按钮直接叫「重试签到」，不必让用户猜灰不灰。
+  // 今天已有确定失败、或可核实的 pending 且宿主允许重试：按钮直接叫「重试签到」，不必让用户猜灰不灰。
   // 被上游拒绝、或宿主今天不收重试时保持「签到」并写明原因——按钮名不能许诺做不到的事。
   const failed = ['failed', 'inactive', 'ineligible'].includes(entry.kind)
   if (entry.rejected) return { hidden: false, disabled: true, rejected: true, label: '签到', reason: '上游拒绝领取：重试无益，等下一个周期。' }
-  if (!entry.locked) return { hidden: false, disabled: false, reason: undefined, label: failed ? '重试签到' : '签到' }
+  if (!entry.locked) return { hidden: false, disabled: false, reason: undefined, label: failed || entry.kind === 'pending' ? '重试签到' : '签到' }
   return { hidden: false, disabled: true, label: '签到', reason: entry.kind === 'pending'
     ? '今日提交结果未确认：用「查询状态」核实，不会重复提交。'
     : '今天已有记录且不能重试，等下一个周期。' }
