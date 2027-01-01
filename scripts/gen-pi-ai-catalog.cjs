@@ -8,7 +8,7 @@
 // 为什么必须脚本生成而不是手抄：手抄的表会随 pi-ai 升级静默过期，而「过期」的
 // 表现是模型规格悄悄错（上下文窗口写小、图片能力判反），这是最难发现的一类缺陷。
 //
-// ⚠️ 口径（与 AGENTS.md「模型图片能力判定优先级」一致）：
+// ⚠️ 口径（与 docs/IMPLEMENTATION-NOTES.md「模型图片能力判定优先级」一致）：
 // - **一条 pi-ai 条目 = 一个真实 endpoint 的完整规格**，绝不逐字段跨 provider
 //   取最大值：那样会拼出没有任何 endpoint 真在提供的组合（实测 `step-3.7-flash`
 //   在 openrouter 是 256000/230400、huggingface 是 262144/256000、vercel 是
@@ -107,7 +107,7 @@ const HEADER = `// pi-ai 内置模型目录的**本机派生索引**（不是手
 //   \$env:ELECTRON_RUN_AS_NODE = "1"
 //   & "C:\\Program Files\\DSH NEXT\\DSH NEXT.exe" scripts/gen-pi-ai-catalog.cjs > lib/pi-ai-catalog.js
 //
-// ⚠️ 口径（与 AGENTS.md「模型图片能力判定优先级」一致）：
+// ⚠️ 口径（与 docs/IMPLEMENTATION-NOTES.md「模型图片能力判定优先级」一致）：
 // - 上游目录给了字段 → 用上游，本表不覆盖（上游是关于「这个渠道此刻提供什么」的一手证据）；
 // - 上游缺字段 → 用本表补齐；
 // - 本表也没有 → 记 0 / 不编造；
@@ -134,7 +134,7 @@ const indexByNormalizedId = new Map(DATA.map(row => [normalize(row.id), row]))
  * ⚠️ \`attachment\` 只在上游**明确缺席**（\`undefined\` / \`null\`）时才补 \`true\`，
  * 绝不把 \`false\` 改成 \`true\`，也绝不反向覆盖：调用方为了走统一形状常把「上游没说」
  * 写成 \`false\`，那种行视为**已声明不支持**，本函数不动它 —— 免得把原厂口径
- * 强加给转售渠道（云知声、百炼这类），那正是 AGENTS.md 里「渠道差异不互相否定」的
+ * 强加给转售渠道（云知声、百炼这类），那正是 docs/IMPLEMENTATION-NOTES.md 里「渠道差异不互相否定」的
  * 那条。上游要表达「没说」就别写这个键。
  *
  * @param {object} row - 上游目录行（\`{id, name?, context?, output?, attachment?}\`）。
