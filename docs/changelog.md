@@ -2,6 +2,14 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.11.3（2027-01-02）
+
+- **网页错误类型接入宿主**：网页提供方安装到 `ctx.web` 时按需加载宿主 `@deepseek-ai/dsh-llm`，将 `WebError` 桥接为宿主 `HarnessError` 子类，保留 `name='WebError'`、错误码与 cause；兼容冻结对象、类实例与跨 installer 复用，宿主错误包不可用时回退原错误。
+- **搜索截断标记准确化**：StepFun、千帆、WorkBuddy、Qoder、Raccoon 统一透传 `truncated`，只有因 `maxResults` 丢弃额外唯一来源时才为 `true`；URL 统一 trim，空白 URL 不计数，确认截断后立即停止扫描。
+- **取消与超时分类统一**：等待响应头与读取响应体阶段，父信号取消归为 `WEB_ABORTED`，内部超时归为 `WEB_TIMEOUT`；Qoder 发包前关闸返回 `WEB_DISABLED` 而不再被包装成网络错误；Raccoon `initialize` 响应损坏时安全失败，同时保留通知请求合法的 202 空包。
+- **文档同步**：补充云知声 ASR 参数与附件行为、网页提供方闸门/取消/截断/错误桥接说明、决策选项与 usage 校验说明。
+- **回归**：全量测试 **2191/2191** 通过，`check:generated`、`check:residue`、`check:redistribution`、三份入口语法检查与实际 tarball 校验通过。
+
 ## 0.11.2（2027-01-02）
 
 - **修复 0.11.0 / 0.11.1 新功能不可用**：按 Cordis 真实 `ctx.inject` 语义从子作用域取 `scope.web` 注册网页提供方，卸载时释放 fiber；关闭的提供方不再参与宿主自动选择；切换默认提供方或网页开关后主动触发 `web/providers-changed`，老会话里的 `web_search` / `web_fetch` 即时刷新。
