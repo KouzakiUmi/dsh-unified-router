@@ -188,8 +188,12 @@ function DecisionProvidersPanel(state, ui) {
         h('select', {
           key: 'model', className: 'eac-input eac-select', value: entry.model, disabled: locked || row.disabled === true,
           'aria-label': `${row.name} 决策模型`,
-          onChange: event => ui.invoke('setAutomationConfig', { provider: entry.provider, decisionModel: event.target.value }),
-        }, ...models.map(model => h('option', { key: model, value: model }, model))),
+          onChange: event => ui.invoke('setAutomationConfig', {
+            provider: entry.provider, decisionModel: event.target.value === '' ? null : event.target.value,
+          }),
+        },
+          h('option', { key: 'default', value: '' }, '恢复默认'),
+          ...models.map(model => h('option', { key: model, value: model }, model))),
       ],
       moreLabel: '测试',
       expanded: ui.more[key] === true,
@@ -201,19 +205,20 @@ function DecisionProvidersPanel(state, ui) {
 
 function WebProviderSelectRow({ capability, state, ui }) {
   const options = state.automation?.webProviderOptions?.[capability] ?? []
-  if (!options.length) return null
   const selected = state.automation?.webSelection?.[capability] ?? ''
-  const title = capability === 'search' ? '网页搜索提供方' : '网页获取提供方'
+  if (!options.length && !selected) return null
   const current = options.find(option => option.id === selected)
+  const shown = selected && !current ? [...options, { id: selected, title: `${selected}（未加载）` }] : options
+  const title = capability === 'search' ? '网页搜索提供方' : '网页获取提供方'
   return Row({
     key: `extensions:web-select:${capability}`,
     name: title,
-    meta: current?.title ?? '自动选择',
+    meta: current?.title ?? (selected ? '提供方未加载' : '自动选择'),
     controls: [h('select', {
       key: 'select', className: 'eac-input eac-select', value: selected, disabled: ui.isPending(`extensions:web-select:${capability}`),
       'aria-label': title,
       onChange: event => ui.invoke('setWebProvider', capability, event.target.value),
-    }, h('option', { key: '', value: '' }, '自动选择'), ...options.map(option => h('option', { key: option.id, value: option.id }, option.title)))],
+    }, h('option', { key: '', value: '' }, '自动选择'), ...shown.map(option => h('option', { key: option.id, value: option.id }, option.title || option.id)))],
   })
 }
 

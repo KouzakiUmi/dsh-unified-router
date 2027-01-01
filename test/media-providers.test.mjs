@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { apikeyProvider } from '../lib/apikey-providers.js'
 import { createApiKeyManager } from '../lib/apikey-channel.js'
-import { createUnisoundSpeechProvider, registerUnisoundTools, unisoundToolSpecs } from '../lib/unisound-tools.js'
+import { createUnisoundSpeechProvider, UNISOUND_ASR_LANGUAGES } from '../lib/unisound-tools.js'
 import { createMediaProvider as bailianMedia, BAILIAN_ASR_MODELS, BAILIAN_MEDIA_ROWS, BAILIAN_RESULT_HOSTS, BAILIAN_TTS_MODELS, BAILIAN_VIDEO_MODELS } from '../lib/media-providers/bailian.js'
 import { createMediaProvider as agnesMedia, AGNES_MEDIA_ROWS, AGNES_VIDEO_MODELS } from '../lib/media-providers/agnes.js'
 import { createMediaProvider as stepfunMedia, STEP_ASR_MODELS, STEP_MEDIA_ROWS, STEP_TTS_MODELS } from '../lib/media-providers/stepfun.js'
@@ -108,13 +108,17 @@ test('挂载：四个渠道规格声明 media；模块可按 spec.media 加载�
     // 缺注入即拒绝，不生成没有鉴权来源的付费候选。
     await assert.rejects(() => module[spec.media.register]({}), /声明无效/)
   }
-  // 云知声的音频仍走旧六工具：媒体挂载只提供宿主语音（speech），没有目录可分流。
+  // 云知声：媒体挂载同时提供通用 audio 分支（统一 audio_generate/audio_transcribe）与宿主语音。
   const unisound = apikeyProvider('unisound')
   assert.deepEqual({ ...unisound.media }, { module: './media-providers/unisound.js', register: 'createMediaProvider' })
   const speechModule = await import(new URL(unisound.media.module, LIB).href)
   const speechEntry = await speechModule[unisound.media.register]({ ...deps(), isToolsEnabled: () => true, outputDir: tmpdir(), fetchImpl: unisoundFetch().impl })
   assert.deepEqual({ ...speechEntry.modalities }, { audio: true })
-  assert.equal(speechEntry.audio, undefined)
+  assert.deepEqual(Object.keys(speechEntry.audio ?? {}).sort(), ['asr', 'tts'])
+  assert.deepEqual(speechEntry.audio.tts.models.map(model => model.id), ['u2-tts'])
+  assert.deepEqual(speechEntry.audio.asr.models.map(model => model.id), ['u2-asr'])
+  assert.equal(typeof speechEntry.audio.tts.execute, 'function')
+  assert.equal(typeof speechEntry.audio.asr.execute, 'function')
   assert.equal(speechEntry.video, undefined)
   assert.equal(typeof speechEntry.speech?.tts?.synthesize, 'function')
   assert.equal(typeof speechEntry.speech?.asr?.transcribe, 'function')
@@ -697,7 +701,7 @@ test('显式模型不存在时直接报错：不会静默换成另一个计费�
   assert.equal(pickMediaProvider(gated, 'bailian/happywan').model.id, 'happywan')
 })
 
-test('注册表集成：三个渠道的 entry 可登记并按模态与操作筛选；云知声只进宿主语音，不进通用音频候选', async t => {
+test('注册表集成：四个渠道的 entry 可登记并按模态与操作筛选；云知声进入通用音频候选', async t => {
   const dir = await tempDir(t)
   const speech = await unisoundMedia({ ...deps(), isToolsEnabled: () => true, outputDir: dir, fetchImpl: unisoundFetch().impl })
   const usable = async (modality, operation) => (await listUsableMediaProviders(modality, { operation })).map(item => [item.entry.id, ...idsOf(item.models)])
@@ -705,12 +709,12 @@ test('注册表集成：三个渠道的 entry 可登记并按模态与操作筛�
   assert.deepEqual(listMediaProviders('video').map(entry => entry.id), ['bailian', 'agnes'])
   assert.deepEqual(listMediaProviders('audio').map(entry => entry.id).sort(), ['bailian', 'stepfun', 'unisound'])
   assert.deepEqual(await usable('video'), [['agnes', 'agnes-video-2.5'], ['bailian', 'happyhorse-1.1-t2v', 'wan3.0-video', 'happywan']])
-  assert.deepEqual(await usable('audio', 'tts'), [['bailian', 'qwen-audio-3.0-tts-plus'], ['stepfun', 'stepaudio-2.5-tts']])
-  assert.deepEqual(await usable('audio', 'asr'), [['bailian', 'qwen-audio-3.0-asr-flash'], ['stepfun', 'stepaudio-2.5-asr']])
+  assert.deepEqual(await usable('audio', 'tts'), [['unisound', 'u2-tts'], ['bailian', 'qwen-audio-3.0-tts-plus'], ['stepfun', 'stepaudio-2.5-tts']])
+  assert.deepEqual(await usable('audio', 'asr'), [['unisound', 'u2-asr'], ['bailian', 'qwen-audio-3.0-asr-flash'], ['stepfun', 'stepaudio-2.5-asr']])
   // 模态关闭（全局硬闸 / 渠道未许可）或取不到鉴权上下文：都不进入付费候选。
   await usableOf(t, [await bailian(deps(true, { video: false })), await agnes(deps(true, { video: false })), await stepfun(deps(false)), speech])
   assert.deepEqual(await usable('video'), [])
-  assert.deepEqual((await usable('audio', 'asr')).map(item => item[0]), ['bailian'], '取不到鉴权上下文的渠道不进入候选')
+  assert.deepEqual((await usable('audio', 'asr')).map(item => item[0]), ['unisound', 'bailian'], '取不到鉴权上下文的渠道不进入候选')
 })
 
 test('媒体模型只放媒体规格，不进聊天目录与兜底表', () => {
@@ -786,213 +790,116 @@ test('共用工具：错误脱敏、地址校验、音频格式嗅探与目录�
   )
 })
 
-/* ------------------------- 云知声 TTS 产物附件化 ------------------------- */
+/* ------------------------- 云知声音频统一工具（audio_generate / audio_transcribe） ------------------------- */
 
 const UNISOUND_KEY = 'sk-unisound-SECRET-42'
-const MEDIA_ID = '11111111-2222-4333-8444-555555555555'
-const TOKEN = 'f'.repeat(64)
 
-function attachmentsFixture({ fail = false, onChunk, name = true } = {}) {
-  const saved = []
-  return {
-    saved,
-    async saveFileStream({ data, name: fileName, signal }) {
-      const chunks = []
-      for await (const chunk of data) { chunks.push(Buffer.from(chunk)); onChunk?.() }
-      const bytes = Buffer.concat(chunks)
-      saved.push({ name: fileName, bytes })
-      if (signal?.aborted) { const error = new Error('aborted'); error.name = 'AbortError'; throw error }
-      if (fail) throw new Error('save failed')
-      // 宿主保存后可能不回显文件名（无名附件）：规格不得把 undefined 写进结果。
-      return { attachmentId: `sha256:${'c'.repeat(64)}`, ...(name ? { name: fileName } : {}), bytes: bytes.length }
-    },
-  }
-}
-
-function bindingFixture({ token = TOKEN, fail = false } = {}) {
-  const calls = []
-  const createMediaBinding = async input => {
-    calls.push(input)
-    if (fail) throw new Error('binding failed')
-    return { mediaId: MEDIA_ID, token, record: {} }
-  }
-  return { calls, createMediaBinding }
-}
-
-// defineTool 替身：保留 output 投影（render / presentationMeta），参数校验从简。
-const defineTool = options => ({ name: options.name, description: options.description, parameters: options.parameters, output: options.output, execute: options.execute })
-const toolsStub = () => {
-  const registered = []
-  return { registered, register(definition) { const record = { definition, released: false }; registered.push(record); return () => { record.released = true } } }
-}
-
-async function synthesizeFixture({ tts = Buffer.from([1, 2, 3]), args = {}, exec = {}, attachments = attachmentsFixture(), binding = bindingFixture(), injectBinding = true } = {}) {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'unisound-media-')))
-  const wf = unisoundFetch({ tts })
-  const tools = toolsStub()
-  let dispose = () => {}
-  try {
-    dispose = await registerUnisoundTools({
-      tools, resolveKey: async () => UNISOUND_KEY, fetchImpl: wf.impl, outputDir: dir, attachments, defineTool,
-      ...(injectBinding ? binding : {}),
-    })
-    const definition = tools.registered.find(record => record.definition.name === 'unisound_synthesize').definition
-    const value = await definition.execute({ text: '你好', voice_id: 'sys-1', ...args }, { signal: undefined, ...exec })
-    // 产物信息在清理前读取：tmpdir 可能是符号链接，落盘路径以 realpath 为准。
-    const file = value.file ? {
-      bytes: await readFile(value.file).catch(() => null),
-      mode: await stat(value.file).then(info => info.mode & 0o777).catch(() => null),
-    } : null
-    return { value, definition, requests: wf.requests, attachments, binding, dir, tools, file }
-  } finally {
-    dispose()
-    await rm(dir, { recursive: true, force: true, maxRetries: 5 })
-  }
-}
-
-test('云知声 TTS：同一份合成产物存为附件并创建媒体绑定，不重复合成；旧字段与工具契约保留', async () => {
-  const tts = Buffer.from([1, 2, 3, 4])
-  const run = await synthesizeFixture({ tts, exec: { agent: { session: { id: 'sess-1' } } } })
-  // 上游只被调用一次合成、一次下载：绑定复用本地已落盘的产物。
-  assert.equal(postsTo(run, /\/v1\/audio\/speech\/tasks$/).length, 1)
-  assert.equal(run.requests.filter(r => r.url.includes('/v1/files/retrieve_content')).length, 1)
-  assert.equal(run.attachments.saved.length, 1)
-  assert.deepEqual(run.attachments.saved[0].bytes, tts, '入库字节与落盘产物一致')
-  assert.match(run.attachments.saved[0].name, /^unisound-tts-[0-9a-f-]{36}\.mp3$/)
-  assert.deepEqual(run.binding.calls, [{
-    sessionId: 'sess-1', modality: 'audio', mediaType: 'audio/mpeg',
-    attachment: { attachmentId: `sha256:${'c'.repeat(64)}`, bytes: 4, mediaType: 'audio/mpeg', name: run.attachments.saved[0].name },
-  }])
-  // 旧字段原样；新字段只追加。
-  assert.deepEqual(Object.keys(run.value).sort(), [
-    'attachment_bytes', 'attachment_id', 'attachment_name', 'bytes', 'file', 'media_id', 'media_type', 'model', 'status', 'task_id', 'usage_characters', 'voice_id',
-  ])
-  assert.equal(run.value.task_id, 'tts-1')
-  assert.equal(run.value.status, 'success')
-  assert.equal(run.value.voice_id, 'sys-1')
-  assert.equal(run.value.model, 'u2-tts')
-  assert.equal(run.value.usage_characters, 4)
-  assert.equal(run.value.bytes, 4)
-  assert.equal(run.value.media_id, MEDIA_ID)
-  assert.equal(run.value.media_type, 'audio/mpeg')
-  assert.equal(run.value.attachment_id, `sha256:${'c'.repeat(64)}`)
-  assert.equal(run.value.attachment_bytes, 4)
-  assert.deepEqual(run.file.bytes, tts, '落盘产物不变')
-  assert.equal(run.file.mode, 0o600)
-  lossless(run.value)
-
-  // 模型可见内容：旧 JSON 文本 + 文件内容块；capability token 不在其中。
-  const content = run.definition.output.render({}, run.value)
-  assert.equal(content[0].type, 'text')
-  assert.equal(JSON.parse(content[0].text).media_id, MEDIA_ID)
-  assert.doesNotMatch(content[0].text, new RegExp(TOKEN))
-  assert.deepEqual(content[1], { type: 'file', attachment: { attachmentId: `sha256:${'c'.repeat(64)}`, name: run.attachments.saved[0].name, bytes: 4 } })
-  assert.doesNotMatch(JSON.stringify([run.value, content]), /SECRET/, 'Key 不进结果')
-  // 客户端投影与 audio_generate 的媒体卡同形；token 只在这里出现。
-  const meta = run.definition.output.presentationMeta({}, run.value)
-  lossless(meta)
-  assert.deepEqual(meta, {
-    provider: 'unisound', model: 'u2-tts', state: 'done', mediaId: MEDIA_ID, mediaType: 'audio/mpeg', usage: { characters: 4 },
-    attachment: { attachmentId: `sha256:${'c'.repeat(64)}`, name: run.attachments.saved[0].name, bytes: 4, mediaType: 'audio/mpeg' },
-    mediaUrl: `/api/unified-router/media/file?sessionId=sess-1&mediaId=${MEDIA_ID}&token=${TOKEN}`,
+async function unisoundChain(t, { fetchOptions, outputDir } = {}) {
+  const dir = outputDir ?? await tempDir(t)
+  __resetMediaProviders()
+  t.after(__resetMediaProviders)
+  const wf = unisoundFetch(fetchOptions)
+  const attachments = mockAttachments()
+  const bindings = createMediaBindings({ dir })
+  const entry = await unisoundMedia({
+    ...deps(), resolveContexts: async () => [{ id: 'key-scope', key: UNISOUND_KEY }],
+    isToolsEnabled: () => true, outputDir: dir, fetchImpl: wf.impl,
+    attachments, createMediaBinding: input => bindings.create(input),
   })
-  // 其余五个工具仍是纯文本输出，没有媒体投影。
-  const others = run.tools.registered.filter(record => record.definition.name !== 'unisound_synthesize')
-  assert.equal(others.length, 5)
-  for (const record of others) {
-    assert.equal(record.definition.output.presentationMeta, undefined)
-    assert.deepEqual(Object.keys(record.definition.output).sort(), ['render', 'schema'])
-  }
-  assert.equal(run.definition.output.schema.additionalProperties, true)
-  assert.deepEqual(unisoundToolSpecs().map(spec => spec.name), ['unisound_transcribe', 'unisound_list_voices', 'unisound_synthesize', 'unisound_clone_voice', 'unisound_parse_document', 'unisound_extract_image'])
-  assert.ok(run.tools.registered.every(record => record.released), '注销函数释放全部工具')
+  registerMediaProvider(entry)
+  const tools = mockTools()
+  const dispose = registerMediaTools({
+    tools, defineTool: definition => definition, attachments, fetchImpl: wf.impl,
+    intentStore: createMediaIntentStore({ dir }), taskStore: createMediaTaskStore({ dir }), bindings,
+    lookupEntry: async id => listMediaProviders().find(item => item.id === id),
+    logger: { warn() {} }, env: {},
+  })
+  t.after(dispose)
+  return { tools, attachments, bindings, wf, dir, entry }
+}
+
+test('云知声统一音频工具：audio_generate 走媒体 provider，产物附件化并创建绑定', async t => {
+  const tts = Buffer.from([1, 2, 3, 4])
+  const run = await unisoundChain(t, { fetchOptions: { tts } })
+  const generate = run.tools.registered.get(AUDIO_GENERATE_TOOL)
+  const value = await generate.execute({ text: '你好', model: 'unisound/u2-tts', voice: 'sys-1' }, mockExec())
+  lossless(value)
+  assert.equal(value.provider, 'unisound')
+  assert.equal(value.model, 'u2-tts')
+  assert.equal(value.operation, 'generate')
+  assert.equal(value.audio.mediaType, 'audio/mpeg')
+  assert.equal(value.audio.bytes, 4)
+  assert.deepEqual(value.usage, { characters: 4 })
+  assert.equal(postsTo(run.wf, /\/v1\/audio\/speech\/tasks$/).length, 1)
+  assert.equal(run.wf.requests.filter(r => r.url.includes('/v1/files/retrieve_content')).length, 1)
+  assert.deepEqual(run.attachments.files.get(value.audio.attachmentId), tts)
+  const record = await run.bindings.read(value.mediaId)
+  assert.equal(record.sessionId, 'session-1')
+  assert.equal(record.mediaType, 'audio/mpeg')
+  const meta = generate.output.presentationMeta({}, value)
+  assert.match(meta.mediaUrl, /\/api\/unified-router\/media\/file\?sessionId=session-1&mediaId=.*&token=[0-9a-f]{64}$/)
+  assert.doesNotMatch(JSON.stringify(generate.output.render({}, value)), /SECRET|token=/)
+  // 不指定模型时按可用提供方自动选中云知声。
+  const auto = await generate.execute({ text: '你好', voice: 'sys-1' }, mockExec())
+  assert.equal(auto.provider, 'unisound')
+  assert.equal(auto.model, 'u2-tts')
 })
 
-test('云知声 TTS：pcm 产物入库前包 WAV 头，落盘的原始采样不变', async () => {
+test('云知声统一音频工具：pcm 产物入库前包 WAV 头，原始采样字节不变', async t => {
   const pcm = Buffer.alloc(3200)
-  const run = await synthesizeFixture({ tts: pcm, args: { format: 'pcm', sample_rate: 16000 }, exec: { agent: { session: { id: 'sess-2' } } } })
-  assert.equal(run.value.media_type, 'audio/wav')
-  assert.equal(run.value.attachment_bytes, 3244)
-  assert.equal(run.value.bytes, 3200, '旧字段仍描述落盘的原始产物')
-  assert.deepEqual(run.file.bytes, pcm)
-  assert.match(run.attachments.saved[0].name, /\.wav$/)
-  const stored = run.attachments.saved[0].bytes
+  const run = await unisoundChain(t, { fetchOptions: { tts: pcm } })
+  const value = await run.tools.registered.get(AUDIO_GENERATE_TOOL).execute({
+    text: '你好', model: 'unisound/u2-tts', voice: 'sys-1', format: 'pcm', sample_rate: 16000,
+  }, mockExec())
+  lossless(value)
+  assert.equal(value.audio.mediaType, 'audio/wav')
+  assert.equal(value.audio.bytes, 3244)
+  const stored = run.attachments.files.get(value.audio.attachmentId)
   assert.equal(stored.toString('ascii', 0, 4), 'RIFF')
-  assert.equal(stored.toString('ascii', 8, 12), 'WAVE')
   assert.equal(stored.readUInt32LE(24), 16000)
   assert.equal(stored.readUInt32LE(40), 3200)
   assert.deepEqual(stored.subarray(44), pcm)
-  assert.equal(run.binding.calls[0].mediaType, 'audio/wav')
-  lossless(run.value)
+  const record = await run.bindings.read(value.mediaId)
+  assert.equal(record.mediaType, 'audio/wav')
 })
 
-test('云知声 TTS：没有绑定注入、没有会话、入库或绑定失败、调用方取消时都保持旧行为；无媒体时投影是空对象', async () => {
-  const session = { agent: { session: { id: 'sess-3' } } }
-  // 未注入绑定函数（旧宿主 / 模块缺席）：不建附件，结果与旧版完全相同。
-  const legacy = await synthesizeFixture({ injectBinding: false, exec: session })
-  assert.deepEqual(Object.keys(legacy.value).sort(), ['bytes', 'file', 'model', 'status', 'task_id', 'usage_characters', 'voice_id'])
-  lossless(legacy.value)
-  assert.equal(legacy.attachments.saved.length, 0)
-  // 宿主把投影按 lossless JSON 校验：没有媒体时给空对象，不能是 undefined。
-  assert.deepEqual(legacy.definition.output.presentationMeta({}, legacy.value), {})
-  assert.deepEqual(JSON.parse(JSON.stringify(legacy.definition.output.presentationMeta({}, legacy.value))), {})
-  assert.deepEqual(legacy.definition.output.render({}, legacy.value).map(block => block.type), ['text'])
-  // 没有会话身份：无处绑定，不建附件。
-  const noSession = await synthesizeFixture({ exec: {} })
-  assert.equal('media_id' in noSession.value, false)
-  assert.equal(noSession.attachments.saved.length, 0)
-  assert.equal(noSession.binding.calls.length, 0)
-  // 入库失败 / 绑定失败：合成已成功且已计费，调用仍返回成功，只是没有媒体字段。
-  const saveFailed = await synthesizeFixture({ attachments: attachmentsFixture({ fail: true }), exec: session })
-  assert.equal('media_id' in saveFailed.value, false)
-  assert.equal(saveFailed.value.task_id, 'tts-1')
-  assert.equal(saveFailed.binding.calls.length, 0)
-  const bindingFailed = await synthesizeFixture({ binding: bindingFixture({ fail: true }), exec: session })
-  assert.equal('media_id' in bindingFailed.value, false)
-  assert.deepEqual(bindingFailed.file.bytes, Buffer.from([1, 2, 3]), '绑定失败不影响已落盘的产物')
-  // 宿主不回显附件名：结果里不出现值为 undefined 的键。
-  const unnamed = await synthesizeFixture({ attachments: attachmentsFixture({ name: false }), exec: session })
-  assert.equal('attachment_name' in unnamed.value, false)
-  lossless(unnamed.value)
-  lossless(unnamed.definition.output.render({}, unnamed.value))
-  lossless(unnamed.definition.output.presentationMeta({}, unnamed.value))
-  // 绑定已存在时 token 为 null：仍返回 media_id，但客户端投影里没有播放地址。
-  const reused = await synthesizeFixture({ binding: bindingFixture({ token: null }), exec: session })
-  assert.equal(reused.value.media_id, MEDIA_ID)
-  assert.equal('mediaUrl' in reused.definition.output.presentationMeta({}, reused.value), false)
-  // 调用方在入库阶段取消：不追加附件，也不把已成功的合成报成失败。
-  const controller = new AbortController()
-  const canceled = await synthesizeFixture({ attachments: attachmentsFixture({ onChunk: () => controller.abort() }), exec: { ...session, signal: controller.signal } })
-  assert.equal('media_id' in canceled.value, false)
-  assert.equal(canceled.value.task_id, 'tts-1')
-  assert.equal(canceled.binding.calls.length, 0)
+test('云知声统一音频工具：audio_transcribe 走媒体 provider，模型/渠道是调用参数', async t => {
+  const run = await unisoundChain(t)
+  const wav = Buffer.from('RIFF\x04\x00\x00\x00WAVEfmt ', 'binary')
+  const fileId = `sha256:${'a'.repeat(64)}`
+  run.attachments.files.set(fileId, wav)
+  const session = mockSession('session-1', [{ role: 'user', content: [{ type: 'file', attachment: { attachmentId: fileId, bytes: wav.length, name: 'clip.wav', mediaType: 'audio/wav' } }] }])
+  const value = await run.tools.registered.get(AUDIO_TRANSCRIBE_TOOL).execute({ attachment_id: fileId, model: 'unisound/u2-asr', language: 'zh-CN' }, mockExec({ session }))
+  lossless(value)
+  assert.deepEqual(value, { provider: 'unisound', model: 'u2-asr', operation: 'transcribe', text: '你好 世界', durationSeconds: 12 })
+  assert.equal(run.wf.requests.filter(r => r.url.endsWith('/v1/files/upload')).length, 1)
+  assert.equal(postsTo(run.wf, /\/v1\/audio\/asr\/tasks$/).length, 1)
+  assert.equal(run.wf.requests.find(r => r.url.endsWith('/v1/audio/asr/tasks') && r.method === 'POST').headers.authorization, `Bearer ${UNISOUND_KEY}`)
 })
 
-test('云知声 TTS：只给 mediaBindingsDir 时经 media-bindings.js 创建真实绑定，记录只存 token 的 hash', async t => {
-  const root = await tempDir(t)
-  const stateDir = join(root, 'state')
-  const attachments = attachmentsFixture()
-  const wf = unisoundFetch({ tts: Buffer.from([9, 8, 7]) })
-  const tools = toolsStub()
-  const dispose = await registerUnisoundTools({
-    tools, resolveKey: async () => UNISOUND_KEY, fetchImpl: wf.impl, outputDir: join(stateDir, 'unisound-tools-output'), attachments, defineTool,
-    mediaBindingsDir: stateDir,
+test('云知声统一音频工具：工具开关关闭时零出站', async t => {
+  const dir = await tempDir(t)
+  __resetMediaProviders()
+  t.after(__resetMediaProviders)
+  const wf = unisoundFetch()
+  const attachments = mockAttachments()
+  const bindings = createMediaBindings({ dir })
+  const entry = await unisoundMedia({
+    ...deps(), resolveContexts: async () => [{ id: 'key-scope', key: UNISOUND_KEY }],
+    isToolsEnabled: () => false, outputDir: dir, fetchImpl: wf.impl,
+    attachments, createMediaBinding: input => bindings.create(input),
+  })
+  registerMediaProvider(entry)
+  const tools = mockTools()
+  const dispose = registerMediaTools({
+    tools, defineTool: definition => definition, attachments, fetchImpl: wf.impl,
+    intentStore: createMediaIntentStore({ dir }), taskStore: createMediaTaskStore({ dir }), bindings,
+    lookupEntry: async id => listMediaProviders().find(item => item.id === id),
+    logger: { warn() {} }, env: {},
   })
   t.after(dispose)
-  const definition = tools.registered.find(record => record.definition.name === 'unisound_synthesize').definition
-  const value = await definition.execute({ text: '你好', voice_id: 'sys-1' }, { signal: undefined, agent: { session: { id: 'sess-4' } } })
-  assert.match(value.media_id, /^[0-9a-f-]{36}$/)
-  const meta = definition.output.presentationMeta({}, value)
-  assert.equal(meta.mediaId, value.media_id)
-  const record = await createMediaBindings({ dir: stateDir }).read(value.media_id)
-  assert.equal(record.sessionId, 'sess-4')
-  assert.equal(record.mediaType, 'audio/mpeg')
-  const token = new URL(meta.mediaUrl, 'https://local').searchParams.get('token')
-  const tokenHash = (await import('node:crypto')).createHash('sha256').update(token).digest('hex')
-  assert.ok(record.tokenHashes.includes(tokenHash))
-  const stored = await readFile(join(stateDir, 'media-bindings', `${value.media_id}.json`), 'utf8')
-  assert.equal(stored.includes(token), false, 'token 原文不落盘')
-  assert.equal(stored.includes(UNISOUND_KEY), false, 'Key 不落盘')
+  await assert.rejects(() => tools.registered.get(AUDIO_GENERATE_TOOL).execute({ text: '你好', model: 'unisound/u2-tts' }, mockExec()), /没有可用/)
+  assert.equal(wf.requests.length, 0)
 })
 
 /* ------------------------- 云知声宿主语音 provider ------------------------- */
@@ -1029,7 +936,7 @@ test('云知声 speech provider：注册时经现有 listVoices 查音色；开�
   assert.equal(entry.id, 'unisound')
   assert.equal(entry.title, '云知声')
   assert.deepEqual({ ...entry.modalities }, { audio: true })
-  assert.equal(entry.audio, undefined, '没有通用 audio 分支：音频仍由旧六工具调用')
+  assert.equal(entry.audio, undefined, '宿主语音 provider 本体不含通用 audio 分支；媒体模块包装层会附加')
   assert.equal(entry.video, undefined)
   assert.equal(Object.isFrozen(entry), true)
   // 音色表来自上游音色查询（系统音色在前、克隆音色在后），只在注册时查一次。
@@ -1038,8 +945,7 @@ test('云知声 speech provider：注册时经现有 listVoices 查音色；开�
   assert.equal(postsTo(wf, /\/v1\/audio\/speech\/tasks$/).length, 0, '查询音色不触发合成')
   assert.equal(entry.speech.tts.sampleRate, 32000)
   assert.equal(entry.speech.tts.maxCharacters, 20_000, '取克隆音色的上限（两种音色都可能被选中）')
-  const asrLanguages = unisoundToolSpecs().find(spec => spec.name === 'unisound_transcribe').parameters.language.enum
-  assert.deepEqual([...entry.speech.asr.languages], [...asrLanguages])
+  assert.deepEqual([...entry.speech.asr.languages], [...UNISOUND_ASR_LANGUAGES])
   assert.ok(!entry.speech.asr.languages.includes('auto'), 'auto 由运行时语音控制器统一补入')
   // 开关是两重的：旧工具开关 与 语音能力许可 缺一不可。
   assert.equal(entry.isEnabled('audio'), true)

@@ -2,6 +2,15 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.11.2（2027-01-02）
+
+- **修复 0.11.0 / 0.11.1 新功能不可用**：按 Cordis 真实 `ctx.inject` 语义从子作用域取 `scope.web` 注册网页提供方，卸载时释放 fiber；关闭的提供方不再参与宿主自动选择；切换默认提供方或网页开关后主动触发 `web/providers-changed`，老会话里的 `web_search` / `web_fetch` 即时刷新。
+- **网页搜索与抓取加固**：StepFun、千帆、WorkBuddy、Qoder、Raccoon 在异步解析 Key、选号、续期和真正发包前复核开关与取消；Qoder / Raccoon 跳过不完整凭据账号，校验 MCP 初始化、`result.isError` 与非 JSON 末包；Qoder 优先最终地址、空 `html` 回退 `rawHtml`、非 2xx 空正文按结果保留；千帆补 `statusCode`、`body.kind`、`truncated` 与 URL 归一；响应体读取阶段的取消与超时分别归类；Raccoon 内层响应严格校验，协议损坏不再误报成功。
+- **工具收敛为每功能一个工具**：云知声 TTS / ASR 并入统一 `audio_generate` / `audio_transcribe`（模型 `unisound/u2-tts`、`unisound/u2-asr`），其余能力改为 `voice_list`、`voice_clone`、`document_parse`、`image_extract` 并带 `provider` 调用参数；音频工具统一 720 秒总预算，ASR 补 `format`、`enable_auto_lang`、`speaker_num`、`context`、`sample_rate`；TTS 附件失败保留已保存路径；桥接优先使用执行期附件服务；ASR `file_url` 只接受公网 HTTPS。
+- **结构化决策加固**：凭据解析后复核渠道开关；校验题名、题型、主值与对象选项；`usage` 只保留数值字段；模型覆盖按渠道白名单校验，设置页支持「恢复默认」。
+- **扩展页与诊断**：测试动作改为非阻塞锁；全局 / 渠道保存及并行失败互斥清理提示；未加载的网页提供方选项保留；套餐与按量提供方标题可区分；媒体诊断补齐 `u2-tts` / `u2-asr`。
+- **回归**：Astra 多轮独立只读复审与真实 Cordis / 宿主 WebRuntime 探针；全量测试 **2162/2162** 通过，`check:generated`、`check:residue`、`check:redistribution`、三份入口语法检查与实际 tarball 校验通过。
+
 ## 0.11.1（2026-12-30）
 
 - **设置页结构修正**：Unified Router 只保留一个设置入口；「扩展功能」改为同一设置页内的顶层 Tab，与「渠道」切换，内部保留「工具 / 自动化 / 路由 / 数据」四个 Tab。扩展功能复用主设置存储与快照轮询，不再注册独立 `settings.section` 或创建独立 store。

@@ -80,21 +80,21 @@
 
 ### 1.2 云知声多模态能力工具（`lib/unisound-tools.js`）
 
-官方 SkillHub 的六个模型 Skill 移植为 DSH Host 工具，设置页云知声「渠道」分区有独立开关（`toolsEnabled`，与模型提供方开关互不影响），需要已配置 API Key 才能注册。
+官方 SkillHub 的六个模型 Skill 已按「一个功能一种工具、渠道作为调用参数」收敛：语音合成与转写并入通用 `audio_generate` / `audio_transcribe`（云知声作为媒体提供方，模型 `unisound/u2-tts`、`unisound/u2-asr`）；其余四个能力为通用工具并带 `provider` 参数（当前仅 `unisound`）。设置页云知声「渠道」分区有独立开关（`toolsEnabled`，与模型提供方开关互不影响），需要已配置 API Key 才能注册/进入候选。
 
 | 工具 | 能力 | 上游端点（`https://maas-api.unisound.com`） |
 |---|---|---|
-| `unisound_transcribe` | U2-ASR 语音转写（本地文件/公网 URL，多语种/方言、说话人分离、热词） | 上传 `/v1/files/upload`（purpose `a2t_async_input`）→ `POST /v1/audio/asr/tasks` → `GET /v1/audio/asr/tasks/{id}` 轮询 |
-| `unisound_list_voices` | 查询系统/已克隆音色 | `POST /v1/audio/voices/query` |
-| `unisound_synthesize` | U2-TTS 语音合成（≤5 万字；克隆音色 ≤2 万字），音频落盘返回路径 | `POST /v1/audio/speech/tasks` → `GET /v1/audio/speech/tasks?task_id=` 轮询 → `GET /v1/files/retrieve_content?file_id=` 下载 |
-| `unisound_clone_voice` | 声音克隆（参考音频 WAV → 自定义 voice_id） | 上传 purpose `voice_clone`/`prompt_audio` → `POST /v1/audio/voices/clone` |
-| `unisound_parse_document` | U2-OCR 文档解析（JPG/PNG/PDF/TXT → Markdown） | 上传 purpose `ocr_async_input` → `POST /v1/files/parser/tasks` → `GET /v1/files/parser/tasks/{id}` 轮询 → 优先按 `md_file_id` 下载，`md_file_url` 仅作受信 HTTPS 回退 |
-| `unisound_extract_image` | 图片信息抽取与分类（general/medical × classify/extract） | [POST /v1/ocr/image/extract](https://maas.unisound.com/docs/api/ocr-extract)：multipart `model=u2-ocr/u2-ocr-med`、`type=image`、`file`（Base64 Data URL）、`prompt`；图片 ≤10 MB |
+| `audio_transcribe`（`model: unisound/u2-asr`） | U2-ASR 语音转写（本地文件/公网 URL，多语种/方言、说话人分离、热词） | 上传 `/v1/files/upload`（purpose `a2t_async_input`）→ `POST /v1/audio/asr/tasks` → `GET /v1/audio/asr/tasks/{id}` 轮询 |
+| `audio_generate`（`model: unisound/u2-tts`） | U2-TTS 语音合成（≤5 万字；克隆音色 ≤2 万字），产物作为会话附件并创建媒体绑定 | `POST /v1/audio/speech/tasks` → `GET /v1/audio/speech/tasks?task_id=` 轮询 → `GET /v1/files/retrieve_content?file_id=` 下载 |
+| `voice_list`（`provider: unisound`） | 查询系统/已克隆音色 | `POST /v1/audio/voices/query` |
+| `voice_clone`（`provider: unisound`） | 声音克隆（参考音频 WAV → 自定义 voice_id） | 上传 purpose `voice_clone`/`prompt_audio` → `POST /v1/audio/voices/clone` |
+| `document_parse`（`provider: unisound`） | U2-OCR 文档解析（JPG/PNG/PDF/TXT → Markdown） | 上传 purpose `ocr_async_input` → `POST /v1/files/parser/tasks` → `GET /v1/files/parser/tasks/{id}` 轮询 → 优先按 `md_file_id` 下载，`md_file_url` 仅作受信 HTTPS 回退 |
+| `image_extract`（`provider: unisound`） | 图片信息抽取与分类（general/medical × classify/extract） | [POST /v1/ocr/image/extract](https://maas.unisound.com/docs/api/ocr-extract)：multipart `model=u2-ocr/u2-ocr-med`、`type=image`、`file`（Base64 Data URL）、`prompt`；图片 ≤10 MB |
 
 设计取舍：
 - **凭据不落盘**：调用时经 `resolveKey()` 从宿主 credentials 服务取 `UNIFIED_ROUTER_UNISOUND_API_KEY`，不写官方 Skill 的 `.env.local` / `api-keys.json`；Key 不进入返回值与错误文案。
 - **医疗分类候选 prompt** 从官方包提取到 `lib/unisound-tools-prompts/medical-classify.txt`（随 `lib` 打包）。[U Plan 订阅概要](https://maas.unisound.com/docs/token-plan/overview) 列明套餐包含 `u2-ocr-med` 赠送额度。
-- **输入/输出边界**：本地输入默认允许工作区、`/sdcard/Download` 与工具输出目录；可用 `UNIFIED_ROUTER_UNISOUND_ALLOWED_INPUT_DIRS` 覆盖默认根。输出只落 `unisound-tools-output/` 的直接子文件，0600、禁止覆盖；TTS 在创建计费任务前先独占预留目标。上传流式，JSON/Markdown/音频下载均有字节上限。
+- **输入/输出边界**：本地输入默认允许工作区、`/sdcard/Download` 与工具输出目录；可用 `UNIFIED_ROUTER_UNISOUND_ALLOWED_INPUT_DIRS` 覆盖默认根。输出只落 `unisound-tools-output/` 或媒体目录的直接子文件，0600、禁止覆盖；TTS 在创建计费任务前先独占预留目标。上传流式，JSON/Markdown/音频下载均有字节上限。
 - **Markdown 下载来源**：优先使用官方 `md_file_id`；`md_file_url` 回退仅允许 HTTPS `*.unisound.com`，可用 `UNIFIED_ROUTER_UNISOUND_TRUSTED_DOWNLOAD_HOSTS` 显式扩展，禁止重定向且不携带凭据。
 - **注册契约**：`ctx.tools.register(defineTool(...))`（`@deepseek-ai/dsh-tools`，动态 import，optional peer；旧核心无 tools 服务时开关报「未能启用」但不影响推理）。注册串行化，dispose 释放全部工具。
 - 业务码 `base_resp.status_code` 非 0 即失败，错误文案只带业务码与截断后的 `status_msg`。
@@ -365,7 +365,7 @@ createApiKeyManager(ctx, spec, deps = {}) -> { call(method, payload, signal), co
 - **百炼 Token Plan**：`wan3.0-video` / `happyhorse-1.1-t2v` / `happywan` 文生视频，`qwen-audio-3.0-tts-plus` TTS，`qwen-audio-3.0-asr-flash` ASR。
 - **Agnes**：`agnes-video-2.5` 文生视频。
 - **Step Plan**：`stepaudio-2.5-tts` 二进制 TTS，`stepaudio-2.5-asr` SSE ASR。
-- **云知声**：旧 `unisound_synthesize` 复用同一次产物创建音频附件与媒体绑定，不重复合成。
+- **云知声**：`audio_generate`（`model: unisound/u2-tts`）与 `audio_transcribe`（`model: unisound/u2-asr`）走同一套媒体 provider 分支，TTS 产物附件化与媒体绑定复用同一次合成，不重复合成。
 
 授权与任务边界：
 

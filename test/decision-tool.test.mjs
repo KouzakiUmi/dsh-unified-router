@@ -129,6 +129,73 @@ test('决策错误：HTTP、空 answers、超时与取消均不泄露上游详�
   }), /超时/)
 })
 
+test('决策响应体读取：父信号取消与内部超时分别归类', async t => {
+  const args = { provider: 'agnes', state: 'x', questions: { urgent: questions.urgent } }
+  const runtime = {
+    isEnabled: () => true,
+    resolveCredential: async () => ({ apiKey: 'secret' }),
+  }
+  await t.test('parent abort', async () => {
+    const controller = new AbortController()
+    await assert.rejects(executeDecision(args, { ...runtime, signal: controller.signal, fetchImpl: async (_url, init) => {
+      const response = new Response(new ReadableStream({ start(stream) {
+        init.signal.addEventListener('abort', () => stream.error(init.signal.reason), { once: true })
+        queueMicrotask(() => controller.abort(new Error('cancelled')))
+      } }))
+      return response
+    } }), /取消/)
+  })
+  await t.test('internal timeout', async () => {
+    await assert.rejects(executeDecision(args, { ...runtime, timeoutMs: 5, fetchImpl: async (_url, init) => new Response(
+      new ReadableStream({ start(stream) {
+        init.signal.addEventListener('abort', () => stream.error(init.signal.reason), { once: true })
+      } }),
+    ) }), /超时/)
+  })
+})
+
+test('决策响应投影：题名与题型校验，usage 只保留数值用量', async () => {
+  const run = fetchImpl => executeDecision({ provider: 'agnes', state: 'x', questions: { urgent: questions.urgent } }, {
+    isEnabled: () => true,
+    resolveCredential: async () => ({ apiKey: 'secret' }),
+    fetchImpl,
+  })
+  await assert.rejects(run(async () => Response.json({ answers: { wrong: { type: 'noul', noul: 1 } } })), /未请求的问题/)
+  await assert.rejects(run(async () => Response.json({ answers: { urgent: null } })), /完整 answers/)
+  await assert.rejects(run(async () => Response.json({ answers: { urgent: { type: 'choice', choice: 'billing' } } })), /类型不匹配/)
+  await assert.rejects(run(async () => Response.json({ answers: { urgent: { type: 'noul' } } })), /格式异常/)
+  const result = await run(async () => Response.json({
+    answers: { urgent: { type: 'noul', noul: 0.5, debug: 'kept' } },
+    usage: { input_tokens: 3, output_tokens: 0, total_tokens: 3, raw: 'other' },
+  }))
+  assert.deepEqual(result.answers.urgent, { type: 'noul', noul: 0.5, debug: 'kept' })
+  assert.deepEqual(result.usage, { input_tokens: 3, output_tokens: 0, total_tokens: 3 })
+})
+
+test('决策 choice 校验：对象 criteria 拒绝未知选项并接受合法选项，数组 criteria 保持兼容', async () => {
+  const run = (criteria, choice) => executeDecision({ provider: 'agnes', state: 'x', questions: { route: { type: 'choice', criteria } } }, {
+    isEnabled: () => true,
+    resolveCredential: async () => ({ apiKey: 'secret' }),
+    fetchImpl: async () => Response.json({ answers: { route: { type: 'choice', choice } } }),
+  })
+  await assert.rejects(run({ A: '选项 A', B: '选项 B' }, 'C'), /答案不在选项内/)
+  const valid = await run({ A: '选项 A', B: '选项 B' }, 'B')
+  assert.deepEqual(valid.answers.route, { type: 'choice', choice: 'B' })
+  const arrayResult = await run(['选项 A', '选项 B'], '选项 A')
+  assert.deepEqual(arrayResult.answers.route, { type: 'choice', choice: '选项 A' })
+})
+
+test('决策闸门：凭据解析途中关闭渠道后不再发起请求', async () => {
+  let open = true
+  let fetched = false
+  await assert.rejects(executeDecision({ provider: 'agnes', state: 'x', questions: { urgent: questions.urgent } }, {
+    isEnabled: () => open,
+    resolveCredential: async () => { open = false; return { apiKey: 'secret' } },
+    fetchImpl: async () => { fetched = true; return Response.json({ answers: { urgent: { type: 'noul', noul: 1 } } }) },
+  }), /未开启/)
+  assert.equal(fetched, false)
+})
+
 test('决策状态与工具注册：只公开可用性，参数保持扁平 schema', async () => {
   const status = await decisionProviderStatus({
     isEnabled: id => id === 'agnes',
@@ -171,6 +238,7 @@ test('决策配置：默认关、能力校验、渠道覆盖与模型持久化',
   await assert.rejects(settings.update({ provider: 'qianfan', decision: true }), /不支持结构化决策/)
   await assert.rejects(settings.update({ provider: 'qianfan', decisionModel: 'decision-model' }), /不支持结构化决策/)
   await assert.rejects(settings.update({ provider: 'agnes', decisionModel: 'bad model' }), /决策模型无效/)
+  await assert.rejects(settings.update({ provider: 'agnes', decisionModel: 'unknown' }), /决策模型无效/)
 })
 
 test('决策配置 modelFor：未指定模型时读取用户配置，显式模型仍优先', async () => {

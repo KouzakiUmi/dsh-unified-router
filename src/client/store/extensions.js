@@ -37,12 +37,15 @@ export function createExtensionsActions({ request, pending, getState, publish, w
           publish({
             ...(next ? { automation: next, automationFailed: false } : {}),
             [noticeKey]: globalNotice ? '全局设置已保存。' : '自动化设置已保存。',
-            ...(globalNotice ? { notice: '' } : {}),
+            ...(globalNotice ? { notice: '' } : { globalSettingsNotice: '' }),
           })
         }
         return true
       } catch {
-        if (!isDisposed()) publish({ [noticeKey]: globalNotice ? '全局设置保存失败，请重试。' : '自动化设置保存失败。' })
+        if (!isDisposed()) publish({
+          [noticeKey]: globalNotice ? '全局设置保存失败，请重试。' : '自动化设置保存失败。',
+          ...(globalNotice ? { notice: '' } : { globalSettingsNotice: '' }),
+        })
         return false
       } finally {
         writes.delete(controller)
@@ -57,7 +60,7 @@ export function createExtensionsActions({ request, pending, getState, publish, w
       if (isDisposed() || pending.has(scope)) return false
       const controller = new AbortController()
       writes.add(controller)
-      const release = pending.enter(scope)
+      const release = pending.enterNonBlocking(scope)
       const isFetch = capability === 'fetch'
       publish({ notice: isFetch ? '正在测试网页抓取…' : '正在测试网页搜索…', globalSettingsNotice: '' })
       try {
@@ -96,7 +99,7 @@ export function createExtensionsActions({ request, pending, getState, publish, w
       if (isDisposed() || pending.has(scope)) return false
       const controller = new AbortController()
       writes.add(controller)
-      const release = pending.enter(scope)
+      const release = pending.enterNonBlocking(scope)
       publish({ notice: '正在测试结构化决策…', globalSettingsNotice: '' })
       try {
         const value = await request('extensions.testDecision', { provider, ...input }, controller.signal)
@@ -156,7 +159,7 @@ export function createExtensionsActions({ request, pending, getState, publish, w
         }
         return value?.ok === true
       } catch {
-        if (!isDisposed()) publish({ notice: '网页提供方保存失败，请稍后重试。' })
+        if (!isDisposed()) publish({ notice: '网页提供方保存失败，请稍后重试。', globalSettingsNotice: '' })
         return false
       } finally {
         writes.delete(controller)

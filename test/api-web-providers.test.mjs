@@ -14,13 +14,46 @@ import {
   parseQianfanSearch,
   publicQianfanWebUrl,
 } from '../lib/web-providers/qianfan.js'
-import { API_WEB_PROVIDER_SPECS } from '../lib/web-providers/index.js'
+import { API_WEB_PROVIDER_SPECS, createApiWebProviderEntries } from '../lib/web-providers/index.js'
 import { channelSpec } from '../lib/channel-specs.js'
 import { APIKEY_PROVIDERS } from '../lib/apikey-providers.js'
+import { postWebJson, readWebJson } from '../lib/web-provider-utils.js'
 
 const jsonResponse = (value, status = 200) => new Response(JSON.stringify(value), {
   status,
   headers: { 'content-type': 'application/json' },
+})
+
+function pendingResponse(signal) {
+  return new Response(new ReadableStream({
+    start(controller) {
+      signal?.addEventListener('abort', () => controller.error(signal.reason), { once: true })
+    },
+  }))
+}
+
+test('网页响应读取：父信号以普通 Error 取消时归类为 WEB_ABORTED', async () => {
+  const controller = new AbortController()
+  const pending = readWebJson(pendingResponse(controller.signal), 1024, controller.signal)
+  controller.abort(new Error('cancelled'))
+  await assert.rejects(pending, error => error.code === 'WEB_ABORTED' && /取消/.test(error.message))
+})
+
+test('网页响应读取：内部 timeout 触发时归类为 WEB_TIMEOUT', async () => {
+  await assert.rejects(postWebJson({
+    endpoint: 'https://example.com/search', timeoutMs: 5,
+    fetchImpl: async (_url, init) => pendingResponse(init.signal),
+  }), error => error.code === 'WEB_TIMEOUT' && /超时/.test(error.message))
+})
+
+test('网页响应读取：无 signal 的普通读取错误保持安全格式错误', async () => {
+  const response = new Response(new ReadableStream({ start(controller) { controller.error(new Error('private detail')) } }))
+  await assert.rejects(readWebJson(response), error => {
+    assert.equal(error.code, 'WEB_PROVIDER_ERROR')
+    assert.match(error.message, /格式异常/)
+    assert.doesNotMatch(error.message, /private detail/)
+    return true
+  })
 })
 
 test('StepFun 搜索：官方端点、Bearer、请求体与结果归一', async () => {
@@ -71,6 +104,7 @@ test('StepFun 搜索：默认条数、category、上限与非法输入', async (
 test('StepFun 搜索：关闭、缺 Key、HTTP 错误与取消均安全失败', async () => {
   const disabled = createStepFunWebProvider({ isEnabled: () => false, resolveKey: () => 'secret' })
   assert.equal(await disabled.ready(), false)
+  assert.equal(disabled.available(), false, '关闭的提供方不参与宿主自动选择')
   await assert.rejects(disabled.search({ query: 'hello' }), /未启用/)
   const missing = createStepFunWebProvider({ resolveKey: () => '' })
   assert.equal(await missing.ready(), false)
@@ -83,6 +117,23 @@ test('StepFun 搜索：关闭、缺 Key、HTTP 错误与取消均安全失败', 
   controller.abort()
   const cancelled = createStepFunWebProvider({ apiKey: 'secret', fetchImpl: async () => { throw new Error('must not fetch') } })
   await assert.rejects(cancelled.search({ query: 'hello' }, controller.signal), /取消/)
+})
+
+test('StepFun 搜索：异步解析 Key 期间关闭开关则不出站', async () => {
+  let enabled = true, fetched = 0
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const provider = createStepFunWebProvider({
+    apiKey: 'unused',
+    isEnabled: () => enabled,
+    resolveKey: async () => { entered.resolve(); await release.promise; return 'secret' },
+    fetchImpl: async () => { fetched++; return jsonResponse({ results: [] }) },
+  })
+  const request = provider.search({ query: 'hello' })
+  await entered.promise
+  enabled = false
+  release.resolve()
+  await assert.rejects(request, error => error.code === 'WEB_DISABLED' && /未启用/.test(error.message))
+  assert.equal(fetched, 0)
 })
 
 test('StepFun 解析：错误响应与空结果', () => {
@@ -160,17 +211,43 @@ test('千帆抓取：官方端点、单 URL、markdown 与响应映射', async (
   assert.equal(calls[0].url, 'https://qianfan.baidubce.com/v2/ai_search/web_fetch')
   assert.equal(calls[0].init.headers.authorization, 'Bearer secret')
   assert.deepEqual(JSON.parse(calls[0].init.body), { urls: ['https://example.com/'], content: { format: 'markdown' } })
-  assert.deepEqual(result, { url: 'https://example.com/final', body: { content: '# Hello' } })
+  assert.deepEqual(result, {
+    url: 'https://example.com/final', statusCode: 200,
+    body: { kind: 'text', content: '# Hello' }, truncated: false,
+  })
   await assert.rejects(provider.fetch({ url: 'http://127.0.0.1/' }), /公网/)
 })
 
 test('千帆抓取：results 对象、failed_results、空正文与格式错误', () => {
-  assert.deepEqual(parseQianfanFetch({ results: { url: 'https://example.com', content: '' } }, 'https://example.com'),
-    { url: 'https://example.com', body: { content: '' } })
+  assert.deepEqual(parseQianfanFetch({ results: { url: 'https://example.com', content: '# ok', status_code: 201 } }, 'https://example.com'),
+    { url: 'https://example.com/', statusCode: 201, body: { kind: 'text', content: '# ok' }, truncated: false })
+  assert.deepEqual(parseQianfanFetch({ results: { url: 'https://example.com', content: '', status_code: 404 } }, 'https://example.com'),
+    { url: 'https://example.com/', statusCode: 404, body: { kind: 'text', content: '' }, truncated: false })
+  assert.throws(() => parseQianfanFetch({ results: { url: 'https://example.com', content: '' } }, 'https://example.com'), /抓取失败/)
   assert.throws(() => parseQianfanFetch({ failed_results: { url: 'https://example.com', error: 'private' } }, 'https://example.com'), /抓取失败/)
   assert.throws(() => parseQianfanFetch({ results: [{}] }, 'https://example.com'), /格式异常/)
   assert.throws(() => parseQianfanFetch({ code: 500, message: 'private' }, 'https://example.com'), /请求失败/)
   assert.throws(() => parseQianfanFetch({ results: [{ url: 'http://127.0.0.1/secret', content: 'x' }] }, 'https://example.com'), /不允许的最终地址/)
+})
+
+test('千帆搜索与抓取：异步解析 Key 期间关闭开关则不出站', async t => {
+  for (const capability of ['search', 'fetch']) await t.test(capability, async () => {
+    let enabled = true, fetched = 0
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const options = {
+      isEnabled: (_id, requested) => requested === capability && enabled,
+      resolveKey: async () => { entered.resolve(); await release.promise; return 'secret' },
+      fetchImpl: async () => { fetched++; return jsonResponse({}) },
+    }
+    const providers = createQianfanWebProviders(options)
+    const request = capability === 'search'
+      ? providers.search.search({ query: 'hello' }) : providers.fetch.fetch({ url: 'https://example.com' })
+    await entered.promise
+    enabled = false
+    release.resolve()
+    await assert.rejects(request, error => error.code === 'WEB_DISABLED' && /未启用/.test(error.message))
+    assert.equal(fetched, 0)
+  })
 })
 
 test('API 网页规格表与渠道规格、凭据引用保持一致', () => {
@@ -179,10 +256,15 @@ test('API 网页规格表与渠道规格、凭据引用保持一致', () => {
     if (spec.kind === 'qianfan') assert.equal(channelSpec(spec.channelId)?.capabilities?.web?.fetch, true, spec.channelId)
     assert.equal(APIKEY_PROVIDERS[spec.channelId]?.credentialRef, spec.credentialRef, spec.channelId)
   }
+  const entries = createApiWebProviderEntries({ resolveKey: async () => null, isEnabled: () => true })
+  const titles = entries.map(entry => entry.provider.title)
+  assert.equal(new Set(titles).size, titles.length, '套餐与按量渠道的提供方标题必须可区分')
 })
 
 test('千帆 provider 组合、开关与 HTTP 错误映射', async () => {
   const providers = createQianfanWebProviders({ apiKey: 'secret', isEnabled: (_id, capability) => capability === 'search' })
+  assert.equal(providers.search.available(), true)
+  assert.equal(providers.fetch.available(), false, '未开启的能力不参与宿主自动选择')
   assert.equal(await providers.search.ready(), true)
   assert.equal(await providers.fetch.ready(), false)
   await assert.rejects(providers.fetch.fetch({ url: 'https://example.com' }), /未启用/)

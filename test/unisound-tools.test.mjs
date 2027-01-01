@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, readFile, realpath, symlink, stat, truncate } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, mkdir, readdir, rm, readFile, realpath, symlink, stat, truncate } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createApiKeyManager } from '../lib/apikey-channel.js'
 import { readApiKeyQuota } from '../lib/apikey-quota.js'
 import { apikeyProvider } from '../lib/apikey-providers.js'
-import { unisoundToolSpecs, registerUnisoundTools } from '../lib/unisound-tools.js'
+import { createUnisoundAudioBridge, unisoundToolSpecs, registerUnisoundTools } from '../lib/unisound-tools.js'
 
 // 规格对象就是额度执行器的入参：渠道差异全在规格里，执行器不含渠道名。
 const SPEC_UNISOUND = apikeyProvider('unisound')
@@ -15,6 +16,55 @@ const SPEC_AGNES = apikeyProvider('agnes')
 
 const KEY = 'sk-unisound-tools-SECRET'
 const COOKIE = 'sessionid=console-SECRET; XSRF-TOKEN=xsrf%2Dvalue'
+const CONTEXT = Object.freeze({ id: 'key-scope', key: KEY })
+
+function attachmentsFixture({ fail = false } = {}) {
+  const saved = []
+  return {
+    saved,
+    async saveFileStream({ data, name }) {
+      if (fail) throw new Error('save failed')
+      const chunks = []
+      for await (const chunk of data) chunks.push(Buffer.from(chunk))
+      const bytes = Buffer.concat(chunks)
+      const attachmentId = `sha256:${createHash('sha256').update(bytes).digest('hex')}`
+      saved.push({ attachmentId, name, bytes })
+      return { attachmentId, name, bytes: bytes.length }
+    },
+  }
+}
+
+function audioAttachmentsFixture(wav) {
+  const attachmentId = `sha256:${createHash('sha256').update(wav).digest('hex')}`
+  return {
+    saved: [],
+    reads: [],
+    async *readFileStream(ref) {
+      this.reads.push(ref)
+      assert.equal(ref.attachmentId, attachmentId)
+      yield wav
+    },
+    async saveFileStream({ data, name }) {
+      const chunks = []
+      for await (const chunk of data) chunks.push(Buffer.from(chunk))
+      const bytes = Buffer.concat(chunks)
+      const savedId = `sha256:${createHash('sha256').update(bytes).digest('hex')}`
+      this.saved.push({ attachmentId: savedId, name, bytes })
+      return { attachmentId: savedId, name, bytes: bytes.length }
+    },
+  }
+}
+
+function bindingFixture() {
+  const calls = []
+  return {
+    calls,
+    async create(input) {
+      calls.push(input)
+      return { mediaId: 'media-1', token: 'tok-1' }
+    },
+  }
+}
 
 function credentialsFixture(values = new Map()) {
   return {
@@ -102,15 +152,13 @@ const defineToolStub = options => ({
   output: options.output, execute: options.execute,
 })
 
-test('工具规格：六个工具、名称与参数契约稳定', () => {
+test('工具规格：通用能力工具按功能唯一，渠道作为调用参数', () => {
   const specs = unisoundToolSpecs()
-  assert.deepEqual(specs.map(s => s.name), [
-    'unisound_transcribe', 'unisound_list_voices', 'unisound_synthesize',
-    'unisound_clone_voice', 'unisound_parse_document', 'unisound_extract_image',
-  ])
+  assert.deepEqual(specs.map(s => s.name), ['voice_list', 'voice_clone', 'document_parse', 'image_extract'])
   for (const s of specs) {
     assert.ok(s.description.length > 10)
     assert.equal(typeof s.run, 'function')
+    assert.deepEqual(s.parameters.provider.enum, ['unisound'])
   }
 })
 
@@ -127,7 +175,7 @@ test('真实规格：控制台登录直达 /login（避免 SPA 匿名会话干�
   assert.equal(await real.consoleLogin.verify('JSESSIONID=a', async () => ({ errorCode: '0', result: null })), false)
 })
 
-test('工具工作流：转写/合成/克隆/解析/抽取走官方端点，Key 只进请求头不进结果', async () => {
+test('工具工作流：统一音频分支与通用能力工具走官方端点，Key 只进请求头不进结果', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'unisound-wf-'))
   const audio = join(dir, 'a.wav'); const { writeFile } = await import('node:fs/promises')
   await writeFile(audio, Buffer.from('RIFF\x04\x00\x00\x00WAVEfmt ', 'binary'))
@@ -136,40 +184,42 @@ test('工具工作流：转写/合成/克隆/解析/抽取走官方端点，Key 
   const fixtureImage = Buffer.from('89504e470d0a1a0a', 'hex')
   await writeFile(image, fixtureImage)
   const wf = workflowFetch()
+  const attachments = attachmentsFixture()
+  const binding = bindingFixture()
+  const bridge = createUnisoundAudioBridge({
+    fetchImpl: wf.impl, outputDir: dir, allowedInputDirs: [dir], attachments, createMediaBinding: binding.create,
+  })
   const tools = toolsStub()
   const dispose = await registerUnisoundTools({
     tools, resolveKey: async () => KEY, fetchImpl: wf.impl, outputDir: dir, allowedInputDirs: [dir], defineTool: defineToolStub,
   })
   try {
-    assert.equal(tools.registered.length, 6)
+    assert.equal(tools.registered.length, 4)
     const byName = Object.fromEntries(tools.registered.map(r => [r.definition.name, r.definition]))
     const exec = (name, args) => byName[name].execute(args, { signal: undefined })
-    const asr = await exec('unisound_transcribe', { file_path: audio })
-    assert.equal(asr.task_id, 't-asr'); assert.equal(asr.text, '你好 世界')
-    const voices = await exec('unisound_list_voices', {})
+    const asr = await bridge.asr.execute({ args: { file_path: audio }, context: CONTEXT, session: { id: 'sess-1' }, signal: undefined })
+    assert.equal(asr.text, '你好 世界')
+    const voices = await exec('voice_list', {})
     assert.deepEqual(voices.system_voice.map(v => v.voice_id), ['sys-1'])
-    const tts = await exec('unisound_synthesize', { text: '你好', voice_id: 'sys-1', output_path: join(dir, 'out.mp3') })
-    assert.equal(tts.model, 'u2-tts'); assert.equal(tts.bytes, 3)
-    assert.equal((await readFile(join(dir, 'out.mp3'))).length, 3)
-    assert.equal((await stat(join(dir, 'out.mp3'))).mode & 0o777, 0o600)
-    const speechPosts = () => wf.requests.filter(r => r.url.endsWith('/v1/audio/speech/tasks') && r.method === 'POST').length
-    const beforeRejectedOutputs = speechPosts()
-    await assert.rejects(() => exec('unisound_synthesize', { text: '你好', voice_id: 'sys-1', output_path: join(dir, 'out.mp3') }), /拒绝覆盖/)
-    await assert.rejects(() => exec('unisound_synthesize', { text: '你好', voice_id: 'sys-1', output_path: join(dir, '..', 'escape.mp3') }), /outputDir/)
-    const secret = join(dir, 'secret.txt'); await writeFile(secret, 'keep')
-    const outputLink = join(dir, 'link.mp3'); await symlink(secret, outputLink)
-    await assert.rejects(() => exec('unisound_synthesize', { text: '你好', voice_id: 'sys-1', output_path: outputLink }), /拒绝覆盖/)
-    assert.equal(speechPosts(), beforeRejectedOutputs, '无效输出路径不得先创建计费任务')
-    assert.equal(await readFile(secret, 'utf8'), 'keep')
-    const clone = await exec('unisound_clone_voice', { audio_path: audio, voice_id: 'my-voice' })
+    const tts = await bridge.tts.execute({
+      args: { text: '你好', voice: 'sys-1', format: 'mp3' }, context: CONTEXT, session: { id: 'sess-1' }, signal: undefined,
+    })
+    assert.equal(tts.mediaId, 'media-1')
+    assert.equal(tts.audio.bytes, 3)
+    assert.equal(tts.audio.mediaType, 'audio/mpeg')
+    assert.deepEqual(tts.usage, { characters: 4 })
+    assert.equal(attachments.saved.length, 1)
+    assert.match(attachments.saved[0].name, /^unisound-tts-[0-9a-f-]{36}\.mp3$/)
+    assert.equal(binding.calls.length, 1)
+    const clone = await exec('voice_clone', { audio_path: audio, voice_id: 'my-voice' })
     assert.equal(clone.voice_id, 'my-voice')
-    const cloneWithPrompt = await exec('unisound_clone_voice', {
+    const cloneWithPrompt = await exec('voice_clone', {
       audio_path: audio, prompt_audio_path: audio, prompt_text: '保持 Same', voice_id: 'my-voice',
     })
     assert.equal(cloneWithPrompt.voice_id, 'my-voice')
-    const ocr = await exec('unisound_parse_document', { file_path: document })
+    const ocr = await exec('document_parse', { file_path: document })
     assert.equal(ocr.num_pages, 2); assert.match(ocr.text, /标题/)
-    const extract = await exec('unisound_extract_image', { image_path: image, task_type: 'general_classify' })
+    const extract = await exec('image_extract', { image_path: image, task_type: 'general_classify' })
     assert.equal(extract.model, 'u2-ocr')
     assert.match(extract.content, /增值税发票/)
     // Key 只出现在请求头；任何结果 JSON 都不含 Key。
@@ -178,7 +228,7 @@ test('工具工作流：转写/合成/克隆/解析/抽取走官方端点，Key 
     }
     assert.doesNotMatch(JSON.stringify([asr, voices, tts, clone, ocr, extract]), /SECRET/)
     // 医疗分类 prompt 从资产文件加载（含候选类型表）。
-    const med = await exec('unisound_extract_image', { image_path: image, task_type: 'medical_classify' })
+    const med = await exec('image_extract', { image_path: image, task_type: 'medical_classify' })
     assert.equal(med.model, 'u2-ocr-med')
     const medReq = wf.requests.filter(r => r.url.endsWith('/v1/ocr/image/extract')).at(-1)
     assert.ok(medReq.body instanceof FormData)
@@ -196,17 +246,16 @@ test('TTS 首次输出目录不存在时先安全初始化，默认产物可写�
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'unisound-tts-root-')))
   const outputDir = join(dir, 'nested', 'output')
   const wf = workflowFetch()
-  const tools = toolsStub()
-  const dispose = await registerUnisoundTools({
-    tools, resolveKey: async () => KEY, fetchImpl: wf.impl, outputDir, defineTool: defineToolStub,
+  const bridge = createUnisoundAudioBridge({
+    fetchImpl: wf.impl, outputDir, attachments: attachmentsFixture(), createMediaBinding: bindingFixture().create,
   })
-  try {
-    const definition = tools.registered.find(r => r.definition.name === 'unisound_synthesize').definition
-    const result = await definition.execute({ text: '你好', voice_id: 'sys-1' }, { signal: undefined })
-    assert.equal(result.bytes, 3)
-    assert.equal((await stat(result.file)).mode & 0o777, 0o600)
-    assert.equal(dirname(result.file), outputDir)
-  } finally { dispose() }
+  const result = await bridge.tts.execute({
+    args: { text: '你好', voice: 'sys-1' }, context: CONTEXT, session: { id: 'sess-1' }, signal: undefined,
+  })
+  assert.equal(result.audio.bytes, 3)
+  const files = await readdir(outputDir)
+  assert.equal(files.length, 1)
+  assert.equal((await stat(join(outputDir, files[0]))).mode & 0o777, 0o600)
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -215,15 +264,17 @@ test('工具工作流：业务码非 0 抛错且文案不含 Key；file_path/fil
   const { writeFile } = await import('node:fs/promises')
   const audio = join(dir, 'a.wav'); await writeFile(audio, Buffer.from('RIFF\x04\x00\x00\x00WAVEfmt ', 'binary'))
   const wf = workflowFetch({ failUpload: true })
+  const bridge = createUnisoundAudioBridge({ fetchImpl: wf.impl, outputDir: dir, allowedInputDirs: [dir] })
   const tools = toolsStub()
   const dispose = await registerUnisoundTools({ tools, resolveKey: async () => KEY, fetchImpl: wf.impl, outputDir: dir, allowedInputDirs: [dir], defineTool: defineToolStub })
   try {
     const byName = Object.fromEntries(tools.registered.map(r => [r.definition.name, r.definition]))
-    await assert.rejects(() => byName.unisound_transcribe.execute({ file_path: audio }, { signal: undefined }), /100001/)
-    await assert.rejects(() => byName.unisound_transcribe.execute({}, { signal: undefined }), /三选一/)
-    await assert.rejects(() => byName.unisound_transcribe.execute({ file_path: audio, file_url: 'https://x/a.mp3' }, { signal: undefined }), /三选一/)
-    await assert.rejects(() => byName.unisound_extract_image.execute({ image_path: audio, task_type: 'general_extract' }, { signal: undefined }), /schema/)
-    await assert.rejects(() => byName.unisound_extract_image.execute({ image_path: audio }, { signal: undefined }), /格式不符/)
+    const asr = args => bridge.asr.execute({ args, context: CONTEXT, session: { id: 'sess-1' }, signal: undefined })
+    await assert.rejects(() => asr({ file_path: audio }), /100001/)
+    await assert.rejects(() => asr({}), /三选一/)
+    await assert.rejects(() => asr({ file_path: audio, file_url: 'https://x/a.mp3' }), /三选一/)
+    await assert.rejects(() => byName.image_extract.execute({ image_path: audio, task_type: 'general_extract' }, { signal: undefined }), /schema/)
+    await assert.rejects(() => byName.image_extract.execute({ image_path: audio }, { signal: undefined }), /格式不符/)
   } finally { dispose() }
   await rm(dir, { recursive: true, force: true })
 })
@@ -246,7 +297,7 @@ test('管理器：工具开关持久化、需 Key、注册/释放生命周期；
     await manager.call('apikey.setKey', { provider: 'unisound', apiKey: KEY })
     const on = await manager.call('apikey.setToolsEnabled', { provider: 'unisound', enabled: true })
     assert.deepEqual(on, { toolsEnabled: true, toolsRegistered: true })
-    assert.equal(tools.registered.length, 6)
+    assert.equal(tools.registered.length, 4)
     assert.deepEqual(JSON.parse(await readFile(files.stateFile, 'utf8')), { enabled: false, toolsEnabled: true })
     const snap = await manager.call('apikey.snapshot', { provider: 'unisound' })
     assert.equal(snap.toolsSupported, true); assert.equal(snap.toolsEnabled, true); assert.equal(snap.toolsRegistered, true)
@@ -346,19 +397,18 @@ test('输入边界：拒绝批准目录外路径、符号链接逃逸与超限�
   const mismatch = join(approved, 'mismatch.wav')
   await (await import('node:fs/promises')).writeFile(mismatch, valid)
   const wf = workflowFetch()
-  const tools = toolsStub()
-  const dispose = await registerUnisoundTools({
-    tools, resolveKey: async () => KEY, fetchImpl: wf.impl, outputDir: join(dir, 'out'), allowedInputDirs: [approved], defineTool: defineToolStub,
+  const bridge = createUnisoundAudioBridge({
+    fetchImpl: wf.impl, outputDir: join(dir, 'out'), allowedInputDirs: [approved],
   })
   try {
-    const exec = tools.registered.find(r => r.definition.name === 'unisound_transcribe').definition
-    await assert.rejects(() => exec.execute({ file_path: outside }, { signal: undefined }), /批准/)
-    await assert.rejects(() => exec.execute({ file_path: link }, { signal: undefined }), /批准/)
-    await assert.rejects(() => exec.execute({ file_path: huge }, { signal: undefined }), /超过/)
-    await assert.rejects(() => exec.execute({ file_path: mismatch, format: 'mp3' }, { signal: undefined }), /不符/)
-    await assert.rejects(() => exec.execute({ file_path: 'relative.wav' }, { signal: undefined }), /绝对路径/)
+    const asr = args => bridge.asr.execute({ args, context: CONTEXT, session: { id: 'sess-1' }, signal: undefined })
+    await assert.rejects(() => asr({ file_path: outside }), /批准/)
+    await assert.rejects(() => asr({ file_path: link }), /批准/)
+    await assert.rejects(() => asr({ file_path: huge }), /超过/)
+    await assert.rejects(() => asr({ file_path: mismatch, format: 'mp3' }), /不符/)
+    await assert.rejects(() => asr({ file_path: 'relative.wav' }), /绝对路径/)
     assert.equal(wf.requests.length, 0, '边界失败不得访问上游')
-  } finally { dispose(); await rm(dir, { recursive: true, force: true }) }
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test('批准目录环境变量可覆盖默认集合，显式 allowedInputDirs 仍可扩展', async () => {
@@ -376,17 +426,15 @@ test('批准目录环境变量可覆盖默认集合，显式 allowedInputDirs �
   const previous = process.env.UNIFIED_ROUTER_UNISOUND_ALLOWED_INPUT_DIRS
   process.env.UNIFIED_ROUTER_UNISOUND_ALLOWED_INPUT_DIRS = approved
   const wf = workflowFetch()
-  const tools = toolsStub()
-  const dispose = await registerUnisoundTools({
-    tools, resolveKey: async () => KEY, fetchImpl: wf.impl, outputDir: outDir, allowedInputDirs: [extra], defineTool: defineToolStub,
+  const bridge = createUnisoundAudioBridge({
+    fetchImpl: wf.impl, outputDir: outDir, allowedInputDirs: [extra],
   })
   try {
-    const exec = tools.registered.find(r => r.definition.name === 'unisound_transcribe').definition
-    await assert.rejects(() => exec.execute({ file_path: defaultOnly }, { signal: undefined }), /批准/)
-    assert.equal((await exec.execute({ file_path: join(approved, 'a.wav') }, { signal: undefined })).text, '你好 世界')
-    assert.equal((await exec.execute({ file_path: join(extra, 'b.wav') }, { signal: undefined })).text, '你好 世界')
+    const asr = args => bridge.asr.execute({ args, context: CONTEXT, session: { id: 'sess-1' }, signal: undefined })
+    await assert.rejects(() => asr({ file_path: defaultOnly }), /批准/)
+    assert.equal((await asr({ file_path: join(approved, 'a.wav') })).text, '你好 世界')
+    assert.equal((await asr({ file_path: join(extra, 'b.wav') })).text, '你好 世界')
   } finally {
-    dispose()
     if (previous === undefined) delete process.env.UNIFIED_ROUTER_UNISOUND_ALLOWED_INPUT_DIRS
     else process.env.UNIFIED_ROUTER_UNISOUND_ALLOWED_INPUT_DIRS = previous
     await rm(dir, { recursive: true, force: true })
@@ -408,23 +456,91 @@ test('宿主附件边界：只读当前会话文件/图片附件，上传使用�
     async readImage(ref) { assert.equal(ref.attachmentId, imageId); return { data: png, ref } },
   }
   const wf = workflowFetch()
+  const bridge = createUnisoundAudioBridge({ fetchImpl: wf.impl, outputDir: dir, allowedInputDirs: [], attachments })
   const tools = toolsStub()
   const dispose = await registerUnisoundTools({
     tools, resolveKey: async () => KEY, fetchImpl: wf.impl, outputDir: dir, allowedInputDirs: [], attachments, defineTool: defineToolStub,
   })
   try {
     const byName = Object.fromEntries(tools.registered.map(r => [r.definition.name, r.definition]))
-    const asr = await byName.unisound_transcribe.execute({ attachment_id: fileId }, { signal: undefined, agent: { session } })
+    const asr = await bridge.asr.execute({ args: { attachment_id: fileId }, context: CONTEXT, session, signal: undefined })
     assert.equal(asr.text, '你好 世界')
-    const extract = await byName.unisound_extract_image.execute({ attachment_id: imageId }, { signal: undefined, agent: { session } })
+    const extract = await byName.image_extract.execute({ attachment_id: imageId }, { signal: undefined, agent: { session } })
     assert.match(extract.content, /增值税发票/)
-    await assert.rejects(() => byName.unisound_transcribe.execute({ attachment_id: fileId }, { signal: undefined }), /找不到该附件/)
+    await assert.rejects(() => bridge.asr.execute({ args: { attachment_id: fileId }, context: CONTEXT, signal: undefined }), /找不到该附件/)
     const uploads = wf.requests.filter(r => r.url.endsWith('/v1/files/upload'))
     assert.equal(uploads.length, 1)
     assert.equal(uploads[0].duplex, 'half')
     assert.equal(uploads[0].redirect, 'error')
     assert.match(uploads[0].headers['content-type'], /^multipart\/form-data; boundary=/)
   } finally { dispose(); await rm(dir, { recursive: true, force: true }) }
+})
+
+for (const mode of ['缺席', '失败桩']) {
+  test(`统一音频分支：创建期附件${mode}时执行 deps.attachments 接管 ASR 读取与 TTS 保存`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'unisound-bridge-live-attachments-'))
+    const wav = Buffer.from('RIFF\x04\x00\x00\x00WAVEfmt ', 'binary')
+    const attachmentId = `sha256:${createHash('sha256').update(wav).digest('hex')}`
+    const session = { id: 'sess-live', deriveMessages: () => [{ role: 'user', content: [
+      { type: 'file', attachment: { attachmentId, bytes: wav.length, name: 'clip.wav', mediaType: 'audio/wav' } },
+    ] }] }
+    const attachments = audioAttachmentsFixture(wav)
+    const binding = bindingFixture()
+    const wf = workflowFetch()
+    const bridge = createUnisoundAudioBridge({
+      fetchImpl: wf.impl, outputDir: dir, allowedInputDirs: [],
+      ...(mode === '失败桩' ? { attachments: attachmentsFixture({ fail: true }) } : {}),
+      createMediaBinding: binding.create,
+    })
+    try {
+      const asr = await bridge.asr.execute({
+        args: { attachment_id: attachmentId }, context: CONTEXT, session, signal: undefined,
+        deps: { attachments },
+      })
+      assert.equal(asr.text, '你好 世界')
+      assert.equal(attachments.reads.length, 1, 'ASR 应读取本次执行提供的附件服务')
+      const tts = await bridge.tts.execute({
+        args: { text: '你好', voice: 'sys-1', format: 'mp3' }, context: CONTEXT, session, signal: undefined,
+        deps: { attachments },
+      })
+      assert.equal(tts.mediaId, 'media-1')
+      assert.equal(tts.audio.attachmentId, attachments.saved[0].attachmentId)
+      assert.equal(tts.audio.bytes, 3)
+      assert.equal(attachments.saved.length, 1, 'TTS 应通过本次执行提供的附件服务保存产物')
+      assert.equal(binding.calls.length, 1)
+      assert.equal(binding.calls[0].attachment.attachmentId, tts.audio.attachmentId)
+      assert.equal(wf.requests.filter(r => r.url.endsWith('/v1/files/upload')).length, 1)
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+}
+
+test('统一音频分支：deps.attachments 缺席时 ASR 与 TTS 回退创建期附件服务', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'unisound-bridge-fallback-attachments-'))
+  const wav = Buffer.from('RIFF\x04\x00\x00\x00WAVEfmt ', 'binary')
+  const attachmentId = `sha256:${createHash('sha256').update(wav).digest('hex')}`
+  const session = { id: 'sess-fallback', deriveMessages: () => [{ role: 'user', content: [
+    { type: 'file', attachment: { attachmentId, bytes: wav.length, name: 'clip.wav', mediaType: 'audio/wav' } },
+  ] }] }
+  const attachments = audioAttachmentsFixture(wav)
+  const wf = workflowFetch()
+  const bridge = createUnisoundAudioBridge({
+    fetchImpl: wf.impl, outputDir: dir, allowedInputDirs: [], attachments,
+    createMediaBinding: bindingFixture().create,
+  })
+  try {
+    const asr = await bridge.asr.execute({
+      args: { attachment_id: attachmentId }, context: CONTEXT, session, signal: undefined,
+    })
+    assert.equal(asr.text, '你好 世界')
+    assert.equal(attachments.reads.length, 1)
+    const tts = await bridge.tts.execute({
+      args: { text: '你好', voice: 'sys-1', format: 'mp3' }, context: CONTEXT, session, signal: undefined,
+      deps: {},
+    })
+    assert.equal(tts.mediaId, 'media-1')
+    assert.equal(tts.audio.attachmentId, attachments.saved[0].attachmentId)
+    assert.equal(attachments.saved.length, 1)
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test('上传流式 multipart：经真实 fetch 发往本地 HTTP 服务端，内容与文件字节完整', async () => {
@@ -456,7 +572,7 @@ test('上传流式 multipart：经真实 fetch 发往本地 HTTP 服务端，内
     outputDir: dir, allowedInputDirs: [dir], defineTool: defineToolStub,
   })
   try {
-    const exec = tools.registered.find(r => r.definition.name === 'unisound_clone_voice').definition
+    const exec = tools.registered.find(r => r.definition.name === 'voice_clone').definition
     const value = await exec.execute({ audio_path: audio, voice_id: 'stream-voice' }, { signal: undefined })
     assert.equal(value.voice_id, 'stream-voice')
     assert.equal(uploaded.length, 2)
@@ -481,13 +597,11 @@ test('JSON 响应有界：超过上限拒绝且不解析部分内容', async () 
     calls++
     return new Response(JSON.stringify({ base_resp: { status_code: 0 }, file_id: 42 }) + ' '.repeat(9 * 1024 * 1024))
   }
-  const tools = toolsStub()
-  const dispose = await registerUnisoundTools({ tools, resolveKey: async () => KEY, fetchImpl, outputDir: dir, allowedInputDirs: [dir], defineTool: defineToolStub })
+  const bridge = createUnisoundAudioBridge({ fetchImpl, outputDir: dir, allowedInputDirs: [dir] })
   try {
-    const exec = tools.registered.find(r => r.definition.name === 'unisound_transcribe').definition
-    await assert.rejects(() => exec.execute({ file_path: audio }, { signal: undefined }), /超过/)
+    await assert.rejects(() => bridge.asr.execute({ args: { file_path: audio }, context: CONTEXT, session: { id: 'sess-1' }, signal: undefined }), /超过/)
     assert.equal(calls, 1)
-  } finally { dispose(); await rm(dir, { recursive: true, force: true }) }
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 function markdownFetch(mdUrl, body = '# Markdown') {
@@ -505,7 +619,7 @@ function markdownFetch(mdUrl, body = '# Markdown') {
   return { impl, requests }
 }
 
-test('parse_document：Markdown URL 仅允许 HTTPS 受信主机、禁止重定向且不带凭据', async () => {
+test('document_parse：Markdown URL 仅允许 HTTPS 受信主机、禁止重定向且不带凭据', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'unisound-markdown-bound-'))
   const document = join(dir, 'doc.pdf')
   await (await import('node:fs/promises')).writeFile(document, Buffer.from('%PDF-1.7\nfixture'))
@@ -514,7 +628,7 @@ test('parse_document：Markdown URL 仅允许 HTTPS 受信主机、禁止重定�
     const tools = toolsStub()
     const dispose = await registerUnisoundTools({ tools, resolveKey: async () => KEY, fetchImpl: wf.impl, outputDir: dir, allowedInputDirs: [dir], trustedMarkdownHosts, defineTool: defineToolStub })
     try {
-      const exec = tools.registered.find(r => r.definition.name === 'unisound_parse_document').definition
+      const exec = tools.registered.find(r => r.definition.name === 'document_parse').definition
       const value = await exec.execute({ file_path: document }, { signal: undefined })
       return { value, requests: wf.requests }
     } finally { dispose() }
@@ -545,17 +659,21 @@ test('上游 task_id 白名单：拒绝路径穿越，合法 task_id 输出 0600
     if (u.includes('/v1/files/retrieve_content')) return new Response(new Uint8Array([1, 2, 3]))
     return Response.json({ base_resp: { status_code: 0 } })
   }
-  const tools = toolsStub()
-  const dispose = await registerUnisoundTools({ tools, resolveKey: async () => KEY, fetchImpl, outputDir: outDir, defineTool: defineToolStub })
+  const attachments = attachmentsFixture()
+  const bridge = createUnisoundAudioBridge({ fetchImpl, outputDir: outDir, attachments, createMediaBinding: bindingFixture().create })
   try {
-    const exec = tools.registered.find(r => r.definition.name === 'unisound_synthesize').definition
-    await assert.rejects(() => exec.execute({ text: '你好', voice_id: 'sys-1' }, { signal: undefined }), /task_id/)
+    const tts = () => bridge.tts.execute({
+      args: { text: '你好', voice: 'sys-1' }, context: CONTEXT, session: { id: 'sess-1' }, signal: undefined,
+    })
+    await assert.rejects(tts, /task_id/)
     taskId = 'safe-task_123'
-    const value = await exec.execute({ text: '你好', voice_id: 'sys-1' }, { signal: undefined })
-    assert.equal(value.file.startsWith(`${outDir}/`), true)
-    assert.doesNotMatch(value.file, /\.\./)
-    assert.equal((await stat(value.file)).mode & 0o777, 0o600)
-  } finally { dispose(); await rm(dir, { recursive: true, force: true }) }
+    const value = await tts()
+    assert.equal(value.audio.bytes, 3)
+    const files = await readdir(outDir)
+    assert.equal(files.length, 1)
+    assert.doesNotMatch(files[0], /\.\./)
+    assert.equal((await stat(join(outDir, files[0]))).mode & 0o777, 0o600)
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 function ttsFetchWithDownload(download) {
@@ -569,9 +687,8 @@ function ttsFetchWithDownload(download) {
   }
 }
 
-test('下载失败由预留者唯一回滚，同名重试可重新独占并保留新文件', async () => {
+test('下载失败由预留者唯一回滚，重试成功后保留新文件', async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'unisound-download-rollback-')))
-  const target = join(dir, 'retry.mp3')
   let mode = 'fail'
   const fetchImpl = ttsFetchWithDownload(() => mode === 'fail'
     ? new Response(new ReadableStream({
@@ -581,23 +698,25 @@ test('下载失败由预留者唯一回滚，同名重试可重新独占并保�
       },
     }))
     : new Response(new Uint8Array([4, 5, 6])))
-  const tools = toolsStub()
-  const dispose = await registerUnisoundTools({ tools, resolveKey: async () => KEY, fetchImpl, outputDir: dir, defineTool: defineToolStub })
+  const attachments = attachmentsFixture()
+  const bridge = createUnisoundAudioBridge({ fetchImpl, outputDir: dir, attachments, createMediaBinding: bindingFixture().create })
+  const tts = () => bridge.tts.execute({
+    args: { text: '你好', voice: 'sys-1' }, context: CONTEXT, session: { id: 'sess-1' }, signal: undefined,
+  })
   try {
-    const exec = tools.registered.find(r => r.definition.name === 'unisound_synthesize').definition
-    await assert.rejects(() => exec.execute({ text: '你好', voice_id: 'sys-1', output_path: target }, { signal: undefined }), /下载音频写入失败/)
-    await assert.rejects(stat(target), { code: 'ENOENT' }, '失败预留必须清理')
+    await assert.rejects(tts, /下载音频写入失败/)
+    assert.deepEqual(await readdir(dir), [], '失败预留必须清理')
     mode = 'success'
-    const value = await exec.execute({ text: '你好', voice_id: 'sys-1', output_path: target }, { signal: undefined })
-    assert.deepEqual(await readFile(target), Buffer.from([4, 5, 6]))
-    assert.equal(value.file, target)
-    assert.equal((await stat(target)).mode & 0o777, 0o600)
-  } finally { dispose(); await rm(dir, { recursive: true, force: true }) }
+    const value = await tts()
+    assert.equal(value.audio.bytes, 3)
+    const files = await readdir(dir)
+    assert.equal(files.length, 1)
+    assert.equal((await stat(join(dir, files[0]))).mode & 0o777, 0o600)
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test('下载句柄关闭后复查取消，已取消请求不得提交成功', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'unisound-post-close-abort-'))
-  const target = join(dir, 'abort.mp3')
   const controller = new AbortController()
   const originalThrow = controller.signal.throwIfAborted.bind(controller.signal)
   let bodyDone = false
@@ -617,11 +736,72 @@ test('下载句柄关闭后复查取消，已取消请求不得提交成功', as
       }
     },
   })))
-  const tools = toolsStub()
-  const dispose = await registerUnisoundTools({ tools, resolveKey: async () => KEY, fetchImpl, outputDir: dir, defineTool: defineToolStub })
+  const attachments = attachmentsFixture()
+  const bridge = createUnisoundAudioBridge({ fetchImpl, outputDir: dir, attachments, createMediaBinding: bindingFixture().create })
   try {
-    const exec = tools.registered.find(r => r.definition.name === 'unisound_synthesize').definition
-    await assert.rejects(() => exec.execute({ text: '你好', voice_id: 'sys-1', output_path: target }, { signal: controller.signal }), { name: 'AbortError' })
-    await assert.rejects(stat(target), { code: 'ENOENT' }, '关闭后取消也必须回滚')
-  } finally { dispose(); await rm(dir, { recursive: true, force: true }) }
+    await assert.rejects(() => bridge.tts.execute({
+      args: { text: '你好', voice: 'sys-1' }, context: CONTEXT, session: { id: 'sess-1' }, signal: controller.signal,
+    }), { name: 'AbortError' })
+    assert.deepEqual(await readdir(dir), [], '关闭后取消也必须回滚')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test('统一音频分支：音色查询后关闸或换 Key 不再创建计费任务', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'unisound-bridge-gate-'))
+  const state = { open: true, key: KEY }
+  let armed = ''
+  const wf = workflowFetch()
+  const fetchImpl = async (url, init) => {
+    const response = await wf.impl(url, init)
+    if (armed === 'gate' && String(url).endsWith('/v1/audio/voices/query')) state.open = false
+    if (armed === 'key' && String(url).endsWith('/v1/audio/voices/query')) state.key = 'sk-unisound-NEW'
+    return response
+  }
+  const bridge = createUnisoundAudioBridge({
+    fetchImpl, outputDir: dir, attachments: attachmentsFixture(), createMediaBinding: bindingFixture().create,
+    isEnabled: () => state.open, isToolsEnabled: () => true,
+    resolveContexts: async () => [{ id: 'key-scope', key: state.key }],
+  })
+  const context = { id: 'key-scope', key: KEY }
+  const tts = () => bridge.tts.execute({ args: { text: '你好', voice: 'sys-1' }, context, session: { id: 'sess-1' }, signal: undefined })
+  const speechPosts = () => wf.requests.filter(r => r.url.endsWith('/v1/audio/speech/tasks') && r.method === 'POST').length
+  try {
+    armed = 'gate'
+    await assert.rejects(tts, /未启用/)
+    assert.equal(speechPosts(), 0, '关闸后不创建计费任务')
+    assert.deepEqual(await readdir(dir), [], '关闸后不留下产物')
+    state.open = true
+    armed = 'key'
+    await assert.rejects(tts, /凭据已变化/)
+    assert.equal(speechPosts(), 0, '换 Key 后不创建计费任务')
+    assert.deepEqual(await readdir(dir), [], '换 Key 后不留下产物')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test('统一音频分支：file_url 只接受公网 HTTPS，拒绝 HTTP / 私网 / 用户信息', async () => {
+  const bridge = createUnisoundAudioBridge({
+    fetchImpl: async () => { throw new Error('must not fetch') },
+    outputDir: tmpdir(),
+  })
+  for (const url of ['http://example.com/a.mp3', 'https://127.0.0.1/a.mp3', 'https://10.0.0.1/a.mp3', 'https://user:pass@example.com/a.mp3']) {
+    await assert.rejects(() => bridge.asr.execute({
+      args: { file_url: url }, context: CONTEXT, session: { id: 'sess-1' }, signal: undefined,
+    }), /公网 HTTPS/)
+  }
+})
+
+test('统一音频分支：合成成功但附件失败时保留文件位置，不重复合成', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'unisound-bridge-save-fail-'))
+  const wf = workflowFetch()
+  const bridge = createUnisoundAudioBridge({
+    fetchImpl: wf.impl, outputDir: dir, attachments: attachmentsFixture({ fail: true }),
+    createMediaBinding: bindingFixture().create,
+  })
+  try {
+    await assert.rejects(() => bridge.tts.execute({
+      args: { text: '你好', voice: 'sys-1' }, context: CONTEXT, session: { id: 'sess-1' }, signal: undefined,
+    }), /附件写入失败.*文件已保存/)
+    assert.equal(wf.requests.filter(r => r.url.endsWith('/v1/audio/speech/tasks') && r.method === 'POST').length, 1)
+    assert.equal((await readdir(dir)).length, 1)
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })

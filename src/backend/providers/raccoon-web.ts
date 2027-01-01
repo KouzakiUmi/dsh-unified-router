@@ -71,7 +71,7 @@ async function mcpPost(options: {
     try { await response.body?.cancel() } catch {}
     return { ok: false, status: response.status, sessionId, envelopes: [], message: raccoonHttpMessage(response.status) }
   }
-  const raw = await readWebText(response, MAX_BODY)
+  const raw = await readWebText(response, MAX_BODY, options.signal)
   const envelopes = parseMcpBody(raw)
   return { ok: true, status: response.status, sessionId, envelopes }
 }
@@ -83,27 +83,69 @@ export function createRaccoonWebProvider(options: {
   fetchImpl?: typeof fetch
 }) {
   const fetchImpl = options.fetchImpl ?? fetch
+  const assertSearchEnabled = () => {
+    if (!options.isEnabled(RACCOON.id, 'search')) throw webError('Raccoon 网页搜索未启用。', 'WEB_DISABLED')
+  }
   const resolveCredential = async (signal?: AbortSignal): Promise<RaccoonCredential> => {
     throwIfWebAborted(signal)
-    let selected = await options.pool.getAvailableAccount(RACCOON.id, '')
-    if (!selected) throw webError('Raccoon 没有可用的已登录账号。')
-    let credential = selected.credential as unknown as RaccoonCredential
-    if (isRaccoonExpired(credential)) {
-      if (!isRaccoonRefreshable(credential)) throw webError('Raccoon 登录已失效，请重新授权。')
-      await options.auth.refreshAccountCredential(selected.entry.credentialRef, options.pool, selected.entry.id)
-      const refreshed = await options.pool.resolveCredentialForAccount(selected.entry.id)
-      if (!refreshed) throw webError('Raccoon 账号凭据已变化，请重试。')
-      credential = refreshed as unknown as RaccoonCredential
+    assertSearchEnabled()
+    const excluded = new Set<string>()
+    let lastError: Error | null = null
+    for (;;) {
+      assertSearchEnabled()
+      const selected = await options.pool.getAvailableAccount(RACCOON.id, '', excluded)
+      throwIfWebAborted(signal)
+      assertSearchEnabled()
+      if (!selected) break
+      excluded.add(selected.entry.id)
+      let credential = selected.credential as unknown as RaccoonCredential
+      if (!credential?.access_token) {
+        lastError = webError('Raccoon 登录已失效，请重新授权。')
+        continue
+      }
+      if (isRaccoonExpired(credential)) {
+        if (!isRaccoonRefreshable(credential)) {
+          lastError = webError('Raccoon 登录已失效，请重新授权。')
+          continue
+        }
+        try {
+          await options.auth.refreshAccountCredential(selected.entry.credentialRef, options.pool, selected.entry.id)
+        } catch (error) {
+          throwIfWebAborted(signal)
+          assertSearchEnabled()
+          if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || error?.code === 'ETIMEDOUT') {
+            throw webError('Raccoon 搜索请求超时。', 'WEB_TIMEOUT', error)
+          }
+          lastError = webError('Raccoon 登录已失效，请重新授权。')
+          continue
+        }
+        throwIfWebAborted(signal)
+        assertSearchEnabled()
+        const refreshed = await options.pool.resolveCredentialForAccount(selected.entry.id)
+        throwIfWebAborted(signal)
+        assertSearchEnabled()
+        if (!refreshed) {
+          lastError = webError('Raccoon 账号凭据已变化，请重试。')
+          continue
+        }
+        credential = refreshed as unknown as RaccoonCredential
+        if (!credential?.access_token) {
+          lastError = webError('Raccoon 登录已失效，请重新授权。')
+          continue
+        }
+      }
+      throwIfWebAborted(signal)
+      assertSearchEnabled()
+      return credential
     }
-    throwIfWebAborted(signal)
-    return credential
+    throw lastError ?? webError('Raccoon 没有可用的已登录账号。')
   }
 
   return {
     id: webProviderId(RACCOON.id, 'search'),
     title: 'Raccoon Web Search',
     description: publicWebDescription('使用 Raccoon 账号的托管网页搜索。', 'Hosted web search using the signed-in Raccoon account.'),
-    available() { return true },
+    available() { return options.isEnabled(RACCOON.id, 'search') },
     async ready() {
       if (!options.isEnabled(RACCOON.id, 'search')) return false
       for (const entry of options.pool.listAccountsByProvider(RACCOON.id)) {
@@ -123,35 +165,50 @@ export function createRaccoonWebProvider(options: {
         const credential = await resolveCredential(timeout)
         const token = credential.access_token
         if (!token) throw webError('Raccoon 登录已失效，请重新授权。')
+        throwIfWebAborted(timeout)
+        assertSearchEnabled()
         const init = await mcpPost({ token, fetchImpl, signal: timeout, body: {
           jsonrpc: '2.0', id: 1, method: 'initialize', params: {
             protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'dsh-unified-router', version: '1' },
           },
         } })
-        if (!init.ok || !init.sessionId) throw webError(init.message ?? 'Raccoon 搜索初始化失败。')
-        await mcpPost({ token, fetchImpl, signal: timeout, sessionId: init.sessionId, body: {
+        const initEnvelope = envelopeOf(init.envelopes)
+        if (!init.ok || !init.sessionId || initEnvelope.error || record(initEnvelope.result).isError === true) {
+          throw webError(init.message ?? 'Raccoon 搜索初始化失败。')
+        }
+        throwIfWebAborted(timeout)
+        assertSearchEnabled()
+        const notified = await mcpPost({ token, fetchImpl, signal: timeout, sessionId: init.sessionId, body: {
           jsonrpc: '2.0', method: 'notifications/initialized',
         } })
+        const notifiedEnvelope = envelopeOf(notified.envelopes)
+        if (!notified.ok || notifiedEnvelope.error || record(notifiedEnvelope.result).isError === true) {
+          throw webError('Raccoon 搜索初始化失败。')
+        }
+        throwIfWebAborted(timeout)
+        assertSearchEnabled()
         const called = await mcpPost({ token, fetchImpl, signal: timeout, sessionId: init.sessionId, body: {
           jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
             name: 'web_search', arguments: { Query: query, Count: maxResults },
           },
         } })
         if (!called.ok) throw webError(called.message ?? 'Raccoon 搜索失败。')
+        if (!called.envelopes.length) throw webError('Raccoon 搜索响应格式异常。')
         const envelope = envelopeOf(called.envelopes)
         if (envelope.error) throw webError('Raccoon 搜索失败。')
         const result = record(envelope.result)
+        if (result.isError === true) throw webError('Raccoon 搜索失败。')
         const content = Array.isArray(result.content) ? result.content : []
         const text = content.map(part => record(part).text).find(value => typeof value === 'string')
-        let parsed: unknown = {}
-        if (typeof text === 'string' && text) {
-          try { parsed = JSON.parse(text) } catch { parsed = { Result: {} } }
-        }
+        if (typeof text !== 'string') throw webError('Raccoon 搜索响应格式异常。')
+        let parsed: unknown
+        try { parsed = JSON.parse(text) } catch { throw webError('Raccoon 搜索响应格式异常。') }
         const items = record(record(parsed).Result).WebResults
-        const sources = normalizeSearchSources(Array.isArray(items) ? items.map(item => {
+        if (!Array.isArray(items)) throw webError('Raccoon 搜索响应格式异常。')
+        const sources = normalizeSearchSources(items.map(item => {
           const row = record(item)
           return { url: row.Url, title: row.Title, snippet: row.Snippet }
-        }) : [], maxResults)
+        }), maxResults)
         return { sources, truncated: false }
       })
     },

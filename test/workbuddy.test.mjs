@@ -81,6 +81,47 @@ test('WorkBuddy Search：复用签名 transport，但保持搜索 JSON 与专用
   })
 })
 
+test('WorkBuddy Search：真实 transport 发包前复核网页开关与取消', async t => {
+  for (const mode of ['gate', 'cancel']) await t.test(mode, { timeout: 4000 }, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-search-dispatch-'))
+    const creds = credentialsFixture()
+    seed(creds, [{ entry: SEED.a, auth: authJson('fixture', 'fixture-refresh') }])
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const resolve = creds.resolve
+    let credentialReads = 0
+    creds.resolve = async key => {
+      if (key === SEED.a.credentialRef && ++credentialReads === 2) {
+        entered.resolve()
+        await release.promise
+      }
+      return resolve(key)
+    }
+    let enabled = true, searches = 0
+    const manager = createWorkBuddyManager(context(creds), { stateFile: join(dir, 'state.json') }, {
+      plugin: (_id, options) => WorkBuddyAuthPlugin(options),
+    })
+    try {
+      await withFetch(async call => {
+        if (call.path === '/agenttool/v1/search') searches++
+        return { code: 0, results: [] }
+      }, async () => {
+        const controller = new AbortController()
+        const request = manager.searchWeb('hello', 5, controller.signal, () => enabled)
+        await entered.promise
+        if (mode === 'cancel') controller.abort()
+        else enabled = false
+        release.resolve()
+        await assert.rejects(request, error => error.code === (mode === 'cancel' ? 'WEB_ABORTED' : 'WEB_DISABLED'))
+        assert.equal(searches, 0, '真实 vendor transport 不得穿过关闭闸门或取消信号')
+      })
+    } finally {
+      release.resolve()
+      manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 // 离线桩与 sensenova-manager 测试同一套：凭据服务用 Map 假实现，
 // 网络用假 fetch 按 URL（与账号 uid 头）应答。上游 bundle 只发 copilot.tencent.com
 // 的请求；断言从不包含凭据原文或上游错误正文。

@@ -36,7 +36,7 @@ function ctxOf(credentials) {
   const services = { credentials, logger: { warn() {}, error() {}, info() {} }, llm: {} }
   return { ...services, get(name) { return this[name] } }
 }
-async function setup(t, { spec = makeSpec(), fetchImpl, registered = [], isMediaEnabled = () => true } = {}) {
+async function setup(t, { spec = makeSpec(), fetchImpl, registered = [], isMediaEnabled = () => true, loadMediaModule } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'media-apikey-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
   const credentials = credentialsFixture()
@@ -46,7 +46,7 @@ async function setup(t, { spec = makeSpec(), fetchImpl, registered = [], isMedia
     modelSettingsFile: join(dir, 'models.json'),
     fetch: fetchImpl ?? (async () => new Response(JSON.stringify(RAW), { status: 200, headers: { 'content-type': 'application/json' } })),
     modelSettings: { list: async rows => rows.map(r => ({ ...r, enabled: true })), snapshot: async () => ({}), change: async () => [] },
-    loadMediaModule: async () => ({ registerMediaProvider: params => { registerParams.push(params); const { resolveContexts, isEnabled } = params; return { id: spec.id, title: spec.title, modalities: { video: true, audio: true }, resolveContexts, isEnabled, video: { models: [{ id: 'video-1' }] }, audio: { tts: { models: [{ id: 'tts-1' }] } } } } }),
+    loadMediaModule: loadMediaModule ?? (async () => ({ registerMediaProvider: params => { registerParams.push(params); const { resolveContexts, isEnabled } = params; return { id: spec.id, title: spec.title, modalities: { video: true, audio: true }, resolveContexts, isEnabled, video: { models: [{ id: 'video-1' }] }, audio: { tts: { models: [{ id: 'tts-1' }] } } } } })),
     registerMediaProvider: entry => { registered.push(entry); return () => { const i = registered.indexOf(entry); if (i >= 0) registered.splice(i, 1) } },
     isMediaEnabled,
   })
@@ -334,6 +334,30 @@ test('快照媒体诊断：模态/模型/目录来源；视频下载主机缺失
   t.after(() => hostsManager.dispose())
   const withHosts = await hostsManager.collectSnapshot()
   assert.equal(Object.hasOwn(withHosts.media, 'downloadHostsMissing'), false)
+})
+
+test('快照媒体诊断：空目录与空 fallback 时从 entry 补齐 u2-tts/u2-asr', async t => {
+  const spec = makeSpec({ fallback: [], parseCatalog: () => [] })
+  const entry = {
+    id: spec.id, title: spec.title, modalities: { audio: true },
+    resolveContexts: async () => [{ id: 'scope', key: 'sk' }], isEnabled: () => true,
+    audio: {
+      tts: { models: [{ id: 'u2-tts', name: 'U2 TTS' }] },
+      asr: { models: [{ id: 'u2-asr', name: 'U2 ASR' }] },
+    },
+  }
+  const { manager, credentials } = await setup(t, {
+    spec,
+    loadMediaModule: async () => ({ registerMediaProvider: async () => entry }),
+  })
+  credentials.values.set('UNIFIED_ROUTER_FIXTURE_API_KEY', 'sk')
+  const snapshot = await manager.collectSnapshot()
+  assert.deepEqual(snapshot.media.models, [
+    { id: 'u2-tts', name: 'U2 TTS', modality: 'audio' },
+    { id: 'u2-asr', name: 'U2 ASR', modality: 'audio' },
+  ])
+  assert.equal(snapshot.media.audio, true)
+  assert.equal(snapshot.media.catalogSource, 'remote')
 })
 
 test('无 media 规格的渠道快照不写 media 键（旧渠道兼容）', async t => {

@@ -56,7 +56,7 @@ const statusOf = tree => treeNodes(tree).find(node => node.type === 'header')?.c
 /** 各工具向模型公布的参数（缺省 defineTool 桩不转换规格，这里断言的是原始声明）。 */
 const PARAMETERS = {
   audio_generate: ['text', 'model', 'voice', 'format', 'speed', 'volume', 'pitch', 'emotion', 'language', 'sample_rate'],
-  audio_transcribe: ['file_path', 'attachment_id', 'file_url', 'model', 'language', 'enable_speaker', 'word_info', 'hotwords'],
+  audio_transcribe: ['file_path', 'attachment_id', 'file_url', 'model', 'language', 'enable_speaker', 'word_info', 'hotwords', 'format', 'enable_auto_lang', 'speaker_num', 'context', 'sample_rate'],
   video_generate: ['prompt', 'model', 'image', 'last_image', 'reference_images', 'reference_videos', 'reference_audios', 'duration', 'resolution', 'ratio', 'audio', 'seed'],
   video_task_status: ['task_id'],
 }
@@ -78,6 +78,8 @@ test('装配：真实 web-host 注册四个媒体工具，视频工具独占、�
     assert.equal(typeof tool.execute, 'function')
     assert.ok(tool.timeoutMs > 0)
   }
+  assert.equal(h.tool('audio_generate').timeoutMs, 720_000)
+  assert.equal(h.tool('audio_transcribe').timeoutMs, 720_000)
   // 按模态收敛：只有生成类工具带 presentationMeta（卡片所需的展示元数据）。
   for (const name of ['audio_generate', 'video_generate', 'video_task_status']) assert.equal(typeof h.tool(name).output.presentationMeta, 'function')
   assert.equal(h.tool('audio_transcribe').output.presentationMeta, undefined)
@@ -609,7 +611,7 @@ async function allUpstream(url, init = {}) {
 }
 const callsTo = (h, prefix) => h.upstream.calls.filter(call => call.url.startsWith(prefix))
 
-test('四渠道经真实管理器进入注册表：候选按规格表排序，云知声只进宿主语音、不进通用音频候选', async t => {
+test('四渠道经真实管理器进入注册表：候选按规格表排序，云知声进入通用音频候选', async t => {
   const h = await mediaHost(t, { fetch: allUpstream })
   for (const id of ['stepfun', 'bailian', 'agnes', 'unisound']) await h.setKey(id)
   await enableUnisoundSpeech(h)
@@ -622,9 +624,9 @@ test('四渠道经真实管理器进入注册表：候选按规格表排序，�
   const ids = items => items.map(item => item.entry.id)
   // 顺序取自渠道规格表，与保存 Key 的先后无关。
   assert.deepEqual(ids(await listUsableMediaProviders('video')), ['agnes', 'bailian'])
-  assert.deepEqual(ids(await listUsableMediaProviders('audio', { operation: 'tts' })), ['bailian', 'stepfun'])
-  assert.deepEqual(ids(await listUsableMediaProviders('audio', { operation: 'asr' })), ['bailian', 'stepfun'])
-  assert.equal(ids(await listUsableMediaProviders('audio')).includes('unisound'), false, '云知声的音频只经宿主语音提供，不是通用音频候选')
+  assert.deepEqual(ids(await listUsableMediaProviders('audio', { operation: 'tts' })), ['unisound', 'bailian', 'stepfun'])
+  assert.deepEqual(ids(await listUsableMediaProviders('audio', { operation: 'asr' })), ['unisound', 'bailian', 'stepfun'])
+  assert.equal(ids(await listUsableMediaProviders('audio')).includes('unisound'), true, '云知声经统一 audio_generate / audio_transcribe 提供')
   // 媒体行来自与聊天目录同一次响应：每个渠道的目录只拉一次，聊天行不进媒体候选。
   assert.equal(callsTo(h, `${AGNES}/v1/models`).length, 1)
   assert.equal(callsTo(h, `${STEP}/models`).length, 1)

@@ -33,7 +33,9 @@ function fixture({ autoCollect = false, snapshotFile, balance, testDeps, request
     fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } },
   }
   const streamHooks = []
-  const ctx = { connection, credentials, logger, llm: {}, subUsage, web, settings, tools, get: key => ctx[key], inject(deps, fn) { fn(deps.length === 1 ? this[deps[0]] : this) }, effect(fn) { cleanup.push(fn()) },
+  // 与真实 Cordis 一致：inject 回调收到的是作用域上下文（服务挂在 scope.web / scope.tools 上），
+  // 不是服务本身。旧桩在单依赖时直接传服务，掩盖了 extensions-host 取错 web 的缺陷。
+  const ctx = { connection, credentials, logger, llm: {}, subUsage, web, settings, tools, get: key => ctx[key], inject(deps, fn) { fn(this) }, effect(fn) { cleanup.push(fn()) },
     on(name, fn) { if (name === 'llm/stream') streamHooks.push(fn); return () => {} } }
   // 迁移默认关掉：本文件的 manager 都是测试替身，迁移会多打一次 setEnabled 污染调用断言。
   // 迁移集成测试会显式打开。

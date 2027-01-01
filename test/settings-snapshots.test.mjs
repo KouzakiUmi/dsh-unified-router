@@ -50,8 +50,9 @@ function entryOf(snapshot, key) {
   return entry
 }
 const toolsOf = entry => [entry.value.toolsSupported, entry.value.toolsEnabled, entry.value.toolsRegistered]
-/** 当前注册在宿主工具服务上的云知声能力工具（旧六工具）。 */
-const unisoundTools = h => [...h.tools.registered.keys()].filter(name => name.startsWith('unisound_'))
+/** 当前注册在宿主工具服务上的云知声通用能力工具（音频合成/转写已并入 audio_generate / audio_transcribe）。 */
+const UNISOUND_TOOL_NAMES = ['voice_list', 'voice_clone', 'document_parse', 'image_extract']
+const unisoundTools = h => [...h.tools.registered.keys()].filter(name => UNISOUND_TOOL_NAMES.includes(name))
 /** 等到某条快照已经写进落盘文件（重启恢复读的就是它）。 */
 async function persisted(h, ...keys) {
   await until(async () => {
