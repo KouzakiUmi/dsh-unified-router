@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fetchModels, miniMaxModelWindow } from '../lib/managed-providers/minimax-code-models.js'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fetchModels, isKnownModelWindow, miniMaxModelWindow } from '../lib/managed-providers/minimax-code-models.js'
+import { createManagedModelSettings } from '../lib/managed-models.js'
 
 const url = 'https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod'
 const flash = 'MiniMax-M3.1-Flash', m4 = 'MiniMax-M4', m3 = 'MiniMax-M3', ds = 'DeepSeek-Flash'
@@ -45,10 +49,13 @@ test('匿名读取固定 CN/prod 目录；上下文默认值不是最大档，DS
   assert.equal(calls, 1)
   assert.deepEqual(rows, [
     { id: m4, name: 'M4', context: 400_000, contextOptions: [400_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages',
+      contextOptionHints: { '1000000': 'higher_usage' },
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoning: true, serverDefaultEffort: true },
     { id: ds, name: 'DeepSeek-Flash', context: 400_000, contextOptions: [400_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages',
+      contextOptionHints: { '1000000': 'higher_usage' },
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoning: true, serverDefaultEffort: true },
     { id: flash, name: 'M3.1-Flash', context: 512_000, contextOptions: [512_000, 1_000_000], output: 128_000, attachment: true, protocol: 'anthropic-messages',
+      contextOptionHints: { '1000000': 'higher_usage' },
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoning: true, serverDefaultEffort: true },
   ])
 })
@@ -86,6 +93,26 @@ test('只认已启用的国内官方模型键，不从 M Plan、BYOK、别名或
   assert.equal(miniMaxModelWindow(ds, 400_000), 400_000)
   assert.equal(miniMaxModelWindow(ds, 1_000_000), 1_000_000)
   assert.throws(() => miniMaxModelWindow(ds, 512_000), { message: 'MiniMax Code 上下文档位无效' })
+})
+
+test('上游撤回 1M 后保留旧覆盖并标记不可用，不静默切回默认档', async () => {
+  const snapshot = fixture()
+  await catalog(snapshot)
+  snapshot.providers[0].config.models[m4].context_window_options = [400_000]
+  const rows = await catalog(snapshot)
+  assert.deepEqual(rows.find(row => row.id === m4).contextOptions, [400_000])
+  assert.equal(isKnownModelWindow(m4, 1_000_000), true)
+  const dir = await mkdtemp(join(tmpdir(), 'minimax-withdraw-'))
+  try {
+    const file = join(dir, 'params.json')
+    await writeFile(file, JSON.stringify({ params: { [m4]: { contextWindow: 1_000_000 } } }))
+    const settings = createManagedModelSettings(file, 'minimax-code', {
+      contextOnly: true, enforceCatalogLimits: true, isKnownModelWindow,
+    })
+    const [row] = await settings.list(rows)
+    assert.equal(row.params.contextWindow, 1_000_000)
+    assert.equal(row.contextUnavailable, true)
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test('未公布的长窗口不补齐；上游新默认仍保留，缺选项列表才是无效目录', async () => {

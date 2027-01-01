@@ -332,7 +332,7 @@ test('Qoder 加密端点 parameters：思考档位带预算，关闭统一发 no
 
 test('Qoder 上下文档位按渠道声明为 200K/400K/1M，不改全局默认表', async () => {
   const { qodercn } = await import('../src/client/providers/qodercn.js')
-  // 上游目录的 `context_config` 实测就是这三档；与全局默认表（256K/500K）不同，
+  // 上游目录的 `context_config` 实测就是这三档；与全局默认表（256K/512K）不同，
   // 所以按渠道声明，避免某个渠道的口径改写所有渠道。
   assert.deepEqual(qodercn.caps.contextTiers.map(t => [t.label, t.tokens]), [
     ['200K', 200_000], ['400K', 400_000], ['1M', 1_000_000],

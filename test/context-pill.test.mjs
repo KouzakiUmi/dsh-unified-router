@@ -113,11 +113,11 @@ test('pack 渠道按目录容量出档，覆盖档位高亮，点击发 contextO
   await tick(); tree = f.render()
   const buttons = f.tierButtons(tree)
   const labels = buttons.map(b => b.children.join(''))
-  assert.deepEqual(labels, ['256K', '500K', '1M'])
+  assert.deepEqual(labels, ['256K', '512K', '1M'])
   assert.equal(nodes(tree).find(node => node.props.role === 'group').props.className, 'eac-context-tiers')
   assert.equal(calls.find(call => call.method === 'model.list').payload.snapshot, true)
   assert.equal(calls.find(call => call.method === 'model.params').payload.snapshot, true)
-  assert.equal(buttons.find(b => b.children.includes('500K')).props['aria-pressed'], true, '覆盖 500K 应高亮')
+  assert.equal(buttons.find(b => b.children.includes('512K')).props['aria-pressed'], true, '覆盖 512K 应高亮')
   const pick = buttons.find(b => b.children.includes('256K'))
   assert.ok(!pick.props.disabled, '256K 档应可点击')
   // pack 写必须带 contextOnly，不替换整行参数。
@@ -173,7 +173,7 @@ test('plan 渠道走 plan.snapshot/plan.setModelParams，恢复默认写 context
   await tick(); tree = f.render()
   assert.equal(f.tierButtons(tree).find(b => b.children.includes('256K')).props['aria-pressed'], true)
   // 默认档 = 清除覆盖（merge 语义：contextWindow:null）
-  f.tierButtons(tree).find(b => b.props['aria-label'] === '默认上下文 500K').props.onClick()
+  f.tierButtons(tree).find(b => b.props['aria-label'] === '默认上下文 512K').props.onClick()
   await tick()
   const write = calls.find(c => c.method === 'plan.setModelParams')
   assert.equal(calls.find(call => call.method === 'plan.snapshot').payload.snapshot, true, '输入栏不触发额度采集')
@@ -274,7 +274,7 @@ test('MiniMax Code 已选模型的药丸只写该模型的精确整数档位，�
         buttons()[0].props.onClick(); await tick()
         assert.deepEqual(writes, [1_000_000, base, base])
         options = undefined; directory.set({ current, groups: [] }); f.render(); await tick()
-        assert.equal(f.render(), null, '旧目录没给合法档位时不猜 256K 或 500K')
+        assert.equal(f.render(), null, '旧目录没给合法档位时不猜 256K 或 512K')
       } finally { f.react.dispose() }
     })
   }
@@ -309,7 +309,7 @@ test('重试读取与保存失败都可恢复；1M 默认按渠道原值绑定',
   assert.equal(unsuccessful.props['data-error'], true)
   assert.equal(unsuccessful.props['data-error-message'], '保存失败 · 可重试')
   assert.ok(texts(unsuccessful).includes('保存失败 · 可重试'))
-  assert.equal(f.tierButtons(unsuccessful).find(b => b.children.includes('500K')).props['aria-pressed'], true)
+  assert.equal(f.tierButtons(unsuccessful).find(b => b.children.includes('512K')).props['aria-pressed'], true)
   writeFails = false
   f.tierButtons(unsuccessful)[0].props.onClick(); await tick()
   assert.deepEqual(writes, [256_000, 256_000])
@@ -327,14 +327,14 @@ test('分段方向键和 Home/End 只导航，不提交；跳过不可用档', a
   assert.equal(f.tierButtons(tree)[0].props.disabled, true)
   const group = nodes(tree).find(n => n.props.role === 'group')
   const focused = []
-  const options = ['500K', '1M'].map(label => ({ focus: () => focused.push(label) }))
+  const options = ['512K', '1M'].map(label => ({ focus: () => focused.push(label) }))
   const event = (key, target) => ({ key, currentTarget: { querySelectorAll: () => options }, target,
     preventDefault: () => focused.push('prevented') })
   group.props.onKeyDown(event('ArrowRight', options[0]))
   group.props.onKeyDown(event('Home', options[1]))
   group.props.onKeyDown(event('End', options[0]))
   group.props.onKeyDown(event('Enter', options[1]))
-  assert.deepEqual(focused, ['prevented', '1M', 'prevented', '500K', 'prevented', '1M'])
+  assert.deepEqual(focused, ['prevented', '1M', 'prevented', '512K', 'prevented', '1M'])
   f.react.dispose()
 })
 
@@ -404,6 +404,33 @@ test('不超过 256K 只有一个渠道默认档，不为同一窗口发出覆�
   }
 })
 
+test('原生 512K 上下文显示 512K 默认档，不再写成 500K', async () => {
+  for (const capacity of [512_000, 524_288]) {
+    const f = setup({
+      directory: store({ current: { provider: 'agnes', model: 'm1' } }),
+      rpc: async () => ({ ok: true, value: { models: [{ id: 'm1', defaultContextWindow: capacity, params: {} }] } }),
+    })
+    f.render(); await tick()
+    const buttons = f.tierButtons(f.render())
+    assert.deepEqual(buttons.map(button => button.children.join('')), ['256K', '512K'])
+    assert.equal(buttons[1].props['aria-pressed'], true)
+    f.react.dispose()
+  }
+})
+
+test('精确 1M 上下文档位显示上游高用量提示', async () => {
+  const f = setup({
+    directory: store({ current: { provider: 'minimax-code', model: 'm1' } }),
+    rpc: async () => ({ ok: true, value: { models: [{
+      id: 'm1', defaultContextWindow: 400_000, contextOptions: [400_000, 1_000_000],
+      contextOptionHints: { '1000000': 'higher_usage' }, params: { contextWindow: 1_000_000 },
+    }] } }),
+  })
+  f.render(); await tick()
+  assert.ok(texts(f.render()).includes('1M · 用量较高'))
+  f.react.dispose()
+})
+
 test('同一模型的目录刷新后会重新读取设置页写入的档位', async () => {
   const current = { provider: 'agnes', model: 'm1' }
   const directory = store({ current, groups: [] })
@@ -467,6 +494,6 @@ test('pack 渠道 model.params 快照未采集时回落实时读取', async () =
   try {
     f.render(); await tick()
     assert.deepEqual(paramCalls, [{ snapshot: true }, { snapshot: false }])
-    assert.equal(f.tierButtons(f.render()).find(b => b.children.includes('500K')).props['aria-pressed'], true)
+    assert.equal(f.tierButtons(f.render()).find(b => b.children.includes('512K')).props['aria-pressed'], true)
   } finally { f.react.dispose() }
 })

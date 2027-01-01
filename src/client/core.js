@@ -166,9 +166,11 @@ export function planModelFields(value) {
   return {
     vision: source.vision === true, contextWindow: number(source.contextWindow),
     maxOutputLength: number(source.maxOutputLength),
+    maxOutput: number(source.maxOutput),
     ...(legacyDeclared ? { maxTokensOverride: legacyMaxTokens } : {}),
     thinkingLevels: Array.isArray(source.thinkingLevels) ? PLAN_EFFORTS.filter(level => source.thinkingLevels.includes(level)) : [],
     ...(Array.isArray(source.contextOptions) ? { contextOptions: source.contextOptions.filter(modelTokenValue).slice(0, 16) } : {}),
+    ...(modelContextHints(source.contextOptionHints) ? { contextOptionHints: modelContextHints(source.contextOptionHints) } : {}),
     ...(source.contextUnavailable === true ? { contextUnavailable: true } : {}),
     thinkingToggle: source.thinkingToggle === true,
     thinkingAutomatic: source.thinkingAutomatic === true,

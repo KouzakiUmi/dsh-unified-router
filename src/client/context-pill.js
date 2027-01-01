@@ -38,7 +38,8 @@ async function readContextPill(call, kind, provider, modelId, signal) {
   const options2 = exact?.length ? exact : (Array.isArray(row.contextOptions) ? row.contextOptions.filter(n => Number.isSafeInteger(n) && n > 0 && n <= 10_000_000).sort((a, b) => a - b) : [])
   const override = modelTokenValue(options.contextWindow) && (options2.length === 0 || options2.includes(options.contextWindow))
     ? options.contextWindow : null
-  return { capacity, exact: options2.length ? options2 : null, tiers: exact === null ? undefined : providerCaps(provider)?.contextTiers, reserve: modelTokenValue(reserve) ? reserve : null, override }
+  return { capacity, exact: options2.length ? options2 : null, tiers: exact === null ? undefined : providerCaps(provider)?.contextTiers,
+    hints: row.contextOptionHints, reserve: modelTokenValue(reserve) ? reserve : null, override }
 }
 
 function ContextTierControl({ call, kind, provider, modelId, selecting, directoryModels }) {

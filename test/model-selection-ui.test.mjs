@@ -253,6 +253,16 @@ test('自定义输出保存失败保留草稿，可在原位重试', async () =>
   } finally { f.cleanup() }
 })
 
+test('目录最大输出 256K 时，输出快捷档包含 256K 且不受默认预算限制', async () => {
+  const f = setup({ model: { maxOutput: 262_144, maxOutputLength: 131_072, defaultMaxTokens: 65_536 } })
+  try {
+    const tree = await editSecond(f)
+    const output = tier(tree, '256K')
+    assert.equal(output.props.disabled, false)
+    assert.equal(tier(tree, '384K'), undefined)
+  } finally { f.cleanup() }
+})
+
 test('上下文与输出冲突时在参数区显示可见原因', async () => {
   const f = setup({ model: { contextWindow: 65536, maxTokens: 131072, defaultMaxTokens: 131072 } })
   try {

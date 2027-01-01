@@ -150,9 +150,9 @@ test('MiniMax Code：签到绑定不自动开推理，显式开启才发布，�
   assert.deepEqual([data.enabled, data.registered, data.accounts[0].balance, data.accounts[0].updatedAt], [false, false, null, null])
   assert.equal(host.registered.length, 0)
   const [row] = (await manager.call('managed.models', { provider })).models
-  assert.deepEqual([row.contextOptions, row.contextWindow, row.vision, row.params], [contextOptions, 400_000, false, {}])
+  assert.deepEqual([row.contextOptions, row.contextWindow, row.vision, row.params], [contextOptions, 400_000, false, { maxTokens: 5 }])
   const params = value => manager.call('managed.setModelParams', { provider, modelId, params: value })
-  for (const patch of [{ contextWindow: 999999 }, { supportsImage: true }, { maxTokens: 4 }, { compat: {} }]) await assert.rejects(params(patch), /上下文/)
+  for (const patch of [{ contextWindow: 999999 }, { supportsImage: true }, { compat: {} }]) await assert.rejects(params(patch), /上下文/)
   await assert.rejects(params({ reasoningEffort: 'off' }), /模型参数无效/, '目录未声明的思考档位不可写')
   assert.equal((await manager.call('managed.setEnabled', { provider, enabled: true })).registered, true)
   assert.equal(host.registered[0].adapter.rows[0].contextWindow, 400_000)
@@ -1481,6 +1481,21 @@ test('CodeArts：旧输出覆盖受 64K（65,536）硬上限约束，拒绝新�
     const [repaired] = await change({ maxTokens: 10_000, contextWindow: 65_536 })
     assert.equal(repaired.maxOutputLength, 10_000)
     assert.equal(repaired.contextWindow, 65_536)
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
+
+test('自管目录撤回上下文档位时保留其它已保存输出与思考覆盖', async () => {
+  const { createManagedModelSettings } = await import('../lib/managed-models.js')
+  const home = await mkdtemp(join(tmpdir(), 'unified-router-withdraw-'))
+  try {
+    const file = join(home, 'models.json'), modelId = 'fixture-model'
+    await writeFile(file, JSON.stringify({ params: { [modelId]: { contextWindow: 256_000, maxTokens: 12_000, reasoningEffort: 'high' } } }))
+    const settings = createManagedModelSettings(file, 'qwenwork')
+    const catalog = [{ id: modelId, context: 512_000, contextOptions: [256_000, 512_000], output: 131_072, efforts: ['high'] }]
+    assert.equal((await settings.list(catalog))[0].params.maxTokens, 12_000)
+    const [withdrawn] = await settings.list([{ ...catalog[0], contextOptions: [512_000] }])
+    assert.deepEqual(withdrawn.params, { maxTokens: 12_000, reasoningEffort: 'high' })
+    assert.equal(withdrawn.maxOutputLength, 12_000)
   } finally { await rm(home, { recursive: true, force: true }) }
 })
 

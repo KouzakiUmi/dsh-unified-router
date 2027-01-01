@@ -61,10 +61,14 @@ function ModelParamsEditor({
     emptyMessage ? h('p', { className: 'eac-muted' }, emptyMessage) : null)
 }
 
-export function ModelParams({ value, model, providerId, disabled, onSave }) {
+export function ModelParams({ value, model, providerId, disabled, onSave, allowedFields }) {
   const current = value || {}
-  const contextOverride = model.contextOptions && !model.contextOptions.includes(current.contextWindow)
-    ? null : current.contextWindow
+  const allows = field => !Array.isArray(allowedFields) || allowedFields.includes(field)
+  const explicitClears = Array.isArray(allowedFields)
+  const contextWindow = model.defaultContextWindow ?? model.contextWindow ?? model.context
+  const contextView = explicitClears ? declaredContextView({ ...model, params: current }) : null
+  const contextOverride = contextView ? contextView.override
+    : model.contextOptions && !model.contextOptions.includes(current.contextWindow) ? null : current.contextWindow
   const outputTiers = outputTiersForModel(model, providerId)
   const efforts = Array.isArray(model.efforts) ? model.efforts : []
   // 即点即存，保存成功或失败都留在当前编辑器，便于连续调整或重试。
@@ -76,15 +80,21 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
   const save = async (values, field) => {
     if (locked) return false
     setPending(true); setError(''); setSaved(false)
-    const ok = await onSave(values, field)
+    // 共用 pack 后端会剥去 field 并按整行替换；自定义数值与档位点击都必须保留其它覆盖。
+    const ok = await onSave(!explicitClears && field ? { ...current, ...values } : values, field)
     setPending(false)
     if (ok === false) setError('保存失败，可重试。'); else { setSaved(true); if (field === undefined) setOutputDraft(null) }
     return ok !== false
   }
-  const set = (key, value) => { if (current[key] !== (value ?? undefined)) void save({ ...current, [key]: value ?? undefined }, key) }
+  const set = (key, value) => {
+    if (current[key] !== value && !(current[key] === undefined && value === null)) {
+      // 共用 pack 后端会剥去 field 并按整行替换；只有 managed 的单字段补丁路径发 patch。
+      void save(explicitClears ? { [key]: value } : { ...current, [key]: value ?? undefined }, key)
+    }
+  }
   const vision = typeof model.supportsImage === 'boolean' ? model.supportsImage : null
   const outputCeiling = modelOutputCeiling(model, providerId)
-  const outputContext = contextOverride ?? model.contextWindow
+  const outputContext = contextView?.unavailable ? contextWindow : contextOverride ?? contextWindow
   const outputConflictNote = modelTokenValue(outputContext)
     && outputChoices(outputTiers, model.defaultMaxTokens).some(tier => outputConflicts(tier.tokens, outputContext))
     ? `当前上下文 ${formatTokens(outputContext)}，输出上限须小于上下文窗口。` : ''
@@ -92,7 +102,7 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
     if (outputDraft === null) return
     const raw = outputDraft.trim()
     if (raw === '') {
-      if (current.maxTokens != null && await save({ ...current, maxTokens: null }, 'maxTokens')) setOutputDraft(null)
+      if (current.maxTokens != null && await save({ maxTokens: null }, 'maxTokens')) setOutputDraft(null)
       else if (current.maxTokens == null) setOutputDraft(null)
       return
     }
@@ -100,21 +110,29 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
     if (!modelTokenValue(tokens)) { setError('请输入 1 至 10,000,000 的整数。'); return }
     if (outputCeiling && tokens > outputCeiling) { setError(`输出上限最多 ${formatTokens(outputCeiling)}。`); return }
     if (outputConflicts(tokens, outputContext)) { setError('输出上限须小于上下文窗口。'); return }
-    if (await save({ ...current, maxTokens: tokens }, 'maxTokens')) setOutputDraft(null)
+    if (await save({ maxTokens: tokens }, 'maxTokens')) setOutputDraft(null)
   }
-  const hasContext = modelTokenValue(model.contextWindow) || modelTokenValue(current.contextWindow)
+  const hasContext = modelTokenValue(contextWindow) || modelTokenValue(current.contextWindow)
   const hasOutput = outputTiers.length || current.maxTokens !== undefined
   const hasOverrides = current.contextWindow !== undefined || current.maxTokens !== undefined
     || current.reasoningEffort !== undefined || current.supportsImage !== undefined || current.maxMode !== undefined
+  const reset = () => {
+    if (!explicitClears) { void save({}); return }
+    const patch = Object.fromEntries(['contextWindow', 'maxTokens', 'reasoningEffort', 'supportsImage', 'maxMode']
+      .filter(field => current[field] !== undefined && allows(field)).map(field => [field, null]))
+    if (Object.keys(patch).length) void save(patch)
+  }
   return ModelParamsEditor({
-    contextProps: hasContext ? {
-      capacity: model.contextWindow, exact: model.contextOptions,
+    contextProps: hasContext && allows('contextWindow') ? {
+      capacity: contextWindow, exact: model.contextOptions,
       override: contextOverride,
+      explicit: contextView?.explicit, unavailable: contextView?.unavailable,
       reserve: current.maxTokens ?? model.defaultMaxTokens,
+      hints: model.contextOptionHints,
       tiers: providerCaps(providerId)?.contextTiers,
       disabled: locked, onChange: value => set('contextWindow', value),
     } : null,
-    outputProps: hasOutput ? {
+    outputProps: hasOutput && allows('maxTokens') ? {
       buttons: { choices: outputChoices(outputTiers, model.defaultMaxTokens), value: current.maxTokens,
         context: outputContext, disabled: locked, onChange: value => set('maxTokens', value) },
       conflictNote: outputConflictNote,
@@ -125,7 +143,7 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
       onCommit: commitOutput,
     } : null,
     capabilityControls: [
-      efforts.length ? h('div', { key: 'effort', className: 'eac-param-group' },
+      efforts.length && allows('reasoningEffort') ? h('div', { key: 'effort', className: 'eac-param-group' },
         h('p', { className: 'eac-group-title' }, '思考深度'),
         h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '思考深度' },
           !efforts.includes(model.defaultEffort) ? h('button', {
@@ -138,7 +156,7 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
             title: level === model.defaultEffort ? '恢复默认思考深度' : undefined,
             onClick: () => set('reasoningEffort', level === model.defaultEffort ? null : level),
           }, EFFORT_LABELS[level] || level)))) : null,
-      vision !== null ? h('div', { key: 'vision', className: 'eac-param-group' },
+      vision !== null && allows('supportsImage') ? h('div', { key: 'vision', className: 'eac-param-group' },
         h('p', { className: 'eac-group-title' }, '图片输入'),
         h('div', { className: 'eac-tier-row', role: 'group', 'aria-label': '图片输入' },
           ...[true, false].map(enabled => h('button', {
@@ -149,7 +167,7 @@ export function ModelParams({ value, model, providerId, disabled, onSave }) {
           }, enabled ? '开' : '关')))) : null,
     ],
     pending, error, saved,
-    resetAction: hasOverrides ? { disabled: locked, onClick: () => { void save({}) } } : null,
+    resetAction: hasOverrides ? { disabled: locked, onClick: reset } : null,
     emptyMessage: !hasContext && !hasOutput && !efforts.length && vision === null ? '该模型未上报可调能力' : '',
   })
 }
@@ -454,6 +472,7 @@ export function PlanModelParams({ model, providerId, disabled, value, onSave }) 
     contextProps: hasContext ? {
       capacity: contextCeiling, exact: model.contextOptions, override: Number(current.contextWindow),
       reserve: Number(current.maxTokens || outputDefault), disabled: locked,
+      hints: model.contextOptionHints,
       onChange: next => void save({ contextWindow: next }),
     } : null,
     outputProps: hasOutput ? {

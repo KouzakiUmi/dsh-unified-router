@@ -310,7 +310,8 @@ function renderModelEditor(model, ui, modelDisabled) {
           onClick: () => { if (editor.effort !== level) onSave({ reasoningEffort: level }) },
         }, EFFORT_LABELS[level] || level)))) : null)
   const providerId = model.provider || ui.providerId
-  if (editor.kind === 'tiers') return h(ModelParams, { key, model, providerId, value: editor.value, disabled: modelDisabled, onSave })
+  if (editor.kind === 'tiers') return h(ModelParams, { key, model, providerId, value: editor.value, disabled: modelDisabled, onSave,
+    ...(Array.isArray(editor.allowedFields) ? { allowedFields: editor.allowedFields } : {}) })
   return h(PlanModelParams, { key, model, providerId, disabled: modelDisabled, value: model.params, onSave })
 }
 

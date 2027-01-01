@@ -138,6 +138,21 @@ test('覆盖输出上限可读写、重启恢复、清除、真实进入 descrip
   } finally { f.cleanup() }
 })
 
+test('商汤公开目录上限与默认预算、当前覆盖分开，快照重投影保持上限', async () => {
+  const f = fixture([{ ...row('a'), max_output_length: 262_144 }])
+  try {
+    const m = f.create({ maxTokensOverrides: { a: 65_536 } })
+    let row = (await call(m, 'plan.snapshot')).models[0]
+    assert.deepEqual([row.maxOutput, row.maxOutputLength, row.defaultMaxOutputLength], [262_144, 65_536, 16_384])
+    row = publicResult('plan.snapshot', { models: [row] }).models[0]
+    assert.equal(row.maxOutput, 262_144)
+    await call(m, 'plan.setModelParams', { modelId: 'a', params: { maxTokens: null } })
+    row = (await call(m, 'plan.snapshot')).models[0]
+    assert.equal(row.maxOutput, 262_144)
+    assert.equal(row.maxOutputLength, 262_144)
+  } finally { f.cleanup() }
+})
+
 test('商汤按官方分模型发布思考档：GLM-5.3 恒思考且默认 max', () => {
   const descriptor = buildDescriptors([row('glm-5.3')])[0]
   assert.deepEqual(Object.entries(descriptor.thinkingLevelMap).filter(([, value]) => value !== null),

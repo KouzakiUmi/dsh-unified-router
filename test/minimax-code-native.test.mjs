@@ -608,7 +608,7 @@ import { join as joinNative } from 'node:path'
 test('思考深度：目录档位可写、未声明档位与其它参数仍拒绝，「默认」不填默认档', async t => {
   const dir = await mkdtempNative(joinNative(tmpdirNative(), 'mm-effort-'))
   t.after(() => rmNative(dir, { recursive: true, force: true }))
-  const settings = createManagedModelSettings(joinNative(dir, 'p.json'), 'minimax-code', { contextOnly: true })
+  const settings = createManagedModelSettings(joinNative(dir, 'p.json'), 'minimax-code', { contextOnly: true, enforceCatalogLimits: true })
   const catalog = [{ id: 'MiniMax-M4', context: 400_000, contextOptions: [400_000, 1_000_000], output: 128_000,
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoning: true, serverDefaultEffort: true }]
   const [initial] = await settings.list(catalog)
@@ -618,7 +618,12 @@ test('思考深度：目录档位可写、未声明档位与其它参数仍拒�
   const [after] = await set({ reasoningEffort: 'xhigh' })
   assert.deepEqual(after.params, { reasoningEffort: 'xhigh' }); assert.equal(after.effectiveEffort, 'xhigh')
   await assert.rejects(set({ reasoningEffort: 'off' }), /模型参数无效/)
-  await assert.rejects(set({ maxTokens: 4096 }), /上下文档位与思考深度/)
+  const [output] = await set({ maxTokens: 65_536 })
+  assert.equal(output.params.maxTokens, 65_536)
+  assert.equal(output.maxOutputLength, 65_536)
+  await assert.rejects(set({ maxTokens: 131_072 }), /输出上限超出渠道限制/)
+  await assert.rejects(set({ supportsImage: true }), /上下文档位、输出上限与思考深度/)
+  await assert.rejects(set({ compat: {} }), /上下文档位、输出上限与思考深度/)
   const [cleared] = await set({ reasoningEffort: null })
   assert.equal(cleared.params.reasoningEffort, undefined)
 })

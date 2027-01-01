@@ -32,6 +32,16 @@ export function formatTokens(n) {
   return Number(n).toLocaleString('en-US')
 }
 
+export function formatContextTokens(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return String(n ?? '')
+  if (n >= 245_000 && n <= 262_144) return '256K'
+  if (n >= 500_000 && n <= 524_288) return '512K'
+  if (n >= 950_000 && n <= 1_100_000) return '1M'
+  if (n >= 1000 && n % 1000 === 0) return `${n / 1000}K`
+  if (n >= 10_000) return `${Math.round(n / 1000)}K`
+  return Number(n).toLocaleString('en-US')
+}
+
 export function tiersUnder(all, ceiling, allowUnknown = false) {
   if (typeof ceiling !== 'number' || ceiling <= 0) return allowUnknown ? all : []
   const fitting = []
@@ -58,7 +68,7 @@ export function matchesTierValue(currentValue, tier) {
 
 export function defaultParamSummary(model, outputLabel = '输出') {
   const parts = []
-  if (model.contextWindow > 0) parts.push(`上下文 ${formatTokens(model.contextWindow)}`)
+  if (model.contextWindow > 0) parts.push(`上下文 ${formatContextTokens(model.contextWindow)}`)
   if (model.defaultMaxTokens > 0) parts.push(`${outputLabel} ${formatTokens(model.defaultMaxTokens)}`)
   if (model.thinkingAutomatic) parts.push('思考 自动')
   else if (model.efforts.includes(model.defaultEffort)) {
@@ -82,8 +92,10 @@ function modelOutputCeiling(model, providerId) {
   const provider = providerId || model?.provider || ''
   const hardCap = channelOutputHardCap(provider)
   const spec = officialModelSpec(model?.id, provider)
-  const declared = model?.maxTokens ?? model?.defaultMaxOutputLength ?? (model?.params?.maxTokens == null ? model?.maxOutputLength : null) ?? 0
-  const ceiling = hardCap !== null ? Math.min(hardCap, declared || hardCap) : Math.max(declared, spec?.maxOutput ?? 0)
+  // 默认预算与当前有效输出都不是目录能力；未声明上限时只采用官方规格或渠道硬顶。
+  const declared = modelTokenValue(model?.maxOutput) ? model.maxOutput : null
+  const ceiling = hardCap !== null ? Math.min(hardCap, declared || hardCap)
+    : declared ?? (modelTokenValue(spec?.maxOutput) ? spec.maxOutput : null)
   return ceiling > 0 ? ceiling : null
 }
 
@@ -115,7 +127,7 @@ export function outputConflicts(tokens, context) {
 export function paramSummary(value) {
   if (!value) return ''
   const parts = []
-  if (modelTokenValue(value.contextWindow)) parts.push(`上下文 ${formatTokens(value.contextWindow)}`)
+  if (modelTokenValue(value.contextWindow)) parts.push(`上下文 ${formatContextTokens(value.contextWindow)}`)
   if (modelTokenValue(value.maxTokens)) parts.push(`输出 ${formatTokens(value.maxTokens)}`)
   if (value.reasoningEffort) parts.push(`思考 ${EFFORT_LABELS[value.reasoningEffort] || value.reasoningEffort}`)
   if (typeof value.supportsImage === 'boolean') parts.push(value.supportsImage ? '图片开' : '图片关')

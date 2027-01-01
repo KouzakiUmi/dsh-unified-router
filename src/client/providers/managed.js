@@ -11,16 +11,19 @@ function contextOnlyModelRow(model, id) {
   const context = declaredContextView(model)
   const labels = context ? contextWindowTiers(context.capacity, undefined, context.exact) : []
   const selected = labels.find(tier => tier.tokens === context?.capacity)
+  const hasOutput = outputTiersForModel(model, id).length > 0
   // 目录声明的思考深度（如 MiniMax 的 effort_options）；未选 = 服务端默认。
   const efforts = Array.isArray(model.thinkingLevels) ? model.thinkingLevels : []
   const effort = efforts.includes(model.params?.reasoningEffort) ? model.params.reasoningEffort : ''
   const defaultEffort = efforts.includes(model.defaultEffort) ? model.defaultEffort : ''
   return {
+    ...model,
     id: model.id, name: model.name, key: modelKey(id, model.id), enabled: model.enabled,
     toggle: [`${id}SetModelEnabled`, model.id, !model.enabled],
     defaults: context?.unavailable ? '原上下文档位已撤回，请重选'
       : [selected ? `上下文 ${selected.label}` : '', efforts.length ? `思考 ${defaultEffort ? EFFORT_LABELS[defaultEffort] || defaultEffort : '默认'}` : ''].filter(Boolean).join(' · '),
-    editor: context || efforts.length ? { kind: 'context-only', context, efforts, effort, call: [`${id}SetModelParams`, model.id] } : undefined,
+    editor: context || efforts.length || hasOutput ? { kind: 'tiers', call: [`${id}SetModelParams`, model.id], value: model.params,
+      allowedFields: ['contextWindow', 'maxTokens', 'reasoningEffort'] } : undefined,
   }
 }
 

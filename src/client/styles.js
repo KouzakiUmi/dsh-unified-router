@@ -288,6 +288,7 @@ export const CLIENT_STYLES = `
 .eac-context-pill[data-disabled=true] .eac-context-segment[aria-pressed=true]:disabled{opacity:1}
 .eac-context-pill :focus-visible{outline:2px solid var(--eac-accent);outline-offset:var(--eac-segment-pad)}
 .eac-context-pill .eac-context-caption,.eac-context-pill .eac-action-note{display:none}
+.eac-context-pill .eac-context-usage-hint{display:inline;color:var(--eac-muted);white-space:nowrap}
 .eac-context-pill .eac-context-note{white-space:nowrap}
 .eac-context-feedback{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none}
 .eac-context-pill[data-error=true] .eac-context-tiers{border-color:var(--eac-danger)}

@@ -1065,7 +1065,7 @@ test('MiniMax Code：从模型卡登录、签到、启用提供方；模型与�
   let login = Promise.withResolvers()
   const account = { id: 'minimax-code-fixture', name: '国内测试账号', enabled: true, signedIn: true, balance: null, windows: [] }
   const models = [['MiniMax-M3.1-Flash', 512_000], ['MiniMax-M4', 400_000]].map(([id, n]) => ({
-    id, name: id.replaceAll('-', ' '), enabled: true, contextWindow: n, defaultContextWindow: n, contextOptions: [n, 1_000_000],
+    id, name: id.replaceAll('-', ' '), enabled: true, defaultContextWindow: n, contextOptions: [n, 1_000_000],
     // 旧端残留的免费、图像、输出与思考字段不能变成这条桥接路由的能力。
     free: true, defaultVision: true, efforts: ['high'], defaultEffort: 'high', params: { supportsImage: true, maxTokens: 64_000 },
   }))
@@ -1178,16 +1178,14 @@ test('MiniMax Code：从模型卡登录、签到、启用提供方；模型与�
     byId(tree, 'eac-tab-models').props.onClick(); tree = await settle()
     assert.match(JSON.stringify(byId(tree, `eac-provider-${id}`)), /1 账号 · 2 模型/)
     for (const model of models) {
-      const first = model.defaultContextWindow, label = `${first / 1000}K`
+      const first = model.defaultContextWindow
       assert.equal(byLabel(workspace(tree), `启用模型 ${model.name}`).props['aria-checked'], true)
       byLabel(workspace(tree), `${model.name} 的参数`).props.onClick(); tree = await settle()
-      const tiers = () => treeNodes(workspace(tree)).filter(n => n.props['data-tier'])
-      assert.deepEqual(tiers().map(n => n.props['data-tier']), [label, '1M'])
-      assert.equal(tiers()[0].props['aria-pressed'], true)
-      assert.doesNotMatch(JSON.stringify(treeNodes(workspace(tree)).filter(n => n.type === 'article')), /图片输入|支持图片|图片开|默认思考档位|自定义输出上限|384K|免费/)
-      for (const [index, value] of [[1, 1_000_000], [0, first]]) {
-        tiers()[index].props.onClick(); tree = await settle()
-        assert.equal(tiers()[index].props['aria-pressed'], true)
+      const params = () => treeNodes(workspace(tree)).find(n => typeof n.type === 'function' && n.type.name === 'ModelParams')
+      assert.deepEqual([...params().props.model.contextOptions], [first, 1_000_000])
+      assert.deepEqual([...params().props.allowedFields], ['contextWindow', 'maxTokens', 'reasoningEffort'])
+      for (const value of [1_000_000, first]) {
+        await params().props.onSave({ contextWindow: value }, 'contextWindow'); tree = await settle()
         const write = miniCalls().findLast(c => c.method === 'managed.setModelParams')
         assert.equal(write.payload.modelId, model.id)
         assert.deepEqual({ ...write.payload.params }, { contextWindow: value })
@@ -1240,7 +1238,7 @@ test('context-only 默认摘要使用默认思考档，当前覆盖只留在自�
   const row = providerById('minimax-code').models({ managed: { 'minimax-code': { accounts: [], models: [model] } } }).groups[0].rows[0]
   assert.match(row.defaults, /思考 中/)
   assert.doesNotMatch(row.defaults, /思考 高/)
-  assert.equal(row.editor.effort, 'high')
+  assert.equal(row.editor.value.reasoningEffort, 'high')
 })
 
 test('签到保存未回包与回包后积分未确认，重启后不重放', async t => {

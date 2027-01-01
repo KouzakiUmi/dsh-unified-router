@@ -98,7 +98,7 @@
 | `MiniMax-M4` | 400,000 | 1,000,000 | 不可用 | 仅周额度 | 仅周额度 |
 | `DeepSeek-Flash` | 400,000 | 1,000,000 | 不可用 | 仅周额度 | 仅周额度 |
 
-- **上下文是运行选项**：[国内正式目录](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)用 `limit.context` 给出默认值，`context_window_options` 列出可选值。各型号的 1M 档均标 `higher_usage`（用量较高），未给出精确倍率。只采用可以实际传给运行时的档位，不补任意长度，也不把 1M 另列为模型。目录里还有 `MiniMax-M3`，不在本插件发布范围。
+- **上下文与输出是运行选项**：[国内正式目录](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)用 `limit.context` 给出默认上下文、`limit.output` 给出输出上限，`context_window_options` 列出可选上下文。参数区统一提供上下文、输出上限与思考深度；图片与协议兼容字段不开放。各型号的 1M 档均标 `higher_usage`，界面显示「用量较高」，未给出精确倍率。只采用上游声明的档位，不补任意长度，也不把 1M 另列为模型。目录里还有 `MiniMax-M3`，不在本插件发布范围。
 - **DeepSeek-Flash（2026-12-13 接入）**：即官方 M Plan 文档里的 **DeepSeek V4.1 Flash**。真拉目录行与 M4 形状完全一致（`forced_on` + `effort_options` 低/中/高/极高/最大 + `default_effort: default` + `variants.thinking.type: adaptive`，输入含图片），走同一条已核对的托管路由与出站形态（删 `thinking`、effort 进 `output_config`）。上游 `whitelist` 暂缺该 id，但 `models` 映射与 `model_order` 均已列出——whitelist 只约束 MiniMax 自家型号，第三方型号以 `models` 显式条目为准（`enabled: false` 仍撤回）。官方 [M Plan 概览](https://platform.minimax.cn/docs/m-plan/intro)确认四个档位都可用该模型。
 - **积分来源与范围**（2026-12-23 复核）：[国内网页版](https://agent.minimax.cn/)的 `free_credit_excluded_models` 和 `free_credit_excluded_models_signin` 均列出「M4、DeepSeek Flash、H3、H3 Image 模型」。`usage_credit_tooltip` 明示「积分 = 付费积分 + 免费积分（如签到奖励），语言模型M4、DeepSeek Flash、图片和视频生成仅消耗付费积分。」因此 `free_remaining_amount` 是赠送余额（含签到），在本插件只匹配 M3.1-Flash；`purchased_remaining_amount` 是三款型号均支持的已购包。不能把全部赠分标为签到，也不能把签到分再加一次。
 - **M Plan 订阅额度**：[国内套餐规则](https://platform.minimax.cn/docs/m-plan/usage-rules.md)按档位和模型规定上表的时间窗口；双窗口分别刷新。[积分包说明](https://platform.minimax.cn/docs/m-plan/faq.md)明确已购包支持语言模型，可单独使用或在套餐用尽后接续；自动扣除由用户设置控制。
