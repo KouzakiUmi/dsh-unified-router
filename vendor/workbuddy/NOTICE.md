@@ -12,9 +12,9 @@
   provider 模块；WorkBuddy 的模型服务（OpenAI 兼容 /v2 与 anthropic-messages）由
   `lib/workbuddy-llm.js` 提供适配器，随账号登录与模型启停注册。
 
-## 正式版兼容边界（2026-12-04）
+## 正式版兼容边界（2027-01-02）
 
-对照[官方发行归档](https://www.codebuddy.cn/docs/workbuddy/Download-History)和本机安装清单，核对的 Windows 正式版为 **WorkBuddy 5.11.3**；本机桌面安装内的 `@genie/agent-cli` 清单标注 **2.176.0**，不以另一条公开 CLI 的版本号代证。这两个版本号不等同于本插件的版本或请求身份。随包默认模型表也不是已登录账号的实时目录，不替换既有兜底表。
+对照[官方发行归档](https://www.codebuddy.cn/docs/workbuddy/Download-History)和官方安装包，当前 Windows 正式版为 **WorkBuddy 5.13.2**（构建 46730741），桌面内 `@genie/agent-cli` 清单标注 **2.185.0**。`lib/workbuddy.js` 已用这两个值覆写出站客户端标识；vendor 保留的 5.9.3 / 2.165.0 仍是旧协议取样，不等于当前请求身份。随包默认模型表也不是已登录账号的实时目录，不替换既有兜底表。
 
 - [CLI 模型契约](https://www.codebuddy.cn/docs/cli/models)将 `supportsToolCall` 定义为布尔值。目录明确为 `false` 时，DSH 仍允许纯文本请求，但在发送带工具声明、调用或结果历史的请求前报错。不删除工具、不代执行、不换模型。字段未给出不视为 `false`。随包 58 条配置中 43 条显式为 `true`，其余未声明；离线测试的 `false` 是契约用例，不代表实测某个型号禁用工具。
 - [WorkBuddy 模型配置](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model)明确繁忙度仅供参考，获取不到时不显示。设置页只显示该账号、本次目录的有效读数；失败或部分缺失不沿用上次值，不改变模型开关、注册、价格或选择顺序。目录可保留上次成功结果，但不把负载写入目录缓存。

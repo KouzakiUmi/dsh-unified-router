@@ -217,7 +217,7 @@ test('蚂蚁数科 Token Plan：多媒体模型不进 LLM 列表，老旧模型�
   assert.equal(spec.catalog.restore({ id: 'wan2.7-t2v' }), null)
   // LLM 行保留原字段，档位按当前实测表重算（旧缓存写于规则加入前也能离线显示档位）。
   assert.deepEqual(spec.catalog.restore({ id: 'qwen4-max', name: 'Qwen4-Max', efforts: [] }), {
-    id: 'qwen4-max', name: 'Qwen4-Max', reasoning: true, defaultEffort: 'high',
+    id: 'qwen4-max', name: 'Qwen4-Max', reasoning: true, defaultEffort: 'high', referenceRate: 4,
     efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
   })
 })
@@ -300,11 +300,29 @@ test('蚂蚁：官网公开列表补图片能力与缺失的上下文/输出，�
 
 test('蚂蚁：官方参考倍率挂「参考」徽标，峰谷/长短上下文两档显示区间', async () => {
   const { apiKeyRowBadge } = await import('../lib/apikey-llm.js')
-  const rows = spec.catalog.parse({ data: [{ id: 'kimi-k3' }, { id: 'deepseek-v4-flash-0731' }, { id: 'ling-3.2-flash' }] })
+  const rows = spec.catalog.parse({ data: [
+    { id: 'kimi-k3.1-pro' }, { id: 'deepseek-v4.1-flash-1017' },
+    { id: 'qwen3-coder-flash' }, { id: 'ling-3.2-flash' }, { id: 'kimi-k3' },
+  ] })
   const byId = Object.fromEntries(rows.map(row => [row.id, row]))
-  assert.equal(apiKeyRowBadge(byId['kimi-k3']).text.zh, '参考 x12.00')
-  assert.equal(apiKeyRowBadge(byId['deepseek-v4-flash-0731']).text.zh, '参考 x0.60–x1.20')
-  assert.equal(apiKeyRowBadge(byId['ling-3.2-flash']), undefined, '表外模型不挂倍率')
+  assert.equal(apiKeyRowBadge(byId['kimi-k3.1-pro']).text.zh, '参考 x8.10')
+  assert.equal(apiKeyRowBadge(byId['deepseek-v4.1-flash-1017']).text.zh, '参考 x0.50–x1.00')
+  assert.equal(apiKeyRowBadge(byId['qwen3-coder-flash']).text.zh, '参考 x0.50–x3.00')
+  assert.equal(apiKeyRowBadge(byId['ling-3.2-flash']).text.zh, '参考 x0.80')
+  assert.equal(apiKeyRowBadge(byId['kimi-k3']), undefined, '已从当前官方倍率表移除的旧值不得继续显示')
+})
+
+test('蚂蚁：官网 typeList 过滤无媒体词元的新视频模型，补充失败仍保留本地反例', () => {
+  const pub = { success: true, data: { total: 1, items: [{
+    name: 'magi-2', contextLength: null, maxCompletionTokens: null,
+    typeList: ['VIDEO_GENERATE'], tagList: [],
+  }] } }
+  const supplement = new Map(spec.catalog.supplement.parse(pub))
+  assert.deepEqual(spec.catalog.parse({ data: [{ id: 'magi-2' }, { id: 'ling-3.3-flash' }] }, { supplement })
+    .map(row => row.id), ['ling-3.3-flash'])
+  // 补充接口失败时，已知媒体反例仍不能靠名字漏进聊天目录。
+  assert.deepEqual(spec.catalog.parse({ data: [{ id: 'magi-2' }] }).map(row => row.id), [])
+  assert.equal(spec.catalog.restore({ id: 'magi-2' }), null)
 })
 
 test('蚂蚁：429 rpm_limit_exceeded 识别为 RPM 限流', async () => {

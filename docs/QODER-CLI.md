@@ -16,6 +16,12 @@ qoderclicn.exe --list-models
 
 没有独立安装时，先看是否已有可用的完整缓存。需要安装或升级请见[官方安装与升级](https://docs.qoder.cn/cli/installation)；只有 CLI 明确提示未登录时，才需用户自行在终端运行 `qoderclicn login`。插件不安装、不更新、不代登录、不读取账户凭据文件。
 
+## 当前发行核对（2027-01-02，UTC+8）
+
+[官方发布清单](https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json)的 `latest` 为 **1.2.9**。本轮下载并静态核对了 Windows amd64 原生包：`client_version` / `business_version` / `Cosy-Version` 均为 `1.2.9`，`client_type=5`、`business_product=cli`、`business_type=agent`、`scene=assistant`；目录接口仍为 `/algo/api/v2/model/list`，设备码轮询、续期与账号选择端点仍存在。推理与目录请求已采用该身份，但未使用真实账号联调。
+
+官方《Kimi-K2.8-Preview 模型下线公告》确认 `kmodel` 对常规账号自 2026-12-15 00:00、Service Account 自 2027-01-01 00:00 下线。插件已从兜底表、实时目录、CLI 合并和旧缓存恢复中过滤该 key；只含该条目的旧输出不再被当作有效完整目录。
+
 ## Windows 原生版实测（2026-12-04，UTC+8）
 
 - [国内官方发布清单](https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json)当时的 `latest` 为 **1.1.105**，发布日期为 2026-12-03（UTC）。Windows amd64 标准包是 [Bun 原生发行包](https://static.qoder.com.cn/qoder-cli-cn/releases/1.1.105/qoderclicn-windows-x64.zip)，不是同架构的 Node SEA `legacy` 变体。

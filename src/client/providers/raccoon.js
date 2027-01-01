@@ -49,6 +49,8 @@ export const raccoonSettings = ({ id, familyTitle, family, capabilities }) => ({
     unifiedTitle: familyTitle,
     familySide: 'free',
     quotaExtraResources: ['automation.status'],
-    permanentPackageNames: ['奖励积分'],
+    // 官方积分规则（2027-01-02）：加油包/充值积分永久有效；奖励积分自到账起 1 年内有效
+    // （不是永久）。这里只声明确实永久的真实包名，避免把奖励积分算进「永久额度」。
+    permanentPackageNames: ['充值积分'],
   },
 })

@@ -41,9 +41,9 @@ test('普通 API 目录与 Plan 密钥隔离，按各家合同解析', () => {
   assert.equal(step.catalog.request('fixture').url, 'https://api.stepfun.com/v1/models')
   assert.equal(step.chatPath, '/v1/chat/completions')
   const [flash] = step.catalog.parse({ data: [{ id: 'step-3.5-flash-2603' }, { id: 'step-router-v1' }, { id: 'stepaudio-fixture' }] })
-  // 上游真拉（2026-12-02）该 id 声明 reasoning_effort_support_list 为 low/medium/high；
-  // 无上游字段时回落到策展表的 STEPFUN_EFFORTS（同为三档）。
-  assert.deepEqual(flash.efforts, ['low', 'medium', 'high'])
+  // 官方当前只发布 low/high；上游未声明默认档时不猜 medium。
+  assert.deepEqual(flash.efforts, ['low', 'high'])
+  assert.equal(flash.defaultEffort, undefined)
   assert.equal(step.catalog.parse({ data: [{ id: 'step-router-v1' }] }).length, 0)
   assert.equal(qianfan.catalog.request('fixture').url, 'https://qianfan.baidubce.com/v2/models')
   const [ernie] = qianfan.catalog.parse({ data: [
@@ -288,7 +288,7 @@ test('DeepSeek 1214 沿用 1017 的渠道参数、思考档位与图片能力', 
       id: latestId, type: 'multimodal', status: 'active',
       context_length: 1_441_792, max_tokens: 393_216, endpoints: ['/v2/chat/completions'],
     }] })[0]
-    assert.deepEqual(qianfanApi.efforts, ['high', 'max'])
+    assert.deepEqual(qianfanApi.efforts, ['off', 'high', 'max'])
     assert.equal(qianfanApi.context, 1_048_576)
     assert.equal(qianfanApi.output, 393_216)
     const unisound = apikeyProvider('unisound').catalog.parse({ data: [{
@@ -424,8 +424,8 @@ test('Agnes parse：规格合并、图片/视频与无端点决策模型过滤�
     'agnes-2.5-pro-beta', 'agnes-2.5-pro-alpha', 'agnes-2.5-pro-theta', 'agnes-9.9-new',
   ])
   assert.deepEqual(rows[0], {
-    id: 'agnes-2.5-flash', name: 'Agnes 2.5 Flash', context: 524_288, output: 65_536,
-    attachment: true, reasoning: true, efforts: AGNES_EFFORTS, defaultEffort: 'off', free: true,
+    id: 'agnes-2.5-flash', name: 'Agnes 2.5 Flash', context: 0, output: 0,
+    attachment: false, reasoning: true, efforts: AGNES_EFFORTS, defaultEffort: 'off',
   })
   assert.equal(rows.find(entry => entry.id === 'agnes-3.0-flash').free, true)
   // 官方 2026-12 文档：agnes-3.0-pro 最大输出 256K（其余 Pro 仍 65,536）。
@@ -469,7 +469,7 @@ test('Agnes parse：坏形状返回 []，坏条目跳过', () => {
 })
 
 test('Agnes effortBody：off→none、有效档直发、其他 undefined', () => {
-  const row = agnes.fallback[0]
+  const row = agnes.fallback.find(entry => entry.id === 'agnes-3.0-flash')
   assert.deepEqual(agnes.effortBody('off', row), { reasoning_effort: 'none' })
   for (const effort of ['low', 'medium', 'high']) {
     assert.deepEqual(agnes.effortBody(effort, row), { reasoning_effort: effort })
@@ -525,8 +525,8 @@ test('Agnes balance：两个请求、分换算、unlimited 阈值、缺字段与
 
 test('Agnes fallback：七个确认存在的文本模型，字段与 parse 一致', () => {
   assert.deepEqual(agnes.fallback.map(row => row.id), [
-    'agnes-2.5-flash', 'agnes-3.0-flash', 'agnes-3.0-pro', 'agnes-2.5-pro',
-    'agnes-2.5-pro-beta', 'agnes-2.5-pro-alpha', 'agnes-2.5-pro-theta',
+    'agnes-3.1-flash', 'agnes-3.1-pro', 'agnes-3.0-flash', 'agnes-3.0-pro',
+    'agnes-2.5-pro', 'agnes-2.5-pro-beta', 'agnes-2.5-pro-theta',
   ])
   const parsed = Object.fromEntries(
     agnes.catalog.parse({ data: agnes.fallback.map(row => ({ id: row.id })) }).map(row => [row.id, row]),
@@ -725,13 +725,13 @@ test('千帆 Token Plan：静态字段、目录解析、思考参数方言与限
   assert.equal(parsed[0].context, 1_000_000)
   assert.equal(parsed[1].attachment, true)
   assert.equal(parsed[2].attachment, false)
-  // 思考方言：DeepSeek V4 带 reasoning_effort，GLM-5.2 两态 thinking，GLM-5.3 仅支持开启。
-  const ds = qianfan.fallback.find(r => r.id === 'deepseek-v4-pro')
+  // 思考方言：DeepSeek V4 带 reasoning_effort，路由别名两态 thinking，GLM-5.3 仅支持开启。
+  const ds = qianfan.fallback.find(r => r.id === 'deepseek-v4-pro-0813')
   assert.deepEqual(qianfan.effortBody('off', ds), { thinking: { type: 'disabled' } })
   assert.deepEqual(qianfan.effortBody('max', ds), { thinking: { type: 'enabled' }, reasoning_effort: 'max' })
-  const glm52 = qianfan.fallback.find(r => r.id === 'glm-5.2')
-  assert.deepEqual(qianfan.effortBody('high', glm52), { thinking: { type: 'enabled' } })
-  assert.deepEqual(qianfan.effortBody('off', glm52), { thinking: { type: 'disabled' } })
+  const alias = qianfan.fallback.find(r => r.id === 'qianfan-code-latest')
+  assert.deepEqual(qianfan.effortBody('high', alias), { thinking: { type: 'enabled' } })
+  assert.deepEqual(qianfan.effortBody('off', alias), { thinking: { type: 'disabled' } })
   const glm53 = qianfan.fallback.find(r => r.id === 'glm-5.3')
   assert.equal(qianfan.effortBody('off', glm53), undefined)
   assert.deepEqual(qianfan.effortBody('high', glm53), { thinking: { type: 'enabled' } })

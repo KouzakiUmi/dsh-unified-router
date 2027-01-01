@@ -89,6 +89,13 @@ test('Qoder 目录解析 max_output_tokens/maxOutputTokens 输出上限', () => 
   assert.equal(QODER_CN.fallbackModels.find(row => row.id === 'dfmodel').contextWindow, 1_000_000)
 })
 
+test('Qoder 实时目录解析过滤已下线的 kmodel（Kimi-K2.8-Preview）', () => {
+  const rows = [model('qmodel_latest', true, 0.4), model('kmodel', true, 0.8)]
+  assert.deepEqual(parseQoderModelList({ assistant: rows }).map(row => row.id), ['qmodel_latest'])
+  assert.equal(parseQoderModelList({ assistant: [model('kmodel', true, 0.8)] }), null, '只含已下线条目不算有效目录')
+  assert.equal(QODER_CN.fallbackModels.some(row => row.id === 'kmodel'), false)
+})
+
 test('Qoder 额度：cap/snake_case/组织包计入通用余额，专用包与过期包排除', () => {
   const future = new Date(Date.now() + 86_400_000).toISOString()
   const past = new Date(Date.now() - 86_400_000).toISOString()

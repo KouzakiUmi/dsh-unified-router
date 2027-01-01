@@ -36,7 +36,7 @@ dsh plugin --profile <profile> add <路径>
 3. **账号池渠道**（Raccoon、Qoder 中国版、TRAE；TRAE 只做账号签到）：点「添加账号」。手机上使用小浣熊时，如果出现内嵌画面，直接在画面中登录并确认授权，列表会自动刷新。如果显示「打开登录页」，在浏览器完成授权后回到设置页点「检查登录」。[凭据怎么拿](https://github.com/KouzakiUmi/dsh-unified-router/blob/main/docs/credentials.md)
 4. **自管账号渠道**：在「账号与额度」添加账号，到「渠道」打开「模型提供方」。MiniMax Code 国内版默认关闭推理，已有签到账号也不会自动开启；只想签到可保持关闭。[MiniMax Code 配置步骤](docs/credentials.md#minimax-code国内版)
 5. **API Key 渠道**：选择对应的套餐或按量卡片，在「渠道」分区填入 API Key 并保存。保存 Key 时，若模型提供方仍是关闭状态，插件会将其启用。
-6. **核对结果**：有模型的渠道在「模型」分区核对目录与开关；账号状态与支持的用量信息在「账号与额度」查看。MiniMax Code 查看签到记录，余额在官方客户端查看。
+6. **核对结果**：有模型的渠道在「模型」分区核对目录与开关；账号状态与支持的用量信息在「账号与额度」查看。MiniMax Code 的签到记录、积分与 M Plan 窗口也在该分区查看。
 
 ## 功能
 
@@ -74,9 +74,9 @@ dsh plugin --profile <profile> add <路径>
 | CodeArts | 自管账号 | 本机导入、浏览器授权或粘贴凭据 | 用量与免费日池 | 有 | 按账号合并内置模型、福利与教育权益目录 |
 | 千问办公 | 自管账号 | 浏览器设备码授权（打开系统浏览器授权后自动完成）；也可粘贴 device token | 个人版三档积分（每日 / 月度 / 长期）与剩余额度 | 无；[每日赠分并非普遍权益](https://docs.qwenwork.cn/benefits/personal) | 上游 `qwork` 模型目录（COSY 签名） |
 | [MiniMax Code（国内版）](docs/MANAGED-CHANNELS.md#6-minimax-code国内版) | 自管账号 | 官方 OAuth 浏览器登录（对齐 `mcode` 0.8.2），不需本机 CLI 或按量 Key | 积分、M Plan 档位与到期、5 小时 / 每周窗口 | 手动 / 自动 | 国内产品目录，仅 M3.1-Flash、M4、DeepSeek-Flash |
-| [QuWork（实验性）](docs/MANAGED-CHANNELS.md#7-quwork) | 自管账号 | QuWork Chat 登录页申请短信，回到插件确认并登录 | 总积分、永久与限时积分、订阅余额 | 手动 / 自动 | 账号目录与产品启用清单的交集 |
+| [QuWork（实验性）](docs/MANAGED-CHANNELS.md#7-quwork) | 自管账号 | 推荐本机转接浏览器登录；也可从 QuWork Chat 登录页申请短信后回到插件确认 | 总积分、永久与限时积分、订阅余额 | 手动 / 自动 | 账号目录与产品启用清单的交集 |
 | 商汤 Token Plan | API Key | 渠道页填 API Key；控制台额度用浏览器授权 | 配置控制台令牌后显示积分池、5 小时 / 7 天窗口与赠送额度 | 无 | 上游 `GET /v1/models`（`token.sensenova.cn`） |
-| Agnes | API Key | 渠道页填 API Key | New API 账单接口（`hard_limit_usd` / `total_usage`），实测返回无限额度 | 无 | 上游 `GET /v1/models` |
+| Agnes | API Key | 渠道页填 API Key | New API 账单接口（`hard_limit_usd` / `total_usage`）；仅在上游明确返回无限额度时标记 | 无 | 上游 `GET /v1/models` |
 | 云知声 | API Key | 渠道页填 API Key；控制台会话读 U Plan 额度 | U Plan 积分和窗口重置倒计时 | 无 | 上游 `GET /anthropic/v1/models`（Anthropic 兼容模型列表） |
 | 千帆 Token Plan | API Key | 渠道页填 API Key；控制台会话读额度 | 控制台按月度积分 / Token 制展示 | 无 | 上游 `GET /v2/tokenplan/personal/models`（OpenAI 兼容） |
 | 阿里云百炼 | API Key | 套餐专属 Key；阿里云 AK/SK 或控制台 Cookie 读额度 | 5 小时 / 周 / 月度百分比窗口 | 无 | 上游 `GET /compatible-mode/v1/models`（OpenAI 兼容） |

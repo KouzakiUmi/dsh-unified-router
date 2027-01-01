@@ -289,8 +289,9 @@ test('独立后端渠道的精选列表、启停恢复与持久化', async t => 
     const expected = {
       raccoon: { total: 7, off: ['sn-glm-5-3'], legacy: [] },
       'raccoon-pro': { total: 7, off: ['sn-glm-5-3-p'], legacy: [] },
-      // 新的 Qwen4 Max/GLM-5.4 与旧路线共存；恢复推荐不删除旧路线。
-      qodercn: { total: 13, off: ['dmodel', 'gmodel', 'kmodel', 'qfmodel', 'qmodel_38max'], legacy: ['kmodel'] },
+      // 新的 Qwen4 Max/GLM-5.4 与旧路线共存；Kimi-K2.8-Preview（kmodel）已按官方
+      // 下线公告移除，不再出现在兜底目录（2027-01-02）。
+      qodercn: { total: 12, off: ['dmodel', 'gmodel', 'qfmodel', 'qmodel_38max'], legacy: [] },
     }
     // ⚠️ 每个被断言 `visible()` 的 provider 都必须有账号：适配器的
     // `providerCatalogVisible` 门禁在「无已登录账号」时返回 []（隐藏分组），

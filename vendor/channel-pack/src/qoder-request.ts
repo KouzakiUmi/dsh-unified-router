@@ -45,8 +45,15 @@ const INFER_QUERY = 'FetchKeys=llm_model_result&AgentId=agent_common&Encode=1'
  */
 const INFER_PATH_SIG = INFER_PATH.replace(/^\/algo/, '')
 
-/** 客户端版本与产品标识（与 `QODER` 产品配置保持一致）。 */
-const COSY_VERSION = '1.1.49'
+/**
+ * 客户端版本（CLI 身份）。
+ *
+ * 2027-01-02 核对官方 Qoder CN CLI 1.2.9（静态发布清单 2026-12-31）：
+ * `client_version` / `business_version` / `Cosy-Version` 均为 `1.2.9`，
+ * `client_type=5`、`business_product=cli`、`business_type=agent`、`scene=assistant`。
+ * 推理信封沿用 CLI 身份，故 COSY 版本取当前官方 CLI；旧值 `1.1.49` 已过时。
+ */
+const COSY_VERSION = '1.2.9'
 
 /** 请求体编码的自定义字母表（WASM data 段里的常量，64 字符）。 */
 const BODY_ALPHABET = '_doRTgHZBKcGVjlvpC,@aFSx#DPuNJme&i*MzLOEn)sUrthbf%Y^w.(kIQyXqWA!'

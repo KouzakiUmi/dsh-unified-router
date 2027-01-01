@@ -132,15 +132,15 @@ async function requestJson(
 }
 
 /**
- * 每日积分的自然日失效时刻（UTC+8 次日 0 点）。
- * 上游余额接口不逐包下发到期时间；每日积分每日刷新、未用完即作废，
- * 按已确认的重置口径推导，与宿主 `dayInChina` 的换日边界一致。
+ * 构造一个资源包条目。
+ *
+ * ⚠️ 官方积分规则（`doc.xiaohuanxiong.com/zh-hans/saas-user/user_manual/office_app/points_rules.html`，
+ * 2027-01-02 核对）：每日赠送积分每笔**领取后 7 天有效**（含领取当天，可用至领取日后第 6 天
+ * 24:00），账户多笔未到期时按各自到期时间清零；奖励积分自到账起 1 年内有效；每月赠送积分
+ * 在订阅周期内有效；加油包（充值）积分永久有效。上游 `points/v1/balance` 只给 `daily_points`
+ * 等**合计值**、不逐笔给到期时间，无法据此算出可信到期时刻；因此这里不推导 `deductionEndTime`
+ * （旧实现按 UTC+8 次日 0 点推导，已与当前 7 天规则不符）。
  */
-export function chinaDayEndMs(now: number): number {
-  return (Math.floor((now + 8 * 3_600_000) / 86_400_000) + 1) * 86_400_000 - 8 * 3_600_000
-}
-
-/** 构造一个资源包条目。`deductionEndMs` 只在该池确有失效时刻时传入。 */
 function makePackage(name: string, remaining: number, deductionEndMs?: number): CreditPackage {
   return {
     name,
@@ -159,8 +159,9 @@ function makePackage(name: string, remaining: number, deductionEndMs?: number): 
 /**
  * 查询积分余额（映射成既有的 `CreditBalance` 形状）。
  *
- * ⚠️ 各池**分开作 package**，让用户看出「注册礼包 / 每日 / 充值」是独立来源
- * —— 它们的有效期与回补规则都不同（每日积分每日刷新、充值积分长期有效）。
+ * ⚠️ 各池**分开作 package**，让用户看出「奖励 / 每日 / 会员 / 充值」是独立来源
+ * —— 它们的有效期与回补规则都不同（每日积分领取后 7 天有效、奖励积分 1 年、
+ * 每月积分随订阅周期、加油包/充值积分永久有效）；余额接口不逐笔下发到期时间时不猜。
  *
  * @returns 查不到时返回 `null`（卡片显示原因，**不是** 0）。
  */
@@ -193,8 +194,9 @@ export async function fetchRaccoonCreditBalance(
   const topup = readNumber(envelope.data.topup_points)
   const monthly = readNumber(envelope.data.monthly_points)
   if (reward !== undefined) packages.push(makePackage('奖励积分', reward))
-  // 每日积分当日有效：带上自然日失效时刻，供临期选号与界面「到期」展示。
-  if (daily !== undefined) packages.push(makePackage('每日积分', daily, chinaDayEndMs(Date.now())))
+  // 每日积分是未到期各笔的合计（官方规则每笔领取后 7 天），余额不逐笔给到期时间，
+  // 不按自然日次日 0 点伪造 deductionEndTime。
+  if (daily !== undefined) packages.push(makePackage('每日积分', daily))
   if (monthly !== undefined && monthly > 0) packages.push(makePackage('会员积分', monthly))
   if (topup !== undefined) packages.push(makePackage('充值积分', topup))
 

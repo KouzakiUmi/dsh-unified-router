@@ -28,8 +28,8 @@
  */
 import { createCipheriv, createHash, constants, publicEncrypt, randomBytes } from 'node:crypto'
 
-/** 协议版本（客户端 1.0.10 实测）。 */
-export const COSY_VERSION = '1.0.10'
+/** 协议版本（CLI 身份）：2027-01-02 官方 Qoder CN CLI 1.2.9 的 `Cosy-Version` 取值。 */
+export const COSY_VERSION = '1.2.9'
 const APP_CODE = 'cosy'
 const SECRET_B64 = 'd2FyLCB3YXIgbmV2ZXIgY2hhbmdlcw=='
 const SEP = '&'
@@ -153,7 +153,8 @@ export function cosyHeaders(session: CosySession, fullUrl: string, body: string,
     'login-version': 'v2',
     'user-agent': 'Go-http-client/2.0',
     'cosy-scene': 'assistant',
-    'cosy-business-product': 'ide',
+    // CLI 身份（clienttype 5）：官方 CLI 1.2.9 的 business_product 是 cli，不是桌面 ide。
+    'cosy-business-product': 'cli',
     'cosy-business-type': 'agent',
   }
 }

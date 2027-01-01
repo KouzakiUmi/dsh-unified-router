@@ -236,7 +236,8 @@ test('推理请求带全五个小写 x-client-* 头，且不发设备号', async
     // `X-Client-Platform` 大写形态不同）。
     assert.equal(headers['x-client-name'], '@raccoon/office-desktop')
     assert.equal(headers['x-client-platform'], 'desktop-windows-x64')
-    assert.equal(headers['x-client-version'], 'v1.2.7')
+    // 版本跟随官方 Windows 下载目录（2027-01-02 → 1.4.0）；其余形态字段仍来自 1.2.7 核对。
+    assert.equal(headers['x-client-version'], 'v1.4.0')
     assert.equal(headers['x-client-channel'], 'official')
     // 系统版本现算（`os.release()`），但**宿主真实 OS 必须与声明平台一致**：
     // Linux/Android 宿主 × `desktop-windows-x64` 形态会发出 Linux 内核串，

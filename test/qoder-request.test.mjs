@@ -103,6 +103,7 @@ test('Qoder 请求：URL、COSY 头与 WASM 实测结构一致', async () => {
     )
     assert.equal(req.headers.Accept, 'text/event-stream')
     assert.equal(req.headers['Cosy-ClientType'], '5')
+    assert.equal(req.headers['Cosy-Version'], '1.2.9')
     assert.equal(req.headers['Cosy-MachineType'], '5')
     assert.equal(req.headers['Cosy-MachineId'], 'machine-test-uuid-0001')
     assert.equal(req.headers['Cosy-MachineToken'], 'machine-test-uuid-0001')

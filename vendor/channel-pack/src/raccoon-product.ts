@@ -349,7 +349,7 @@ export interface RaccoonProduct {
     name: string
     /** `x-client-platform`：`desktop-<os>-<arch>` 三段形态。 */
     platform: string
-    /** `x-client-version`：`v` 前缀的三段版本（`v1.2.7`）。 */
+    /** `x-client-version`：`v` 前缀的三段版本（当前官方稳定版 `v1.4.0`）。 */
     version: string
     /** `x-client-os-version`：系统版本串；运行期用 `os.release()` 现算。 */
     osVersion?: string
@@ -761,15 +761,18 @@ export const RACCOON: RaccoonProduct = {
   desktopApiPrefix: '/api/web/desktop/v1',
   clientPlatform: 'desktop-windows',
   clientVersion: 'v1.0.35',
-  // ACP 推理形态头：2026-12-04 从本机签名有效的桌面端 1.2.7 实测采集
-  // （`app.asar` 的 package.json + box-agent 的 `ClientInfo.headers_for_url`）。
+  // ACP 推理形态头：结构在 2026-12-04 从本机签名有效的桌面端 1.2.7 实测采集
+  // （`app.asar` 的 package.json + box-agent 的 `ClientInfo.headers_for_url`）；
+  // 版本号按 2027-01-02 官方 Windows 下载目录更新为 1.4.0
+  // （`xiaohuanxiong.com/download/catalog?platform=windows-x64` → 1.4.0 exe；
+  // 更新清单 `office-agent/win/latest.yml` 当时仍标 1.3.9，属发布滞后）。
   // ⚠️ 与上面两段式的 `clientPlatform` 是两套取值，别合并。
   acpClient: {
     // 客户端 package.json 的 `name`（不是 `clientName`）：box-agent 的
     // `readOfficePackageName` 读 `name`，缺省才退到 `app.getName()`。
     name: '@raccoon/office-desktop',
     platform: 'desktop-windows-x64',
-    version: 'v1.2.7',
+    version: 'v1.4.0',
     channel: 'official',
   },
   defaultCredentialRef: 'RACCOON_ACCESS_TOKEN',

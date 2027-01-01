@@ -21,7 +21,7 @@
  *
  * @module dsh-unified-router/qoder-model-list
  */
-import type { QoderFallbackModel } from './qoder-product.js'
+import { QODER_CN_RETIRED_MODEL_KEYS, type QoderFallbackModel } from './qoder-product.js'
 
 /**
  * 目录接口路径。
@@ -190,7 +190,7 @@ export function parseQoderModelCatalog(json: unknown): { models: QoderFallbackMo
   const seen = new Set<string>()
   for (const entry of rows) {
     const row = toQoderModelRow(entry)
-    if (row === null || seen.has(row.id)) continue
+    if (row === null || seen.has(row.id) || QODER_CN_RETIRED_MODEL_KEYS.has(row.id)) continue
     seen.add(row.id)
     out.push(row)
   }

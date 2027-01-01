@@ -76,6 +76,17 @@ test('modelWire：能力字段缺席即未知；倍率形状不合法时整条 r
     { label: 'x2.5', tone: 'info' }, '倍率为 0 时不写 multiplier')
 })
 
+test('modelWire：新产品标签按固定色调展示，不附带猜测倍率', () => {
+  const expected = {
+    '最新·7折': 'success', '轻任务首选': 'info', '限时特惠': 'info', '限时6折': 'info',
+  }
+  for (const [label, tone] of Object.entries(expected)) {
+    assert.deepEqual(modelWire({ id: 'm', name: '模型', rate: { label, tone: 'warning', multiplier: 0.7 } }).rate,
+      { label, tone }, `${label} 使用契约层固定色调且不发布倍率`)
+  }
+  assert.equal('rate' in modelWire({ id: 'm', name: '模型', rate: { label: '未知促销', tone: 'info' } }), false)
+})
+
 test('modelView / accountView：视图层补 UI 缺省值，且仍不含 undefined', () => {
   const model = modelView({ id: 'm', name: '' }, 'raccoon')
   assert.equal(model.key, 'raccoon:m', '组合键由契约层产出')

@@ -380,8 +380,9 @@ export const QODER: QoderProduct = {
 }
 
 /**
- * 中国版目录：以用户提供的官方客户端截图为准，公开文档复核于 2026-11-02。
- * 仅包含 CN 已确认的 11 项；不把国际版档位或免费活动加入 CN。
+ * 中国版目录：以用户提供的官方客户端截图为准，公开文档复核于 2026-11-02；
+ * 2027-01-02 按官方模型下线公告移除已下线的 Kimi-K2.8-Preview（`kmodel`）。
+ * 仅包含 CN 已确认的 12 项；不把国际版档位或免费活动加入 CN。
  * 倍率保留该账号采样值（含错峰折扣），实际价格以客户端为准。
  * 上下文采用官方 200K / 400K / 1M 档位；思考档位保留官方截图取值。
  * 默认选型与来源见根目录 MODEL-CURATION.md；标为备选不代表上游不可用。
@@ -446,13 +447,6 @@ const QODER_CN_FALLBACK_MODELS: readonly QoderFallbackModel[] = [
     supportsImage: true, supportsThinking: true,
     efforts: ['high', 'low', 'max'], defaultEffort: 'high',
   },
-  // 同目录已有 Kimi-K3.1-Pro（`kmodel_latest`），K2.8 预览款默认不选。
-  {
-    id: 'kmodel', name: 'Kimi-K2.8-Preview', contextWindow: 200_000, priceFactor: 0.8,
-    supportsImage: true, supportsThinking: true,
-    efforts: ['high', 'low', 'max'], defaultEffort: 'high',
-    stale: true, staleReason: '同目录已有 Kimi-K3.1-Pro。',
-  },
   {
     id: 'jmodel', name: 'Step-5-Preview', contextWindow: 1_000_000, priceFactor: 0.3,
     supportsImage: true, supportsThinking: true,
@@ -478,14 +472,27 @@ const QODER_CN_FALLBACK_MODELS: readonly QoderFallbackModel[] = [
  * 判据是两条独立取证：本机 0.4.11 目录的 15 个逻辑键；
  * `dsh-router-qoder` 的实测结论「显示用名字、请求用 key，拿显示名请求上游
  * 只会 404，不要照规律猜 key」。
+ * 2027-01-02：`kmodel`（Kimi-K2.8-Preview）已按官方下线公告从可调用集合移除。
  */
 export const QODER_CN_KNOWN_MODEL_KEYS: ReadonlySet<string> = new Set([
   'auto', 'fast',
   'gmodel', 'gfmodel', 'gm51model',
   'dmodel', 'dfmodel',
   'mmodel',
-  'kmodel', 'kmodel_latest',
+  'kmodel_latest',
   'qmodel', 'qmodel_latest', 'qmodel_38max', 'q37fmodel', 'qfmodel',
+])
+
+/**
+ * 官方已下线的 Qoder CN 调用 key：旧缓存、旧 CLI 输出和远端残留条目都不能再把它们复活。
+ *
+ * - `kmodel`（Kimi-K2.8-Preview）：官方下线公告（2026-12-09）——
+ *   常规账号 2026-12-15 00:00、Service Account 2027-01-01 00:00 下线；
+ *   2027-01-02 核对时两类账号均已过下线时间。
+ *   来源：https://docs.qoder.cn/product-overview/kimi-k2-8-preview-retirement
+ */
+export const QODER_CN_RETIRED_MODEL_KEYS: ReadonlySet<string> = new Set([
+  'kmodel',
 ])
 
 /** Qoder provider 配置（**中国版**）。 */

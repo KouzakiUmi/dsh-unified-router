@@ -46,7 +46,26 @@ test('StepFun 按量：reasoning_effort_support_list 决定档位', () => {
     { id: 'step-3.5-flash', model_type: '大语言模型', max_input_tokens: 262144, enable_reason: true, supported_protocols: ['chat', 'messages'], reasoning_effort_support_list: ['low', 'medium', 'high'] },
   ])
   assert.deepEqual(flash.efforts, ['low', 'medium', 'high'])
-  assert.equal(flash.defaultEffort, 'medium')
+  assert.equal(flash.defaultEffort, undefined, '上游未声明默认档时不猜 medium')
+})
+
+test('StepFun：Step 3.5 Flash 与 2603 只发布官方 low/high，不猜默认档', () => {
+  for (const id of ['step-3.5-flash', 'step-3.5-flash-2603']) {
+    for (const spec of [apikeyProvider('stepfun'), apikeyProvider('stepfun-api')]) {
+      const [row] = spec.catalog.parse({ data: [{ id, model_type: '大语言模型', supported_protocols: ['chat'] }] })
+      assert.deepEqual(row.efforts, ['low', 'high'], id)
+      assert.equal(row.defaultEffort, undefined, id)
+      assert.deepEqual(spec.effortBody('low', row), { reasoning_effort: 'low' })
+      assert.deepEqual(spec.effortBody('high', row), { reasoning_effort: 'high' })
+      assert.equal(spec.effortBody('medium', row), undefined, id)
+    }
+  }
+})
+
+test('StepFun：Step 5 兜底输出上限按官方 64K，不再沿用旧 128K', () => {
+  const row = apikeyProvider('stepfun').fallback.find(item => item.id === 'step-5')
+  assert.equal(row.output, 64_000)
+  assert.deepEqual(row.efforts, ['low', 'medium', 'high', 'xhigh', 'max'])
 })
 
 test('StepFun 按量：完整发布上游 xhigh/max，并无档位表时保留会思考能力', () => {
@@ -94,7 +113,7 @@ test('StepFun 按量：无 model_type 的搜索类条目仍被挡', () => {
 test('StepFun 按量：上游没给规格字段时回落策展表（不记 0）', () => {
   const [flash] = parse([{ id: 'step-3.5-flash', model_type: '大语言模型', supported_protocols: ['chat'] }])
   assert.equal(flash.context, 262144)
-  assert.deepEqual(flash.efforts, ['low', 'medium', 'high'])
+  assert.deepEqual(flash.efforts, ['low', 'high'])
 })
 
 test('StepFun 按量：router 始终不发布', () => {

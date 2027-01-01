@@ -17,6 +17,7 @@ export const raccoonPro = {
     permanentLock: false,
     // 家族里本侧代表订阅面：账号按 plan 取 `pro`。与 `raccoon` 的 `free` 对称。
     familySide: 'pro',
-    permanentPackageNames: ['奖励积分'],
+    // 与免费面同口径：官方规则里永久有效的是加油包/充值积分；奖励积分只有 1 年。
+    permanentPackageNames: ['充值积分'],
   },
 }

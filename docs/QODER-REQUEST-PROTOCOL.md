@@ -18,7 +18,7 @@
 | 路径 | `/algo/api/v2/service/pro/sse/agent_chat_generation` | 同左 |
 | 查询串 | `?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1` | 同左 |
 | 方法 | `POST` | 同左 |
-| `Cosy-Version` | `1.1.49` | `1.1.32` |
+| `Cosy-Version` | `1.2.9`（官方 CLI 1.2.9 身份） | `1.1.32` |
 | `Cosy-ClientType` | `5` | `6` |
 | `Cosy-Business-Product` | `cli` | `qoder_work` |
 | `session_type`（请求体） | 默认 `qodercli`（国际版口径） | `qoder_work` |

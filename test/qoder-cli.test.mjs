@@ -1,14 +1,33 @@
 // 原生 CLI 的 MODEL 单列输出：有调用 key 和只有展示名是两种目录证据。
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { delimiter, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { defaultRunQoderCli, resolveQoderCli, parseQoderCliModels, mergeQoderCatalog, refreshQoderCatalog, readQoderCatalog, saveQoderCatalog } from '../vendor/channel-pack/src/qoder-cli.ts'
-import { QODER_CN } from '../vendor/channel-pack/src/qoder-product.ts'
-import { readableModelName } from '../lib/model-catalog.js'
+
+// 源码的 TS 约定用 `./x.js` 指代源文件；直接跑 TS 时补上 `.js` → `.ts`。
+const sourceHooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.startsWith('.') && specifier.endsWith('.js') && context.parentURL !== undefined) {
+      const parent = fileURLToPath(context.parentURL)
+      if (parent.includes(`${sep}channel-pack${sep}src${sep}`)) {
+        const candidate = resolve(dirname(parent), specifier.replace(/\.js$/u, '.ts'))
+        if (fs.existsSync(candidate)) return { url: pathToFileURL(candidate).href, shortCircuit: true }
+      }
+    }
+    return next(specifier, context)
+  },
+})
+const {
+  defaultRunQoderCli, resolveQoderCli, parseQoderCliModels, mergeQoderCatalog,
+  refreshQoderCatalog, readQoderCatalog, saveQoderCatalog,
+} = await import('../vendor/channel-pack/src/qoder-cli.ts')
+const { QODER_CN, QODER_CN_KNOWN_MODEL_KEYS } = await import('../vendor/channel-pack/src/qoder-product.ts')
+const { readableModelName } = await import('../lib/model-catalog.js')
+test.after(() => sourceHooks.deregister())
 
 const ok = stdout => ({ stdout, stderr: '', code: 0 })
 
@@ -112,20 +131,49 @@ test('机械可读化保留版本小数和原模型标识', () => {
 })
 
 // Windows 原生 1.1.105 --list-models 的公开 stdout 样本。这不代表其他账号的授权清单。
+// 2027-01-02：官方公告已下线的 Kimi-K2.8-Preview 不再属于当前样本（见下方 retired 用例）。
 const nativeLabels = ['Auto', 'Fast', 'Qwen4-Max', 'Qwen3.8-Max', 'Qwen3.8-Flash', 'MiniMax-M4', 'Step-5',
-  'DeepSeek-V4-Pro', 'DeepSeek-Flash', 'GLM-5.4', 'GLM-5.3', 'GLM-5.3-Flash', 'Kimi-K3.1-Pro', 'Kimi-K2.8-Preview', 'MiniMax-M3.1-Flash']
+  'DeepSeek-V4-Pro', 'DeepSeek-Flash', 'GLM-5.4', 'GLM-5.3', 'GLM-5.3-Flash', 'Kimi-K3.1-Pro', 'MiniMax-M3.1-Flash']
 const table = (...lines) => ['MODEL', ...lines].join('\n')
 
 test('原生版纯名实表：逐行取已证实的 key，不把 Step-5 当预览款，不给未知型号造 ID', async () => {
   const r = await refreshQoderCatalog(async () => ok(table(...nativeLabels)), QODER_CN.fallbackModels)
   assert.equal(r.source, 'remote'); assert.equal(r.issue, 'partial-model-keys'); assert.equal(r.authoritative, false)
   assert.deepEqual(r.catalog.map(m => m.id), ['auto', 'fast', 'qmodel_latest', 'qmodel_38max', 'qfmodel', 'dmodel', 'dfmodel',
-    'gmodel_latest', 'gmodel', 'gfmodel', 'kmodel_latest', 'kmodel', 'mmodel'])
+    'gmodel_latest', 'gmodel', 'gfmodel', 'kmodel_latest', 'mmodel'])
   assert.equal(r.catalog.find(m => m.id === 'fast').priceFactor, undefined, '路线名并不提供价格')
   const onlyHistorical = await refreshQoderCatalog(async () => ok(table('Qwen4-Max')), QODER_CN.fallbackModels)
   assert.equal(onlyHistorical.count, 1); assert.equal(onlyHistorical.authoritative, false)
   const older = await refreshQoderCatalog(async () => ok(table('Auto', 'Fast', 'New Model (new-key)')), QODER_CN.fallbackModels)
   assert.equal(older.authoritative, true); assert.equal(older.issue, undefined)
+})
+
+test('已下线的 Kimi-K2.8-Preview（kmodel）不会从兜底表、旧缓存或旧 CLI 输出复活', async () => {
+  assert.equal(QODER_CN.fallbackModels.some(model => model.id === 'kmodel' || model.name === 'Kimi-K2.8-Preview'), false)
+  assert.equal(QODER_CN_KNOWN_MODEL_KEYS.has('kmodel'), false)
+  const fromCli = await refreshQoderCatalog(
+    async () => ok(table('Qwen4-Max (qmodel_latest)', 'Kimi-K2.8-Preview (kmodel)')),
+    QODER_CN.fallbackModels,
+  )
+  assert.deepEqual(fromCli.catalog.map(model => model.id), ['qmodel_latest'])
+  assert.equal(fromCli.issue, 'partial-model-keys')
+  assert.equal(fromCli.authoritative, false)
+  const fromPrevious = await refreshQoderCatalog(
+    async () => ok(table('Kimi-K2.8-Preview')),
+    QODER_CN.fallbackModels,
+    [{ id: 'kmodel', name: 'Kimi-K2.8-Preview', contextWindow: 200_000 }],
+  )
+  assert.equal(fromPrevious.catalog, null)
+  assert.equal(fromPrevious.issue, 'no-model-key')
+  const dir = await mkdtemp(join(tmpdir(), 'qoder-retired-cache-'))
+  try {
+    const file = join(dir, 'catalog.json')
+    await writeFile(file, JSON.stringify([
+      { id: 'kmodel', name: 'Kimi-K2.8-Preview', contextWindow: 200_000 },
+      { id: 'qfmodel', name: 'Qwen3.8-Flash', contextWindow: 200_000 },
+    ]))
+    assert.deepEqual(readQoderCatalog(file, QODER_CN.fallbackModels).map(model => model.id), ['qfmodel'])
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test('名称冲突、重复与旧 key 不会误选，未识别格式与无 ID 不混作未登录', async () => {

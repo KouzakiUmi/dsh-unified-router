@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import {
   createWorkBuddyManager, WORKBUDDY_METHODS, WORKBUDDY_ACCOUNTS_REF,
   WORKBUDDY_ACCOUNT_REF_PREFIX, WORKBUDDY_LEGACY_AUTH_REF, WORKBUDDY_LEGACY_ADOPTED_REF, WORKBUDDY_MAX_ACCOUNTS,
+  WORKBUDDY_DESKTOP_VERSION, WORKBUDDY_CLI_VERSION,
 } from '../lib/workbuddy.js'
 import { WorkBuddyAuthPlugin, _internal } from '../vendor/workbuddy/index.mjs'
 import { gunzipSync } from 'node:zlib'
@@ -2749,4 +2750,89 @@ test('WorkBuddy 换号时重新选号：按当前余额快照重排剩余候选'
     assert.equal(calls.length, 2, '每次换号都重新调用排序方')
     assert.deepEqual(calls[1], [f.accounts[1].id, f.accounts[2].id], '已试账号不再进入候选')
   } finally { await f.stop() }
+})
+
+test('WorkBuddy 版本头使用官方稳定归档 5.13.2 与随包 CLI 2.185.0', async () => {
+  assert.equal(WORKBUDDY_DESKTOP_VERSION, '5.13.2')
+  assert.equal(WORKBUDDY_CLI_VERSION, '2.185.0')
+  assert.equal(_internal.SITES.workbuddy.app, '5.13.2')
+  assert.equal(_internal.SITES.workbuddy.cli, '2.185.0')
+  const dir = await mkdtemp(join(tmpdir(), 'workbuddy-identity-'))
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: authJson('fixture', 'fixture-refresh') }])
+  const seen = []
+  const manager = createWorkBuddyManager(context(creds), {
+    stateFile: join(dir, 'state.json'), modelSettingsFile: join(dir, 'preferences.json'), catalogFile: join(dir, 'catalog.json'),
+  }, { plugin: (_id, options) => WorkBuddyAuthPlugin(options) })
+  try {
+    await withFetch((call, init) => {
+      if (call.path === '/v3/config') {
+        seen.push({
+          userAgent: headerOf(init.headers, 'User-Agent'),
+          ideVersion: headerOf(init.headers, 'X-IDE-Version'),
+          product: headerOf(init.headers, 'X-Product'),
+        })
+        return env({ models: [{ id: 'm1', name: 'M1', maxInputTokens: 1000 }], agents: [{ name: 'cli', models: ['m1'] }] })
+      }
+      if (call.path.endsWith('/busy')) return env([])
+      return undefined
+    }, async () => {
+      await manager.call('workbuddy.models', { provider: 'workbuddy' })
+    })
+    assert.deepEqual(seen[0], {
+      userAgent: 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0',
+      ideVersion: '5.13.2',
+      product: 'SaaS',
+    })
+  } finally {
+    manager.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('WorkBuddy 目录：远端失败或明确空目录保留旧缓存；无缓存才回退内置表', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'workbuddy-catalog-edge-'))
+  const creds = credentialsFixture()
+  seed(creds, [{ entry: SEED.a, auth: authJson('fixture', 'fixture-refresh') }])
+  let mode = 'remote'
+  const plugin = { provider: { models: async () => {
+    if (mode === 'throw') throw new Error('offline')
+    if (mode === 'empty') return {}
+    return { 'm-a': { name: 'Model A', limit: { context: 2048, output: 512 } } }
+  } } }
+  const make = (suffix = '') => createWorkBuddyManager(context(creds), {
+    stateFile: join(dir, `state${suffix}.json`), modelSettingsFile: join(dir, `prefs${suffix}.json`),
+    catalogFile: join(dir, `catalog${suffix}.json`),
+  }, { plugin })
+  let manager = make()
+  try {
+    assert.equal((await manager.call('workbuddy.models', { provider: 'workbuddy' })).source, 'remote')
+    assert.deepEqual((await manager.call('workbuddy.models', { provider: 'workbuddy' })).models.map(row => row.id), ['m-a'])
+    await manager.call('workbuddy.models', { provider: 'workbuddy' })
+    manager.dispose()
+    for (const next of ['throw', 'empty']) {
+      mode = next
+      manager = make()
+      const result = await manager.call('workbuddy.models', { provider: 'workbuddy' })
+      assert.equal(result.source, 'cached', `${next} 时保留旧目录`)
+      assert.deepEqual(result.models.map(row => row.id), ['m-a'])
+      manager.dispose()
+    }
+    mode = 'remote'
+    const freshDir = await mkdtemp(join(tmpdir(), 'workbuddy-catalog-fresh-'))
+    try {
+      mode = 'empty'
+      const fresh = createWorkBuddyManager(context(creds), {
+        stateFile: join(freshDir, 'state.json'), modelSettingsFile: join(freshDir, 'prefs.json'), catalogFile: join(freshDir, 'catalog.json'),
+      }, { plugin })
+      const fallback = await fresh.call('workbuddy.models', { provider: 'workbuddy' })
+      assert.equal(fallback.source, 'fallback')
+      assert.ok(fallback.models.length > 0, JSON.stringify(fallback.models.map(row => row.id)))
+      assert.equal(await readFile(join(freshDir, 'catalog.json')).catch(() => null), null, '空目录或兜底表不写目录缓存')
+      fresh.dispose()
+    } finally { await rm(freshDir, { recursive: true, force: true }) }
+  } finally {
+    manager.dispose?.()
+    await rm(dir, { recursive: true, force: true })
+  }
 })

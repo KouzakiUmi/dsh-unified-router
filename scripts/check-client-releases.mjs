@@ -57,15 +57,17 @@ function codeArtsDesktop(text) {
   return { version: [...versions][0] }
 }
 
-function traeUnified(text) {
-  // 统一版网页在同一条元数据中同时给出版本和产品；不采信 IDE 内核、CLI 或旧 TraeWork 的号。
-  const cards = /<div class="[^"<>]{0,110}\bversion-[^"<>]{1,90}">\s*v(?:<!--\s*-->)?([^<\s]{1,50})<\/div>\s*<span class="[^"<>]{1,110}">([^<>]{1,40})<\/span>/g
-  for (const [, version, product] of text.matchAll(cards)) {
-    if (product.trim() !== 'TRAE') continue
-    if (!exactVersion.test(version)) fail()
-    return { version }
-  }
-  fail()
+function traeLatest(text) {
+  // 官方版本接口直接给国内 Windows x64 的稳定版；不采信滞后更新日志、SOLO、CLI 或其它地区。
+  const json = JSON.parse(text)
+  if (json?.success !== true || json?.status !== 'success') fail()
+  const rows = json?.data?.manifest?.win32?.versions
+  if (!Array.isArray(rows)) fail()
+  const matches = rows.filter(row => row?.region === 'cn' && row?.arch === 'x64' && typeof row.version === 'string')
+  if (matches.length !== 1 || !exactVersion.test(matches[0].version)) fail()
+  const url = new URL(matches[0].url)
+  if (url.origin !== 'https://lf-cdn.trae.com.cn' || !url.pathname.includes('/releases/stable/')) fail()
+  return { version: matches[0].version }
 }
 
 function raccoonDownload(response) {
@@ -79,13 +81,13 @@ function raccoonDownload(response) {
 
 // baseline 是上次核实的同一发行渠道，与应用发给服务端的参数无关。
 const sources = [
-  ['raccoon', 'Windows x64 官方下载', '1.2.7', 'https://xiaohuanxiong.com/download/catalog?platform=windows-x64', raccoonDownload, 'HEAD'],
-  ['workbuddy', '国内 Windows x64 正式版归档与构建', '5.11.3.43806934', 'https://www.codebuddy.cn/docs/workbuddy/Download-History', workBuddyArchive],
-  ['qwenwork', '国内桌面更新日志', '2.4.5', 'https://docs.qwenwork.cn/release-notes/desktop.md', text => datedUpdate(text, '千问办公')],
-  ['qodercn', '国内桌面更新日志', '0.6.2', 'https://changelog.qoder.cn/app.md', text => datedUpdate(text, 'Qoder')],
-  ['qodercn-cli', '国内原生 Windows x64 CLI（不是 npm 或内置 worker）', '1.1.106', 'https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json', cliRelease],
-  ['trae', '国内融合版桌面更新日志（不是旧 SOLO）', '3.4.28', 'https://www.trae.cn/changelog', traeUnified],
-  ['codearts', '国内桌面 Beta / work（不是 IDE 或市场插件）', '0.2.9', 'https://codearts.huaweicloud.com/download.html', codeArtsDesktop],
+  ['raccoon', 'Windows x64 官方下载', '1.4.0', 'https://xiaohuanxiong.com/download/catalog?platform=windows-x64', raccoonDownload, 'HEAD'],
+  ['workbuddy', '国内 Windows x64 正式版归档与构建', '5.13.2.46730741', 'https://www.codebuddy.cn/docs/workbuddy/Download-History', workBuddyArchive],
+  ['qwenwork', '国内桌面更新日志', '2.10.0', 'https://docs.qwenwork.cn/release-notes/desktop.md', text => datedUpdate(text, '千问办公')],
+  ['qodercn', '国内桌面更新日志', '0.6.14', 'https://changelog.qoder.cn/app.md', text => datedUpdate(text, 'Qoder')],
+  ['qodercn-cli', '国内原生 Windows x64 CLI（不是 npm 或内置 worker）', '1.2.9', 'https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json', cliRelease],
+  ['trae', '国内 Windows x64 官方稳定版接口（不是旧 SOLO）', '3.4.46', 'https://api.trae.cn/icube/api/v1/native/version/trae/cn/latest', traeLatest],
+  ['codearts', '国内桌面 Beta / work（不是 IDE 或市场插件）', '0.3.1', 'https://codearts.huaweicloud.com/download.html', codeArtsDesktop],
 ]
 
 async function boundedText(response, signal) {

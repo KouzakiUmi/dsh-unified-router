@@ -2,6 +2,14 @@
 
 > 按版本倒序排列。0.3.0 是首个公开版本，此前的内部迭代编号已合并进 0.3.0，不再逐版本罗列。
 
+## 0.13.0（2027-01-02）
+
+- **全渠道时效性核查**：按官方公开文档、结构化目录与安装包逐项核查已注册渠道，修复 QuWork v17 目录缺字段、Agnes 3.1、云知声图片/思考能力、千帆当前 Token Plan 清单、百炼新文本/图像模型、StepFun 思考档位、蚂蚁参考倍率与媒体过滤、天翼思考方言等过时实现。
+- **账号池与客户端身份**：Raccoon ACP 版本更新为 1.4.0 并按官方积分规则停止伪造每日积分到期时间；Qoder 中国版移除已下线的 `kmodel`、COSY 身份更新为 CLI 1.2.9；TRAE 更新为 3.4.46 / 2.3.127174；WorkBuddy 更新为 5.13.2 / 2.185.0，并修复明确空目录发布空模型面的问题。
+- **共享目录与发行检查**：从当前宿主 pi-ai 数据重新生成模型规格索引；QuWork v17 新徽标纳入统一展示；`check:client-releases` 更新七个官方来源基线，TRAE 改用官方版本接口而非滞后的更新日志页。
+- **运行时影响**：TRAE 旧 3.4.32 DeviceInfo 会按既有精确版本判定提示「需重新授权」。本轮未使用真实账号登录、推理、签到或生成媒体；控制台额度、新客户端协议与部分上游目录仍只完成公开资料或离线回归验证。
+- **回归**：全量测试 **2270/2270** 通过；构建、`check:generated`、`check:residue`、`check:redistribution`、三份入口语法检查、`check:client-releases` 与发布包校验通过。
+
 ## 0.12.0（2027-01-02）
 
 - **Step Plan 官方 MCP 网页抓取（`web_fetch`）**：新增 `unified-router-stepfun-fetch`，接入官方 StepSearch MCP Server（`POST https://api.stepfun.com/step_plan/v1/mcp/web_search/mcp`，Bearer 复用 Step Plan Key），通过标准 Streamable HTTP MCP 完成 `initialize` → `notifications/initialized` → `tools/list` 参数发现 → `tools/call`，兼容 SSE 有状态与 JSON 无状态响应、公网最终地址复核、有界读取及取消/超时分类；`stepfun-api`（按量）保持仅搜索。同时完成全渠道 `web_fetch` 公开资料核实并更新 [WEB-CAPABILITIES.md](WEB-CAPABILITIES.md)。

@@ -24,7 +24,7 @@ function installSourceHooks() {
   })
 }
 const hooks = installSourceHooks()
-const { claimRaccoonLoginReward, fetchRaccoonCreditBalance, fetchRaccoonOnboardingStatus, chinaDayEndMs } =
+const { claimRaccoonLoginReward, fetchRaccoonCreditBalance, fetchRaccoonOnboardingStatus } =
   await import('../vendor/channel-pack/src/raccoon-credits.ts')
 const { RACCOON } = await import('../vendor/channel-pack/src/raccoon-product.ts')
 
@@ -61,19 +61,19 @@ const grant = (points, extra = {}) => ({
 
 test('余额始终只读，个人不发组织头，组织账号保持原组织范围', async () => {
   for (const identity of [undefined, 'personal', 'org-code-fixture']) {
-    const dayEndBefore = chinaDayEndMs(Date.now())
     const balance = await fetchRaccoonCreditBalance(RACCOON, { ...credential, office_identity: identity }, async (url, init) => {
       assert.match(String(url), /\/points\/v1\/balance$/)
       assert.equal(init.method, 'GET')
       assert.equal(init.headers['X-Org-Code'], identity === 'org-code-fixture' ? identity : undefined)
-      return json({ code: 0, data: { available_points: 570, daily_points: 469, reward_points: 101 } })
+      return json({ code: 0, data: { available_points: 900, daily_points: 469, reward_points: 101, monthly_points: 200, topup_points: 130 } })
     })
-    assert.equal(balance.total, 570)
+    assert.equal(balance.total, 900)
     assert.equal(balance.packages.find(p => p.name === '每日积分').remaining, 469)
-    // 每日积分带自然日失效时刻（UTC+8 次日 0 点）；奖励积分无已确认到期，不推导。
-    const dailyPkg = balance.packages.find(p => p.name === '每日积分')
-    assert.ok([dayEndBefore, chinaDayEndMs(Date.now())].includes(dailyPkg.deductionEndTime))
-    assert.equal(balance.packages.find(p => p.name === '奖励积分').deductionEndTime, undefined)
+    // 官方规则：每日赠送积分每笔 7 天有效、奖励积分 1 年、每月随订阅周期、加油包永久；
+    // 余额接口只给合计，不逐笔发到期时间 —— 不得再按次日 0 点或其他规则推导到期。
+    for (const name of ['每日积分', '奖励积分', '会员积分', '充值积分']) {
+      assert.equal(balance.packages.find(p => p.name === name)?.deductionEndTime, undefined, `${name} 不得伪造到期时间`)
+    }
   }
 })
 

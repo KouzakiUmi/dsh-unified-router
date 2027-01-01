@@ -76,7 +76,7 @@ test('QuWork 只给固定账号目录发送授权，按账号顺序求启用型�
     [[256000, 64000, 32768, false, [], false], [1000000, 32768, 32768, true, [], false]])
 })
 
-test('QuWork v11 两个已确认的 DeepSeek 型号开放四档思考和 high 默认，兼容参数固定且不透传', async () => {
+test('QuWork 两个已确认的 DeepSeek 型号开放四档思考和 high 默认，兼容参数固定且不透传', async () => {
   assert.ok(Object.isFrozen(QUWORK_DEEPSEEK_COMPAT))
   assert.deepEqual(QUWORK_DEEPSEEK_COMPAT, deepseek.compat)
   const data = [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }]
@@ -209,4 +209,81 @@ test('QuWork 调用前取消不读凭据，宿主卸载会关闭仍在读取的�
   lifetime.abort()
   await assert.rejects(result, { name: 'AbortError' })
   assert.equal(cancelled, true)
+})
+
+// v17 公开产品配置（2026-12-31）中 mentor-v1.0-max 只有 contextWindow、没有 maxTokens。
+// 账号 /models 只回 id 时，输出规格缺席必须由「默认输出上限」补缺，不能让整份目录失败。
+test('QuWork mentor-v1.0-max 缺 maxTokens 时整目录不失败，输出缺席由默认预算补缺', async () => {
+  const mentor = product('mentor-v1.0-max', {
+    name: 'Mentor-V1.0-Max', contextWindow: 1_048_576, maxTokens: undefined,
+    badge: { text: '限时特惠' }, supportsImage: true,
+  })
+  const rows = await query(
+    { data: [{ id: 'mentor-v1.0-max' }, { id: 'qwen3.7-plus' }] },
+    config([mentor, product('qwen3.7-plus')]),
+  )
+  assert.equal(rows.length, 2)
+  const [mentorRow, plusRow] = rows
+  assert.equal(mentorRow.id, 'mentor-v1.0-max')
+  assert.equal(mentorRow.context, 1_048_576)
+  assert.ok(!('output' in mentorRow), '输出规格缺席时不写 output 键')
+  assert.equal(mentorRow.attachment, true)
+  assert.deepEqual([mentorRow.rateLabel, mentorRow.rateTone], ['限时特惠', 'info'])
+  assert.equal(plusRow.output, 128_000)
+  const publicRow = publicManagedModel(mentorRow)
+  assert.equal(publicRow.output, null)
+  const settings = createManagedModelSettings(undefined, 'quwork', { enforceCatalogLimits: true })
+  const models = await settings.list(rows.map(publicManagedModel))
+  const mentorModel = models.find(model => model.id === 'mentor-v1.0-max')
+  assert.equal(mentorModel.contextWindow, 1_048_576)
+  assert.equal(mentorModel.output, null)
+  // 1M 级上下文的默认输出预算 = 128K 档（model-catalog 的 CONTEXT_OUTPUT_TIERS）。
+  assert.equal(mentorModel.maxOutputLength, 131_072)
+  assert.equal(mentorModel.vision, true)
+})
+
+// v17 公开产品配置（2026-12-31）新增四个徽标：最新·7折 / 轻任务首选 / 限时特惠 / 限时6折。
+// 共享白名单 PRODUCT_RATE_NOTICES 已收录这四个标签；本用例锁定解析路径与期望映射。
+test('QuWork v17 新徽标解析：最新·7折/轻任务首选/限时特惠/限时6折 经白名单映射固定色调', async () => {
+  const newBadges = { '最新·7折': 'success', '轻任务首选': 'info', '限时特惠': 'info', '限时6折': 'info' }
+  const labels = Object.keys(newBadges)
+  const data = labels.map((text, i) => ({ id: 'm' + i, badge: { text } }))
+  const rows = await query({ data }, config(labels.map((text, i) => product('m' + i, { badge: { text } }))))
+  assert.deepEqual(rows.map(row => [row.rateLabel, row.rateTone]),
+    labels.map(label => [label, newBadges[label]]))
+})
+
+// v17 公开产品配置（2026-12-31）的 DeepSeek 型号仍带 off/low/high/max 四档与 high 默认，
+// 额外字段（description/sort/costMultiplierSchedule/protocolOverrides）不改变档位解析。
+test('QuWork v17 DeepSeek 档位仍匹配：off/low/high/max 与 high 默认，额外字段不改变解析', async () => {
+  const data = [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }]
+  const v17 = (id) => product(id, {
+    ...deepseek,
+    name: id === 'deepseek-flash' ? 'DeepSeek-V4.1-Flash' : 'DeepSeek-V4-Pro 正式版',
+    description: 'v17 描述', sort: 1, costMultiplier: 0.08,
+    costMultiplierNote: '工作日高峰为 0.16x',
+    costMultiplierSchedule: { timezone: 'Asia/Shanghai', rules: [] },
+    protocolOverrides: { 'anthropic-messages': { defaultEffort: 'high', compat: { forceAdaptiveThinking: true } } },
+  })
+  const rows = await query({ data }, config([v17('deepseek-flash'), v17('deepseek-v4-pro')]))
+  assert.equal(rows.length, 2)
+  for (const row of rows) {
+    assert.deepEqual(row.efforts, ['off', 'low', 'high', 'max'])
+    assert.equal(row.reasoning, true)
+    assert.equal(row.defaultEffort, 'high')
+    assert.equal(row.serverDefaultEffort, undefined)
+    assert.deepEqual(row.meta, { quworkDeepseek: true })
+  }
+})
+
+// 输出规格「给了但不合法」仍拒绝整目录：字符串、零、超过上下文都不是可补缺的缺席。
+test('QuWork 输出规格非法时仍拒绝整目录：字符串 / 零 / 超过上下文', async () => {
+  const base = { data: [{ id: 'a' }] }
+  for (const snapshot of [
+    config([product('a', { maxTokens: '128000' })]),
+    config([product('a', { maxTokens: 0 })]),
+    config([product('a', { contextWindow: 100, maxTokens: 101 })]),
+  ]) {
+    await assert.rejects(query(base, snapshot), safeError)
+  }
 })

@@ -10,17 +10,20 @@
 | Qoder 中国版 | 优先账号的结构化目录，其次官方独立 CLI `--list-models`；仅有名称时必须能唯一确认调用 ID | 上次完整目录或内置策展表；[版本与解析边界](docs/QODER-CLI.md) |
 | TRAE | `batch_get_detail_param`（`solo_agent` 通道） | 20 条实测快照 |
 | 商汤 Token Plan | `GET https://token.sensenova.cn/v1/models` | 无表（纯上游） |
-| WorkBuddy | `agents[cli].models` + `cfg.models` 详情 join | 16 条实测快照 |
+| WorkBuddy | `agents[cli].models` + `cfg.models` 详情 join | 17 条实测快照 |
 | CodeArts | `GET /v1/model/builtin` + 免费权益 `opengw.../gateway/config` | 内置目录 |
 | 千问办公 | 上游 `qwork` 桶的模型目录 | 无内置表 |
-| MiniMax Code（国内版） | [国内正式产品目录](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)的 `minimax` 提供方，仅保留 `MiniMax-M3.1-Flash` 和 `MiniMax-M4` | 无内置兜底表 |
-| Agnes | `GET /v1/models`（OpenAI 兼容） | 6 条实测快照 |
+| MiniMax Code（国内版） | [国内正式产品目录](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)的 `minimax` 提供方，仅保留 `MiniMax-M3.1-Flash`、`MiniMax-M4`、`DeepSeek-Flash` | 无内置兜底表 |
+| QuWork | 账号 `GET /v1/models` 与公开产品配置 `qurwork` 启用清单的交集 | 无内置兜底表 |
+| Agnes | `GET /v1/models`（OpenAI 兼容） | 7 条实测快照 |
 | 云知声 | `GET /anthropic/v1/models`（Anthropic 兼容，`after_id` 分页） | 4 条官方文档确认的 u2 系列 |
 | 千帆 Token Plan | `GET /v2/tokenplan/personal/models`（OpenAI 兼容，过滤 `*-ocr*`） | 官方文档模型清单 |
 | 阿里云百炼 | `GET /compatible-mode/v1/models`（OpenAI 兼容，过滤非聊天模型） | 官方文档模型清单 |
 | Step Plan | `GET /step_plan/v1/models`（OpenAI 兼容，过滤音频/视频模型） | 官方文档模型清单 |
 | StepFun API / 千帆 API / 百炼 API（按量） | 各用按量平台目录，不用同厂订阅目录；端点见[支持清单](README.md#支持清单) | 无内置表 |
 | 白鹿 OpenAPI | `GET /openapi/v1/models` 提供名称、上下文、输出上限、视觉与逐模型思考档位；排除 embedding/OCR 非聊天模型 | 无内置表 |
+| 蚂蚁数科 Token Plan | `GET /v1/models?limit=100`，官网公开模型服务列表补图片能力与缺失规格 | 无内置表 |
+| 天翼 AI | `GET /v1/models`，只发布声明 OpenAI 协议的文本与视觉理解模型 | 5 条官方规格快照 |
 
 各渠道的端点、实测时间与逐条模型事实见 [docs/APIKEY-CHANNELS.md](docs/APIKEY-CHANNELS.md)、[docs/MANAGED-CHANNELS.md](docs/MANAGED-CHANNELS.md) 与 [docs/providers.md](docs/providers.md)。
 
@@ -28,7 +31,7 @@ MiniMax Code 的默认上下文分别为 512,000、400,000；两者另有 1,000,
 
 ## 旧版标记
 
-- Qoder 中国版：Qwen 3.8 系列列为旧版，实际调用 ID 保留；Qwen 4 Max（`qmodel_latest`）不沿用 3.8 的文案。TRAE 和百炼已有同目录的代际判断，按当前目录判定。
+- Qoder 中国版：Qwen 3.8 系列列为旧版，实际调用 ID 保留；Qwen 4 Max（`qmodel_latest`）不沿用 3.8 的文案。Kimi-K2.8-Preview（`kmodel`）已按官方下线公告移除，旧缓存与旧 CLI 输出不再复活。TRAE 和百炼已有同目录的代际判断，按当前目录判定。
 - WorkBuddy：HY4 Flash 付费路由与免费路由是同代并行入口，不互为后继；免费不等于新版。
 
 ## 账号池开关存储

@@ -1412,10 +1412,10 @@ test('蚂蚁快照：官网补充接口失败不影响主目录；成功时图�
       if (hostname === 'maas.antdigital.com' && pathname === '/api/v1/model-service/public/page-list') {
         if (!supplementUp) return new Response('down', { status: 503 })
         return Response.json({ success: true, data: { total: 1, items: [
-          { name: 'kimi-k3', contextLength: '1000000', tagList: [{ type: 'INPUT_TYPE', key: 'IMAGE' }] },
+          { name: 'kimi-k3.1-pro', contextLength: '1000000', tagList: [{ type: 'INPUT_TYPE', key: 'IMAGE' }] },
         ] } })
       }
-      if (pathname === '/v1/models') return Response.json({ data: [{ id: 'kimi-k3', display_name: 'Kimi-K3', max_input_tokens: 1000000, max_tokens: 1000000 }] })
+      if (pathname === '/v1/models') return Response.json({ data: [{ id: 'kimi-k3.1-pro', display_name: 'Kimi-K3.1-Pro', max_input_tokens: 1000000, max_tokens: 1000000 }] })
       return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
     },
   })
@@ -1423,18 +1423,18 @@ test('蚂蚁快照：官网补充接口失败不影响主目录；成功时图�
   await manager.call('apikey.setKey', { provider: 'antmaas', apiKey: KEY_A })
   let snapshot = await manager.call('apikey.snapshot', { provider: 'antmaas' })
   assert.equal(snapshot.catalogSource, 'remote', '补充接口 503 时主目录照常')
-  assert.deepEqual(snapshot.models.map(row => row.id), ['kimi-k3'])
+  assert.deepEqual(snapshot.models.map(row => row.id), ['kimi-k3.1-pro'])
   supplementUp = true
   manager.invalidate()
   snapshot = await manager.collectSnapshot()
   const row = snapshot.models[0]
   assert.equal(row.attachment, true)
   assert.equal(row.defaultVision, true)
-  assert.deepEqual(row.efforts, ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual(row.efforts, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
   const projected = publicResult('apikey.snapshot', { provider: 'antmaas', ...snapshot }).models[0]
   // 参考倍率不带 multiplier：它不是本账号实价，不参与推荐比较。
-  assert.deepEqual(projected.rate, { label: '参考 x12.00', tone: 'neutral' })
-  assert.deepEqual(projected.thinkingLevels, ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual(projected.rate, { label: '参考 x8.10', tone: 'neutral' })
+  assert.deepEqual(projected.thinkingLevels, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
   // 二次投影幂等（快照恢复、乐观补丁）。
   assert.deepEqual(publicResult('apikey.snapshot', { provider: 'antmaas', models: [{ ...projected, enabled: true }] }).models[0].rate, projected.rate)
 })

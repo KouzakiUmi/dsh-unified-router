@@ -6,7 +6,7 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'no
 import { userInfo } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
-import type { QoderFallbackModel } from './qoder-product.js'
+import { QODER_CN_RETIRED_MODEL_KEYS, type QoderFallbackModel } from './qoder-product.js'
 
 export const QODER_CLI_TIMEOUT_MS = 25_000
 const MAX_BYTES = 256 * 1024
@@ -51,14 +51,17 @@ export function mergeQoderCatalog(
   fallback: readonly QoderFallbackModel[],
   previous: readonly QoderFallbackModel[] = [],
 ) {
-  const byId = new Map(fallback.map(model => [model.id, model]))
+  const retired = (id: string) => QODER_CN_RETIRED_MODEL_KEYS.has(id)
+  // 已下线的调用 key 即使仍留在旧缓存、旧 CLI 输出或调用方传入的表里，也不能被复活。
+  const byId = new Map(fallback.filter(model => !retired(model.id)).map(model => [model.id, model]))
   const byName = new Map<string, string | null>(), currentIds = new Map<string, string | null>()
   const counts = new Map<string, number>()
-  for (const { name, id } of fallback) bind(byName, name, id)
+  for (const { name, id } of fallback) if (!retired(id)) bind(byName, name, id)
   // 旧缓存可能曾把名字本身当 ID；这样的缓存不能为纯显示名作证。
-  for (const { name, id } of previous) if (name !== id && MODEL_KEY.test(id)) bind(byName, name, id)
+  for (const { name, id } of previous) if (!retired(id) && name !== id && MODEL_KEY.test(id)) bind(byName, name, id)
   for (const row of cli) {
     counts.set(row.name, (counts.get(row.name) ?? 0) + 1)
+    if (row.id && retired(row.id)) continue
     const route = row.name.toLowerCase()
     if (QODER_ROUTE_KEYS.has(route)) bind(byName, row.name, route)
     if (row.id) bind(currentIds, row.id, row.name)
@@ -71,8 +74,10 @@ export function mergeQoderCatalog(
   for (const [i, row] of cli.entries()) {
     const id = candidates[i]
     if ((counts.get(row.name) ?? 0) > 1) partial = true
+    // 旧 CLI 或显式参数里带出的已下线 key：整份结果不再是可确认的完整目录。
+    if (row.id && retired(row.id)) { partial = true; continue }
     // 当前显式 key 胜过历史别名；同一批纯名若抢同一个 key，则两者都不猜。
-    if (!id || (currentIds.has(id) ? currentIds : namesForId).get(id) !== row.name || seen.has(id)) { partial = true; continue }
+    if (!id || retired(id) || (currentIds.has(id) ? currentIds : namesForId).get(id) !== row.name || seen.has(id)) { partial = true; continue }
     if (!row.id && !QODER_ROUTE_KEYS.has(id)) historical = true
     seen.add(id)
     catalog.push({ ...(byId.get(id) ?? { id, contextWindow: 0 }), name: row.name })

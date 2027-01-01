@@ -553,8 +553,8 @@ test('TRAE 登录链接使用稳定版客户端号，设备类型跟随宿主，
   assert.equal(login.searchParams.get('client_id'), 'ono9krqynydwx5')
   assert.equal(login.searchParams.get('auth_from'), 'trae')
   assert.equal(login.searchParams.get('login_channel'), 'native_ide')
-  assert.equal(login.searchParams.get('plugin_version'), '2.3.115364')
-  assert.equal(login.searchParams.get('x_app_version'), '3.4.32')
+  assert.equal(login.searchParams.get('plugin_version'), '2.3.127174')
+  assert.equal(login.searchParams.get('x_app_version'), '3.4.46')
   assert.equal(login.searchParams.get('x_app_type'), 'stable')
   assert.equal(login.searchParams.get('loginScope'), 'toc')
   assert.equal(login.searchParams.get('channel_name'), 'common')
@@ -625,11 +625,13 @@ test('TRAE 签到与余额请求只带官方客户端核对过的头，不带社
 
 test('TRAE 旧身份凭据判定：只认设备材料版本差异，32 hex device_id 不算需要重授权', async () => {
   const { traeNeedsRelogin } = await load('trae.ts')
-  const current = '3.4.32'
+  const current = '3.4.46'
   const info = version => ({ ClientVersion: version })
 
   // 旧 SOLO 票记录 0.1.69：续期按旧身份签名，需要重新授权。
   assert.equal(traeNeedsRelogin({ device_info: info('0.1.69'), device_private_key: 'key' }, current), true)
+  // 上一版稳定客户端（3.4.32）签发的设备信息也按旧身份提示重新授权。
+  assert.equal(traeNeedsRelogin({ device_info: info('3.4.32'), device_private_key: 'key' }, current), true)
   // 当前身份 + 完整设备材料：正常，不打扰用户。
   assert.equal(traeNeedsRelogin({ device_info: info(current), device_private_key: 'key' }, current), false)
   // 当前身份但缺私钥：签不出 DeviceProof，只能重新授权。
